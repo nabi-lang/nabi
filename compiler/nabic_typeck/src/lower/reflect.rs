@@ -338,7 +338,6 @@ fn any_cast(
         return poison(span);
     }
     let any = v.ty.clone();
-    let held = ctx.declare(None, any.clone());
     let mut arms = Vec::new();
     if let HirTy::Sum(ws) = t {
         let whole = ctx.declare(None, any.clone());
@@ -419,9 +418,11 @@ fn any_cast(
         }
     }
     // A generic body's check has no stored types yet: each instance
-    // makes its own dispatcher.
-    let rest = if t.is_none() || crate::lower::bounds::has_param(ctx, t) {
-        none_of(&out, span)
+    // makes its own dispatcher. The rest is bound by the arm, not a `let`:
+    // the cast reads `v` as a `match` does, so a handle to a value handed
+    // over may still be cast (using what comes out is the error).
+    let (pat, rest) = if t.is_none() || crate::lower::bounds::has_param(ctx, t) {
+        (HirPattern::Wildcard, none_of(&out, span))
     } else {
         let sig = FnSig {
             id: FunctionId(u32::MAX),
@@ -433,36 +434,33 @@ fn any_cast(
             variadic: false,
         };
         let id = any_dispatcher(ctx, &any, REFLECT, CAST, &sig, span);
-        HirExpr {
+        let held = ctx.declare(None, any.clone());
+        let call = HirExpr {
             kind: HirExprKind::Call {
                 callee: id,
                 args: vec![hir_local(held, &any, span)],
             },
             ty: out.clone(),
             span,
-        }
+        };
+        (
+            HirPattern::Binding {
+                local: held,
+                ty: any,
+            },
+            call,
+        )
     };
     arms.push(HirMatchArm {
-        pat: HirPattern::Wildcard,
+        pat,
         guard: None,
         body: rest,
     });
     HirExpr {
-        kind: HirExprKind::Block(Box::new(HirBlock {
-            stmts: vec![HirStmt::Let {
-                local: held,
-                init: v,
-            }],
-            trailing: Some(HirExpr {
-                kind: HirExprKind::Match {
-                    scrutinee: Box::new(hir_local(held, &any, span)),
-                    arms,
-                },
-                ty: out.clone(),
-                span,
-            }),
-            label: None,
-        })),
+        kind: HirExprKind::Match {
+            scrutinee: Box::new(v),
+            arms,
+        },
         ty: out,
         span,
     }
