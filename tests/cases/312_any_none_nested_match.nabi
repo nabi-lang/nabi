@@ -1,0 +1,20 @@
+// expect-exit: 0
+// expect-stdout:
+// i64 3
+// none
+
+// The types in an `any | none` are matched inside its `any`.
+fn show(v: any | none) {
+    match v {
+        a: any => match a {
+            n: i64 => println(f"i64 {n}"),
+            _ => println("other"),
+        },
+        none => println("none"),
+    }
+}
+
+fn main() {
+    show(3);
+    show(none);
+}

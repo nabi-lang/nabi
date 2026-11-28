@@ -77,6 +77,30 @@ impl Parser<'_> {
                 self.bump();
                 StmtKind::Throw(self.parse_expr()?)
             }
+            // A block-like body ends the arm at its `}`, as a block
+            // statement does: `0 => {}` then `-1 => ..` is two arms.
+            TokenKind::LBrace
+            | TokenKind::If
+            | TokenKind::Match
+            | TokenKind::Loop
+            | TokenKind::While
+            | TokenKind::For
+            | TokenKind::Unsafe
+            | TokenKind::Label(_) => {
+                self.stmt_head = true;
+                let e = self.parse_expr_bp(u32::MAX)?;
+                if is_block_like(&e) {
+                    return Some(e);
+                }
+                // `{ .. }.len() + 1`: a postfix link made it an operand.
+                self.seed = Some(e);
+                let e = self.parse_expr()?;
+                return if matches!(self.peek(), TokenKind::Eq) {
+                    self.assign_tail(e)
+                } else {
+                    Some(e)
+                };
+            }
             _ => {
                 let e = self.parse_expr()?;
                 return if matches!(self.peek(), TokenKind::Eq) {
@@ -307,7 +331,7 @@ impl Parser<'_> {
                             .filter(|_| matches!(p.peek(), TokenKind::Colon | TokenKind::Eq))
                     }));
                 if general {
-                    let pat = self.with_struct_expr(true, Self::parse_pattern_atom)?;
+                    let pat = self.with_struct_expr(true, Self::parse_pattern)?;
                     let ty = if self.eat(&TokenKind::Colon) {
                         Some(self.parse_type()?)
                     } else {

@@ -1,4 +1,5 @@
 // expect-error: bind different name sets
+// expect-error: help: bind the same names in every alternative
 
 // An or-pattern that binds in one alternative but not the other
 // (`v: i32 | _: i32`) is a compile error.

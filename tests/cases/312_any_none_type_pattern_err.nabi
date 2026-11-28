@@ -1,0 +1,10 @@
+// expect-error: type pattern `i32` can't match a value of type `any | none`
+// expect-error: help: a `any | none` holds an `any`, not its types: take the `any` out first, then match its type: `a: any => match a { x: i32 => .., _ => .. }`
+
+fn main() {
+    let v: any | none = 3;
+    match v {
+        n: i32 => println(f"{n}"),
+        _ => println("other"),
+    }
+}

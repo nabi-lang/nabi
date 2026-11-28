@@ -115,6 +115,9 @@ pub struct Parser<'a> {
     /// The next primary starts a statement: if it is block-like, `(` / `[`
     /// after it begin a new statement (`while c {} (a, b)`), not a call.
     stmt_head: bool,
+    /// An operand parsed already: the next Pratt loop starts from it
+    /// instead of a primary.
+    seed: Option<Expr>,
     /// `(token, inner)` whose doc comments became attributes.
     docs_used: nabic_core::HashSet<(usize, bool)>,
     /// Doc comments (by start) on what keeps no doc (a statement, a
@@ -335,6 +338,7 @@ impl<'a> Parser<'a> {
             arrow_ends_guard: false,
             head_struct_lit: false,
             stmt_head: false,
+            seed: None,
             type_sum_allowed: true,
             pending: None,
             in_cast_type: false,

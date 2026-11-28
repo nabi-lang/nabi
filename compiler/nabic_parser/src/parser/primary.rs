@@ -269,14 +269,39 @@ impl Parser<'_> {
                     while !matches!(p.peek(), TokenKind::RBrace | TokenKind::Eof) {
                         let attrs = p.cfg_only_attrs("a match arm");
                         let marks = (p.pending_stmts.len(), p.lifted.len());
-                        let pat = p.parse_pattern()?;
+                        // `(k, v): (str, str) =>`, as in `if let`: the
+                        // guard and body destructure the narrowed value.
+                        let (pat, destructure) = p.parse_let_cond_pattern()?;
+                        let from = p.pos;
                         let guard = if p.eat(&TokenKind::If) {
                             Some(p.parse_guard()?)
                         } else {
                             None
                         };
+                        // The guard's copy names what the guard leaves
+                        // unused `_x`.
+                        let guard = match (&destructure, guard) {
+                            (Some(d), Some(g)) => {
+                                let used: nabic_core::HashSet<&str> = p.tokens[from..p.pos]
+                                    .iter()
+                                    .filter_map(|t| match &t.kind {
+                                        TokenKind::Ident(n) => Some(n.as_str()),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                let mut d = d.clone();
+                                if let StmtKind::LetPattern { pat, .. } = &mut d.kind {
+                                    quiet_unused(pat, &used);
+                                }
+                                Some(after_stmt(d, g))
+                            }
+                            (_, g) => g,
+                        };
                         p.expect(&TokenKind::FatArrow, "`=>`")?;
-                        let body = p.parse_arm_body()?;
+                        let mut body = p.parse_arm_body()?;
+                        if let Some(d) = destructure {
+                            body = after_stmt(d, body);
+                        }
                         p.eat(&TokenKind::Comma);
                         if !p.cfg_drops(&attrs, marks) {
                             arms.push(MatchArm { pat, guard, body });
@@ -1500,5 +1525,64 @@ impl Parser<'_> {
             },
         );
         (**lhs).clone()
+    }
+}
+
+/// `{ stmt; e }`.
+fn after_stmt(stmt: Stmt, e: Expr) -> Expr {
+    let span = e.span;
+    Expr {
+        kind: ExprKind::Block(Block {
+            stmts: vec![stmt],
+            trailing: Some(Box::new(e)),
+            span,
+            label: None,
+        }),
+        span,
+    }
+}
+
+/// Renames each binding of `pat` not in `used` to `_name`.
+fn quiet_unused(pat: &mut Pattern, used: &nabic_core::HashSet<&str>) {
+    let quiet = |n: &mut String| {
+        if !n.starts_with('_') && !used.contains(n.as_str()) {
+            n.insert(0, '_');
+        }
+    };
+    match &mut pat.kind {
+        PatternKind::Binding { name, sub } => {
+            quiet(name);
+            if let Some(s) = sub {
+                quiet_unused(s, used);
+            }
+        }
+        PatternKind::TypeCheck {
+            binder: Some(n), ..
+        }
+        | PatternKind::Rest(Some(n)) => quiet(n),
+        PatternKind::Tuple(ps)
+        | PatternKind::Slice(ps)
+        | PatternKind::Or(ps)
+        | PatternKind::EnumVariant { args: ps, .. } => {
+            ps.iter_mut().for_each(|p| quiet_unused(p, used));
+        }
+        PatternKind::Struct { fields, .. } => {
+            for f in fields {
+                match &mut f.pat {
+                    Some(p) => quiet_unused(p, used),
+                    None if !used.contains(f.name.as_str()) => {
+                        f.pat = Some(Pattern {
+                            kind: PatternKind::Binding {
+                                name: format!("_{}", f.name),
+                                sub: None,
+                            },
+                            span: pat.span,
+                        });
+                    }
+                    None => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
