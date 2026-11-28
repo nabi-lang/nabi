@@ -385,6 +385,36 @@ fn tests_and_benches_directories() {
     assert!(!err.contains("adds") && !err.contains("add_bench"), "{err}");
 }
 
+/// With both lib.nabi and main.nabi, tests/ builds against the library
+/// once; the executable's harness does not mount it.
+#[test]
+fn tests_directory_beside_lib_and_main() {
+    let env = setup();
+    let dir = scratch("dirs_lib_main");
+    let write = |rel: &str, text: &str| {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    write("src/lib.nabi", "/// One.\npub fn one() -> i32 { 1 }\n");
+    write(
+        "src/main.nabi",
+        "use dirs_lib_main::one;\nfn main() { println(f\"{one()}\"); }\n",
+    );
+    write(
+        "tests/a.nabi",
+        "use pkg::one;\n#[test]\nfn t() { assert_eq(one(), 1); }\n",
+    );
+    let nabir = env.nabir.display().to_string();
+    let hs = build_harness(&dir, &nabir, "test");
+    let mounted: Vec<_> = hs
+        .iter()
+        .flat_map(|(_, cs)| cs)
+        .filter(|c| c.starts_with("tests::"))
+        .collect();
+    assert_eq!(mounted, ["tests::a::t"], "{hs:?}");
+}
+
 /// A library's root and `pub` module files that open with `//` lines but
 /// have no `//!` doc: the lines read as the doc and are not one.
 #[test]

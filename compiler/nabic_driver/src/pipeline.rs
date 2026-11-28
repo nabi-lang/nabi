@@ -475,8 +475,14 @@ pub(crate) fn compile_unit_in(
         // at the package root, as a synthetic root module so their #[test] /
         // #[bench] functions are collected. Its synthesized body declares
         // `mod <file>;` per top-level .nabi; the usual machinery resolves
-        // folder forms and submodules.
-        if let Some(pkg_root) = root_dir.parent().filter(|_| !config.anonymous) {
+        // folder forms and submodules. With both lib.nabi and main.nabi
+        // they build against the library only: the executable's own
+        // tests stay inline under src/.
+        let beside_lib = !is_lib && source_exists(&root_dir.join("lib.nabi"));
+        if let Some(pkg_root) = root_dir
+            .parent()
+            .filter(|_| !config.anonymous && !beside_lib)
+        {
             collect_extra_dir(
                 pkg_root,
                 config.bench,
