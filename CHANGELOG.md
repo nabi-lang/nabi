@@ -59,7 +59,7 @@ Summary: Ten example programs in `examples/`, `filter_map` and `is_terminal` in 
 - `if try? f() is T` and an operator after `try .. catch` get a help that says what to write (#96)
 - A type mismatch on a derive attribute's value or a macro's result no longer names the macro in its help (#96)
 
-<!-- silent: #69 #86 #98 -->
+<!-- silent: #69 #86 #98 #100 -->
 
 ## 0.1.8 (2026-11-28)
 
