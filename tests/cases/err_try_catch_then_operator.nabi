@@ -1,0 +1,13 @@
+// expect-error: 9:42: expected `;`, found `??`
+// expect-error: help: a `try .. catch` ends at its last `}`, so `??` cannot follow it: put it in parentheses, `(try f() catch { none }) ?? ..`
+
+// A `catch` arm's `}` ends the `try`: an operator after it is not the
+// try's.
+fn f() throws (str) -> i32 | none { 1 }
+fn main() {
+    loop {
+        let x = try f() catch _ { none } ?? break;
+        println(x);
+        break;
+    }
+}

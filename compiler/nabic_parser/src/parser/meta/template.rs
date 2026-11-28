@@ -824,12 +824,31 @@ impl Expander<'_> {
                 )]
             }
             "derive_attr" => {
-                let name = self.word(args);
+                let (name, key) = self.attr_key(k, args);
                 let Some(f) = self.field(ctx) else {
                     self.err(k, "`@derive_attr` outside `@for_fields`");
                     return j;
                 };
-                if let Some((_, a)) = f.attrs.iter().find(|(n, _)| *n == name) {
+                let found = f.attrs.iter().find(|(n, _)| *n == name);
+                if let (Some((_, a)), Some(key)) = (found, &key) {
+                    // `@derive_attr(arg, short)`: the value of `short = ..`,
+                    // `true` for a bare `short`.
+                    match attr_entries(a).into_iter().find(|(n, _)| n == key) {
+                        Some((_, v)) if v.is_empty() => vec![tok(TokenKind::True, span)],
+                        Some((_, v)) => v,
+                        None => {
+                            let fname = f.name.clone();
+                            self.err(
+                                k,
+                                format!(
+                                    "field `{fname}` has no `{key}` in its `#[{name}(..)]` \
+                                     (guard with `@apply_if(@has_derive_attr({name}, {key}))`)"
+                                ),
+                            );
+                            Vec::new()
+                        }
+                    }
+                } else if let Some((_, a)) = found {
                     a.clone()
                 } else {
                     let fname = f.name.clone();
@@ -987,11 +1006,53 @@ impl Expander<'_> {
             );
             return None;
         };
+        if full == "has_derive_attr" {
+            let f = f.clone();
+            let (name, key) = self.attr_key(k, args);
+            let a = f.attrs.iter().find(|(n, _)| *n == name);
+            return Some(match (a, key) {
+                (Some((_, a)), Some(key)) => attr_entries(a).iter().any(|(n, _)| *n == key),
+                (a, _) => a.is_some(),
+            });
+        }
         Some(match full {
             "field.is_pub" => f.is_pub,
             "field.has_default" => !f.default.is_empty(),
             _ => f.attrs.iter().any(|(n, _)| *n == name),
         })
+    }
+
+    /// `@x(attr)` / `@x(attr, key)`: the attribute and the key. A key
+    /// must be one `#[impl_derive_attribute(Trait, attr(k, ..))]`
+    /// declares, when it declares any.
+    pub(crate) fn attr_key(&mut self, k: usize, args: (usize, usize)) -> (String, Option<String>) {
+        let words: Vec<String> = self.body()[args.0..args.1]
+            .split(|t| t.kind == TokenKind::Comma)
+            .map(|ts| {
+                ts.iter()
+                    .find_map(|t| match &t.kind {
+                        TokenKind::Ident(w) => Some(w.clone()),
+                        x => nabic_lexer::token::keyword_str(x).map(str::to_owned),
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        let name = words.first().cloned().unwrap_or_default();
+        let key = words.get(1).filter(|w| !w.is_empty()).cloned();
+        if let Some(key) = &key {
+            let declared = self.def.attr_keys.as_ref();
+            if declared.is_some_and(|ks| !ks.contains(key)) {
+                let attr = self.def.field_attr.clone().unwrap_or_default();
+                self.err(
+                    k,
+                    format!(
+                        "`{key}` is not a declared key of `#[{attr}(..)]` (declare it: \
+                         `#[impl_derive_attribute(Trait, {attr}({key}))]`)"
+                    ),
+                );
+            }
+        }
+        (name, key)
     }
 
     /// `@apply_if` condition: `||` / `&&` / `!` / `( )` over template
@@ -1117,4 +1178,40 @@ pub(crate) fn fn_parts(item: &[Token]) -> Option<(Vec<Token>, Vec<Token>, Vec<To
     };
     let rb = close_of(item, lb)?;
     Some((params, ret, item[lb + 1..rb].to_vec()))
+}
+
+/// The entries of an attribute's arguments, `k = v, flag`: each key with
+/// its value's tokens (none for a bare key).
+pub(crate) fn attr_entries(toks: &[Token]) -> Vec<(String, Vec<Token>)> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut push = |part: &[Token]| {
+        let key = match part.first().map(|t| &t.kind) {
+            Some(TokenKind::Ident(w)) => w.clone(),
+            Some(x) => match nabic_lexer::token::keyword_str(x) {
+                Some(w) => w.to_owned(),
+                None => return,
+            },
+            None => return,
+        };
+        let value = match part.get(1).map(|t| &t.kind) {
+            Some(TokenKind::Eq) => part[2..].to_vec(),
+            _ => Vec::new(),
+        };
+        out.push((key, value));
+    };
+    for (i, t) in toks.iter().enumerate() {
+        match t.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+            TokenKind::Comma if depth == 0 => {
+                push(&toks[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    push(&toks[start..]);
+    out
 }

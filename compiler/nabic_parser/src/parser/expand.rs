@@ -148,6 +148,7 @@ impl Parser<'_> {
         if semi && self.tokens.get(close + 1).map(|t| &t.kind) != Some(&TokenKind::Semi) {
             return None;
         }
+        self.last_call = (self.pos, close + 1);
         let start = self.peek_span();
         let at = self.tokens[open - 2].span;
         let def = match self.find_meta(MetaKind::Macro, &qual, &name, at)? {
@@ -182,8 +183,7 @@ impl Parser<'_> {
         let (out, diags) = macros::expand_macro(def, call, start);
         self.diagnostics.extend(diags);
         let out = out?;
-        self.expanded
-            .push(format!("// expanded from {name}!\n{}", meta::render(&out)));
+        let range = self.last_call;
         let toks = if braced {
             let mut toks = vec![Token::new(TokenKind::LBrace, start)];
             toks.extend(out);
@@ -203,6 +203,17 @@ impl Parser<'_> {
         p.meta_stack.push(key);
         let r = parse(&mut p);
         self.diagnostics.extend(p.diagnostics);
+        // With the calls inside it expanded too.
+        let shown = meta::splice(&toks, std::mem::take(&mut p.spliced));
+        if self.meta_stack.is_empty() {
+            self.expanded.push(format!(
+                "// expanded from {name}!\n{}",
+                meta::render(&shown)
+            ));
+        } else {
+            // Shown in the enclosing expansion's text, in place.
+            self.spliced.push((range.0, range.1, shown));
+        }
         self.expanded.append(&mut p.expanded);
         Some(r)
     }

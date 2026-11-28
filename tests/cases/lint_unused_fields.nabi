@@ -1,0 +1,40 @@
+// A private field that is set but never read is warned. Not warned: one
+// read through a field access or a struct pattern, a `pub` field, a
+// `_`-prefixed one, and the fields of a struct with a derive.
+// expect-lint: 12:9 field `left` of `Box` is never read
+// expect-lint: 22:5 field `t` of `H` is never read
+// expect-exit: 0
+// expect-stdout: 2 3 4 5 6
+
+mod shapes {
+    pub struct Box {
+        pub w: i32;
+        left: i32;
+    }
+
+    pub fn new_box(w: i32) -> Box { Box { w: w, left: 0 } }
+}
+
+#[derive(Debug)]
+struct D { n: i32; }
+
+struct H {
+    t: f64;
+    p: f64;
+    _keep: i32;
+    q: i32;
+    r: i32;
+}
+
+fn r_of(h: H) -> i32 {
+    match h {
+        H { r, .. } => r,
+    }
+}
+
+fn main() {
+    let h = H { t: 1.0, p: 2.0, _keep: 0, q: 3, r: 4 };
+    let b = shapes::new_box(5);
+    let d = D { n: 6 };
+    println(f"{h.p} {h.q} {r_of(h)} {b.w} {d:?}".replace("D { n: 6 }", "6").replace(".0", ""));
+}

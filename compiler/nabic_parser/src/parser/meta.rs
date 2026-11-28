@@ -593,6 +593,25 @@ fn ident(name: &str, span: Span) -> Token {
     tok(TokenKind::Ident(name.to_owned()), span)
 }
 
+/// `toks` with each `(from, to, with)` range replaced by `with`: macro
+/// calls by their expansions. Ranges are taken in order; an overlapping
+/// one is left out.
+pub(crate) fn splice(toks: &[Token], mut parts: Vec<(usize, usize, Vec<Token>)>) -> Vec<Token> {
+    parts.sort_by_key(|p| p.0);
+    let mut out = Vec::with_capacity(toks.len());
+    let mut at = 0;
+    for (from, to, with) in parts {
+        if from < at || to > toks.len() || from > to {
+            continue;
+        }
+        out.extend_from_slice(&toks[at..from]);
+        out.extend(with);
+        at = to;
+    }
+    out.extend_from_slice(&toks[at..]);
+    out
+}
+
 /// Tokens as source text: one statement / brace per line, indented.
 /// Long expressions are not line-broken.
 pub(crate) fn render(tokens: &[Token]) -> String {

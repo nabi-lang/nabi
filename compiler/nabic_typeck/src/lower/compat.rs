@@ -539,6 +539,16 @@ pub(crate) fn closure_for_fn(ctx: &LowerCtx<'_>, want: &HirTy, have: &HirTy, dep
     }
 }
 
+/// `try? f() is T` as `try? f()` and `T`.
+pub(crate) fn try_is_split(s: &str) -> Option<(&str, &str)> {
+    if !s.starts_with("try?") {
+        return None;
+    }
+    let (call, ty) = s.rsplit_once(" is ")?;
+    let ty = ty.trim();
+    (!ty.is_empty() && !call.trim_end().ends_with("try?")).then(|| (call.trim_end(), ty))
+}
+
 /// Help for a value of type `v.ty` in a `slot` it does not fit: an
 /// optional where its value is wanted, or a collection of other elements.
 pub(crate) fn mismatch_help(ctx: &LowerCtx<'_>, slot: &HirTy, v: &HirExpr) {
@@ -569,6 +579,18 @@ pub(crate) fn mismatch_help(ctx: &LowerCtx<'_>, slot: &HirTy, v: &HirExpr) {
                 "`try?` keeps a thrown error apart from a returned `none`: write `{fix}` to \
                  merge them, or annotate `{}`",
                 ctx.ty_name(&v.ty)
+            )));
+            return;
+        }
+        // `try? f() is T`: `try?` takes the whole test in.
+        if let Some((call, ty)) = src.and_then(try_is_split) {
+            let s = src.unwrap_or_default();
+            let fix = format!("({call}) is {ty}");
+            ctx.fix_last(v.span, fix.clone(), format!("use `{fix}`"));
+            ctx.help_last(Some(format!(
+                "`try?` covers all of `{} is {ty}`, so the test may be none: to test what \
+                 `{call}` gives, write `{fix}`; to keep the test, write `{s} ?? false`",
+                call.trim_start_matches("try?").trim_start()
             )));
             return;
         }
@@ -757,6 +779,17 @@ pub(crate) fn convert_help(
             let fix = format!("f\"{{{s}}}\"");
             ctx.help_last(Some(format!("to make text from it, write `{fix}`")));
             ctx.fix_last(v.span, fix, "format as text");
+        }
+        // No source to quote (a macro made the value).
+        None if *to == PrimTy::Str
+            && *from != PrimTy::CChar
+            && !what.contains("operand of `+`")
+            && !what.starts_with("the pattern") =>
+        {
+            ctx.help_last(Some(format!(
+                "to make text from the `{}`, put it in an f-string: `f\"{{..}}\"`",
+                from.name()
+            )));
         }
         _ => helped = false,
     }

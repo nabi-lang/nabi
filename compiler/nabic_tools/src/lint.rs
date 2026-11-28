@@ -146,7 +146,10 @@ pub fn run(result: &CompileResult, levels: &Levels) -> Vec<NabiDiagnostic> {
         }
     });
     if let Some(m) = result.modules.first() {
-        nabic_diagnostic::time("lints hir", || cx.hir(&m.hir, &user));
+        nabic_diagnostic::time("lints hir", || {
+            cx.hir(&m.hir, &user);
+            cx.unused_fields(&m.hir, &user);
+        });
     }
     for w in &result.warnings {
         let lint = w
@@ -1450,7 +1453,7 @@ mod tests {
         assert!(is_upper("MAX_N") && !is_upper("Max"));
         assert_eq!(to_snake("myVarName"), "my_var_name");
         assert_eq!(to_camel("my_type"), "MyType");
-        assert_eq!(expand("unused").unwrap().len(), 7);
+        assert_eq!(expand("unused").unwrap().len(), 8);
         assert_eq!(expand("all").unwrap().len(), LINTS.len());
         assert!(expand("nope").is_none());
         assert_eq!(Level::parse("deny"), Some(Level::Deny));

@@ -368,14 +368,16 @@ impl Parser<'_> {
         } else {
             None
         };
-        Some(Expr {
+        let e = Expr {
             span: self.to_prev(body.span),
             kind: ExprKind::Catch {
                 body: Box::new(body),
                 catches,
                 finally,
             },
-        })
+        };
+        self.last_catch = Some(e.clone());
+        Some(e)
     }
 
     /// After `..`: does an end operand follow (vs. `a..` / `..`)?

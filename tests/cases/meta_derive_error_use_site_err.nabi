@@ -1,0 +1,48 @@
+// expect-error: type `u8` does not satisfy trait bound `Named` required by `name_of`
+// expect-error: in this `#[derive(Names)]`
+// expect-error: for field `b`
+// expect-error: meta_derive_error_use_site_err.nabi:42:19
+// expect-error: the right operand of `+` expects `str`, found `i64`
+
+// An error in what a derive generated points at the template, with the
+// use and the field it came from; one in a value the field wrote points
+// at the value.
+trait Named {
+    fn name() -> str;
+}
+
+impl Named for i32 {
+    fn name() -> str { "i32" }
+}
+
+fn name_of<T: Named>() -> str { T::name() }
+
+trait Names {
+    fn names() -> str;
+}
+
+#[impl_derive_attribute(Names, tag(label))]
+pub @derive {
+    impl Names for @Self {
+        fn names() -> str {
+            let out = "";
+            @for_fields {
+                out = out + name_of::<@field.type>();
+                @apply_if(@has_derive_attr(tag, label)) { out = out + @derive_attr(tag, label); }
+            }
+            out
+        }
+    }
+}
+
+#[derive(Names)]
+struct S {
+    pub a: i32;
+    pub b: u8;
+    #[tag(label = 3)]
+    pub c: i32;
+}
+
+fn main() {
+    println(S::names());
+}
