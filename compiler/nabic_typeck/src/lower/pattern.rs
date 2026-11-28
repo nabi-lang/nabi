@@ -758,7 +758,18 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                 bind(ctx);
                 return HirPattern::Or(Vec::new());
             }
-            mismatch(ctx, format!("type pattern `{}`", ctx.ty_name(&target_ty)))
+            let p = mismatch(ctx, format!("type pattern `{}`", ctx.ty_name(&target_ty)));
+            // `n: i32` on `any | none`: the types are inside the `any`.
+            if matches!(scrut_ty, HirTy::Sum(vs) if vs.iter().any(|v| matches!(v, HirTy::AnyTrait(_))))
+            {
+                let t = ctx.ty_name(&target_ty);
+                ctx.help_last(Some(format!(
+                    "a `{}` holds an `any`, not its types: take the `any` out first, then match \
+                     its type: `a: any => match a {{ x: {t} => .., _ => .. }}`",
+                    ctx.ty_name(scrut_ty)
+                )));
+            }
+            p
         }
         AstPatternKind::Or(alts) => {
             // Every alternative binds the same names: one shared local per name,
@@ -803,6 +814,11 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                              (alternative {i}:{detail})"
                         ),
                     );
+                    ctx.help_last(Some(
+                        "bind the same names in every alternative, or write each \
+                         alternative as its own `match` arm"
+                            .to_owned(),
+                    ));
                 }
             }
             let mut shared: HashMap<String, LocalId> = HashMap::default();

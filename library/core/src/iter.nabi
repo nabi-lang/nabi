@@ -11,7 +11,7 @@
 mod adapters;
 mod fallible;
 
-pub use core::iter::adapters::{Chain, Chunks, Combinations, Cycle, Enumerate, Filter, FlatMap, Flatten, InspectIter, Map, Pairwise, Peekable, Permutations, Rev, Scan, Skip, SkipWhile, StepBy, Take, TakeWhile, Windows, Zip};
+pub use core::iter::adapters::{Chain, Chunks, Combinations, Cycle, Enumerate, Filter, FilterMap, FlatMap, Flatten, InspectIter, Map, Pairwise, Peekable, Permutations, Rev, Scan, Skip, SkipWhile, StepBy, Take, TakeWhile, Windows, Zip};
 pub use core::iter::fallible::{FromResults, Infallible, MapErr, Results, TryChain, TryChunks, TryEnumerate, TryFilter, TryFlatMap, TryFromFn, TryInspect, TryIterator, TryMap, TryPeekable, TryScan, TrySkip, TrySkipWhile, TryStepBy, TryTake, TryTakeWhile, TryZip, from_results, infallible, try_from_fn};
 
 /// A source of items, one per `next` call; `none` ends it. The adapters
@@ -30,6 +30,12 @@ pub trait Iterator {
     /// Keep the items `pred` accepts.
     const fn filter(self, pred: fn(Item) -> bool) -> Filter<Self> {
         Filter { it: self, pred: pred }
+    }
+
+    /// Each `f(item)` that is not `none`: `filter` and `map` in one
+    /// (`words.iter().filter_map(|w| try? w.parse::<i64>())`).
+    const fn filter_map<U>(self, f: fn(Item) -> (U | none)) -> FilterMap<Self, U> {
+        FilterMap { it: self, f: f }
     }
 
     /// `(index, item)` pairs, the index counting from `start`.

@@ -467,6 +467,13 @@ pub static nabi_cpu_lse: core::sync::atomic::AtomicU8 = core::sync::atomic::Atom
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_runtime_init() {
+    runtime_init();
+    // A program's own console only: a library leaves its host's alone.
+    #[cfg(windows)]
+    os::console_vt();
+}
+
+fn runtime_init() {
     #[cfg(all(
         target_arch = "aarch64",
         any(target_os = "linux", target_os = "android")
@@ -496,7 +503,7 @@ pub static nabi_library_register: core::sync::atomic::AtomicIsize =
 /// (`nabi_native_reenter`).
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_library_init() {
-    nabi_runtime_init();
+    runtime_init();
     let d = nabi_library_register.load(Ordering::Relaxed);
     if d != 1 {
         let at = (&raw const nabi_library_register as usize).wrapping_add_signed(d);

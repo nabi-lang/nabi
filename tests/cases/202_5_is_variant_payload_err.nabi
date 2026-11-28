@@ -1,0 +1,14 @@
+// expect-error: `is` checks the variant `T::Ident`, not a pattern of its payload
+// expect-error: help: write `t is T::Ident` to check the variant; to bind its payload, write `if let T::Ident(_) = t { .. }` or a `match`
+
+// `is` takes a type or a variant: a payload pattern after it is an error.
+enum T {
+    Ident(str),
+    Num(i32),
+}
+
+fn main() {
+    let t = T::Ident("x");
+    let b = t is T::Ident(_);
+    println(f"{b}");
+}

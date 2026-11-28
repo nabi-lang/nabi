@@ -347,6 +347,14 @@ mod tests {
     }
 
     #[test]
+    fn keeps_block_arms_without_comma() {
+        let src = "fn f(x: i32) {\n  match x {\n    0 => {}\n      -1 => g(),\n    (1) => { h(); }\n    _ => {}\n  }\n}\n";
+        let want = "fn f(x: i32) {\n    match x {\n        0 => {}\n        -1 => g(),\n        (1) => { h(); }\n        _ => {}\n    }\n}\n";
+        assert_eq!(format_source(src).unwrap(), want);
+        assert_eq!(format_source(want).unwrap(), want);
+    }
+
+    #[test]
     fn nabion_files() {
         let src = "// cfg\nCfg {\n  tags: [\n      \"a\", // first\n  ],\n}\n";
         assert_eq!(

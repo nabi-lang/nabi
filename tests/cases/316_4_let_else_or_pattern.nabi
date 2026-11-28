@@ -1,0 +1,23 @@
+// expect-exit: 0
+// expect-stdout:
+// a
+// b
+// -
+
+// An or-pattern on the left of `let-else`.
+enum T {
+    Ident(str),
+    Kw(str),
+    Num(i32),
+}
+
+fn name(t: T) -> str {
+    let T::Ident(s) | T::Kw(s) = t else { return "-"; };
+    s
+}
+
+fn main() {
+    println(name(T::Ident("a")));
+    println(name(T::Kw("b")));
+    println(name(T::Num(1)));
+}

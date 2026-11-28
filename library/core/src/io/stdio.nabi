@@ -16,7 +16,9 @@ impl Debug for Stdin {
 }
 
 /// Standard output, through the runtime's buffer shared with `print`:
-/// flushed at a newline on a terminal, when full, and at exit.
+/// flushed at a newline on a terminal, when full, at exit, and when a
+/// `SIGTERM` / `SIGINT` / `SIGHUP` (Windows: Ctrl-C, Ctrl-Break, console
+/// close) the program does not handle ends the process.
 pub struct Stdout {}
 
 impl Debug for Stdout {
@@ -47,6 +49,23 @@ fn stdin_read(buf: SliceMut<u8>, delim: i32) throws (IoError) -> usize {
 
 impl Stdin {
     const fn held(self) -> usize { self.line.len() - self.at[0] }
+
+    /// Whether standard input is a terminal (on Windows a console), not
+    /// a file or a pipe.
+    pub fn is_terminal(self) -> bool { unsafe { nabi_is_terminal(0) } != 0 }
+}
+
+impl Stdout {
+    /// Whether standard output is a terminal (on Windows a console), not
+    /// a file or a pipe: whether to colour it. `NO_COLOR` is the
+    /// program's to read.
+    pub fn is_terminal(self) -> bool { unsafe { nabi_is_terminal(1) } != 0 }
+}
+
+impl Stderr {
+    /// Whether standard error is a terminal (on Windows a console), not a
+    /// file or a pipe.
+    pub fn is_terminal(self) -> bool { unsafe { nabi_is_terminal(2) } != 0 }
 }
 
 impl Read for Stdin {

@@ -415,16 +415,21 @@ impl Dir {
         try check(unsafe { nabi_os_chmod(self.fd(), p, perm.mode) } as i64, self.shown(p));
     }
 
-    /// `fsync` the directory itself, so a rename in it is durable (Windows:
-    /// nothing to do).
+    /// `fsync` the directory itself, so that a file created, renamed or
+    /// removed in it stays so after a crash: after `rename(tmp, name)`,
+    /// `sync` the directory holding `name`. Windows has nothing to do, nor
+    /// has `Dir::root()`, which is no directory. Some filesystems refuse
+    /// it with an error.
     #[cfg(not(target_os = "windows"))]
-    pub(pkg) fn sync(self) throws (IoError) {
+    pub fn sync(self) throws (IoError) {
         if self.fd() < 0 { return; }
         try check(unsafe { nabi_os_fsync(self.fd(), 0) } as i64, self.path);
     }
 
+    /// `fsync` the directory itself; Windows has nothing to do.
     #[cfg(target_os = "windows")]
-    pub(pkg) fn sync(self) throws (IoError) {}
+    pub fn sync(self) throws (IoError) {}
+
     /// The entries of this directory.
     pub fn read_dir(self) throws (IoError) -> ReadDir {
         try self.list(".")

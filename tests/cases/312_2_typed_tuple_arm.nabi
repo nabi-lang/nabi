@@ -1,0 +1,31 @@
+// expect-exit: 0
+// expect-stdout:
+// ab
+// other
+// 7
+// skip
+
+// `(k, v): (str, str) =>` narrows a sum and destructures it, as
+// `if let` does; the guard sees the names too.
+fn show(x: (str, str) | i32) {
+    match x {
+        (k, v): (str, str) if k != "x" => println(f"{k}{v}"),
+        (_, _): (str, str) => println("skip"),
+        n: i32 => println(f"{n}"),
+    }
+}
+
+fn main() {
+    let x: (str, str) | i32 = ("a", "b");
+    match x {
+        (k, v): (str, str) => println(f"{k}{v}"),
+        _ => println("other"),
+    }
+    let y: (str, str) | i32 = 1;
+    match y {
+        (k, v): (str, str) => println(f"{k}{v}"),
+        _ => println("other"),
+    }
+    show(7);
+    show(("x", "y"));
+}

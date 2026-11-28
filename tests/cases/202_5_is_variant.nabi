@@ -1,0 +1,17 @@
+// expect-exit: 0
+// expect-stdout:
+// true false
+
+// `e is Enum::Variant` checks the variant whatever its payload.
+enum T {
+    Ident(str),
+    Num(i32),
+}
+
+fn main() {
+    let t = T::Ident("x");
+    let u = T::Num(1);
+    let a = t is T::Ident;
+    let b = u is T::Ident;
+    println(f"{a} {b}");
+}

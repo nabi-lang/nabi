@@ -1,0 +1,71 @@
+// expect-exit: 0
+// expect-stdout:
+// [2, 6] [6, 2]
+// eu, us, ap | us, ap | a-b
+// bytes [9, 1, 0, 0, 0, 7] sum 17 loop 3
+// io NotFound
+// tty false false false false
+// synced true
+
+// The gaps the examples hit: `filter_map`, `join` on arrays and
+// slices, `IoError` bare, arrays as `IntoIterator`, a `List` where a
+// `Slice` is expected, `is_terminal`, `fs::sync_dir` / `Dir::sync`.
+use std::env;
+use std::fs;
+use std::fs::{Dir, File};
+
+const REGIONS: [str; 3] = ["eu", "us", "ap"];
+
+fn sum(s: Slice<u8>) -> u64 {
+    let t: u64 = 0;
+    for b in s {
+        t += b as u64;
+    }
+    t
+}
+
+fn missing(p: str) throws (IoError) -> str { try fs::read_to_str(p) }
+
+fn main() throws (IoError) {
+    let xs: List<i32> = [1, 2, 3];
+    let odd = |x: i32| -> i32 | none {
+        if x % 2 == 1 {
+            return x * 2;
+        }
+        none
+    };
+    let doubled: List<i32> = xs.iter().filter_map(odd).collect();
+    let back: List<i32> = xs.iter().filter_map(odd).rev().collect();
+    println(f"{doubled:?} {back:?}");
+
+    let names: List<str> = ["x", "a", "b"];
+    println(f"{REGIONS.join(", ")} | {REGIONS[1:].join(", ")} | {names[1:].join("-")}");
+
+    let bytes: List<u8> = [9u8];
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend([7u8]);
+    let n: u64 = 0;
+    for b in [1u8, 2u8] {
+        n += b as u64;
+    }
+    println(f"bytes {bytes:?} sum {sum(bytes)} loop {n}");
+
+    let base = env::temp_dir() / "nabi_std_gaps";
+    try fs::create_dir_all(base);
+    let kind = try missing((base / "nope").as_str()) catch e: IoError { f"{e.kind():?}" };
+    println(f"io {kind}");
+
+    // The test harness pipes every stream.
+    let ft = using f = try File::create(base / "t") { f.is_terminal() };
+    println(f"tty {io::stdin().is_terminal()} {io::stdout().is_terminal()} {io::stderr().is_terminal()} {ft}");
+
+    try fs::write(base / ".a.tmp", "x");
+    try fs::rename(base / ".a.tmp", base / "a");
+    try fs::sync_dir(base);
+    using d = try Dir::root().open_dir(base) {
+        try d.sync();
+    }
+    try Dir::root().sync();
+    println(f"synced {try fs::read_to_str(base / "a") == "x"}");
+    try fs::remove_dir_all(base);
+}
