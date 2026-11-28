@@ -233,6 +233,18 @@ fn private_fields<'i>(
     }
 }
 
+/// Whether `text` has `.name` as a member access: the body of a generic
+/// function nothing instantiates has no HIR, so its reads are only in
+/// the source.
+fn member_in(text: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(i, _)| {
+        let before = text[..i].trim_end_matches([' ', '\t']);
+        let after = text[i + name.len()..].chars().next();
+        before.ends_with('.') && !before.ends_with("..") && !after.is_some_and(ident)
+    })
+}
+
 /// The struct fields pattern `p` reads.
 fn pattern_reads(p: &HirPattern, read: &mut dyn FnMut(nabic_hir::StructId, u32)) {
     match p {
@@ -269,6 +281,13 @@ impl Cx<'_> {
         if fields.is_empty() {
             return;
         }
+        let own: HashSet<String> = user.iter().map(|f| f.path.display().to_string()).collect();
+        let texts: Vec<&str> = self
+            .texts
+            .iter()
+            .filter(|(p, _)| own.contains(p))
+            .map(|(_, t)| t.as_str())
+            .collect();
         let base = |id: nabic_hir::StructId| {
             hir.structs
                 .get(id.0 as usize)
@@ -310,7 +329,10 @@ impl Cx<'_> {
             });
         }
         for (ty, f) in fields {
-            if reflected.contains(ty.as_str()) || read.contains(&(ty.as_str(), f.name.as_str())) {
+            if reflected.contains(ty.as_str())
+                || read.contains(&(ty.as_str(), f.name.as_str()))
+                || texts.iter().any(|t| member_in(t, &f.name))
+            {
                 continue;
             }
             let leaf = ty.rsplit("::").next().unwrap_or(&ty);
