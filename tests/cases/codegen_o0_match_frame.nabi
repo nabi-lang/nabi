@@ -1,0 +1,71 @@
+// needs: threads
+// nabic-arg: -O0
+// expect-exit: 0
+// expect-stdout:
+// 2000 2000
+
+// A big `match` at -O0: arms never run together, so their temporaries
+// share the frame. Each arm builds strings and enum values; the frame
+// is about one arm's, not the sum, and 2000 levels fit in 8 MB.
+use std::thread;
+
+enum Op {
+    Add(i64, i64),
+    Sub(i64, i64),
+    Mul(i64, i64),
+    Neg(i64),
+    Pair(str, str),
+    Tag(str, i64),
+    Wrap(str),
+    Nil,
+}
+
+fn show(o: Op) -> str {
+    match o {
+        Op::Add(a, b) => f"{a} + {b} = {a + b}",
+        Op::Sub(a, b) => f"{a} - {b} = {a - b}",
+        Op::Mul(a, b) => f"{a} * {b} = {a * b}",
+        Op::Neg(a) => f"-{a}",
+        Op::Pair(a, b) => f"({a}, {b})",
+        Op::Tag(s, n) => f"{s}#{n}",
+        Op::Wrap(s) => f"[{s}]",
+        Op::Nil => "nil",
+    }
+}
+
+fn walk(n: i64, o: Op) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    let k = n % 16;
+    let r = match (k, o) {
+        (0, Op::Add(a, b)) => walk(n - 1, Op::Sub(f"{a}".len() as i64, show(Op::Add(a, b)).len() as i64)),
+        (1, Op::Sub(a, b)) => walk(n - 1, Op::Mul(f"{a}{b}".len() as i64, show(Op::Sub(b, a)).len() as i64)),
+        (2, Op::Mul(a, b)) => walk(n - 1, Op::Neg(f"{a}:{b}:{show(Op::Mul(a, b))}".len() as i64)),
+        (3, Op::Neg(a)) => walk(n - 1, Op::Pair(f"{a}", f"{show(Op::Neg(a))}{a}")),
+        (4, Op::Pair(a, b)) => walk(n - 1, Op::Tag(f"{a}/{b}", f"{show(Op::Pair(b, a))}".len() as i64)),
+        (5, Op::Tag(s, x)) => walk(n - 1, Op::Wrap(f"{s}{x}{show(Op::Tag(s, x))}")),
+        (6, Op::Wrap(s)) => walk(n - 1, if f"{s}{show(Op::Wrap(s))}".len() > 0 { Op::Nil } else { Op::Wrap(s) }),
+        (7, Op::Nil) => walk(n - 1, Op::Add(f"{n}".len() as i64, f"{show(Op::Nil)}{n}".len() as i64)),
+        (8, Op::Add(a, b)) => walk(n - 1, Op::Tag(f"{b}{a}{show(Op::Sub(a, b))}", a * b)),
+        (9, Op::Sub(a, b)) => walk(n - 1, Op::Pair(f"<{a}>", f"<{b}>{show(Op::Neg(b))}")),
+        (10, Op::Mul(a, b)) => walk(n - 1, Op::Wrap(f"{show(Op::Add(a, b))}{show(Op::Mul(b, a))}")),
+        (11, Op::Neg(a)) => walk(n - 1, Op::Add(f"{a}{a}".len() as i64, show(Op::Tag(f"{a}", a)).len() as i64)),
+        (12, Op::Pair(a, b)) => walk(n - 1, Op::Sub(f"{b}{a}".len() as i64, show(Op::Wrap(f"{a}{b}")).len() as i64)),
+        (13, Op::Tag(s, x)) => walk(n - 1, Op::Mul(f"{x}{s}".len() as i64, show(Op::Pair(s, f"{x}")).len() as i64)),
+        (14, Op::Wrap(s)) => walk(n - 1, Op::Neg(f"{s}{show(Op::Tag(s, n))}{show(Op::Nil)}".len() as i64)),
+        (15, Op::Nil) => walk(n - 1, Op::Pair(f"{n}", f"{show(Op::Neg(n))}{show(Op::Add(n, n))}")),
+        (_, o) => walk(n - 1, o),
+    };
+    r + 1
+}
+
+fn main() -> i32 {
+    let n = 2000i64;
+    let t = try! thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| walk(n, Op::Nil));
+    let got = try! t.join();
+    println(f"{got} {n}");
+    0
+}

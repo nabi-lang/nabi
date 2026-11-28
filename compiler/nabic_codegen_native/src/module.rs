@@ -457,24 +457,30 @@ pub fn compile(
     errors.append(&mut ctx.errors);
     drop(ctx);
 
-    let defs = if defs {
+    let repl = defs;
+    let defs = if repl {
         crate::repl::defs(&obj, &funcs, &keys)
     } else {
         Vec::new()
     };
     let opt = opts.opt_level != crate::OptLevel::O0;
     let track = opt && opts.debug;
+    let hot = module.plugin.hot.is_some();
     // What each callee does with the pointers it is passed (`frame`).
+    // Not where a callee may be swapped for another body at `-O0` (a
+    // hot build, a REPL cell's reused code): a caller's frame would rest
+    // on the old one.
     let byref: Vec<_> = funcs
         .iter_mut()
         .flat_map(|f| std::mem::take(&mut f.0.byref))
         .collect();
-    let caps = opt.then(|| {
+    let caps = (opt || !(hot || repl)).then(|| {
         let all: Vec<&Func> = funcs.iter().map(|f| &f.0).collect();
         std::sync::Arc::new(crate::frame::caps(&all, &byref, t.pointer_width / 8))
     });
     for (f, global, weak) in &mut funcs {
         f.opt = opt;
+        f.fixed = hot;
         f.caps.clone_from(&caps);
         f.track = track && f.debug.is_some();
         if let Some(d) = &mut f.debug {

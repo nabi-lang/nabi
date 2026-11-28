@@ -452,6 +452,9 @@ pub struct Func {
     /// the code put them (`locs`), not kept in their slots for the
     /// debugger, and positions are not in the stream (`rows`).
     pub track: bool,
+    /// Every slot keeps its own bytes: a hot build, whose frame info
+    /// names one type per root word.
+    pub fixed: bool,
     /// With `track`, after `regalloc::prepare`: `(instruction, line,
     /// column, scope)` positions, each before its instruction.
     pub rows: Vec<(usize, u32, u32, u32)>,
@@ -464,7 +467,7 @@ pub struct Func {
     /// no longer than the call, known from the convention (by-address
     /// arguments and results).
     pub byref: Vec<(SymId, Loc, Cap)>,
-    /// Above `-O0`: those of every callee, by symbol, the convention's
+    /// Those of every callee, by symbol, the convention's
     /// and what the bodies of the object show (`frame::caps`, which
     /// takes over the object's `byref`).
     pub caps: Option<std::sync::Arc<Caps>>,
@@ -591,6 +594,7 @@ impl Func {
             sig: self.sig.clone(),
             opt: self.opt,
             track: self.track,
+            fixed: self.fixed,
             rows: self.rows.clone(),
             gc_frame: self.gc_frame.clone(),
             cold: self.cold.clone(),

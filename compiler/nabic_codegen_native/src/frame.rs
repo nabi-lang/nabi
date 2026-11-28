@@ -1,7 +1,9 @@
 //! Frame layout: where each slot lives in the frame.
 //!
-//! At `-O0` every slot has its own bytes. Above it slots whose values are
-//! never live at once share them (stack coloring). A slot's range is
+//! Slots whose values are never live at once share memory (stack
+//! coloring), at `-O0` too: a large `match` would otherwise take the sum
+//! of its arms' temporaries. Only a hot build keeps every slot apart
+//! (`Func::fixed`). A slot's range is
 //! where it is written or read, plus where its value may still be read:
 //! live (a later read without a whole overwrite between) and written on
 //! some path from the entry. A write's range runs on to the next read of
@@ -65,7 +67,7 @@ pub fn layout_in(
     order: &[Slot],
 ) -> Layout {
     let n = f.slots.len();
-    let groups = if f.opt { color(f, gone, ptr) } else { None };
+    let groups = if f.fixed { None } else { color(f, gone, ptr) };
     let mut at = start;
     let mut off = vec![none; n];
     let mut placed: Vec<u32> = Vec::new();
@@ -542,6 +544,11 @@ fn color(f: &Func, gone: &dyn Fn(Slot) -> bool, ptr: u32) -> Option<Groups> {
     }
     drop((gen_, kill, wrote, live_in));
     let init = |b: usize, v: usize| gi[v] != u32::MAX && init_in.has(b, gi[v] as usize);
+    // At `-O0` only a `waitable` store is held back; any other write
+    // lands where it is. Else the roots cleared on entry would all meet
+    // in the entry block.
+    let waits = (!f.opt).then(|| crate::lir::waitable(f).0);
+    let held = |s: Slot, o: u32| waits.as_ref().is_none_or(|w| w.contains_key(&(s, o)));
     // Ranges, block by block.
     let mut ranges: Vec<Ranges> = vec![Vec::new(); nv];
     let mut first = vec![usize::MAX; nv];
@@ -578,11 +585,13 @@ fn color(f: &Func, gone: &dyn Fn(Slot) -> bool, ptr: u32) -> Option<Groups> {
                             ranges[v].push((i, i));
                         }
                     }
-                    Acc::Write(..) => {
+                    Acc::Write(o, _) => {
                         if first[v] == usize::MAX {
                             first[v] = i;
                         }
-                        if pend[v] == usize::MAX {
+                        if !held(s, o) {
+                            ranges[v].push((i, i));
+                        } else if pend[v] == usize::MAX {
                             pend[v] = i;
                         }
                     }
@@ -870,7 +879,8 @@ mod tests {
         layout(f, &|_| false, (0, 16, 0), 8).off
     }
 
-    /// Slots never live at once share; at `-O0` none does.
+    /// Slots never live at once share, at `-O0` too; in a hot build none
+    /// does.
     #[test]
     fn disjoint_slots_share() {
         let insts = vec![
@@ -883,7 +893,59 @@ mod tests {
         let f = func(2, insts);
         assert_eq!(offs(&f), vec![0, 0]);
         let o0 = Func { opt: false, ..f };
-        assert_eq!(offs(&o0), vec![0, 128]);
+        assert_eq!(offs(&o0), vec![0, 0]);
+        let hot = Func { fixed: true, ..o0 };
+        assert_eq!(offs(&hot), vec![0, 128]);
+    }
+
+    /// At `-O0` a frame of many arms is one arm's: each arm's slots are
+    /// cleared on entry, as roots are, then filled and read in the arm.
+    /// A variable the debugger reads in place keeps its own bytes.
+    #[test]
+    fn o0_arms_share() {
+        let arms = 16;
+        let mut insts: Vec<Inst> = (0..arms).map(|s| fill(s as Slot)).collect();
+        for a in 0..arms {
+            insts.push(Inst::Label(a));
+            insts.push(fill(a as Slot));
+            insts.push(call(&[a as Slot]));
+            insts.push(Inst::Ret { vals: Vec::new() });
+        }
+        let mut f = Func {
+            opt: false,
+            labels: arms,
+            ..func(arms as usize, insts)
+        };
+        let l = layout(&f, &|_| false, (0, 16, 0), 8);
+        assert_eq!(l.end, 128);
+        f.debug = Some(crate::lir::FnDebug {
+            name: "f".into(),
+            file: 0,
+            line: 1,
+            scopes: Vec::new(),
+            vars: vec![crate::lir::DebugVar {
+                name: "x".into(),
+                slot: 3,
+                ty: nabic_mir::DebugTy::Mir(nabic_mir::MirTy::Unit),
+                line: 1,
+                scope: 0,
+                arg: None,
+                param: false,
+                konst: None,
+                parts: Vec::new(),
+            }],
+            ret: None,
+            opt: false,
+            inlined: Vec::new(),
+        });
+        let l = layout(&f, &|_| false, (0, 16, 0), 8);
+        assert_eq!(l.end, 256);
+        assert!(
+            l.off
+                .iter()
+                .enumerate()
+                .all(|(s, &o)| (s == 3) == (o == l.off[3]))
+        );
     }
 
     #[test]
