@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::lint::*;
+use nabic_hir::HirPattern;
 
 impl Cx<'_> {
     pub(crate) fn unused_imports(&mut self, items: &[Item]) {
@@ -233,22 +234,21 @@ fn private_fields<'i>(
 }
 
 /// The struct fields pattern `p` reads.
-fn pattern_reads(p: &nabic_hir::HirPattern, read: &mut dyn FnMut(nabic_hir::StructId, u32)) {
-    use nabic_hir::HirPattern as P;
+fn pattern_reads(p: &HirPattern, read: &mut dyn FnMut(nabic_hir::StructId, u32)) {
     match p {
-        P::Struct { struct_id, fields } => {
+        HirPattern::Struct { struct_id, fields } => {
             for (i, sub) in fields {
-                if !matches!(sub, P::Wildcard) {
+                if !matches!(sub, HirPattern::Wildcard) {
                     read(*struct_id, *i);
                 }
                 pattern_reads(sub, read);
             }
         }
-        P::At { sub, .. } | P::SumMember { sub, .. } => pattern_reads(sub, read),
-        P::Or(ps) | P::Tuple(ps) | P::EnumVariant { args: ps, .. } => {
+        HirPattern::At { sub, .. } | HirPattern::SumMember { sub, .. } => pattern_reads(sub, read),
+        HirPattern::Or(ps) | HirPattern::Tuple(ps) | HirPattern::EnumVariant { args: ps, .. } => {
             ps.iter().for_each(|p| pattern_reads(p, read));
         }
-        P::Slice(s) => s.items().for_each(|(_, p)| pattern_reads(p, read)),
+        HirPattern::Slice(s) => s.items().for_each(|(_, p)| pattern_reads(p, read)),
         _ => {}
     }
 }
