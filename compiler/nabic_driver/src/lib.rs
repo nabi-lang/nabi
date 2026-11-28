@@ -381,6 +381,7 @@ mod tests {
         "StackOverflowError",
         "OutOfMemoryError",
         "InternalError",
+        "IoError",
         "Clone",
         "Copy",
         "Drop",
