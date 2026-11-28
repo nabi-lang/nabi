@@ -152,7 +152,7 @@ use bare::ffi::CString;
 use bare::mem::size_of;
 use bare::ptr::CPtr;
 
-extern "C" fn twice(n: i32, data: CPtr<u8>) -> i32 {
+extern "C" fn twice(n: c_int, data: CPtr<c_void>) -> c_int {
     n * 2 + (data.addr() as i32)
 }
 
@@ -204,7 +204,9 @@ fn bindgen_binds_a_c_library() {
         "use bare::ptr::CPtr;",
         "pub const TINY_NAME: str = \"tiny\";",
         "pub const TINY_SUM: i32 = 7;",
-        "#[repr(C)]\npub struct tiny_point {\n    pub x: i32;\n    pub y: i32;\n}",
+        "#[repr(C)]\npub struct tiny_point {\n    pub x: c_int;\n    pub y: c_int;\n}",
+        "pub type tiny_id = i32;",
+        "pub type tiny_color = c_uint;",
         "pub struct tiny_opaque;",
         "pub type tiny_handle = tiny_opaque;",
         "pub union tiny_value {",
@@ -212,14 +214,14 @@ fn bindgen_binds_a_c_library() {
         "#[repr(packed)]\npub struct tiny_packed {",
         "#[repr(C, align(16))]\npub struct tiny_aligned {",
         "pub _anon0: tiny_nested_anon0;",
-        "pub tail: [i32; 0];",
-        "pub type tiny_cb = unsafe extern \"C\" fn(i32, CPtr<u8>) -> i32 | none;",
+        "pub tail: [c_int; 0];",
+        "pub type tiny_cb = unsafe extern \"C\" fn(c_int, CPtr<c_void>) -> c_int | none;",
         "// skipped fn `tiny_twice`: static or inline, no symbol to link",
         "pub static tiny_names: [CPtr<c_char>; 0];",
-        "pub static mut tiny_counter: i32;",
-        "pub fn tiny_sum(n: i32, ...) -> i32;",
-        "pub fn tiny_on(f: unsafe extern \"C\" fn(i32) | none);",
-        "#[link_name = \"match\"]\n    pub fn match_(type_: i32, fn_: i32) -> i32;",
+        "pub static mut tiny_counter: c_int;",
+        "pub fn tiny_sum(n: c_int, ...) -> c_int;",
+        "pub fn tiny_on(f: unsafe extern \"C\" fn(c_int) | none);",
+        "#[link_name = \"match\"]\n    pub fn match_(type_: c_int, fn_: c_int) -> c_int;",
         "pub fn tiny_len(s: CPtr<c_char>) -> usize;",
     ] {
         assert!(nabi.contains(want), "missing {want:?} in:\n{nabi}");
@@ -320,7 +322,7 @@ fn bindgen_skips_what_nabi_cannot_express() {
         "// skipped fn `ld`: type `long double` has no nabi form\n",
         "// `wide` as bytes (field `x`: type `long double` has no nabi form)\n\
          #[repr(C, align(16))]\npub struct wide {\n    pub _opaque: [u8; 32];\n}\n",
-        "#[repr(C)]\npub struct outer {\n    pub i: inner;\n    pub k: i32;\n}\n",
+        "#[repr(C)]\npub struct outer {\n    pub i: inner;\n    pub k: c_int;\n}\n",
         "// skipped fn `take_wide`: `wide` is passed by value but written as bytes (field `x`: \
          type `long double` has no nabi form)\n",
         "// skipped fn `give_outer`: `inner` is passed by value but written as bytes (field `v`: \
@@ -365,7 +367,7 @@ fn bindgen_skips_what_nabi_cannot_express() {
     let out = bindgen(&dir, &args);
     assert_exit(&out, 0);
     assert!(
-        text(&out.stdout).contains("    pub fn f(f: CPtr<FILE>) -> i32;\n"),
+        text(&out.stdout).contains("    pub fn f(f: CPtr<FILE>) -> c_int;\n"),
         "{}",
         text(&out.stdout)
     );

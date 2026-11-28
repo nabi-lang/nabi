@@ -373,6 +373,37 @@ fn prim_name(p: Prim, size: i64) -> Option<&'static str> {
     }
 }
 
+/// The `bare::ffi::types` alias (in the prelude) a C integer type is
+/// written as, so a binding keeps C's sizes on every target.
+const fn c_alias(p: Prim) -> Option<&'static str> {
+    Some(match p {
+        Prim::SChar => "c_schar",
+        Prim::UChar => "c_uchar",
+        Prim::Short => "c_short",
+        Prim::UShort => "c_ushort",
+        Prim::Int => "c_int",
+        Prim::UInt => "c_uint",
+        Prim::Long => "c_long",
+        Prim::ULong => "c_ulong",
+        Prim::LongLong => "c_longlong",
+        Prim::ULongLong => "c_ulonglong",
+        _ => return None,
+    })
+}
+
+/// `int32_t` and its kin (`uint8_t`, `__int64_t`, `u_int16_t`): a width
+/// in the name, so the binding writes that width (`i32`), not `c_int`.
+fn fixed_width(name: &str) -> bool {
+    let n = name.trim_start_matches('_');
+    let n = n
+        .strip_prefix("u_")
+        .or_else(|| n.strip_prefix('u'))
+        .unwrap_or(n);
+    n.strip_prefix("int")
+        .and_then(|w| w.strip_suffix("_t"))
+        .is_some_and(|w| matches!(w, "8" | "16" | "32" | "64"))
+}
+
 /// A C name as a nabi identifier: keywords and nabi's primitive type names
 /// get a trailing `_`.
 fn ident(name: &str) -> String {
@@ -545,6 +576,15 @@ impl Gen<'_> {
         }
     }
 
+    /// `prim`, as a binding writes it: C's integer types by their alias.
+    fn spelled(&self, t: TypeId) -> Option<&'static str> {
+        let p = self.prim(t)?;
+        match self.t.get(t) {
+            Type::Prim(c) => Some(c_alias(*c).unwrap_or(p)),
+            _ => Some(p),
+        }
+    }
+
     fn tag_of(&self, t: TypeId) -> Option<Tag> {
         match self.t.get(t) {
             Type::Record(r) => Some(Tag::Record(*r)),
@@ -556,7 +596,7 @@ impl Gen<'_> {
     /// The nabi spelling of a C type, queueing the declarations it names.
     fn ty(&mut self, t: TypeId) -> Result<String, Skip> {
         let t = self.peel(t);
-        if let Some(p) = self.prim(t) {
+        if let Some(p) = self.spelled(t) {
             return Ok(p.to_owned());
         }
         match self.t.get(t).clone() {
@@ -620,7 +660,12 @@ impl Gen<'_> {
             return Ok(p.to_owned());
         }
         if !self.has(loc) {
-            if let Some(p) = self.prim(canon) {
+            let p = if fixed_width(&c_name) {
+                self.prim(canon)
+            } else {
+                self.spelled(canon)
+            };
+            if let Some(p) = p {
                 return Ok(p.to_owned());
             }
         }
@@ -665,8 +710,10 @@ impl Gen<'_> {
         let objc = self.oc.is_some_and(|o| {
             matches!(self.t.get(self.t.canon(pointee.ty)), Type::Record(r) if o.kind(*r).is_some())
         });
-        let inner = if self.t.is_void(pointee.ty) || objc {
+        let inner = if objc {
             "u8".to_owned()
+        } else if self.t.is_void(pointee.ty) {
+            "c_void".to_owned()
         } else {
             self.ty(pointee.ty)?
         };
