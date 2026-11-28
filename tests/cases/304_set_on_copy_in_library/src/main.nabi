@@ -1,0 +1,13 @@
+// nabic-arg: --name app
+// expect-error: `self.records` is set on a copy of the receiver, so the change is lost when `add` returns
+// expect-error: help: take `ref self` to change the caller's value: `fn add(ref self, x: i32)`; to change a local copy, write `let c = self;` and change `c`
+
+// A write lost on a copy in the package's library is an error as it is
+// in the executable.
+use app::db::Db;
+
+fn main() {
+    let d = Db { records: [] };
+    d.add(1);
+    println(d.records.len());
+}

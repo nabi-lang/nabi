@@ -11,33 +11,45 @@ pub(crate) fn impl_assoc_types_from(
     impl_def: &nabic_ast::ImplDef,
     module: &str,
 ) -> HashMap<String, Ty> {
-    fn stamp(t: &mut Ty, module: &str, params: &[&str]) {
-        let mut rec = |t: &mut Ty| stamp(t, module, params);
-        match &mut t.kind {
-            AstTyKind::Path(p) => {
-                let param =
-                    matches!(p.segments.as_slice(), [s] if params.contains(&s.name.as_str()));
-                if p.origin.is_none() && !param {
-                    p.origin = Some(module.to_owned());
-                }
-                for s in &mut p.segments {
-                    s.generics.iter_mut().for_each(&mut rec);
-                }
-            }
-            AstTyKind::Sum(ts) | AstTyKind::Tuple(ts) => ts.iter_mut().for_each(rec),
-            AstTyKind::Fn(ps, r, _) => {
-                ps.iter_mut().for_each(&mut rec);
-                rec(r);
-            }
-            AstTyKind::Nest(x) | AstTyKind::Binding(_, x) | AstTyKind::Array(x, _) => rec(x),
-            AstTyKind::Throws { ok, err } => {
-                rec(ok);
-                rec(err);
-            }
-            _ => {}
-        }
+    let params = impl_params(impl_def);
+    let mut assoc = impl_assoc_types(impl_def);
+    for t in assoc.values_mut() {
+        stamp(t, module, &params);
     }
-    let params: Vec<&str> = impl_def
+    assoc
+}
+
+/// The paths of `t` resolve in `module`, but for the impl's type
+/// parameters `params`.
+fn stamp(t: &mut Ty, module: &str, params: &[&str]) {
+    let mut rec = |t: &mut Ty| stamp(t, module, params);
+    match &mut t.kind {
+        AstTyKind::Path(p) => {
+            let param = matches!(p.segments.as_slice(), [s] if params.contains(&s.name.as_str()));
+            if p.origin.is_none() && !param {
+                p.origin = Some(module.to_owned());
+            }
+            for s in &mut p.segments {
+                s.generics.iter_mut().for_each(&mut rec);
+            }
+        }
+        AstTyKind::Sum(ts) | AstTyKind::Tuple(ts) => ts.iter_mut().for_each(rec),
+        AstTyKind::Fn(ps, r, _) => {
+            ps.iter_mut().for_each(&mut rec);
+            rec(r);
+        }
+        AstTyKind::Nest(x) | AstTyKind::Binding(_, x) | AstTyKind::Array(x, _) => rec(x),
+        AstTyKind::Throws { ok, err } => {
+            rec(ok);
+            rec(err);
+        }
+        _ => {}
+    }
+}
+
+/// The names of `impl_def`'s generic parameters.
+fn impl_params(impl_def: &nabic_ast::ImplDef) -> Vec<&str> {
+    impl_def
         .generics
         .params
         .iter()
@@ -45,12 +57,47 @@ pub(crate) fn impl_assoc_types_from(
             nabic_ast::GenericParam::Type { name, .. }
             | nabic_ast::GenericParam::Const { name, .. } => name.as_str(),
         })
-        .collect();
-    let mut assoc = impl_assoc_types(impl_def);
-    for t in assoc.values_mut() {
-        stamp(t, module, &params);
+        .collect()
+}
+
+/// `trait_param_args` for a trait default lowered in the trait's module:
+/// what the impl writes (its arguments, and its target for a `Self`
+/// default) resolves in `module`, the impl's.
+pub(crate) fn trait_param_args_from(
+    t: &nabic_ast::TraitDef,
+    impl_def: &nabic_ast::ImplDef,
+    module: &str,
+) -> HashMap<String, Ty> {
+    let given = impl_def
+        .trait_path
+        .as_ref()
+        .and_then(|tp| tp.segments.last())
+        .map_or(0, |s| s.generics.len());
+    let params = impl_params(impl_def);
+    let mut args = trait_param_args(t, impl_def);
+    for (i, gp) in t.generics.params.iter().enumerate() {
+        let nabic_ast::GenericParam::Type { name, default, .. } = gp else {
+            continue;
+        };
+        let is_self = default.as_ref().is_some_and(|d| {
+            matches!(&d.kind, AstTyKind::Path(p)
+                if p.segments.len() == 1 && p.segments[0].name == "Self")
+        });
+        if i < given || is_self {
+            if let Some(a) = args.get_mut(name) {
+                stamp(a, module, &params);
+            }
+        }
     }
-    assoc
+    args
+}
+
+/// `impl_def`'s target as seen from another module: its paths resolve in
+/// `module`, the impl's.
+pub(crate) fn impl_target_from(impl_def: &nabic_ast::ImplDef, module: &str) -> Ty {
+    let mut t = impl_def.self_ty.clone();
+    stamp(&mut t, module, &impl_params(impl_def));
+    t
 }
 
 /// An impl's associated types: `type Item = T;` maps `Item` to `T`.

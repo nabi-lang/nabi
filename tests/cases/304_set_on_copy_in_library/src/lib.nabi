@@ -1,0 +1,11 @@
+pub mod db {
+    pub struct Db {
+        pub records: List<i32>;
+    }
+
+    impl Db {
+        pub fn add(self, x: i32) {
+            self.records = [x];
+        }
+    }
+}

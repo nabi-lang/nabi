@@ -119,6 +119,12 @@ pub const LINTS: &[Lint] = &[
         "unused_result",
         "a statement drops a value other than `()` or `none`: use it, or write `_ = expr;`",
     ),
+    Lint {
+        name: "borrowed_ref_call",
+        default: Level::Warn,
+        desc: "a `ref self` method called on a `Drop` parameter the function only borrows: the change is lost",
+        since: "0.1.9",
+    },
     warn(
         "resize_while_iterating",
         "`for x in xs` whose body pushes to or removes from `xs`: the loop sees the new length",
