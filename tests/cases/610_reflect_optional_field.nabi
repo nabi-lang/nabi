@@ -1,0 +1,60 @@
+// expect-exit: 0
+// expect-stdout:
+// str x
+// get_as x
+// i64 none
+// set y
+// set id 42
+// set none
+// none none
+// sum str 7
+// wide x
+// f64 1.5
+
+// A `T | none` field is boxed whole; `cast::<T>` reads the `T` it holds.
+#[derive(Inspect)]
+struct S { a: str | none; b: i64; id: u64 | none; }
+
+fn main() {
+    let s = S { a: "x", b: 1, id: none };
+    let v = s.get_field("a") ?? panic("no field");
+    println(f"{v.type_name_of_val()} {core::reflect::cast::<str>(v) ?? "-"}");
+    let f = S::type_info().field("a") ?? panic("no field");
+    let held: any = s;
+    println(f"get_as {f.get_as::<str>(held) ?? "-"}");
+    let b = s.get_field("b") ?? panic("no field");
+    println(f"{b.type_name_of_val()} {core::reflect::cast::<str>(b) ?? "none"}");
+
+    // A member goes into a sum field; an integer that fits too.
+    let ok = s.set_field("a", "y");
+    println(f"set {s.a ?? "-"}");
+    let ok2 = s.set_field("id", 42);
+    println(f"set id {s.id ?? 0u64}");
+    let n: str | none = none;
+    let ok3 = s.set_field("a", n);
+    println(f"set {s.a ?? "none"}");
+    let w = s.get_field("a") ?? panic("no field");
+    println(f"{w.type_name_of_val()} {core::reflect::cast::<str>(w) ?? "none"}");
+
+    // A sum target takes a member or another stored sum's member.
+    let one: any = "str";
+    let two: any = 7;
+    let a = match core::reflect::cast::<str | i64>(one) {
+        x: str => x,
+        _ => "-",
+    };
+    let c = match core::reflect::cast::<str | i64>(two) {
+        x: i64 => x,
+        _ => 0,
+    };
+    println(f"sum {a} {c}");
+    let wide: str | i64 | none = "x";
+    let held2: any = wide;
+    println(f"wide {core::reflect::cast::<str>(held2) ?? "-"}");
+    let other: f64 | none = 1.5;
+    let held3: any = other;
+    println(f"f64 {core::reflect::cast::<f64>(held3) ?? 0.0}");
+    if !(ok && ok2 && ok3) {
+        panic("set_field");
+    }
+}

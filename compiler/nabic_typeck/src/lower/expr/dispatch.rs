@@ -703,7 +703,19 @@ pub(crate) fn any_link(
             ("", "")
         };
         // A `fmt` dispatcher renders text (`any_fmt`); an f-string makes it.
-        let body = if d.method == "fmt" && is_fmt_trait(&c, &d.trait_key) {
+        let body = if d.trait_key == crate::lower::reflect::REFLECT
+            && d.method == crate::lower::reflect::CAST
+        {
+            // `cast::<T>` makes it.
+            let target = c.ty_path(&crate::lower::reflect::cast_target(&d.ret));
+            let Some(target) = Some(target)
+                .filter(|p| nameable(p))
+                .and_then(|p| public(&p))
+            else {
+                continue;
+            };
+            format!("let _ = core::reflect::cast::<{target}>(x);")
+        } else if d.method == "fmt" && is_fmt_trait(&c, &d.trait_key) {
             let q = if d.trait_key == c.lang("debug_trait") {
                 ":?"
             } else {
@@ -810,9 +822,15 @@ pub(crate) fn build_dispatcher(env: &Env<'_>, d: &AnyDispatch) -> HirFunction {
         .iter()
         .map(|(t, _)| t.clone())
         .collect();
+    // `cast`'s: only a stored sum can hold a `T` under another tag.
+    let cast =
+        d.trait_key == crate::lower::reflect::REFLECT && d.method == crate::lower::reflect::CAST;
     let mut arms = Vec::new();
     for t in stored {
-        if matches!(t, HirTy::AnyTrait(_)) || !bounds.iter().all(|b| c.implements_trait(&t, b, 0)) {
+        if matches!(t, HirTy::AnyTrait(_))
+            || !bounds.iter().all(|b| c.implements_trait(&t, b, 0))
+            || (cast && !matches!(t, HirTy::Sum(_)))
+        {
             continue;
         }
         c.push_scope();
@@ -840,6 +858,8 @@ pub(crate) fn build_dispatcher(env: &Env<'_>, d: &AnyDispatch) -> HirFunction {
                 },
             };
             crate::lower::fstring::lower_fstring(&mut c, &[hole], span)
+        } else if cast {
+            crate::lower::reflect::unsum(&mut c, recv, &d.ret)
         } else if d.trait_key == crate::lower::reflect::REFLECT {
             crate::lower::reflect::dynamic(&mut c, recv, &d.method)
         } else {
@@ -871,6 +891,22 @@ pub(crate) fn build_dispatcher(env: &Env<'_>, d: &AnyDispatch) -> HirFunction {
             },
             guard: None,
             body,
+        });
+    }
+    if cast {
+        arms.push(HirMatchArm {
+            pat: HirPattern::Wildcard,
+            guard: None,
+            body: coerce(
+                &mut c,
+                &d.ret,
+                HirExpr {
+                    kind: HirExprKind::Const(ConstVal::None),
+                    ty: HirTy::None,
+                    span,
+                },
+                &|| "`cast` of an `any` value".to_owned(),
+            ),
         });
     }
     let m = HirExpr {
