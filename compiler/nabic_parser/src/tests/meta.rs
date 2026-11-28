@@ -165,6 +165,46 @@ fn macro_expansion_is_recorded() {
 }
 
 #[test]
+fn nested_macro_shows_expanded_in_place() {
+    // A macro call inside a derive's expansion shows expanded there, not
+    // as the call and a separate entry.
+    let (p, diags) = parse_meta(
+        "#[impl_macro(twice)] pub @macro { (@e: expr) => { (@e + @e) } }\n\
+         #[impl_macro(inc)] pub @macro { (@e: expr) => { (@e + 7) } }\n\
+         #[impl_derive(Tr)] pub @derive { impl Tr for @Self { fn n(self) -> i32 { \
+         twice!(inc!(@Self.field_count)) } } }\n\
+         trait Tr { fn n(self) -> i32; }\n\
+         #[derive(Tr)] struct S { a: i32; }",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let joined = p.expanded.join("\n");
+    assert_eq!(p.expanded.len(), 1, "{joined}");
+    assert!(
+        !joined.contains("twice") && !joined.contains("inc") && joined.matches("+ 7").count() == 2,
+        "{joined}"
+    );
+}
+
+#[test]
+fn derive_attr_key_reads_a_value() {
+    // `@derive_attr(a, k)`: the value of `k = ..`; a bare `k` is `true`.
+    let (p, diags) = parse_meta(
+        "#[impl_derive_attribute(Tr, a(k, flag))] pub @derive { impl Tr for @Self { \
+         fn n() -> str { @for_fields { @apply_if(@has_derive_attr(a, k)) { \
+         return @derive_attr(a, k); } @apply_if(@has_derive_attr(a, flag)) { \
+         let f = @derive_attr(a, flag); } } \"\" } } }\n\
+         trait Tr { fn n() -> str; }\n\
+         #[derive(Tr)] struct S { #[a(flag)] x: i32; #[a(k = \"v\")] y: i32; }",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let joined = p.expanded.join("\n");
+    assert!(
+        joined.contains("return \"v\"") && joined.contains("= true"),
+        "{joined}"
+    );
+}
+
+#[test]
 fn macro_string_interpolation() {
     // `@name` inside a string interpolates the binding (per-element in @for).
     let (p, diags) = parse_meta(

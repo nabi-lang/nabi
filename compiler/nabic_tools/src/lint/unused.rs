@@ -186,3 +186,149 @@ pub(crate) fn use_leaves(
     }
     prefix.truncate(n);
 }
+
+/// Attributes that leave a struct's fields to the lint: documentation,
+/// lint levels and `cfg`. Anything else (a derive, `repr`, a meta
+/// attribute) may read the fields where the lint cannot see.
+const PLAIN_ATTRS: &[&str] = &[
+    "doc",
+    "allow",
+    "warn",
+    "deny",
+    "cfg",
+    "deprecated",
+    "must_use",
+];
+
+/// The named struct fields `unused_fields` looks at in `items`, with
+/// their struct's full name.
+fn private_fields<'i>(
+    items: &'i [Item],
+    at: &mut Vec<&'i str>,
+    out: &mut Vec<(String, &'i nabic_ast::NamedField)>,
+) {
+    let plain = |attrs: &[Attribute]| attrs.iter().all(|a| PLAIN_ATTRS.contains(&a.name()));
+    for i in items {
+        match i {
+            Item::Struct(s) if plain(&s.attrs) => {
+                let nabic_ast::StructKind::Named(fs) = &s.kind else {
+                    continue;
+                };
+                let full: Vec<&str> = at.iter().copied().chain([s.name.as_str()]).collect();
+                let full = full.join("::");
+                for f in fs {
+                    if f.vis == Visibility::Private && !f.name.starts_with('_') && plain(&f.attrs) {
+                        out.push((full.clone(), f));
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                at.push(&m.name);
+                private_fields(m.items.as_deref().unwrap_or(&[]), at, out);
+                at.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The struct fields pattern `p` reads.
+fn pattern_reads(p: &nabic_hir::HirPattern, read: &mut dyn FnMut(nabic_hir::StructId, u32)) {
+    use nabic_hir::HirPattern as P;
+    match p {
+        P::Struct { struct_id, fields } => {
+            for (i, sub) in fields {
+                if !matches!(sub, P::Wildcard) {
+                    read(*struct_id, *i);
+                }
+                pattern_reads(sub, read);
+            }
+        }
+        P::At { sub, .. } | P::SumMember { sub, .. } => pattern_reads(sub, read),
+        P::Or(ps) | P::Tuple(ps) | P::EnumVariant { args: ps, .. } => {
+            ps.iter().for_each(|p| pattern_reads(p, read));
+        }
+        P::Slice(s) => s.items().for_each(|(_, p)| pattern_reads(p, read)),
+        _ => {}
+    }
+}
+
+impl Cx<'_> {
+    /// `unused_fields`: a private field of a named struct of the package
+    /// that no body reads (a field access or a struct pattern). Writes
+    /// and struct literals are not reads.
+    pub(crate) fn unused_fields(&mut self, hir: &nabic_hir::HirModule, user: &[&SourceFile]) {
+        let mut fields = Vec::new();
+        for f in user {
+            let mut at: Vec<&str> = std::iter::once(f.package.as_str())
+                .chain(f.module.iter().map(String::as_str))
+                .filter(|s| !s.is_empty())
+                .collect();
+            private_fields(&f.items, &mut at, &mut fields);
+        }
+        if fields.is_empty() {
+            return;
+        }
+        let base = |id: nabic_hir::StructId| {
+            hir.structs
+                .get(id.0 as usize)
+                .map(|s| nabic_hir::enum_base_name(&s.name))
+        };
+        // A struct a type descriptor describes (`any`, reflection) may be
+        // read field by field at run time.
+        let reflected: HashSet<&str> = hir
+            .type_descs
+            .iter()
+            .filter_map(|d| match d.ty {
+                HirTy::Struct(id) => base(id),
+                _ => None,
+            })
+            .collect();
+        let mut read: HashSet<(&str, &str)> = HashSet::default();
+        let mut mark = |id: nabic_hir::StructId, i: u32| {
+            let Some(s) = hir.structs.get(id.0 as usize) else {
+                return;
+            };
+            if let Some(f) = s.fields.get(i as usize) {
+                read.insert((nabic_hir::enum_base_name(&s.name), f.name.as_str()));
+            }
+        };
+        for f in &hir.functions {
+            let Some(body) = &f.body else { continue };
+            nabic_hir::each_block(body, &mut |e| match &e.kind {
+                HirExprKind::FieldRead {
+                    struct_id,
+                    field_index,
+                    ..
+                } => mark(*struct_id, *field_index),
+                HirExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        pattern_reads(&a.pat, &mut mark);
+                    }
+                }
+                _ => {}
+            });
+        }
+        for (ty, f) in fields {
+            if reflected.contains(ty.as_str()) || read.contains(&(ty.as_str(), f.name.as_str())) {
+                continue;
+            }
+            let leaf = ty.rsplit("::").next().unwrap_or(&ty);
+            let name = &f.name;
+            let at = Span {
+                end: f.span.start + u32::try_from(name.len()).unwrap_or(0),
+                ..f.span
+            };
+            self.hit(
+                "unused_fields",
+                at,
+                format!("field `{name}` of `{leaf}` is never read"),
+            );
+            if let Some(h) = self.findings.last_mut() {
+                h.notes.push(format!(
+                    "help: read it, remove it, or name it `_{name}` to keep it unread"
+                ));
+            }
+        }
+    }
+}

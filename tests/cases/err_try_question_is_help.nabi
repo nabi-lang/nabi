@@ -1,0 +1,9 @@
+// expect-error: 8:8: mismatched types: the condition expects `bool`, found `bool | none`
+// expect-error: help: `try?` covers all of `f() is str`, so the test may be none: to test what `try? f()` gives, write `(try? f()) is str`; to keep the test, write `try? f() is str ?? false`
+// forbid-error: no truthiness
+
+// `try?` takes `f() is str` in: the help names the parenthesized test.
+fn f() throws (str) -> str { "a" }
+fn main() {
+    if try? f() is str { println("y"); }
+}

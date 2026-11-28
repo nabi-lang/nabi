@@ -1,0 +1,49 @@
+// expect-exit: 0
+// expect-stdout:
+// name: the user's name (short n)
+// age: years (short -)
+// hidden
+// plain: (short -)
+
+// `@derive_attr(attr, key)` is the value of a field's `key = ..` (`true`
+// for a bare `key`), `@has_derive_attr(attr, key)` whether it is there.
+trait Doc {
+    fn doc() -> str;
+}
+
+#[impl_derive_attribute(Doc, opt(help, short, hidden))]
+pub @derive {
+    impl Doc for @Self {
+        fn doc() -> str {
+            let out = "";
+            @for_fields {
+                @apply_if(@has_derive_attr(opt, hidden)) {
+                    if @derive_attr(opt, hidden) { out = out + "hidden\n"; }
+                }
+                @apply_if(!@has_derive_attr(opt, hidden)) {
+                    out = out + @field.name.as_str() + ":";
+                    @apply_if(@has_derive_attr(opt, help)) { out = out + " " + @derive_attr(opt, help); }
+                    @apply_if(@has_derive_attr(opt, short)) { out = out + " (short " + @derive_attr(opt, short) + ")"; }
+                    @apply_if(!@has_derive_attr(opt, short)) { out = out + " (short -)"; }
+                    out = out + "\n";
+                }
+            }
+            out
+        }
+    }
+}
+
+#[derive(Doc)]
+struct User {
+    #[opt(help = "the user's name", short = "n")]
+    pub name: str;
+    #[opt(help = "years")]
+    pub age: i32;
+    #[opt(hidden)]
+    pub secret: str;
+    pub plain: i32;
+}
+
+fn main() {
+    print(User::doc());
+}

@@ -685,9 +685,11 @@ impl Parser<'_> {
                 AttrBody::Args(args) if !args.is_empty() => args
                     .iter()
                     .filter_map(|x| match x {
-                        AttrArg::Word(w) if keys.contains(w) => None,
-                        AttrArg::Word(w) => Some(format!("unknown key `{w}`")),
-                        _ => Some("only key names are allowed".to_owned()),
+                        AttrArg::Word(w) | AttrArg::KeyValue(w, _) if keys.contains(w) => None,
+                        AttrArg::Word(w) | AttrArg::KeyValue(w, _) => {
+                            Some(format!("unknown key `{w}`"))
+                        }
+                        _ => Some("only keys and `key = literal` are allowed".to_owned()),
                     })
                     .collect(),
                 _ => vec!["it needs a key".to_owned()],
@@ -902,13 +904,6 @@ impl Parser<'_> {
             MetaKind::Attribute => format!("expanded from this `#[{}]`", def.name),
             MetaKind::Macro => format!("expanded from this `{}!` macro", def.name),
         };
-        let (file, at) = (&self.file, target.at);
-        self.expanded.push(format!(
-            "// {what} ({file}:{}:{})\n{}",
-            at.line,
-            at.col,
-            render(&tokens)
-        ));
         let mut p = Parser::new(&tokens, self.file.clone());
         p.ext = self.ext.clone();
         p.meta = Arc::clone(&self.meta);
@@ -944,6 +939,15 @@ impl Parser<'_> {
                 "expected an item in the meta block's expansion",
             ));
         }
+        // The text with the macro calls in it expanded.
+        let (file, at) = (&self.file, target.at);
+        let shown = splice(&tokens, std::mem::take(&mut p.spliced));
+        self.expanded.push(format!(
+            "// {what} ({file}:{}:{})\n{}",
+            at.line,
+            at.col,
+            render(&shown)
+        ));
         self.expanded.append(&mut p.expanded);
         // Errors in generated code point at the template and at the use.
         for mut d in p.diagnostics {
@@ -958,11 +962,79 @@ impl Parser<'_> {
         // `#[cfg]` runs before expansion - what the item's cfg
         // removes, its expansion goes with it.
         let cfgs: Vec<&Attribute> = item.attrs().iter().filter(|a| a.name() == "cfg").collect();
+        let marks = use_marks(def, target);
         for i in &mut items {
             i.attrs_mut().extend(cfgs.iter().map(|a| (*a).clone()));
+            i.attrs_mut().extend(marks.iter().cloned());
         }
         items
     }
+}
+
+/// The `META_USE_ATTR` markers of what `def` generates for `target`:
+/// the use, the template's body and the target's fields (at the name,
+/// with the byte range from its attributes to its type or default).
+pub(crate) fn use_marks(def: &MetaDef, target: &Target) -> Vec<Attribute> {
+    let label = match def.kind {
+        MetaKind::Derive => format!("in this `#[derive({})]`", def.name),
+        MetaKind::Attribute => format!("in this `#[{}]`", def.name),
+        MetaKind::Macro => return Vec::new(),
+    };
+    let (Some(first), Some(last)) = (def.body.first(), def.body.last()) else {
+        return Vec::new();
+    };
+    let mark = |kind: &[&str], body: AttrBody, span: Span| Attribute {
+        path: std::iter::once(nabic_ast::META_USE_ATTR)
+            .chain(kind.iter().copied())
+            .map(str::to_owned)
+            .collect(),
+        body,
+        inner: false,
+        span,
+    };
+    let str_lit = |s: String| nabic_ast::Literal::Str(s);
+    let mut out = vec![
+        mark(&[], AttrBody::Value(str_lit(label)), target.at),
+        mark(
+            &["body"],
+            AttrBody::Empty,
+            Span {
+                end: last.span.end,
+                ..first.span
+            },
+        ),
+    ];
+    let fields = target
+        .fields
+        .iter()
+        .chain(target.variants.iter().flat_map(|v| &v.fields));
+    for f in fields {
+        // From its attributes to its type or default.
+        let toks = f
+            .attrs
+            .iter()
+            .flat_map(|(_, a)| a)
+            .chain(&f.ty)
+            .chain(&f.default);
+        let same = |t: &&Token| t.span.file == f.span.file && !t.span.is_dummy();
+        let start = toks
+            .clone()
+            .filter(same)
+            .map(|t| t.span)
+            .min_by_key(|s| s.start);
+        let end = toks.filter(same).map(|t| t.span.end).max();
+        let from = start.map_or(f.span.start, |s| s.start.min(f.span.start));
+        let to = end.unwrap_or(f.span.end).max(f.span.end);
+        let int = |n: u32| AttrArg::Lit(nabic_ast::Literal::Int(n.to_string()));
+        let args = vec![
+            AttrArg::Lit(str_lit(f.name.clone())),
+            AttrArg::Lit(str_lit(render(&f.ty).trim().to_owned())),
+            int(from),
+            int(to),
+        ];
+        out.push(mark(&["field"], AttrBody::Args(args), f.span));
+    }
+    out
 }
 
 /// The tokens of `@use_site(path)`'s argument, written at the use site;

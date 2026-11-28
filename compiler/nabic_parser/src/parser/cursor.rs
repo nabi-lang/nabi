@@ -219,6 +219,30 @@ impl Parser<'_> {
                 )
             };
         }
+        // `try f() catch _ { none } ?? x`: the `catch` arm's `}` ends the
+        // expression.
+        if let Some(c) = self
+            .last_catch
+            .as_ref()
+            .filter(|c| prev.is_some_and(|p| p.end == c.span.end && p.file == c.span.file))
+            .filter(|_| infix_token(found))
+        {
+            let op = found.describe();
+            let text = nabic_ast::print::print_expr(c)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let text = if text.len() > 60 {
+                "try .. catch ..".to_owned()
+            } else {
+                text
+            };
+            return d.with_span(here, "").with_help(format!(
+                "a `try .. catch` ends at its last `}}`, so {op} cannot follow it: put it in \
+                 parentheses, `({text}) {} ..`",
+                found.text()
+            ));
+        }
         match kind {
             TokenKind::Semi if prev.is_some_and(|p| p.line < here.line || here.is_dummy()) => {
                 let at = self.after_prev();
@@ -457,4 +481,32 @@ fn reserved_for(name: &str) -> &'static str {
         "dyn" => "; a trait object is `any Trait`",
         _ => "",
     }
+}
+
+/// A binary operator token: what may join two operands.
+const fn infix_token(t: &TokenKind) -> bool {
+    matches!(
+        t,
+        TokenKind::QuestionQuestion
+            | TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::StarStar
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::EqEq
+            | TokenKind::NotEq
+            | TokenKind::Lt
+            | TokenKind::Gt
+            | TokenKind::LtEq
+            | TokenKind::GtEq
+            | TokenKind::AmpAmp
+            | TokenKind::PipePipe
+            | TokenKind::Pipe
+            | TokenKind::Amp
+            | TokenKind::Caret
+            | TokenKind::Shl
+            | TokenKind::Shr
+            | TokenKind::PipeGt
+    )
 }

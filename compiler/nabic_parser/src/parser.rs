@@ -137,6 +137,15 @@ pub struct Parser<'a> {
     /// Start of the expression statement being parsed: a trailing-closure
     /// call starting it ends it at its `}`.
     stmt_at: Option<u32>,
+    /// The last `try .. catch` parsed: an operator after its `}` is not
+    /// its own (`try f() catch _ { none } ?? x`).
+    last_catch: Option<Expr>,
+    /// The token range of the last macro call taken (name to closing
+    /// bracket), for `spliced`.
+    last_call: (usize, usize),
+    /// Macro calls expanded in this parse, by token range, with their
+    /// expansions: an enclosing expansion's text shows them expanded.
+    spliced: Vec<(usize, usize, Vec<Token>)>,
     /// The bindings of each `using x = e;` statement, by its marker's
     /// span start, until its block is done.
     using_stmts: nabic_core::HashMap<(u32, u32), Vec<UsingBinding>>,
@@ -366,6 +375,9 @@ impl<'a> Parser<'a> {
             unparsed: Vec::new(),
             name_pos: false,
             stmt_at: None,
+            last_catch: None,
+            last_call: (0, 0),
+            spliced: Vec::new(),
             using_stmts: nabic_core::HashMap::default(),
             param_pats: Vec::new(),
             ret_frames: Vec::new(),

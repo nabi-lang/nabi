@@ -31,6 +31,12 @@ pub const LINTS: &[Lint] = &[
         "a `use` whose name the module never mentions",
     ),
     warn("dead_code", "a non-`pub` function nothing calls"),
+    Lint {
+        name: "unused_fields",
+        default: Level::Warn,
+        desc: "a private struct field that is set but never read",
+        since: "0.1.9",
+    },
     warn(
         "unreachable_code",
         "statements after `return` / `break` / `continue` / `throw` / `panic`",
@@ -155,6 +161,7 @@ pub(crate) const GROUPS: &[(&str, &[&str])] = &[
             "unused_variables",
             "unused_imports",
             "dead_code",
+            "unused_fields",
             "unreachable_code",
             "unused_must_use",
             "unused_result",

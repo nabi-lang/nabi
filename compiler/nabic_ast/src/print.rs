@@ -245,7 +245,10 @@ impl Printer {
     /// module's inner ones go in its body.
     fn attrs(&mut self, attrs: &[Attribute]) {
         for a in attrs.iter().filter(|a| !a.inner) {
-            if a.path.first().is_some_and(|p| p == crate::CFG_OFF_ATTR) {
+            if a.path
+                .first()
+                .is_some_and(|p| p == crate::CFG_OFF_ATTR || p == crate::META_USE_ATTR)
+            {
                 continue;
             }
             if a.path.len() == 1

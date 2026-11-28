@@ -63,6 +63,16 @@ pub const UNIT_RET_ATTR: &str = "#unit_ret";
 /// in for a dropped item, none (an item), `["mod"]` or `["method", type]`.
 pub const CFG_OFF_ATTR: &str = "#cfg_off";
 
+/// Marker attributes of an item a derive or an attribute meta block
+/// generated, for errors in it.
+///
+/// `[META_USE_ATTR] = "label"` at the use (`#[derive(X)]`),
+/// `[META_USE_ATTR, "body"]` spanning the template's body, and
+/// `[META_USE_ATTR, "field"]("name", "type", start, end)` at
+/// each field of the item it was applied to, with the byte range of the
+/// field's attributes, type and default.
+pub const META_USE_ATTR: &str = "#meta_use";
+
 /// Marker attribute of an `extern "ABI" fn f(..) { .. }` definition,
 /// its value the ABI string.
 pub const EXTERN_FN_ATTR: &str = "#extern_fn";

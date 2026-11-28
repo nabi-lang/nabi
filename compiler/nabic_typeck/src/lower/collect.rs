@@ -505,6 +505,7 @@ pub fn lower_full(
     crate::clear_type_names();
     crate::lower::reflect::desc::reset();
     crate::lower::reflect::desc::set_hot(input.hot.clone().unwrap_or_default());
+    let meta_sites = crate::lower::metause::sites(&program.items);
     let mut dropped = crate::cfg_dropped(
         input
             .item_modules
@@ -618,6 +619,7 @@ pub fn lower_full(
         );
     }
     let mut module = finish(c, [lib, user], raw_uses, &at);
+    crate::lower::metause::note(&meta_sites, &mut module.diagnostics);
     module
         .diagnostics
         .extend(nabic_hir_check::lostwrite::check(&user.items));

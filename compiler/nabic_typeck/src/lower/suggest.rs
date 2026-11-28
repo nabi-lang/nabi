@@ -464,6 +464,19 @@ pub(crate) const fn default_lit(ty: &HirTy) -> Option<&'static str> {
 
 /// Source text of `span` short enough to quote in a help.
 pub(crate) fn short_src<'c>(ctx: &'c LowerCtx<'_>, span: Span) -> Option<&'c str> {
+    // A value a macro made is at the macro's name (`m!(..)`), which is
+    // not the value.
+    let after = Span {
+        start: span.end,
+        end: span.end + 2,
+        ..span
+    };
+    if ctx
+        .src(after)
+        .is_some_and(|t| matches!(t, "!(" | "![" | "!{"))
+    {
+        return None;
+    }
     ctx.src(span)
         .filter(|t| !t.is_empty() && t.len() <= 40 && !t.contains('\n'))
 }
@@ -561,6 +574,10 @@ fn has_method(ctx: &LowerCtx<'_>, ty: &HirTy, name: &str) -> bool {
 /// Nabi has no truthiness: the test Python's `if x:` means for `c`.
 pub(crate) fn truthy_help(ctx: &LowerCtx<'_>, c: &HirExpr) -> Option<String> {
     let x = ctx.src(c.span).unwrap_or("x");
+    // `try? f() is T` has its own help.
+    if crate::lower::compat::try_is_split(x).is_some() {
+        return None;
+    }
     // An open literal (`let n = 1;`) holds a number.
     let ty = crate::lower::infer::zonk(ctx, &c.ty);
     let test = match &ty {

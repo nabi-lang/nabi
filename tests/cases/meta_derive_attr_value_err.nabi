@@ -1,0 +1,31 @@
+// expect-error: `#[opt(..)]`: unknown key `hlep`; write one of `help`, `short`
+// expect-error: `nope` is not a declared key of `#[opt(..)]` (declare it: `#[impl_derive_attribute(Trait, opt(nope))]`)
+
+// A key the attribute does not declare is an error at the field, and one
+// the template reads is an error at the template.
+trait Doc {
+    fn doc() -> str;
+}
+
+#[impl_derive_attribute(Doc, opt(help, short))]
+pub @derive {
+    impl Doc for @Self {
+        fn doc() -> str {
+            let out = "";
+            @for_fields {
+                @apply_if(@has_derive_attr(opt, nope)) { out = out + "?"; }
+            }
+            out
+        }
+    }
+}
+
+#[derive(Doc)]
+struct User {
+    #[opt(hlep = "the user's name")]
+    pub name: str;
+}
+
+fn main() {
+    print(User::doc());
+}
