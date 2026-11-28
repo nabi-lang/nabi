@@ -320,7 +320,13 @@ fn shown(ctx: &mut LowerCtx<'_>, arg: &Expr, t: &HirTy, span: nabic_diagnostic::
     }
 }
 
+/// The `Reflect` dispatcher `cast` calls for a value stored as a sum.
+pub(crate) const CAST: &str = "__cast";
+
 /// `match v { x: T => x, x: I => x as T if it fits (integers), _ => none }`.
+/// A sum `T` also takes one of its members. A value stored whole as a
+/// sum that holds a `T` (a boxed `T | none` field) is opened by the
+/// `CAST` dispatcher, built once every stored type is known.
 fn any_cast(
     ctx: &mut LowerCtx<'_>,
     v: HirExpr,
@@ -328,69 +334,220 @@ fn any_cast(
     span: nabic_diagnostic::Span,
 ) -> HirExpr {
     let out = HirTy::sum([t.clone(), HirTy::None]);
-    let HirTy::Sum(members) = &out else {
+    if !matches!(out, HirTy::Sum(_)) {
         return poison(span);
-    };
-    let at = |want: &HirTy| {
-        let i = members.iter().position(|m| m == want).expect("cast member");
-        u32::try_from(i).expect("variant overflow")
-    };
-    let (some_ix, none_ix) = (at(t), at(&HirTy::None));
-    let wrap = |value: Option<HirExpr>, index: u32| HirExpr {
-        kind: HirExprKind::SumWrap {
-            sum_ty: out.clone(),
-            variant_index: index,
-            value: value.map(Box::new),
-        },
-        ty: out.clone(),
-        span,
-    };
+    }
+    let any = v.ty.clone();
+    let held = ctx.declare(None, any.clone());
     let mut arms = Vec::new();
-    let mut arm = |ctx: &mut LowerCtx<'_>, from: &HirTy, body: &dyn Fn(HirExpr) -> HirExpr| {
-        let x = ctx.declare(None, from.clone());
+    if let HirTy::Sum(ws) = t {
+        let whole = ctx.declare(None, any.clone());
+        let alts = std::iter::once(t)
+            .chain(ws)
+            .map(|w| HirPattern::SumVariant {
+                sum_ty: any.clone(),
+                variant_index: ctx.any_tag(w),
+                binder: None,
+                payload_ty: None,
+            })
+            .collect();
+        let value = resum(ctx, hir_local(whole, &any, span), t);
         arms.push(HirMatchArm {
-            pat: HirPattern::SumVariant {
-                sum_ty: v.ty.clone(),
-                variant_index: ctx.any_tag(from),
-                binder: Some(x),
-                payload_ty: Some(from.clone()),
+            pat: HirPattern::At {
+                local: whole,
+                ty: any.clone(),
+                sub: Box::new(HirPattern::Or(alts)),
             },
             guard: None,
-            body: body(hir_local(x, from, span)),
+            body: some(ctx, value, &out),
         });
+    } else {
+        let x = ctx.declare(None, t.clone());
+        arms.push(HirMatchArm {
+            pat: HirPattern::SumVariant {
+                sum_ty: any.clone(),
+                variant_index: ctx.any_tag(t),
+                binder: Some(x),
+                payload_ty: Some(t.clone()),
+            },
+            guard: None,
+            body: some(ctx, hir_local(x, t, span), &out),
+        });
+    }
+    // An integer of another type, when it fits (the one integer member
+    // of a sum `T`).
+    let taken: &[HirTy] = match t {
+        HirTy::Sum(ws) => ws,
+        _ => std::slice::from_ref(t),
     };
-    arm(ctx, t, &|x| wrap(Some(x), some_ix));
-    if let HirTy::Prim(to) = t {
-        for from in INTS.iter().filter(|p| to.is_int() && *p != to) {
-            arm(ctx, &HirTy::Prim(*from), &|x| {
-                let fits = int_fits(x.clone(), *from, *to, span);
-                HirExpr {
+    let ints: Vec<PrimTy> = taken
+        .iter()
+        .filter_map(|w| match w {
+            HirTy::Prim(p) if p.is_int() => Some(*p),
+            _ => None,
+        })
+        .collect();
+    if let [to] = ints[..] {
+        for from in INTS.iter().filter(|p| !taken.contains(&HirTy::Prim(**p))) {
+            let from_ty = HirTy::Prim(*from);
+            let x = ctx.declare(None, from_ty.clone());
+            let xv = hir_local(x, &from_ty, span);
+            let fits = int_fits(xv.clone(), *from, to, span);
+            let value = some(ctx, wrap_into_sum(t, cast(xv, *from, to, span)), &out);
+            arms.push(HirMatchArm {
+                pat: HirPattern::SumVariant {
+                    sum_ty: any.clone(),
+                    variant_index: ctx.any_tag(&from_ty),
+                    binder: Some(x),
+                    payload_ty: Some(from_ty),
+                },
+                guard: None,
+                body: HirExpr {
                     kind: HirExprKind::If {
                         cond: Box::new(fits),
                         then_block: Box::new(HirBlock {
                             stmts: Vec::new(),
-                            trailing: Some(wrap(Some(cast(x, *from, *to, span)), some_ix)),
+                            trailing: Some(value),
                             label: None,
                         }),
-                        else_branch: Some(Box::new(wrap(None, none_ix))),
+                        else_branch: Some(Box::new(none_of(&out, span))),
                     },
                     ty: out.clone(),
                     span,
-                }
+                },
             });
         }
     }
+    // A generic body's check has no stored types yet: each instance
+    // makes its own dispatcher.
+    let rest = if t.is_none() || crate::lower::bounds::has_param(ctx, t) {
+        none_of(&out, span)
+    } else {
+        let sig = FnSig {
+            id: FunctionId(u32::MAX),
+            ret_ty: out.clone(),
+            param_defaults: vec![None],
+            param_tys: vec![any.clone()],
+            param_names: vec!["#0".to_owned()],
+            param_refs: Vec::new(),
+            variadic: false,
+        };
+        let id = any_dispatcher(ctx, &any, REFLECT, CAST, &sig, span);
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: id,
+                args: vec![hir_local(held, &any, span)],
+            },
+            ty: out.clone(),
+            span,
+        }
+    };
     arms.push(HirMatchArm {
         pat: HirPattern::Wildcard,
         guard: None,
-        body: wrap(None, none_ix),
+        body: rest,
     });
     HirExpr {
+        kind: HirExprKind::Block(Box::new(HirBlock {
+            stmts: vec![HirStmt::Let {
+                local: held,
+                init: v,
+            }],
+            trailing: Some(HirExpr {
+                kind: HirExprKind::Match {
+                    scrutinee: Box::new(hir_local(held, &any, span)),
+                    arms,
+                },
+                ty: out.clone(),
+                span,
+            }),
+            label: None,
+        })),
+        ty: out,
+        span,
+    }
+}
+
+/// `value` (of the cast's `T`) as `T | none`: a sum `T` the result
+/// spreads is re-tagged.
+fn some(ctx: &mut LowerCtx<'_>, value: HirExpr, out: &HirTy) -> HirExpr {
+    match out {
+        HirTy::Sum(ms) if !ms.contains(&value.ty) && matches!(value.ty, HirTy::Sum(_)) => {
+            resum(ctx, value, out)
+        }
+        _ => wrap_into_sum(out, value),
+    }
+}
+
+/// The `none` of `out`.
+fn none_of(out: &HirTy, span: nabic_diagnostic::Span) -> HirExpr {
+    let none = HirExpr {
+        kind: HirExprKind::Const(ConstVal::None),
+        ty: HirTy::None,
+        span,
+    };
+    wrap_into_sum(out, none)
+}
+
+/// The `T` of a cast whose result is `out` (`T | none`).
+pub(crate) fn cast_target(out: &HirTy) -> HirTy {
+    let HirTy::Sum(ms) = out else {
+        return out.clone();
+    };
+    if let Some(w) = ms.iter().find(|m| matches!(m, HirTy::Sum(_))) {
+        return w.clone();
+    }
+    let mut rest: Vec<HirTy> = ms.iter().filter(|m| !m.is_none()).cloned().collect();
+    if rest.len() == 1 {
+        return rest.remove(0);
+    }
+    HirTy::Sum(rest)
+}
+
+/// The `CAST` dispatcher's arm for a stored sum `x`: the member it holds
+/// as `out` (`T | none`) when `T` has it, else `none`.
+pub(crate) fn unsum(ctx: &mut LowerCtx<'_>, x: HirExpr, out: &HirTy) -> HirExpr {
+    let span = x.span;
+    let (HirTy::Sum(ms), HirTy::Sum(os)) = (x.ty.clone(), out) else {
+        return none_of(out, span);
+    };
+    let mut arms = Vec::new();
+    for (i, m) in ms.iter().enumerate() {
+        let (binder, payload_ty, y) = if m.is_none() {
+            let none = HirExpr {
+                kind: HirExprKind::Const(ConstVal::None),
+                ty: HirTy::None,
+                span,
+            };
+            (None, None, none)
+        } else {
+            let b = ctx.declare(None, m.clone());
+            (Some(b), Some(m.clone()), hir_local(b, m, span))
+        };
+        let body = if let Some(w) = os.iter().find(|o| nested_fits(o, m)) {
+            wrap_into_sum(out, wrap_into_sum(w, y))
+        } else if !m.is_none() && os.contains(m) {
+            wrap_into_sum(out, y)
+        } else {
+            none_of(out, span)
+        };
+        arms.push(HirMatchArm {
+            pat: HirPattern::SumVariant {
+                sum_ty: x.ty.clone(),
+                variant_index: u32::try_from(i).expect("variant overflow"),
+                binder,
+                payload_ty,
+            },
+            guard: None,
+            body,
+        });
+    }
+    HirExpr {
         kind: HirExprKind::Match {
-            scrutinee: Box::new(v),
+            scrutinee: Box::new(x),
             arms,
         },
-        ty: out,
+        ty: out.clone(),
         span,
     }
 }
