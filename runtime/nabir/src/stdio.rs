@@ -182,10 +182,10 @@ pub fn flush_in_signal() {
 /// A millisecond's wait a signal handler may make.
 #[cfg(unix)]
 fn nap() {
-    let ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 1_000_000,
-    };
+    // Zeroed, then set: some targets' `timespec` has private padding.
+    // SAFETY: an all-zero `timespec` is valid.
+    let mut ts: libc::timespec = unsafe { core::mem::zeroed() };
+    ts.tv_nsec = 1_000_000;
     // SAFETY: `nanosleep` is async-signal-safe; `ts` is valid.
     unsafe { libc::nanosleep(&ts, ptr::null_mut()) };
 }
