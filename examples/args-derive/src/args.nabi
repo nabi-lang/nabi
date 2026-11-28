@@ -42,28 +42,19 @@ pub struct Spec {
     pub default: str;
 }
 
-/// What `#[arg(..)]` may set.
-pub struct Meta {
-    pub short: str = "";
-    pub help: str = "";
-}
-
-// `#[arg(short = "v", help = "..")]` reaches the derive as the tokens
-// `short = "v", help = ".."`; rebuild them as a `Meta` literal, so a
-// misspelt key is a "no field" error from the compiler.
-#[impl_macro(meta)] @macro {
-    ( @rep[sep = ","] { @k: ident = @v: expr } ) => { pkg::args::Meta { @for @k { @k: @v, } } }
-}
-
-#[impl_derive_attribute(Args, arg)]
+// `arg` takes the keys `short` and `help`; any other key is a compile
+// error that names them.
+#[impl_derive_attribute(Args, arg(short, help))]
 pub @derive {
     impl pkg::args::Args for @Self {
         fn specs() -> List<pkg::args::Spec> {
             [@for_fields {
                 pkg::args::spec::<@field.type>(
                     @field.name.as_str(),
-                    @apply_if(@has_derive_attr(arg)) { meta!(@derive_attr(arg)) }
-                    @apply_if(!@has_derive_attr(arg)) { pkg::args::Meta {} },
+                    @apply_if(@has_derive_attr(arg, short)) { @derive_attr(arg, short) }
+                    @apply_if(!@has_derive_attr(arg, short)) { "" },
+                    @apply_if(@has_derive_attr(arg, help)) { @derive_attr(arg, help) }
+                    @apply_if(!@has_derive_attr(arg, help)) { "" },
                     @apply_if(@field.has_default) { f"{@field.default:?}" }
                     @apply_if(!@field.has_default) { "" },
                 ),
@@ -174,8 +165,8 @@ impl Display for ArgsError {
 impl Error for ArgsError {}
 
 /// The `Spec` of a field `name: T`.
-pub fn spec<T: Value>(name: str, m: Meta, default: str) -> Spec {
-    Spec { name: name, short: m.short, help: m.help, kind: T::kind(), hint: T::hint(), default: default }
+pub fn spec<T: Value>(name: str, short: str, help: str, default: str) -> Spec {
+    Spec { name: name, short: short, help: help, kind: T::kind(), hint: T::hint(), default: default }
 }
 
 /// `--top-n` for the field `top_n`.
