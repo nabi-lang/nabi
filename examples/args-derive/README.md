@@ -67,12 +67,12 @@ Usage errors exit 2, `--help` exits 0, an unreadable file exits 1.
 
 ## What it shows
 
-- `src/args.nabi`: `#[impl_derive_attribute(Args, arg)]` with
-  `@for_fields`, `@field.name`, `@field.type`, `@field.default` and
-  `@apply_if(@has_derive_attr(arg))`. The attribute's `short = "v",
-  help = ".."` reaches the template as tokens; `@derive_attr(arg)` passes
-  them to a small `@macro` that rebuilds them as a `Meta { .. }` literal,
-  so a misspelt key is a compile error with a "did you mean" help. A
+- `src/args.nabi`: `#[impl_derive_attribute(Args, arg(short, help))]`
+  with `@for_fields`, `@field.name`, `@field.type`, `@field.default` and
+  `@apply_if(@has_derive_attr(arg, short))`. `arg` declares its keys, so
+  a misspelt one (`#[arg(shrot = "l")]`) is a compile error that names
+  `short` and `help`; `@derive_attr(arg, help)` is the value of one key,
+  type-checked where it is used (`short = 1` is an error at the field). A
   `Value` trait (with `impl<T: Value> Value for T | none`) maps each
   field type to its shape, and its `--help` hint comes from
   `T::type_name()`.

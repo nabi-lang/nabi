@@ -1,6 +1,5 @@
 // Searching one file and painting its matches.
 
-use core::io::IoError;
 use regex::Regex;
 use std::fs;
 use std::path::Path;

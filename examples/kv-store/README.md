@@ -6,7 +6,8 @@ crashes.
 It shows:
 
 - binary records with a CRC-32 (`src/crc.nabi`), written and synced one
-  at a time;
+  at a time; a new log's directory is synced too (`std::fs::sync_dir`),
+  so the file is not lost with it;
 - an in-memory index (key to value offset) rebuilt by replaying the log
   on open;
 - recovery: a torn last record, from a crash mid-write, is cut off;

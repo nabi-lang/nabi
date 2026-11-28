@@ -1,11 +1,8 @@
 //! `kv-store <db> <command>`: one command, or none to read commands
 //! from standard input, one per line.
 
-// `pub`: the test build of this executable compiles `tests/` against
-// this root too.
-pub use kv_store::{Store, StoreError};
-
 use core::io::input;
+use kv_store::{Store, StoreError};
 
 const USAGE: str = "commands: set <key> <value> | get <key> | del <key> | list | compact | stats";
 
@@ -102,7 +99,7 @@ fn main() {
                 try interactive(ref db);
                 0
             } else {
-                report(try exec(ref db, split(args[2:args.len()].to_list().join(" "))))
+                report(try exec(ref db, split(args[2:].join(" "))))
             }
         }
     } catch e: StoreError {

@@ -1,10 +1,7 @@
 // `interp FILE` runs a script; with no argument, a REPL on stdin.
 
-// `pub` only so that tests/, which `nabi test` 0.1.8 also builds against
-// this executable, finds the same names through `pkg::` as in the library.
-pub use interp::{Interp, LangError, Value, parser};
-
 use core::io;
+use interp::{Interp, Value};
 use std::{env, fs, process, thread};
 
 const STACK: usize = 256 << 20;

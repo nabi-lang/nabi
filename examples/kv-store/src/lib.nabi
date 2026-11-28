@@ -15,8 +15,9 @@
 mod crc;
 
 use pkg::crc::crc32;
-use core::io::{IoError, Seek, SeekFrom};
+use core::io::{Seek, SeekFrom};
 use std::fs::{Access, CreateFlags, File};
+use std::path::Path;
 
 /// Bytes before the key: crc, kind and the two lengths.
 const HEAD: usize = 13;
@@ -202,9 +203,21 @@ impl Drop for Store {
     }
 }
 
-/// The log at `path`, for reading and appending.
+/// The log at `path`, for reading and appending. A new log's directory
+/// is synced too, so the file itself survives a crash.
 fn open_log(path: str) throws (StoreError) -> File {
-    try File::append(path, CreateFlags { read: true }) catch e: IoError { throw StoreError::Io(e); }
+    try {
+        let fresh = !std::fs::exists(path);
+        let f = try File::append(path, CreateFlags { read: true });
+        if fresh { try sync_parent(path) catch e { try f.close() catch _ {}; throw e; }; }
+        f
+    } catch e: IoError { throw StoreError::Io(e); }
+}
+
+/// `fsync` the directory holding `path`.
+fn sync_parent(path: str) throws (IoError) {
+    let dir = Path::new(path).parent() ?? Path::new(".");
+    try std::fs::sync_dir(if dir.as_str() == "" { Path::new(".") } else { dir });
 }
 
 /// Cut the file at `path` to `len` bytes, through a handle of its own:

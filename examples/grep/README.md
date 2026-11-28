@@ -51,10 +51,9 @@ grep: regex parse error at byte 0: unclosed group: add `)`, or write `\(` to mat
   exit codes, a pipe into the parser, a `[ref failed]` closure shared by
   the walker and the workers' reports, and an MPMC channel feeding
   `std::thread` workers. A `Regex` is not `Sync`, so each worker owns one
-  (`[move re]`).
+  (`[move re]`). Color comes on when `io::stdout().is_terminal()` and
+  `NO_COLOR` is unset.
 - `src/walk.nabi`: `try for` over `fs::read_dir`, with the error of an
   unreadable directory caught and reported while the walk goes on.
 - `src/search.nabi`: a `Found | none` result, iterator adapters, and
   match highlighting from `regex` byte ranges.
-- `src/tty.nabi`: `#[cfg]`-selected `extern "C"` declarations for the
-  terminal check, since std has none yet.
