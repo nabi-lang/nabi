@@ -212,7 +212,9 @@ impl Parser<'_> {
     pub(crate) fn parse_range_expr(&mut self, catch: bool) -> Option<Expr> {
         let span = self.peek_span();
         let from = self.pos;
-        let start = if matches!(self.peek(), TokenKind::DotDot | TokenKind::DotDotEq) {
+        let start = if self.seed.is_none()
+            && matches!(self.peek(), TokenKind::DotDot | TokenKind::DotDotEq)
+        {
             None
         } else {
             let e = self.parse_expr_bp(0)?;
@@ -403,23 +405,34 @@ impl Parser<'_> {
         r
     }
 
+    /// The Pratt loop's first operand: a seed, a prefix operator's
+    /// application or a primary.
+    fn pratt_operand(&mut self) -> Option<Expr> {
+        if let Some(e) = self.seed.take() {
+            return Some(e);
+        }
+        Some(
+            if let Some((sym, span)) = self.peek_op_symbol(Fixity::Prefix) {
+                let (prec, _) = self.ext.level(&sym, Fixity::Prefix)?;
+                self.bump();
+                let rhs = self.parse_expr_bp(prec)?;
+                Expr {
+                    kind: ExprKind::OpPrefix {
+                        op: sym,
+                        operand: Box::new(rhs),
+                    },
+                    span: self.to_prev(span),
+                }
+            } else if let Some(e) = self.rust_prefix() {
+                return e;
+            } else {
+                self.parse_primary()?
+            },
+        )
+    }
+
     pub(crate) fn parse_expr_bp_inner(&mut self, min_bp: u32) -> Option<Expr> {
-        let mut lhs = if let Some((sym, span)) = self.peek_op_symbol(Fixity::Prefix) {
-            let (prec, _) = self.ext.level(&sym, Fixity::Prefix)?;
-            self.bump();
-            let rhs = self.parse_expr_bp(prec)?;
-            Expr {
-                kind: ExprKind::OpPrefix {
-                    op: sym,
-                    operand: Box::new(rhs),
-                },
-                span: self.to_prev(span),
-            }
-        } else if let Some(e) = self.rust_prefix() {
-            e?
-        } else {
-            self.parse_primary()?
-        };
+        let mut lhs = self.pratt_operand()?;
 
         // The last non-associative op and its level: `a < b < c` chains,
         // `a < b > c` is an error.
@@ -440,6 +453,9 @@ impl Parser<'_> {
                 self.python_is_not(lhs.span, is_cast);
                 let ty_span = self.peek_span();
                 let ty = self.parse_cast_type()?;
+                if !is_cast {
+                    self.is_payload(lhs.span, &ty);
+                }
                 let span = lhs.span;
                 let kind = if is_cast {
                     ExprKind::Cast(Box::new(lhs), ty)
@@ -835,6 +851,46 @@ impl Parser<'_> {
     /// after it starts a new statement (`run { .. }` then `-x;`).
     pub(crate) fn closure_stmt_ends(&self, lhs: &Expr) -> bool {
         self.stmt_at == Some(lhs.span.start) && !is_block_like(lhs) && ends_stmt(lhs)
+    }
+
+    /// `x is E::V(..)`, after the type: `is` takes a type or a variant,
+    /// not a pattern. Skips the group.
+    pub(crate) fn is_payload(&mut self, lhs: Span, ty: &Ty) {
+        if !matches!(self.peek(), TokenKind::LParen)
+            || !matches!(ty.kind, nabic_ast::TyKind::Path(_))
+        {
+            return;
+        }
+        let ty = self.to_prev(ty.span);
+        let open = self.peek_span();
+        let mut depth = 0u32;
+        loop {
+            match self.peek() {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => depth -= 1,
+                TokenKind::Eof => break,
+                _ => {}
+            }
+            self.bump();
+            if depth == 0 {
+                break;
+            }
+        }
+        let args = self.to_prev(open);
+        let (x, v, a) = (self.text_in(lhs), self.text_in(ty), self.text_in(args));
+        self.diagnostics.push(
+            NabiDiagnostic::error(
+                Code::SYNTAX,
+                args,
+                format!("`is` checks the variant `{v}`, not a pattern of its payload"),
+            )
+            .with_file(self.file.clone())
+            .with_help(format!(
+                "write `{x} is {v}` to check the variant; to bind its payload, write \
+                 `if let {v}{a} = {x} {{ .. }}` or a `match`"
+            ))
+            .with_fix(args, String::new(), format!("write `{x} is {v}`")),
+        );
     }
 
     /// `in` / `!in` (ASCII for U+2208 / U+2209) at the cursor: the operator,

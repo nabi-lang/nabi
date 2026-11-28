@@ -784,6 +784,82 @@ fn block_like_statement_needs_no_semicolon() {
     ));
 }
 
+fn match_arms(src: &str) -> usize {
+    let p = parse(src);
+    let Item::Fn(f) = &p.items[0] else { panic!() };
+    let body = f.body.as_ref().unwrap();
+    let Some(ExprKind::Match { arms, .. }) = body.trailing.as_deref().map(|e| &e.kind) else {
+        panic!("{:#?}", body.trailing)
+    };
+    arms.len()
+}
+
+#[test]
+fn block_arm_ends_the_arm() {
+    // `{} -1` and `{} (a, b)` after a block arm start the next arm.
+    assert_eq!(
+        match_arms("fn t() { match x { 0 => {} -1 => a, _ => b } }"),
+        3
+    );
+    assert_eq!(
+        match_arms("fn t() { match x { (\"a\", _) => { a(); } (\"b\", 1) => b, _ => c } }"),
+        3
+    );
+    assert_eq!(
+        match_arms("fn t() { match x { 0 => if c { a } else { b } [y] => d, _ => e } }"),
+        3
+    );
+    assert_eq!(
+        match_arms("fn t() { match x { 0 => {} -1..=5 => a, _ => b } }"),
+        3
+    );
+    // A postfix link continues the body, and then any operator does.
+    assert_eq!(
+        match_arms("fn t() { match x { 0 => { a }.len() + 1, _ => b } }"),
+        2
+    );
+    let p = parse("fn t() { match x { _ => { a }.len() - 1 } }");
+    let Item::Fn(f) = &p.items[0] else { panic!() };
+    let Some(ExprKind::Match { arms, .. }) = f
+        .body
+        .as_ref()
+        .unwrap()
+        .trailing
+        .as_deref()
+        .map(|e| &e.kind)
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(arms[0].body.kind, ExprKind::OpInfix { .. }),
+        "{:#?}",
+        arms[0].body
+    );
+}
+
+#[test]
+fn match_arm_typed_destructure() {
+    assert_eq!(
+        match_arms("fn t() { match x { (k, v): (str, str) if k == v => a, _ => b } }"),
+        2
+    );
+}
+
+#[test]
+fn let_else_or_pattern() {
+    let p = parse("fn t() { let T::A(s) | T::B(s) = t else { return; }; s }");
+    let Item::Fn(f) = &p.items[0] else { panic!() };
+    assert!(!f.body.as_ref().unwrap().stmts.is_empty());
+}
+
+#[test]
+fn is_variant_with_payload_is_rejected() {
+    assert_rejected(
+        "fn t() { let b = t is T::A(_); }",
+        "`is` checks the variant `T::A`",
+    );
+}
+
 /// `--emit=source`: printing a parsed file and parsing
 /// the print gives the same print back, for every library and test
 /// case file that parses without the extension operators.
