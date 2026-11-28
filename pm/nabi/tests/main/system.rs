@@ -143,6 +143,30 @@ fn c_sources() {
         "int add_k(int a) { return a + K + 1; }\n",
     );
     assert_eq!(ok(&nabi(&home, &app, &["run", "-q"])), "43\n");
+    // `-v` shows the nabicc command, or that the objects are fresh.
+    let out = nabi(&home, &app, &["build", "-v"]);
+    ok(&out);
+    let err = text(&out.stderr);
+    assert!(err.contains("Fresh 1 C source(s) of app"), "{err}");
+    write(&app.join("c/add.c"), "int add_k(int a) { return a + K; }\n");
+    let out = nabi(&home, &app, &["build", "-v"]);
+    ok(&out);
+    let err = text(&out.stderr);
+    let run = err
+        .lines()
+        .find(|l| l.trim_start().starts_with("Running `") && l.contains("add.c"))
+        .unwrap_or_else(|| panic!("{err}"));
+    for want in [
+        "nabicc",
+        " -c ",
+        "--target=",
+        " -O0 ",
+        " -DK=2 ",
+        " -std=c17 ",
+        " -o ",
+    ] {
+        assert!(run.contains(want), "{want}: {run}");
+    }
     write(
         &app.join("nabi.nabion"),
         "Package {\n    name: \"app\",\n    c: { sources: [\"c/add.c\"], flags: [\"-Xclang\"] },\n}\n",

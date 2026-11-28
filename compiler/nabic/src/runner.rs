@@ -140,9 +140,17 @@ pub fn runner(t: &TargetSpec) -> Result<Vec<OsString>, String> {
         return sim_runner(t);
     }
     if t.os != host.os {
+        let wine = if t.os == "windows" {
+            " (e.g. `NABI_RUNNER=wine`)"
+        } else {
+            ""
+        };
         return Err(format!(
-            "cannot run a {} executable on {}: {set} (e.g. `wine` for Windows)",
-            t.name, host.name
+            "cannot run a {} executable on {}: copy it to a {} machine and run it there, \
+             {set}{wine}",
+            t.name,
+            host.name,
+            os_name(&t.os)
         ));
     }
     if t.os == "linux" && !same_cpu(t, host) {
@@ -298,6 +306,17 @@ fn sim_runner(t: &TargetSpec) -> Result<Vec<OsString>, String> {
     Ok(vec!["/bin/sh".into(), script.into(), device])
 }
 
+/// How prose names OS `os` of a target.
+fn os_name(os: &str) -> &str {
+    match os {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "freebsd" => "FreeBSD",
+        o => o,
+    }
+}
+
 /// `name` in a directory of PATH.
 fn on_path(name: &str) -> Option<PathBuf> {
     let exe = format!("{name}{}", std::env::consts::EXE_SUFFIX);
@@ -341,6 +360,31 @@ mod tests {
         assert!(
             e.contains("an iOS device runs only apps signed for it")
                 && e.contains("--target aarch64-apple-ios-sim"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn other_os_says_where_to_run() {
+        let other = if TargetSpec::host().os == "windows" {
+            "x86_64-unknown-linux-gnu"
+        } else {
+            "x86_64-pc-windows-msvc"
+        };
+        let Err(e) = runner(&TargetSpec::builtin(other).unwrap()) else {
+            return;
+        };
+        let os = if other.contains("windows") {
+            "Windows"
+        } else {
+            "Linux"
+        };
+        assert!(
+            e.contains(&format!(
+                "executable on {}: copy it to a {os} machine and run it there, or set \
+                 NABI_RUNNER to a program that runs it",
+                TargetSpec::host().name
+            )),
             "{e}"
         );
     }

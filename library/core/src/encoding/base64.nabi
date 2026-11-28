@@ -2,7 +2,7 @@
 //! `Codec` picks the alphabet and the padding policy; `STANDARD` is the
 //! default argument everywhere. Whitespace is not skipped.
 
-use core::encoding::{DecodeError, DecodeErrorKind, shown_byte, zeroed, ascii};
+use core::encoding::{DecodeError, DecodeErrorKind, ascii, shown_byte, zeroed};
 
 const ABC_STANDARD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const ABC_URL_SAFE: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

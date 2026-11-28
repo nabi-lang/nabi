@@ -1,7 +1,7 @@
 //! core::encoding::hex - base16 (RFC 4648 section 8): two digits per
 //! byte. Decoding takes either case.
 
-use core::encoding::{DecodeError, DecodeErrorKind, shown_byte, zeroed, ascii};
+use core::encoding::{DecodeError, DecodeErrorKind, ascii, shown_byte, zeroed};
 
 const DIGITS_LOWER: str = "0123456789abcdef";
 const DIGITS_UPPER: str = "0123456789ABCDEF";

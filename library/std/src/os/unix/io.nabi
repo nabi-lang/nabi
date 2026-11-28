@@ -3,7 +3,7 @@
 //! `AsRawFd`; `FromRawFd` takes ownership of a descriptor and
 //! `IntoRawFd` gives it up.
 
-use core::io::{Stdin, Stdout, Stderr};
+use core::io::{Stderr, Stdin, Stdout};
 
 /// A file descriptor.
 pub type RawFd = i32;

@@ -6,37 +6,37 @@
 //! `use` there, and elsewhere the call says where the method exists.
 
 pub use bare::ffi::types::{
-    c_schar, c_uchar, c_short, c_ushort, c_int, c_uint, c_long, c_ulong, c_longlong, c_ulonglong,
-    c_size_t, c_ssize_t, c_ptrdiff_t, c_intptr_t, c_uintptr_t, c_wchar, c_float, c_double, c_void,
+    c_double, c_float, c_int, c_intptr_t, c_long, c_longlong, c_ptrdiff_t, c_schar, c_short, c_size_t,
+    c_ssize_t, c_uchar, c_uint, c_uintptr_t, c_ulong, c_ulonglong, c_ushort, c_void, c_wchar,
 };
-pub use core::channel::{Sender, Receiver};
+pub use core::channel::{Receiver, Sender};
 pub use core::channel::{channel, channel_bounded};
 pub use core::cmp::Ordering;
-pub use core::cmp::{Eq, Ord, Hash};
-pub use core::collections::{List, Dict, Set, Deque, BinaryHeap, Slice, SliceMut, FrozenList, FrozenDict, FrozenSet};
+pub use core::cmp::{Eq, Hash, Ord};
+pub use core::collections::{BinaryHeap, Deque, Dict, FrozenDict, FrozenList, FrozenSet, List, Set, Slice, SliceMut};
 pub use core::convert::{From, Into, TryFrom, TryInto};
 pub use core::error::Error;
 pub use core::error::Result;
 pub use core::error::{
-    ParseError, ValueError, OverflowError, ConversionError, TypeError, StackOverflowError,
-    OutOfMemoryError, InternalError,
+    ConversionError, InternalError, OutOfMemoryError, OverflowError, ParseError, StackOverflowError,
+    TypeError, ValueError,
 };
 pub use core::fmt::{Debug, Display, RichDisplay};
-pub use core::fmt::{Formatter, FmtError};
+pub use core::fmt::{FmtError, Formatter};
 pub use core::future::{Future, IntoFuture};
-pub use core::io::{IoError, Read, Write, AsyncRead, AsyncWrite};
-pub use core::iter::{Iterator, IntoIterator, FromIterator, TryIterator};
-pub use core::marker::{Clone, Copy, Drop, Default, Send, Sync};
+pub use core::io::{AsyncRead, AsyncWrite, IoError, Read, Write};
+pub use core::iter::{FromIterator, IntoIterator, Iterator, TryIterator};
+pub use core::marker::{Clone, Copy, Default, Drop, Send, Sync};
 pub use core::num::bigfloat::Float;
 pub use core::num::bigint::Int;
 pub use core::ops::{PartialEq, PartialOrd};
-pub use core::panic::{panic, assert, assert_eq, assert_ne, unreachable};
-pub use core::print::{print, println, eprint, eprintln, dbg, display};
+pub use core::panic::{assert, assert_eq, assert_ne, panic, unreachable};
+pub use core::print::{dbg, display, eprint, eprintln, print, println};
 pub use core::range::{Range, RangeInclusive};
 pub use core::reflect::Inspect;
 pub use core::str::FromStr;
 pub use core::str::StrBuf;
-pub use core::sync::{Mutex, RwLock, Atomic, Cell};
+pub use core::sync::{Atomic, Cell, Mutex, RwLock};
 pub use core::task::Task;
 pub use core::time::{Duration, Instant};
 pub use core::{

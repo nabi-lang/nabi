@@ -2,7 +2,7 @@
 // NABION subset of Nabi literal syntax.
 
 use std::nabion::write;
-use std::nabion::{Value, NabionError};
+use std::nabion::{NabionError, Value};
 
 const K_EOF: i32 = 0;
 const K_IDENT: i32 = 1;

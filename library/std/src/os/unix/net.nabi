@@ -7,13 +7,13 @@
 
 use bare::mem::{GcBuf, buf_new};
 use core::convert::AsBytes;
-use core::io::{Close, IoError, Read, Write, AsyncRead, AsyncWrite, AsyncClose};
+use core::io::{AsyncClose, AsyncRead, AsyncWrite, Close, IoError, Read, Write};
 use core::time::Duration;
 use std::fs::off;
-use std::net::{Shutdown, Sock, sock_of, ADDR_WORDS, Duplex, ReadHalf, WriteHalf, rejoin};
+use std::net::{ADDR_WORDS, Duplex, ReadHalf, Shutdown, Sock, WriteHalf, rejoin, sock_of};
 use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::path::{AsPath, Path};
-use std::sys::{check, would_block, region, mut_region};
+use std::sys::{check, mut_region, region, would_block};
 
 /// A Unix stream socket. It has one owner (`let b = a` moves it); close
 /// it with `try s.close()` or `using`.

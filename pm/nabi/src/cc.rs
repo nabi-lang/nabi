@@ -37,15 +37,45 @@ fn fresh(obj: &Path, dep: &Path, stamp: &Path, key: &str) -> bool {
     let Ok(rule) = std::fs::read_to_string(dep) else {
         return false;
     };
-    let rule = rule.replace("\\\n", " ");
-    let Some((_, inputs)) = rule.split_once(':') else {
+    let Some(inputs) = rule_inputs(&rule) else {
         return false;
     };
-    inputs.split_whitespace().all(|f| {
+    inputs.iter().all(|f| {
         std::fs::metadata(f)
             .and_then(|m| m.modified())
             .is_ok_and(|t| t <= built)
     })
+}
+
+/// The prerequisites of make rule `rule` (`obj: a b \` lines). The rule's
+/// `:` is the one before a blank or the line's end, so a Windows drive
+/// (`C:\..`) is part of a path; `\ ` is a space inside one.
+fn rule_inputs(rule: &str) -> Option<Vec<String>> {
+    let rule = rule.replace("\\\r\n", " ").replace("\\\n", " ");
+    let b = rule.as_bytes();
+    let colon =
+        (0..b.len()).find(|&i| b[i] == b':' && b.get(i + 1).is_none_or(u8::is_ascii_whitespace))?;
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = rule[colon + 1..].chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&' ') => {
+                cur.push(' ');
+                chars.next();
+            }
+            c if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    Some(out)
 }
 
 /// The objects of `u`'s C sources, compiled when changed.
@@ -104,8 +134,30 @@ pub fn compile(u: &Unit<'_>) -> Result<Vec<PathBuf>, String> {
         }
         objects.push(obj);
     }
+    let verbose = !u.quiet && crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed);
     if !jobs.is_empty() && !u.quiet {
         eprintln!("   Compiling {} C source(s) of {}", jobs.len(), u.package);
+    } else if verbose {
+        eprintln!(
+            "       Fresh {} C source(s) of {}",
+            objects.len(),
+            u.package
+        );
+    }
+    if verbose {
+        for (src, obj, dep, _) in &jobs {
+            let mut line = vec![nabicc.display().to_string()];
+            line.extend(args.iter().cloned());
+            line.extend([
+                src.display().to_string(),
+                "-o".to_owned(),
+                obj.display().to_string(),
+                "-MD".to_owned(),
+                "-MF".to_owned(),
+                dep.display().to_string(),
+            ]);
+            eprintln!("     Running `{}`", line.join(" "));
+        }
     }
     // Side by side, one nabicc each.
     let children: Vec<_> = jobs
@@ -139,4 +191,20 @@ pub fn compile(u: &Unit<'_>) -> Result<Vec<PathBuf>, String> {
         ));
     }
     Ok(objects)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rule_inputs;
+
+    #[test]
+    fn rule_inputs_keep_drives_and_spaces() {
+        let rule = "C:\\t\\app\\c_add.c.o: \\\r\n  C:\\t\\app\\c/add.c \\\n  /x/my\\ h.h\n";
+        assert_eq!(
+            rule_inputs(rule).unwrap(),
+            ["C:\\t\\app\\c/add.c", "/x/my h.h"]
+        );
+        assert_eq!(rule_inputs("a.o: a.c b.h\n").unwrap(), ["a.c", "b.h"]);
+        assert!(rule_inputs("no rule").is_none());
+    }
 }

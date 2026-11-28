@@ -3,7 +3,7 @@
 //! 16 bytes, appended to the ciphertext. The key material is in secret
 //! storage; per-message state is in locals.
 
-use core::crypto::aes::{aes_expand, aes_encrypt2};
+use core::crypto::aes::{aes_encrypt2, aes_expand};
 use core::crypto::chacha::{ChaChaState, Poly1305State};
 use core::crypto::constant_time_eq;
 use core::crypto::secret::SecretWords;

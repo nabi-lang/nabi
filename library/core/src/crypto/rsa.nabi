@@ -2,7 +2,7 @@
 //! with the message hash), moduli of 2048 to 4096 bits.
 
 use core::crypto::HashAlgorithm;
-use core::crypto::bignum::{Nat, Modulus};
+use core::crypto::bignum::{Modulus, Nat};
 use core::crypto::hkdf;
 use core::crypto::sha2::Digest;
 use core::crypto::{Secret, constant_time_eq};

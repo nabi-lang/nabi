@@ -259,7 +259,7 @@ impl Cx<'_> {
 }
 
 /// `self`, `sup`, `pkg` first, then by name, segment by segment.
-fn cmp_path(a: &[String], b: &[String]) -> Ordering {
+pub fn cmp_path(a: &[String], b: &[String]) -> Ordering {
     let rank = |s: &str| match s {
         "self" => 0,
         "sup" => 1,

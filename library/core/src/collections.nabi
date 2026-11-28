@@ -19,10 +19,10 @@ pub mod slice;
 pub mod sorted;
 
 pub use deque::{Deque, DequeIter};
-pub use dict::{Dict, Entry, Keys, Values, DictIter};
+pub use dict::{Dict, DictIter, Entry, Keys, Values};
 pub use frozen::{FrozenDict, FrozenList, FrozenSet};
 pub use heap::{BinaryHeap, HeapIter};
-pub use list::{List, ListIter, ListIntoIter};
+pub use list::{List, ListIntoIter, ListIter};
 pub use set::{Set, SetIter};
 pub use slice::{ChunksMut, Slice, SliceIter, SliceMut, SliceMutIter};
 pub use sorted::{KeyRange, SortedDict, SortedIter, SortedKeys, SortedSet, SortedValues};

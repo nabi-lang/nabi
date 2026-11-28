@@ -153,9 +153,9 @@ src/main.nabi.",
     },
     CmdHelp {
         name: "add",
-        summary: "add a dependency",
+        summary: "add dependencies",
         usage: &[
-            "add <name>[@<req>] [options]",
+            "add <name>[@<req>]... [options]",
             "add <name> --path <dir> [options]",
             "add <name> --git <url> [--rev|--tag|--branch <r>] [options]",
             "add --native <name>[@<req>] [--registry <url>]",
@@ -164,10 +164,12 @@ src/main.nabi.",
         about: "\
 Add a dependency to nabi.nabion and resolve it: a package from the index
 (default requirement: ^ its newest version), a directory or a git
-repository. Naming a script last adds it to the script's //! ```nabion
+repository. Several index packages go in one command, each with the
+same options. Naming a script last adds them to the script's //! ```nabion
 block instead (made at the top when missing).",
         examples: &[
             ("nabi add json", "the newest json package"),
+            ("nabi add ode units plot", "several packages at once"),
             ("nabi add json@^0.1", "a version requirement"),
             ("nabi add geom --path ../geom", "a package beside this one"),
             ("nabi add json tool.nabi", "into a script's block"),
