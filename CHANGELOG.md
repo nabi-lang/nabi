@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.1.9 (2026-11-28)
+
+<!-- begin summary -->
+Summary: Ten example programs in `examples/`, `filter_map` and `is_terminal` in std, typed derive attribute values, and fixes found while writing them.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- A match arm after a block arm needs no comma: `0 => {}` then `-1 => ..` is two arms. An operator after a block-like arm body (`x => if c { a } else { b } + 1`) now ends the arm at its `}`.
+- A field write lost on a copy (E0057) is an error in a package's library too, and a new `borrowed_ref_call` warning catches a `ref self` call on a borrowed `Drop` parameter.
+- New lint `unused_fields`; `nabi fmt` now sorts the names inside `use a::{..}`, so `nabi fmt --check` may ask to reformat existing code.
+- A `List<T>` passes where a `Slice<T>` is expected, as it already did for `SliceMut<T>`.
+<!-- end highlights -->
+
+### Added
+
+- `is_terminal()` on `Stdin`, `Stdout`, `Stderr` and `File` (#92)
+- ANSI escapes work in Windows consoles: the runtime turns on virtual terminal processing for console output at start (#92)
+- `Iterator::filter_map` (#92)
+- `join` on `[str; N]` and `Slice<str>`; `[T; N]` is `IntoIterator` (#92)
+- `IoError` is in the prelude (#92)
+- A `List<T>` where a `Slice<T>` is expected is passed as a view of the whole list (#92)
+- `Dir::sync` is public, and `fs::sync_dir(path)` (#92)
+- `nabi add` takes several packages (#90)
+- `nabi build -v` shows the nabicc commands of `c.sources` (#90)
+- Warning `borrowed_ref_call`: a `ref self` call on a borrowed `Drop` parameter, whose change is lost; it says to take `ref x` (#95)
+- `@derive_attr(attr, key)` / `@has_derive_attr(attr, key)` read one `key = value` of a field's derive attribute, and declared keys take `key = literal` (#96)
+- Lint `unused_fields` for a private struct field that is never read (#96)
+
+### Changed
+
+- `nabi fmt` sorts the names inside a `use a::{..}` group (#90)
+- `nabi bindgen` writes C integer types as `c_int` etc. and `void *` as `CPtr<c_void>` (#90)
+
+### Fixed
+
+- `nabi fmt` before the first build no longer fails on a dependency's operators: it fetches the dependency first (#71)
+- Stdout written to a pipe or file is no longer lost when SIGTERM, SIGINT or SIGHUP (Windows: Ctrl-C, Ctrl-Break, console close) ends the process (#88)
+- `set_len` on a `File::append` handle no longer fails with access denied on Windows (#88)
+- `nabi test` builds `tests/` against the library only in a package with both `src/lib.nabi` and `src/main.nabi` (#89)
+- A match arm after a block arm (`0 => {}` then `-1 =>` or `("b", 1) =>`) parses as its own arm (#93)
+- A tuple type pattern `(k, v): (str, str) =>` parses in a match arm, as in `if let` (#93)
+- Let-else takes an or-pattern (`let A(s) | B(s) = t else { .. };`) (#93)
+- `x is E::V(_)` gives a clear error that says to write `x is E::V` or `if let` / `match` (#93)
+- E0100 on type patterns against `any | none` and E0102 say what to write (#93)
+- `nabi fmt` lines up a multi-line `catch` chain (#90)
+- An unchanged C source of a package compiles again on every Windows build (#90)
+- The Windows C headers error from another host says to build on Windows (#90)
+- The cannot-run message for another OS names its first option (#90)
+- `reflect::cast::<T>` and `Field::get_as::<T>` read the `T` a `T | none` field holds, and `set_field` on a `T | none` field takes a `T` (#91)
+- Debug builds give a large `match` a stack frame of about one arm's temporaries, not the sum of all arms (#94)
+- A trait default method on a generic impl (`!=` from `PartialEq` on `impl<V> PartialEq for P<V>`) compiles in a `const` and at run time (#95)
+- A field write lost on a copy (E0057) is an error when the package's library is built, as in an executable (#95)
+- An error in derive-generated code points at the use (`in this #[derive(X)]`) and the field it came from (#96)
+- `--emit=expansions` shows macro calls inside an expansion expanded (#96)
+- `if try? f() is T` and an operator after `try .. catch` get a help that says what to write (#96)
+- A type mismatch on a derive attribute's value or a macro's result no longer names the macro in its help (#96)
+
+<!-- silent: #69 #86 #98 -->
+
 ## 0.1.8 (2026-11-28)
 
 <!-- begin summary -->
