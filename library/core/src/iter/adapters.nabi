@@ -70,6 +70,40 @@ impl<I: DoubleEndedIterator> DoubleEndedIterator for Filter<I> {
     }
 }
 
+/// The iterator `filter_map` returns: the items `f` gives a value for.
+#[must_use("iterator is lazy and does nothing unless consumed: walk it with `for`, or call `{}.collect()`")]
+pub struct FilterMap<I, U> {
+    pub(pkg) it: I;
+    pub(pkg) f: fn(I::Item) -> (U | none);
+}
+
+impl<I: Iterator, U> Debug for FilterMap<I, U> {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("FilterMap") }
+}
+
+impl<I: Iterator, U> Iterator for FilterMap<I, U> {
+    type Item = U;
+    const fn next(ref self) -> U | none {
+        while let x: I::Item = self.it.next() {
+            if let y: U = (self.f)(x) {
+                return y;
+            }
+        }
+        none
+    }
+}
+
+impl<I: DoubleEndedIterator, U> DoubleEndedIterator for FilterMap<I, U> {
+    const fn next_back(ref self) -> U | none {
+        while let x: I::Item = self.it.next_back() {
+            if let y: U = (self.f)(x) {
+                return y;
+            }
+        }
+        none
+    }
+}
+
 /// The iterator `enumerate` returns: `(index, item)` pairs from the
 /// start index.
 #[must_use("iterator is lazy and does nothing unless consumed: walk it with `for`, or call `{}.collect()`")]

@@ -24,7 +24,7 @@ pub use core::error::{
 pub use core::fmt::{Debug, Display, RichDisplay};
 pub use core::fmt::{Formatter, FmtError};
 pub use core::future::{Future, IntoFuture};
-pub use core::io::{Read, Write, AsyncRead, AsyncWrite};
+pub use core::io::{IoError, Read, Write, AsyncRead, AsyncWrite};
 pub use core::iter::{Iterator, IntoIterator, FromIterator, TryIterator};
 pub use core::marker::{Clone, Copy, Drop, Default, Send, Sync};
 pub use core::num::bigfloat::Float;

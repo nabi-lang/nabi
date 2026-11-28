@@ -196,6 +196,12 @@ pub unsafe extern "C" fn nabi_stdio_write_buf(
     )
 }
 
+/// Whether `fd` is a terminal (on Windows a console): 1 or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_is_terminal(fd: i32) -> i32 {
+    i32::from(sys::is_terminal(fd))
+}
+
 /// Write out the stdout buffer: 0 or `-errno`.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_stdio_flush() -> i32 {
