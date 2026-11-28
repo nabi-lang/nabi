@@ -206,7 +206,6 @@ fn bindgen_binds_a_c_library() {
         "pub const TINY_SUM: i32 = 7;",
         "#[repr(C)]\npub struct tiny_point {\n    pub x: c_int;\n    pub y: c_int;\n}",
         "pub type tiny_id = i32;",
-        "pub type tiny_color = c_uint;",
         "pub struct tiny_opaque;",
         "pub type tiny_handle = tiny_opaque;",
         "pub union tiny_value {",
@@ -226,6 +225,13 @@ fn bindgen_binds_a_c_library() {
     ] {
         assert!(nabi.contains(want), "missing {want:?} in:\n{nabi}");
     }
+    // An enum of small values is `int` under MSVC, `unsigned int` elsewhere.
+    let color = if cfg!(target_env = "msvc") {
+        "pub type tiny_color = c_int;"
+    } else {
+        "pub type tiny_color = c_uint;"
+    };
+    assert!(nabi.contains(color), "missing {color:?} in:\n{nabi}");
     // `FILE` comes along from <stdio.h>, the rest of it does not.
     assert!(
         nabi.contains("pub type FILE = ") || nabi.contains("pub struct FILE"),
