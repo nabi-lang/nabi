@@ -2,7 +2,7 @@
 // literal suffix `i` makes the imaginary part: `3.0 + 4.0i` is
 // `Complex { re: 3.0, im: 4.0 }`.
 
-use core::num::{FloatingPoint, Zero, One};
+use core::num::{FloatingPoint, One, Zero};
 
 /// A complex number `re + im * i`. Arithmetic with another `Complex` or
 /// with a real `T` on either side (`2.0 * z`, `z + 1.0`); `==` compares

@@ -8,8 +8,10 @@
 //! of an inline `mod x { }` regroup as `pub mod`, `mod`, `pub use`, `use`
 //! (any `pub(..)` counts as `pub`), sorted within each group, with one
 //! blank line between groups and none inside one. Comments, docs and
-//! attributes right above an item move with it.
+//! attributes right above an item move with it. The names inside a
+//! `use a::{..}` group are sorted the same way, anywhere in the file.
 
+mod group;
 mod header;
 
 use nabic_lexer::{Lexer, TokenKind};
@@ -43,8 +45,12 @@ fn format_source(src: &str) -> Result<String, String> {
 fn format_source_with(src: &str, file: &str, ops: &[String]) -> Result<String, String> {
     let out = layout(src, &lex(src, file, ops)?);
     // The same tokens, so the relayout lexes.
-    let tokens = lex(&out, file, ops)?;
-    Ok(header::reorder(&out, &tokens))
+    let mut tokens = lex(&out, file, ops)?;
+    let sorted = group::sort(&out, &tokens);
+    if sorted != out {
+        tokens = lex(&sorted, file, ops)?;
+    }
+    Ok(header::reorder(&sorted, &tokens))
 }
 
 /// The tokens of `src`, with `ops` and the file's own extension operators.
@@ -96,6 +102,9 @@ fn layout(src: &str, tokens: &[nabic_lexer::Token]) -> String {
     let mut stack: Vec<(usize, usize)> = Vec::new();
     let mut next_tok = 0;
     let mut blank_run = 0usize;
+    // (stack depth, indent) of the last `catch` / `finally` line, so the
+    // clauses of one chain line up.
+    let mut clause: Option<(usize, usize)> = None;
     let mut ls = 0;
     while ls < src.len() {
         let le = src[ls..].find('\n').map_or(src.len(), |i| ls + i);
@@ -124,23 +133,33 @@ fn layout(src: &str, tokens: &[nabic_lexer::Token]) -> String {
             .get(next_tok)
             .map(|t| (t.span.start as usize, &t.kind));
         let closes_first = first.is_some_and(|(at, k)| at == ls + lead && is_close(k));
+        let clause_first = first.is_some_and(|(at, k)| {
+            at == ls + lead && matches!(k, TokenKind::Ident(w) if w == "catch" || w == "finally")
+        });
         // Keep extra indentation only on a continuation line, whose previous
         // token doesn't end a statement, item or list entry.
-        let continuation = next_tok > 0
-            && !matches!(
-                tokens[next_tok - 1].kind,
-                TokenKind::Semi
-                    | TokenKind::Comma
-                    | TokenKind::LBrace
-                    | TokenKind::RBrace
-                    | TokenKind::LParen
-                    | TokenKind::LBracket
-                    | TokenKind::RBracket
-                    | TokenKind::HashLBracket
-                    | TokenKind::HashBangLBracket
-            );
+        let continuation = clause_first
+            || next_tok > 0
+                && !matches!(
+                    tokens[next_tok - 1].kind,
+                    TokenKind::Semi
+                        | TokenKind::Comma
+                        | TokenKind::LBrace
+                        | TokenKind::RBrace
+                        | TokenKind::LParen
+                        | TokenKind::LBracket
+                        | TokenKind::RBracket
+                        | TokenKind::HashLBracket
+                        | TokenKind::HashBangLBracket
+                );
+        // A clause after the `}` of the one before it takes that one's indent.
+        let after_clause = clause_first
+            && next_tok > 0
+            && tokens[next_tok - 1].kind == TokenKind::RBrace
+            && clause.is_some_and(|(d, _)| d == stack.len());
         let new = match (closes_first, stack.last()) {
             _ if starts_verbatim => orig,
+            _ if after_clause => clause.map_or(0, |(_, i)| i),
             (true, Some(&(_, n))) => n,
             (false, Some(&(o, n))) if continuation => n + INDENT + orig.saturating_sub(o + INDENT),
             (false, Some(&(_, n))) => n + INDENT,
@@ -154,6 +173,11 @@ fn layout(src: &str, tokens: &[nabic_lexer::Token]) -> String {
         }
         out.push_str(body);
         out.push('\n');
+        if clause_first && !starts_verbatim {
+            clause = Some((stack.len(), new));
+        } else if !closes_first && clause.is_some_and(|(d, _)| stack.len() <= d) {
+            clause = None;
+        }
         while let Some(t) = tokens.get(next_tok) {
             if t.span.start as usize >= le || t.kind == TokenKind::Eof {
                 break;
@@ -300,6 +324,20 @@ mod tests {
     }
 
     #[test]
+    fn lines_up_catch_chain() {
+        let src = "let x = try f(\"a\")\n    catch e: i32 {\n        0\n    }\n    catch e: str {\n        1\n    }\nfinally {\n    2\n};\nprintln(x);\n";
+        let want = "let x = try f(\"a\")\n    catch e: i32 {\n        0\n    }\n    catch e: str {\n        1\n    }\n    finally {\n        2\n    };\nprintln(x);\n";
+        assert_eq!(format_source(src).unwrap(), want);
+        assert_eq!(format_source(want).unwrap(), want);
+        let src = "fn g() {\n    let x = try f()\n        catch e: i32 {\n            0\n        }\n    catch e: str {\n        1\n    };\n}\n";
+        let want = "fn g() {\n    let x = try f()\n        catch e: i32 {\n            0\n        }\n        catch e: str {\n            1\n        };\n}\n";
+        assert_eq!(format_source(src).unwrap(), want);
+        // Written on the `}` line, a clause stays there.
+        let src = "let x = try f()\n    catch e: i32 {\n        0\n    } catch e: str {\n        1\n    };\n";
+        assert_eq!(format_source(src).unwrap(), src);
+    }
+
+    #[test]
     fn keeps_optional_last_semi() {
         let src = "fn f() {\n  while i < 2 { i += 1 }\n    { let x = 1; }\n  let y = 2\n}\n";
         assert_eq!(
@@ -342,6 +380,13 @@ mod tests {
         let src = "pub mod b;\n// on a\npub mod a;\nuse x; fn f() {}\nuse c;\n";
         let want = "// on a\npub mod a;\npub mod b;\nuse x; fn f() {}\nuse c;\n";
         assert_eq!(format_source(src).unwrap(), want);
+        // Names inside a group sort as lines do; one with a comment stays.
+        let src = "use z::{y, pkg, b::{d, c}, A as X,};\nuse a::{\n    q,\n    p,\n};\n\
+                   fn f() {\n    use m::{b, a};\n}\nuse c::{b, a}; // x\nuse k::{b, /* x */ a};\n";
+        let want = "use a::{\n    p,\n    q,\n};\nuse z::{pkg, A as X, b::{c, d}, y,};\n\
+                    fn f() {\n    use m::{a, b};\n}\nuse c::{a, b}; // x\nuse k::{b, /* x */ a};\n";
+        assert_eq!(format_source(src).unwrap(), want);
+        assert_eq!(format_source(want).unwrap(), want);
         let src = "#!/usr/bin/env nabi\nuse b;\nuse a;\n";
         let want = "#!/usr/bin/env nabi\nuse a;\nuse b;\n";
         assert_eq!(format_source(src).unwrap(), want);

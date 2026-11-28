@@ -12,7 +12,7 @@ use bare::mem::GcBuf;
 use core::io::IoError;
 use std::fs;
 use std::fs::Metadata;
-use std::sys::{fetch, text_of, list_of_str};
+use std::sys::{fetch, list_of_str, text_of};
 
 /// A filesystem path, held as text. Not checked against the filesystem
 /// until an fs call uses it.

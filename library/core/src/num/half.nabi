@@ -11,7 +11,7 @@
 //! of the `f32` values. `f16` <-> `f32` runs on the CPU where it
 //! converts (x86-64 with F16C, arm64), else in the runtime.
 
-use core::num::{Zero, One};
+use core::num::{One, Zero};
 
 /// IEEE 754 binary16: 1 sign, 5 exponent and 10 significand bits.
 #[lang("f16_type")]

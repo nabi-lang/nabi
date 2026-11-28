@@ -2,7 +2,7 @@
 
 use core::crypto::HashAlgorithm;
 use core::crypto::Secret;
-use core::crypto::curve25519::{EdPoint, ge_base, ge_add, ge_negate, ge_encode, ge_decode, ge_mul_ct, sc25519_reduce, sc25519_muladd, sc25519_is_canonical};
+use core::crypto::curve25519::{EdPoint, ge_add, ge_base, ge_decode, ge_encode, ge_mul_ct, ge_negate, sc25519_is_canonical, sc25519_muladd, sc25519_reduce};
 use core::crypto::sha2::Digest;
 
 /// A signing key: the 32-byte seed and its expansion, in secret

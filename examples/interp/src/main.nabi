@@ -2,7 +2,7 @@
 
 // `pub` only so that tests/, which `nabi test` 0.1.8 also builds against
 // this executable, finds the same names through `pkg::` as in the library.
-pub use interp::{parser, Interp, LangError, Value};
+pub use interp::{Interp, LangError, Value, parser};
 
 use core::io;
 use std::{env, fs, process, thread};

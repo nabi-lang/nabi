@@ -6,7 +6,7 @@
 use core::crypto::HashAlgorithm;
 use core::crypto::constant_time_eq;
 use std::net::tls::der;
-use std::net::tls::der::{Der, SEQUENCE, INTEGER, BIT_STRING, OCTET_STRING, NULL, OID, GENERALIZED_TIME};
+use std::net::tls::der::{BIT_STRING, Der, GENERALIZED_TIME, INTEGER, NULL, OCTET_STRING, OID, SEQUENCE};
 use std::net::tls::x509;
 use std::net::tls::x509::CertInfo;
 use std::net::tls::{TlsError, TlsErrorKind};

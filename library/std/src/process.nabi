@@ -27,7 +27,7 @@
 //! context. A burst that fills the pipe drops signals.
 
 use bare::mem::{GcBuf, buf_new};
-use core::io::{Close, IoError, IoErrorKind, Read, Write, AsyncRead, AsyncWrite, AsyncClose};
+use core::io::{AsyncClose, AsyncRead, AsyncWrite, Close, IoError, IoErrorKind, Read, Write};
 use core::marker::replace;
 use core::str::Utf8Error;
 use std::env;
@@ -42,7 +42,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::os::windows::io::{AsRawHandle, IntoRawHandle, RawHandle, raw_handle};
 use std::path::AsPath;
 use std::path::Path;
-use std::sys::{check, byte_buf, read_more, take_handle, use_begin, use_end, use_close, word_at};
+use std::sys::{byte_buf, check, read_more, take_handle, use_begin, use_close, use_end, word_at};
 use std::thread;
 
 /// Abnormal termination (`SIGABRT`); nothing is cleaned up.

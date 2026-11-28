@@ -42,7 +42,7 @@ use std::os::linux::net::TcpStreamExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, RawSocket, raw_socket, socket_fd};
-use std::sys::{check, would_block, region};
+use std::sys::{check, region, would_block};
 
 /// `TcpListener::incoming`: a view of the listener.
 #[must_use("iterator is lazy and does nothing unless consumed: walk it with `try for`, or call `try {}.collect()`")]

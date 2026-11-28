@@ -5,7 +5,7 @@
 use csv::FromRecord;
 use std::env;
 use std::fs;
-use table::{asc, col, count, desc, sum, SortKey, Table, TableError};
+use table::{SortKey, Table, TableError, asc, col, count, desc, sum};
 
 /// Regions a row may name.
 const REGIONS: List<str> = ["North", "South", "East", "West"];

@@ -15,7 +15,7 @@ use core::crypto::ecdsa::EcCurve;
 use core::crypto::{ecdsa, ed25519, rsa};
 use std::net::tls::TlsError;
 use std::net::tls::der;
-use std::net::tls::der::{Der, SEQUENCE, SET, INTEGER, BIT_STRING, OCTET_STRING, NULL, OID, BOOLEAN, UTC_TIME, GENERALIZED_TIME};
+use std::net::tls::der::{BIT_STRING, BOOLEAN, Der, GENERALIZED_TIME, INTEGER, NULL, OCTET_STRING, OID, SEQUENCE, SET, UTC_TIME};
 
 /// A subject public key.
 pub(pkg) enum PubKey {

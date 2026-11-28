@@ -4,7 +4,7 @@
 //! takes ownership of a value and `IntoRaw*` gives it up. The values are
 //! the full pointer-sized HANDLE and the SOCKET as Win32 gives them.
 
-use core::io::{Stdin, Stdout, Stderr};
+use core::io::{Stderr, Stdin, Stdout};
 
 /// A Win32 `HANDLE`.
 pub type RawHandle = isize;

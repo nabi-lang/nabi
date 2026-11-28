@@ -1,7 +1,7 @@
 //! X25519 (RFC 7748): Diffie-Hellman on Curve25519's u coordinate.
 
 use core::crypto::Secret;
-use core::crypto::curve25519::{Fe25519, f25519_zero, f25519_one, f25519_small, f25519_add, f25519_sub, f25519_mul, f25519_sq, f25519_invert, f25519_cswap, f25519_to_bytes, f25519_from_bytes};
+use core::crypto::curve25519::{Fe25519, f25519_add, f25519_cswap, f25519_from_bytes, f25519_invert, f25519_mul, f25519_one, f25519_small, f25519_sq, f25519_sub, f25519_to_bytes, f25519_zero};
 
 /// A private key: 32 bytes in secret storage (clamped when used, as
 /// RFC 7748 says). It has one owner (`let b = a` moves it); `wipe` and
