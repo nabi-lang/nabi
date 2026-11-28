@@ -244,6 +244,7 @@ pub const FILE_TYPE_CHAR: DWORD = 2;
 pub const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
 pub const STD_OUTPUT_HANDLE: DWORD = -11i32 as DWORD;
 pub const STD_ERROR_HANDLE: DWORD = -12i32 as DWORD;
+pub const ENABLE_VIRTUAL_TERMINAL_PROCESSING: DWORD = 0x0004;
 
 pub const MEM_COMMIT: DWORD = 0x1000;
 pub const MEM_RESERVE: DWORD = 0x2000;
@@ -388,6 +389,7 @@ unsafe extern "system" {
     pub fn GetStdHandle(which: DWORD) -> HANDLE;
     pub fn GetFileType(h: HANDLE) -> DWORD;
     pub fn GetConsoleMode(h: HANDLE, mode: *mut DWORD) -> BOOL;
+    pub fn SetConsoleMode(h: HANDLE, mode: DWORD) -> BOOL;
     pub fn WriteConsoleW(
         h: HANDLE,
         buf: *const u16,

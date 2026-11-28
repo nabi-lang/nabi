@@ -144,6 +144,15 @@ impl File {
         }
     }
 
+    /// Whether the file is a terminal (`/dev/tty`; on Windows `CON`);
+    /// `false` once closed.
+    pub fn is_terminal(self) -> bool {
+        let fd = try self.live() catch _ { return false; };
+        let t = unsafe { nabi_is_terminal(fd) } != 0;
+        self.done();
+        t
+    }
+
     /// Flush data and metadata to the device (`fsync`).
     pub fn sync_all(self) throws (IoError) {
         let fd = try self.live();
@@ -551,6 +560,14 @@ pub fn write_atomic<P: AsPath, D: AsBytes>(path: P, data: D) throws (IoError) {
     let dir_path = if parent.as_str() == "" { Path::new(".") } else { parent };
     let d = try Dir::root().open_dir(dir_path);
     try d.sync() catch _ {}; // some filesystems refuse fsync on a directory
+    try d.close();
+}
+
+/// `fsync` the directory `path`, so a file created, renamed or removed
+/// in it stays so after a crash (`Dir::sync`; Windows: nothing to do).
+pub fn sync_dir<P: AsPath>(path: P) throws (IoError) {
+    let d = try Dir::root().open_dir(path);
+    try d.sync() catch e { try d.close() catch _ {}; throw e; };
     try d.close();
 }
 

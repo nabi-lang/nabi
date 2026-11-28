@@ -119,6 +119,8 @@ extern "nabi" {
     fn nabi_stdio_write(fd: i32, s: str, newline: i32) -> i32;
     fn nabi_stdio_write_buf(fd: i32, buf: GcBuf<u8>, off: usize, len: usize) -> i32;
     fn nabi_stdio_flush() -> i32;
+    // 1 when the fd is a terminal (a console on Windows), else 0.
+    fn nabi_is_terminal(fd: i32) -> i32;
     fn nabi_stdin_read(buf: GcBuf<u8>, off: usize, len: usize, delim: i32) -> isize;
 
     // Files and directories.

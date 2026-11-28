@@ -621,6 +621,11 @@ pub(crate) const SLICE: &str = "core::collections::slice::Slice";
 
 pub(crate) const SLICE_MUT: &str = "core::collections::slice::SliceMut";
 
+/// `ty` is `Slice<T>`.
+pub(crate) fn is_slice(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
+    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_def(*id).name) == SLICE)
+}
+
 /// `ty` is `SliceMut<T>`.
 pub(crate) fn is_slice_mut(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
     matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_def(*id).name) == SLICE_MUT)
@@ -632,18 +637,32 @@ pub(crate) fn is_list(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
 }
 
 /// A `List<T>` in a `SliceMut<T>` slot: a writable view of the whole
-/// list. Anything else is left to `coerce`.
+/// list; in a `Slice<T>` slot, `xs[:]`. Anything else is left to
+/// `coerce`.
 pub(crate) fn list_into_view(ctx: &mut LowerCtx<'_>, slot: &HirTy, value: HirExpr) -> HirExpr {
     let (HirTy::Struct(want), HirTy::Struct(have)) = (slot, &value.ty) else {
         return value;
     };
-    if !is_slice_mut(ctx, slot) || !is_list(ctx, &value.ty) {
+    let read_only = is_slice(ctx, slot);
+    if !(read_only || is_slice_mut(ctx, slot)) || !is_list(ctx, &value.ty) {
         return value;
     }
     if ctx.struct_def(*want).generic_args != ctx.struct_def(*have).generic_args {
         return value;
     }
     let span = value.span;
+    if read_only {
+        let whole = Expr {
+            kind: ExprKind::Slice {
+                target: Box::new(splice(ctx, value)),
+                start: None,
+                end: None,
+                step: None,
+            },
+            span,
+        };
+        return lower_expected(ctx, &whole, slot.clone());
+    }
     let none = Expr {
         kind: ExprKind::Literal(AstLit::None),
         span,

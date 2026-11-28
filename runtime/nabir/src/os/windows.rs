@@ -121,6 +121,23 @@ fn put_wide(buf: *mut u8, off: usize, len: usize, w: &[u16]) -> isize {
     put(buf, off, len, narrow(w).as_slice())
 }
 
+/// ANSI escapes on a console: virtual terminal processing on the
+/// console output handles. A console that refuses it (before Windows
+/// 10) or a handle that is no console is left as it is.
+pub fn console_vt() {
+    for fd in [1, 2] {
+        let h = h(fd);
+        let mut mode = 0;
+        // SAFETY: valid out-pointer; any handle value is accepted.
+        if unsafe { win::GetConsoleMode(h, &mut mode) } != 0
+            && mode & win::ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0
+        {
+            // SAFETY: as above; a failure changes nothing.
+            unsafe { win::SetConsoleMode(h, mode | win::ENABLE_VIRTUAL_TERMINAL_PROCESSING) };
+        }
+    }
+}
+
 /// The handle behind `fd`.
 fn h(fd: i32) -> HANDLE {
     sys::handle(fd)

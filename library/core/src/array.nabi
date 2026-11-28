@@ -151,6 +151,18 @@ impl<T, const N: usize> [T; N] {
     }
 }
 
+/// `for x in a`, `xs.extend(a)`: the elements front to back, over a copy.
+impl<T, const N: usize> IntoIterator for [T; N] {
+    type IntoIter = SliceIter<T>;
+    type Item = T;
+    const fn into_iter(self) -> SliceIter<T> { self.iter() }
+}
+
+impl<const N: usize> [str; N] {
+    /// The elements with `sep` between each two: `["a", "b"].join(", ")`.
+    pub const fn join(self, sep: str) -> str { self[:].join(sep) }
+}
+
 impl<T: PartialEq, const N: usize> [T; N] {
     /// `true` when an element equals `x`.
     pub const fn contains(self, x: T) -> bool {
