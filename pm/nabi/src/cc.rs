@@ -104,8 +104,30 @@ pub fn compile(u: &Unit<'_>) -> Result<Vec<PathBuf>, String> {
         }
         objects.push(obj);
     }
+    let verbose = !u.quiet && crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed);
     if !jobs.is_empty() && !u.quiet {
         eprintln!("   Compiling {} C source(s) of {}", jobs.len(), u.package);
+    } else if verbose {
+        eprintln!(
+            "       Fresh {} C source(s) of {}",
+            objects.len(),
+            u.package
+        );
+    }
+    if verbose {
+        for (src, obj, dep, _) in &jobs {
+            let mut line = vec![nabicc.display().to_string()];
+            line.extend(args.iter().cloned());
+            line.extend([
+                src.display().to_string(),
+                "-o".to_owned(),
+                obj.display().to_string(),
+                "-MD".to_owned(),
+                "-MF".to_owned(),
+                dep.display().to_string(),
+            ]);
+            eprintln!("     Running `{}`", line.join(" "));
+        }
     }
     // Side by side, one nabicc each.
     let children: Vec<_> = jobs
