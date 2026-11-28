@@ -1,6 +1,6 @@
 name: CI / Examples
 
-# The packages in examples/ against the release install.sh names: each one
+# The packages in examples/ against the latest published release: each one
 # builds, is formatted, lints clean and passes its tests, on every host
 # family. Weekly too, so a package update that breaks one shows up.
 on:
@@ -30,10 +30,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The latest published release: a release commit names its version in
+      # install.sh before the archives exist.
+      - name: Find the latest release
+        id: latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Install nabi
         if: runner.os != 'Windows'
         env:
           NABI_NO_MODIFY_PATH: "1"
+          NABI_VERSION: ${{ steps.latest.outputs.version }}
         run: |
           sh install.sh
           echo "$HOME/.nabi/bin" >> "$GITHUB_PATH"
@@ -42,6 +53,7 @@ jobs:
         shell: pwsh
         env:
           NABI_NO_MODIFY_PATH: "1"
+          NABI_VERSION: ${{ steps.latest.outputs.version }}
         run: |
           ./install.ps1
           "$env:USERPROFILE\.nabi\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
