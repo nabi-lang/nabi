@@ -27,9 +27,11 @@
 //! pointer are not followed. A cancelled task leaves through its
 //! cleanups: that path is not checked for a missing close.
 
+mod borrowed;
 mod flow;
 mod release;
 
+pub(crate) use crate::lower::affine::borrowed::borrowed;
 pub(crate) use crate::lower::affine::release::*;
 pub(crate) use nabic_hir_check::is_hole_temp;
 

@@ -285,7 +285,13 @@ pub(crate) fn generic_trait_impl(
             .collect();
         GenericMethod {
             def: std::sync::Arc::new(def),
-            self_ty: impl_def.self_ty.clone(),
+            // A trait default resolves in the trait's module; the target
+            // stays the impl's.
+            self_ty: if def_module == module {
+                impl_def.self_ty.clone()
+            } else {
+                impl_target_from(impl_def, module)
+            },
             target: None,
             info: MethodInfo {
                 module: def_module.to_owned(),
@@ -362,7 +368,7 @@ pub(crate) fn generic_trait_impl(
             // `trait Contains<Item>` + `impl<T> Contains<T> for L<T>`: the
             // default's signature sees `Item = T`.
             let mut tm = tm.clone();
-            let mut args = trait_param_args(td, impl_def);
+            let mut args = trait_param_args_from(td, impl_def, module);
             supertrait_projections(&tm, td, impl_def, &mut args);
             subst_assoc_sig(&mut tm, &args);
             methods.insert(tm.name.clone(), template(&tm, &trait_module, false));

@@ -167,7 +167,7 @@ pub(crate) fn captured_copy_write(ctx: &LowerCtx<'_>, recv: &HirExpr, method: &s
 /// tuples, arrays and enums of them, none with a `Drop`): a copy of it
 /// shares nothing, so a change to the copy reaches no one. Handles and
 /// resources (`Cell`, `File`, a socket) share their state.
-fn plain_value(ctx: &LowerCtx<'_>, ty: &HirTy, depth: u32) -> bool {
+pub(crate) fn plain_value(ctx: &LowerCtx<'_>, ty: &HirTy, depth: u32) -> bool {
     if depth > DROP_GLUE_DEPTH {
         return false;
     }

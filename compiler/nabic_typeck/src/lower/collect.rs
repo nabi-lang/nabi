@@ -513,6 +513,21 @@ pub fn lower_full(
             .zip(&program.items),
     );
     dropped.extend(input.cfg_dropped.iter().cloned());
+    // The package's own code built as a library (`lib<name>.a`, or its
+    // `lib.nabi` beside `main.nabi`) is the user's too.
+    let own = |m: &str| {
+        let p = package_of(m);
+        !p.is_empty()
+            && (input.lib.as_deref() == Some(p) || input.own_library.as_deref() == Some(p))
+    };
+    let lost = nabic_hir_check::lostwrite::check(
+        program
+            .items
+            .iter()
+            .zip(&input.item_modules)
+            .filter(|(_, m)| own(m))
+            .map(|(i, _)| i),
+    );
     let (mut lib, mut user) = (Program::default(), Program::default());
     let (mut lib_modules, mut user_modules) = (Vec::new(), Vec::new());
     for (item, module) in program.items.into_iter().zip(&input.item_modules) {
@@ -621,6 +636,7 @@ pub fn lower_full(
     module
         .diagnostics
         .extend(nabic_hir_check::lostwrite::check(&user.items));
+    module.diagnostics.extend(lost);
     crate::note_dropped(&mut module.diagnostics, &dropped);
     module
 }
@@ -848,6 +864,7 @@ fn finish<'a>(
         *env.auto_memo.borrow_mut() = None;
         k
     });
+    crate::lower::affine::borrowed(&env, &functions, &keeps, &own);
     let summaries = nabic_diagnostic::time("hir handoff check", || {
         *env.auto_memo.borrow_mut() = Some(HashMap::default());
         let (diags, s) = nabic_hir_check::handoff::check(

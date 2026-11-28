@@ -84,7 +84,7 @@ const fn key(s: Span) -> (u32, u32) {
 }
 
 /// The lost writes in the bodies of `items`, as errors.
-pub fn check(items: &[Item]) -> Vec<NabiDiagnostic> {
+pub fn check<'i>(items: impl IntoIterator<Item = &'i Item>) -> Vec<NabiDiagnostic> {
     let mut seen = HashSet::default();
     let mut out = Vec::new();
     let mut each = |f: &FnDef| {
@@ -128,7 +128,12 @@ fn check_fn(f: &FnDef) -> Vec<Lost> {
         return Vec::new();
     }
     let mut v = V {
-        fn_name: nabic_core::local::leaf(&f.name).into_owned(),
+        // `db::add` in a module file: the bare name.
+        fn_name: nabic_core::local::leaf(&f.name)
+            .rsplit("::")
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
         sig: Some(f.signature()),
         ..V::default()
     };
@@ -157,7 +162,8 @@ impl V {
         };
         sig.params[i].by_ref = true;
         sig.name.clone_from(&self.fn_name);
-        nabic_ast::print::print_fn_sig(&sig)
+        let s = nabic_ast::print::print_fn_sig(&sig);
+        s.strip_suffix(" -> ()").map_or(s.clone(), str::to_owned)
     }
 }
 

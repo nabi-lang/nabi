@@ -1,0 +1,39 @@
+// expect-exit: 0
+// expect-stdout: 0 2 2 1 1
+// expect-warning: borrowed_drop_ref_call.nabi:19:23
+// expect-warning: `bump` takes `ref self` and changes `h`, but `bump_twice` only borrows `h`: the change is lost when `bump_twice` returns
+// expect-warning: help: take `ref h` to change the caller's value: `fn bump_twice(ref h: H)`, and call it with `ref` before the argument
+// forbid-warning: but `bump_ref`
+// forbid-warning: but `bump_kept`
+// forbid-warning: but `bump_read`
+// forbid-warning: but `note`
+
+// A `Drop` value passed as a plain parameter is borrowed, so a `ref self`
+// call on it changes the callee's copy. Not warned: a `ref` parameter,
+// a parameter the body keeps (returns), one it reads afterwards, and a
+// type whose state is behind a handle.
+struct H { n: i32; }
+impl Drop for H { fn drop(ref self) {} }
+impl H { fn bump(ref self) { self.n += 1; } }
+
+fn bump_twice(h: H) { h.bump(); h.bump(); }
+fn bump_ref(ref h: H) { h.bump(); h.bump(); }
+fn bump_kept(h: H) -> H { h.bump(); h }
+fn bump_read(h: H) -> i32 { h.bump(); h.n }
+
+struct Log { lines: List<str>; }
+impl Drop for Log { fn drop(ref self) {} }
+impl Log { fn add(ref self, s: str) { self.lines.push(s); } }
+fn note(l: Log) { l.add("x"); }
+
+fn main() {
+    let h = H { n: 0 };
+    bump_twice(h);
+    let a = H { n: 0 };
+    bump_ref(ref a);
+    let k = bump_kept(H { n: 1 });
+    let r = bump_read(H { n: 0 });
+    let l = Log { lines: [] };
+    note(l);
+    println(f"{h.n} {a.n} {k.n} {r} {l.lines.len()}");
+}

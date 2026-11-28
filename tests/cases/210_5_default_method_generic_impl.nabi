@@ -1,0 +1,28 @@
+// expect-exit: 0
+// expect-stdout: true true false true true
+
+// A trait default (`PartialEq::ne`) on a generic impl sees the impl's
+// target and arguments where the impl is written, not in the trait's
+// module: in a `const`, at run time, from a module, with `Rhs` given.
+
+mod shapes {
+    pub struct Q<V> { pub v: V; }
+
+    impl<V: PartialEq> PartialEq<Q<V>> for Q<V> {
+        const fn eq(self, rhs: Q<V>) -> bool { self.v == rhs.v }
+    }
+}
+
+struct P<V> { v: V; }
+
+impl<V: PartialEq> PartialEq for P<V> {
+    const fn eq(self, rhs: P<V>) -> bool { self.v == rhs.v }
+}
+
+const NE: bool = P { v: 1.0 } != P { v: 2.0 };
+const QNE: bool = shapes::Q { v: 1 } != shapes::Q { v: 2 };
+
+fn main() {
+    let same = P { v: "a" } != P { v: "a" };
+    println(f"{NE} {QNE} {same} {P { v: 1 } != P { v: 2 }} {shapes::Q { v: 'a' } != shapes::Q { v: 'b' }}");
+}

@@ -237,6 +237,27 @@ fn emit_ast_shows_derives_and_desugaring() {
     );
 }
 
+/// A write lost on a copy is an error in a library build too.
+#[test]
+fn library_build_reports_lost_writes() {
+    let dir = scratch("liblost");
+    let lib = dir.join("plib");
+    fs::create_dir_all(&lib).unwrap();
+    put(
+        lib.join("src/lib.nabi"),
+        "pub struct Db { pub n: i32; }\n\nimpl Db {\n    pub fn set(self) { self.n = 1; }\n}\n",
+    )
+    .unwrap();
+    let out = nabic(None, &dir, &["build", "plib"]);
+    assert_exit(&out, 1);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("`self.n` is set on a copy of the receiver")
+            && stderr.contains("take `ref self` to change the caller's value: `fn set(ref self)`"),
+        "{stderr}"
+    );
+}
+
 /// In a library build every function of the package is a root
 /// (even a private one nothing calls), library code it does not reach
 /// is dropped.
