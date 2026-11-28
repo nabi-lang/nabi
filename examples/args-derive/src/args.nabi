@@ -48,19 +48,22 @@ pub struct Meta {
     pub help: str = "";
 }
 
-// `#[arg(..)]` takes the keys `short` and `help`; a misspelt key is an
-// error at the field. `@derive_attr(arg, short)` is the value written.
-#[impl_derive_attribute(Args, arg(short, help))]
+// `#[arg(short = "v", help = "..")]` reaches the derive as the tokens
+// `short = "v", help = ".."`; rebuild them as a `Meta` literal, so a
+// misspelt key is a "no field" error from the compiler.
+#[impl_macro(meta)] @macro {
+    ( @rep[sep = ","] { @k: ident = @v: expr } ) => { pkg::args::Meta { @for @k { @k: @v, } } }
+}
+
+#[impl_derive_attribute(Args, arg)]
 pub @derive {
     impl pkg::args::Args for @Self {
         fn specs() -> List<pkg::args::Spec> {
             [@for_fields {
                 pkg::args::spec::<@field.type>(
                     @field.name.as_str(),
-                    pkg::args::Meta {
-                        @apply_if(@has_derive_attr(arg, short)) { short: @derive_attr(arg, short), }
-                        @apply_if(@has_derive_attr(arg, help)) { help: @derive_attr(arg, help), }
-                    },
+                    @apply_if(@has_derive_attr(arg)) { meta!(@derive_attr(arg)) }
+                    @apply_if(!@has_derive_attr(arg)) { pkg::args::Meta {} },
                     @apply_if(@field.has_default) { f"{@field.default:?}" }
                     @apply_if(!@field.has_default) { "" },
                 ),
