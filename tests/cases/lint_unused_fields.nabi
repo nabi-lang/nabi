@@ -1,8 +1,9 @@
 // A private field that is set but never read is warned. Not warned: one
 // read through a field access or a struct pattern, a `pub` field, a
-// `_`-prefixed one, and the fields of a struct with a derive.
-// expect-lint: 12:9 field `left` of `Box` is never read
-// expect-lint: 22:5 field `t` of `H` is never read
+// `_`-prefixed one, the fields of a struct with a derive, and one read
+// only in a generic impl nothing instantiates.
+// expect-lint: 13:9 field `left` of `Box` is never read
+// expect-lint: 23:5 field `t` of `H` is never read
 // expect-exit: 0
 // expect-stdout: 2 3 4 5 6
 
@@ -24,6 +25,17 @@ struct H {
     _keep: i32;
     q: i32;
     r: i32;
+}
+
+/// A generic holder: `seen` is read in `get`, which no caller instantiates.
+pub struct G<T> {
+    pub v: T;
+    seen: i32;
+}
+
+impl<T> G<T> {
+    /// How many it has seen.
+    pub fn get(self) -> i32 { self.seen }
 }
 
 fn r_of(h: H) -> i32 {
