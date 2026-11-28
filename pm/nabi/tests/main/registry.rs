@@ -745,6 +745,57 @@ fn resolver_skips_other_series() {
     );
 }
 
+/// `nabi add a b`: each package with the same options, one index update
+/// and one edit; `--path` / `--git` name one package.
+#[test]
+fn add_several_packages() {
+    let root = scratch("registry-add-many");
+    let home = root.join("home");
+    let index = root.join("index");
+    commit(
+        &index,
+        &[("config.nabion", "Config { api: \"http://127.0.0.1:1\" }\n")],
+    );
+    for kv in [
+        ["user.name", "t"],
+        ["user.email", "t@t"],
+        ["commit.gpgsign", "false"],
+    ] {
+        git(&index, &["config", kv[0], kv[1]]);
+    }
+    mirror(&home, &index.display().to_string());
+    publish_packages(&root, &home, &index);
+    let app = root.join("app");
+    write(&app.join("src/main.nabi"), "println(\"x\");\n");
+    write(&app.join("nabi.nabion"), APP0);
+    let out = nabi(&home, &app, &["add", "geom", "num@~1.0", "--dev"]);
+    ok(&out);
+    let err = text(&out.stderr);
+    assert_eq!(err.matches("Updating index").count(), 1, "{err}");
+    assert!(
+        err.contains("Added geom v0.3.0 (dev_deps)") && err.contains("Added num (dev_deps)"),
+        "{err}"
+    );
+    let m = read(&app.join("nabi.nabion"));
+    assert!(
+        m.contains("\"geom\": Dep::version(\"^0.3.0\"),")
+            && m.contains("\"num\": Dep::version(\"~1.0\"),")
+            && m.contains("dev_deps"),
+        "{m}"
+    );
+    // One name that does not resolve leaves nabi.nabion as it was.
+    fails(
+        &nabi(&home, &app, &["add", "num", "nope"]),
+        "no package named `nope`",
+    );
+    assert_eq!(read(&app.join("nabi.nabion")), m);
+    fails(
+        &nabi(&home, &app, &["add", "a", "b", "--path", "../x"]),
+        "`--path <dir>` is one package's source, and 2 packages are named: give it one, as \
+         `nabi add a --path <dir>`, and the others in a command of their own",
+    );
+}
+
 /// Registry packages end to end on a local index: publish (dry run and commit),
 /// `add` / lock / `update`, conflicts, yank, cksum checks, search.
 #[test]

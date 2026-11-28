@@ -3,10 +3,27 @@
 #[allow(clippy::wildcard_imports)]
 use crate::*;
 
-/// `nabi add` arguments and `--dev`. A registry package without `@req`
-/// gets an empty `req` for the caller to fill.
+const USAGE: &str = "usage: nabi add <name>[@<req>].. [--registry <url>] | <name> --path <dir> \
+                     | <name> --git <url> [--rev|--tag|--branch <r>]  [--dev] [--features <f,..>] \
+                     [--no-default-features] [--optional]";
+
+/// `nabi add` arguments for one package and `--dev`. A registry package
+/// without `@req` gets an empty `req` for the caller to fill.
 pub fn parse_dep_args(args: &[String]) -> Result<(Dep, bool), String> {
-    let mut name = None;
+    let (mut deps, dev) = parse_deps(args, "install")?;
+    if deps.len() > 1 {
+        return Err(format!(
+            "unexpected argument `{}`: `nabi install` takes one package; run it once for each",
+            deps[1].name
+        ));
+    }
+    Ok((deps.remove(0), dev))
+}
+
+/// `nabi add` arguments: each name with the same options, and `--dev`.
+/// `cmd` names the command in errors.
+pub fn parse_deps(args: &[String], cmd: &str) -> Result<(Vec<Dep>, bool), String> {
+    let mut names: Vec<String> = Vec::new();
     let (mut path, mut git, mut reference, mut dev) = (None, None, GitRef::Default, false);
     let mut registry = None;
     let (mut features, mut optional, mut default_features) = (Vec::new(), false, true);
@@ -42,22 +59,56 @@ pub fn parse_dep_args(args: &[String]) -> Result<(Dep, bool), String> {
             "--no-default-features" => default_features = false,
             "--optional" => optional = true,
             f if f.starts_with('-') => return Err(format!("unknown option `{f}`")),
-            n if name.is_none() => name = Some(n.to_owned()),
-            n => return Err(format!("unexpected argument `{n}`")),
+            n => names.push(n.to_owned()),
         }
     }
-    let usage = "usage: nabi add <name>[@<req>] [--registry <url>] | <name> --path <dir> | \
-                 <name> --git <url> [--rev|--tag|--branch <r>]  [--dev] [--features <f,..>] \
-                 [--no-default-features] [--optional]";
     if optional && dev {
         return Err("a dev dependency cannot be --optional".into());
     }
+    if let (Some(flag), [first, rest @ ..]) = (
+        path.as_ref()
+            .map(|_| "--path <dir>")
+            .or_else(|| git.as_ref().map(|_| "--git <url>")),
+        names.as_slice(),
+    ) {
+        if !rest.is_empty() {
+            return Err(format!(
+                "`{flag}` is one package's source, and {} packages are named: give it one, \
+                 as `nabi {cmd} {first} {flag}`, and the others in a command of their own",
+                names.len(),
+            ));
+        }
+    }
     // `nabi install --path / --git` may leave the name to the package.
-    let name = match name {
-        Some(n) => n,
-        None if path.is_some() || git.is_some() => String::new(),
-        None => return Err(usage.into()),
-    };
+    if names.is_empty() {
+        if path.is_none() && git.is_none() {
+            return Err(USAGE.into());
+        }
+        names.push(String::new());
+    }
+    let mut deps = Vec::new();
+    for name in names {
+        deps.push(one_dep(
+            name,
+            path.clone(),
+            git.clone(),
+            reference.clone(),
+            registry.clone(),
+            (&features, optional, default_features),
+        )?);
+    }
+    Ok((deps, dev))
+}
+
+/// One package of `nabi add` from its name and the shared options.
+fn one_dep(
+    name: String,
+    path: Option<String>,
+    git: Option<String>,
+    reference: GitRef,
+    registry: Option<String>,
+    (features, optional, default_features): (&[String], bool, bool),
+) -> Result<Dep, String> {
     let (name, req) = match name.split_once('@') {
         Some((n, r)) => (n.to_owned(), Some(r.to_owned())),
         None => (name, None),
@@ -87,17 +138,14 @@ pub fn parse_dep_args(args: &[String]) -> Result<(Dep, bool), String> {
         (Some(p), None) if reference == GitRef::Default => Source::Path(p),
         (None, Some(url)) => Source::Git { url, reference },
         (_, None) => return Err("--rev / --tag / --branch go with --git".into()),
-        _ => return Err(usage.into()),
+        _ => return Err(USAGE.into()),
     };
-    Ok((
-        Dep {
-            optional,
-            features,
-            default_features,
-            ..Dep::new(name, source)
-        },
-        dev,
-    ))
+    Ok(Dep {
+        optional,
+        features: features.to_vec(),
+        default_features,
+        ..Dep::new(name, source)
+    })
 }
 
 /// The manifest to edit, created if missing: the package's for `add` /
@@ -250,13 +298,13 @@ pub(crate) fn cmd_add(g: &Global, args: &[String]) -> Result<i32, String> {
     if args.iter().any(|a| a == "--native") {
         return add_native(g, &args, None, script.as_deref());
     }
-    let (dep, dev) = parse_dep_args(&args)?;
-    if dep.name.is_empty() {
+    let (deps, dev) = parse_deps(&args, "add")?;
+    if deps.iter().any(|d| d.name.is_empty()) {
         return Err("usage: nabi add <name> --path <dir> | <name> --git <url> ..".into());
     }
     match script {
-        Some(file) => add_to_script(g, dep, dev, &file),
-        None => add_dep(g, dep, dev, None),
+        Some(file) => add_to_script(g, deps, dev, &file),
+        None => add_deps(g, deps, dev, None),
     }
 }
 
@@ -329,85 +377,117 @@ pub(crate) fn edit_script(
     Ok(true)
 }
 
-/// `nabi add <dep> <file.nabi>`; a path dep is made relative to the script.
+/// `nabi add <dep>.. <file.nabi>`; a path dep is made relative to the
+/// script.
 pub(crate) fn add_to_script(
     g: &Global,
-    mut dep: Dep,
+    mut deps: Vec<Dep>,
     dev: bool,
     file: &Path,
 ) -> Result<i32, String> {
-    if dev || dep.optional {
+    if dev || deps.iter().any(|d| d.optional) {
         return Err(
             "a script's block holds only `deps`: no --dev, and no --optional (it has no \
              features)"
                 .into(),
         );
     }
-    if let Source::Path(p) = &dep.source {
-        let abs = nabic_core::real_path(p).map_err(|e| format!("--path {p}: {e}"))?;
-        let script = nabic_core::real_path(file).map_err(|e| e.to_string())?;
-        let dir = script.parent().unwrap_or_else(|| Path::new("/"));
-        let rel = relative(dir, &abs).display().to_string();
-        dep.source = Source::Path(rel.replace('\\', "/"));
+    for dep in &mut deps {
+        if let Source::Path(p) = &dep.source {
+            let abs = nabic_core::real_path(p).map_err(|e| format!("--path {p}: {e}"))?;
+            let script = nabic_core::real_path(file).map_err(|e| e.to_string())?;
+            let dir = script.parent().unwrap_or_else(|| Path::new("/"));
+            let rel = relative(dir, &abs).display().to_string();
+            dep.source = Source::Path(rel.replace('\\', "/"));
+        }
     }
-    pin_newest(g, &mut dep)?;
+    pin_all(g, &mut deps)?;
     edit_script(g, file, |old, label| {
-        manifest::add_dep(old, label, "deps", &dep).map(Some)
+        let mut text = old.to_owned();
+        for dep in &deps {
+            text = manifest::add_dep(&text, label, "deps", dep)?;
+        }
+        Ok(Some(text))
     })?;
     if !g.quiet {
-        term::status("Added", &format!("{} to {}", dep.name, file.display()));
+        for dep in &deps {
+            term::status("Added", &format!("{} to {}", dep.name, file.display()));
+        }
     }
     Ok(0)
 }
 
 /// A registry package without a requirement: `^` its newest version.
 pub(crate) fn pin_newest(g: &Global, dep: &mut Dep) -> Result<(), String> {
-    if let Source::Registry { req, registry } = &mut dep.source {
-        if req.is_empty() {
-            let url = match registry {
-                Some(r) => r.clone(),
-                None => registry::DEFAULT.to_owned(),
-            };
-            let index = registry::open(&home(), &url, g.offline, g.quiet)?;
-            let all = registry::entries(&index, &url, &dep.name)?;
-            let star = semver::Req::parse("*")?;
-            let (e, _) = registry::best_here(&all, &star);
-            let e = e.ok_or_else(|| registry::no_match(&index, &all, &dep.name, "*", &url))?;
-            *req = format!("^{}", e.version);
+    pin_all(g, std::slice::from_mut(dep))
+}
+
+/// `pin_newest` for each of `deps`, opening each index once.
+fn pin_all(g: &Global, deps: &mut [Dep]) -> Result<(), String> {
+    let mut indexes: Vec<(String, git::Cache)> = Vec::new();
+    for dep in deps {
+        let Source::Registry { req, registry } = &mut dep.source else {
+            continue;
+        };
+        if !req.is_empty() {
+            continue;
         }
+        let url = registry
+            .clone()
+            .unwrap_or_else(|| registry::DEFAULT.to_owned());
+        if !indexes.iter().any(|(u, _)| *u == url) {
+            let index = registry::open(&home(), &url, g.offline, g.quiet)?;
+            indexes.push((url.clone(), index));
+        }
+        let Some((_, index)) = indexes.iter().find(|(u, _)| *u == url) else {
+            continue;
+        };
+        let all = registry::entries(index, &url, &dep.name)?;
+        let star = semver::Req::parse("*")?;
+        let (e, _) = registry::best_here(&all, &star);
+        let e = e.ok_or_else(|| registry::no_match(index, &all, &dep.name, "*", &url))?;
+        *req = format!("^{}", e.version);
     }
     Ok(())
 }
 
 /// `dep` into the package's (`env: None`) or environment's `deps` /
 /// `dev_deps`, then resolve.
-pub(crate) fn add_dep(
+pub(crate) fn add_dep(g: &Global, dep: Dep, dev: bool, env: Option<&str>) -> Result<i32, String> {
+    add_deps(g, vec![dep], dev, env)
+}
+
+/// `add_dep` for several packages: one edit, one resolve.
+pub(crate) fn add_deps(
     g: &Global,
-    mut dep: Dep,
+    mut deps: Vec<Dep>,
     dev: bool,
     env: Option<&str>,
 ) -> Result<i32, String> {
     let (path, is_env) = manifest_to_edit(env)?;
     // Path deps: relative in a project (it moves as a whole), absolute in
     // an environment.
-    if let Source::Path(p) = &dep.source {
-        let abs = nabic_core::real_path(p).map_err(|e| format!("--path {p}: {e}"))?;
-        let dir = nabic_core::real_path(path.parent().unwrap_or_else(|| Path::new(".")))
-            .map_err(|e| e.to_string())?;
-        let shown = if is_env { abs } else { relative(&dir, &abs) };
-        dep.source = Source::Path(shown.display().to_string().replace('\\', "/"));
+    for dep in &mut deps {
+        if let Source::Path(p) = &dep.source {
+            let abs = nabic_core::real_path(p).map_err(|e| format!("--path {p}: {e}"))?;
+            let dir = nabic_core::real_path(path.parent().unwrap_or_else(|| Path::new(".")))
+                .map_err(|e| e.to_string())?;
+            let shown = if is_env { abs } else { relative(&dir, &abs) };
+            dep.source = Source::Path(shown.display().to_string().replace('\\', "/"));
+        }
     }
-    pin_newest(g, &mut dep)?;
+    pin_all(g, &mut deps)?;
     let old = std::fs::read_to_string(&path).ok();
     let section = if dev { "dev_deps" } else { "deps" };
-    let text = manifest::add_dep(
-        old.as_deref().unwrap_or(manifest::EMPTY),
-        &path.display().to_string(),
-        section,
-        &dep,
-    )?;
+    let mut text = old.as_deref().unwrap_or(manifest::EMPTY).to_owned();
+    for dep in &deps {
+        text = manifest::add_dep(&text, &path.display().to_string(), section, dep)?;
+    }
     let graph = write_and_resolve(g, &path, old.as_deref(), &text)?;
-    if !g.quiet {
+    if g.quiet {
+        return Ok(0);
+    }
+    for dep in &deps {
         if let Some(e) = env {
             term::status(
                 "Installed",
