@@ -23,7 +23,7 @@ standard library (`library/{core,std,bare}`).
 macOS, Linux and FreeBSD:
 
 ```sh
-curl -fsSL https://nabi.sh | sh
+curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh
 ```
 
 Windows (x64 or arm64), in PowerShell:
@@ -38,7 +38,7 @@ The installer puts `~/.nabi/bin` on `PATH` the way rustup does: `install.sh` wri
 tcsh), and `install.ps1` sets the user `PATH`. It
 also installs shell completion for `nabi` (`nabi completions <shell>` prints the
 script). Open a new shell afterwards. To leave your shell files alone, pass
-`--no-modify-path` (`curl -fsSL https://nabi.sh | sh -s -- --no-modify-path`)
+`--no-modify-path` (`curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh -s -- --no-modify-path`)
 or `-NoModifyPath`, or set `NABI_NO_MODIFY_PATH=1`.
 The toolchain carries the official packages, so code that uses them builds
 without a network. To leave them out, pass `--no-packages` (`-NoPackages`), or
