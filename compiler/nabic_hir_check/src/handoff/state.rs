@@ -424,7 +424,16 @@ pub(crate) fn catches(p: &HirPattern, v: u32, ty: &HirTy) -> bool {
 
 /// `p` and every place aliased to it go away in `s`.
 pub(crate) fn mark_gone(s: &mut St, p: Place, why: Gone) {
+    let mut gone = std::mem::take(&mut s.gone);
+    gone_from(s, &mut gone, p, why);
+    s.gone = gone;
+}
+
+/// [`mark_gone`] into `gone` (in place of `s.gone`, which it does not
+/// read).
+pub(crate) fn gone_from(s: &St, gone: &mut BTreeMap<Place, Gone>, p: Place, why: Gone) {
     let first = p.clone();
+    let mut al = Aliases::new(s);
     // Each place with the buffer elements it must not reach: what was
     // taken out of a buffer is not in it any more.
     let mut work: Vec<(Place, Rc<Vec<Place>>)> = vec![(p, Rc::new(Vec::new()))];
@@ -434,29 +443,29 @@ pub(crate) fn mark_gone(s: &mut St, p: Place, why: Gone) {
             Gone::Guard(at, g, Tie::Taken) if q != first => Gone::Guard(at, g, Tie::Shared),
             w => w,
         };
-        if q.1.len() > MAX_DEPTH || s.gone.keys().any(|g| within(&q, g)) {
+        if q.1.len() > MAX_DEPTH || in_gone(gone, &q) {
             continue;
         }
-        let mut next: Vec<(Place, Rc<Vec<Place>>)> = step(s, &q)
+        let mut next: Vec<(Place, Rc<Vec<Place>>)> = step_in(&mut al.near, &q)
             .into_iter()
             .map(|x| (x, blocked.clone()))
             .collect();
-        for e in s.edges.of(q.0) {
+        for e in al.near.of(&q) {
             let Edge::Taken(a, b) = e else { continue };
             if !overlap(&q, a) {
                 continue;
             }
-            if is_dup(s, b) {
+            if al.is_dup(b) {
                 next.push((b.clone(), blocked.clone()));
                 continue;
             }
             // What was stored into the buffer, not the buffer.
-            let elems = elem_aliases(s, b);
+            let elems = al.elems(b).to_vec();
             let mut bl = (*blocked).clone();
             bl.extend(elems.iter().cloned());
             let bl = Rc::new(bl);
             for h in &elems {
-                for x in step(s, h) {
+                for x in step_in(&mut al.near, h) {
                     if !elems.iter().any(|h| overlap(&x, h)) {
                         next.push((x, bl.clone()));
                     }
@@ -477,15 +486,36 @@ pub(crate) fn mark_gone(s: &mut St, p: Place, why: Gone) {
             for es in s.edges.0.values() {
                 for e in es {
                     if let Edge::Taken(t, b) = e {
-                        if elem_aliases(s, b).contains(h) {
+                        if al.elems(b).contains(h) {
                             work.push((extend(t, rest), bl.clone()));
                         }
                     }
                 }
             }
         }
-        s.gone.retain(|g, _| !within(g, &q));
-        s.gone.insert(q, why);
+        drop_within(gone, &q);
+        gone.insert(q, why);
+    }
+}
+
+/// `q` is inside a place of `gone` (or is one).
+pub(crate) fn in_gone<V>(gone: &BTreeMap<Place, V>, q: &Place) -> bool {
+    if gone.len() <= 16 {
+        return gone.keys().any(|g| within(q, g));
+    }
+    (0..=q.1.len()).any(|n| gone.contains_key(&(q.0, q.1[..n].to_vec())))
+}
+
+/// Remove the places of `gone` inside `q`: they sort right after it.
+pub(crate) fn drop_within<V>(gone: &mut BTreeMap<Place, V>, q: &Place) {
+    let inside: Vec<Place> = gone
+        .range(q.clone()..)
+        .map(|(g, _)| g)
+        .take_while(|g| within(g, q))
+        .cloned()
+        .collect();
+    for g in inside {
+        gone.remove(&g);
     }
 }
 
@@ -579,8 +609,13 @@ pub(crate) fn holders_go(st: &mut St, before: &BTreeSet<Place>, why: Gone) {
 
 /// The places that go away with `q` through one edge (not `Taken`).
 pub(crate) fn step(s: &St, q: &Place) -> Vec<Place> {
+    step_in(&mut Near::new(&s.edges), q)
+}
+
+/// [`step`] through an index of the state's edges.
+pub(crate) fn step_in(near: &mut Near<'_>, q: &Place) -> Vec<Place> {
     let mut out = Vec::new();
-    for e in s.edges.of(q.0) {
+    for e in near.of(q) {
         match e {
             Edge::Same(a, b) => {
                 for (x, y) in [(a, b), (b, a)] {
@@ -653,13 +688,19 @@ pub(crate) fn elem_aliases(s: &St, b: &Place) -> Vec<Place> {
     Aliases::new(s).elems(b).to_vec()
 }
 
+/// What [`reach`] finds: the places walked to, and where it stopped.
+pub(crate) type Reach = (Vec<Place>, Vec<Place>);
+
 /// [`elem_aliases`] and [`is_dup`] asked of one state many times (a
 /// call storing into many buffers): the `Same` walk and each buffer's
 /// aliases found once.
 pub(crate) struct Aliases<'s> {
     pub(crate) s: &'s St,
     pub(crate) ends: SameEnds<'s>,
+    pub(crate) near: Near<'s>,
     pub(crate) memo: HashMap<Place, Vec<Place>>,
+    /// [`stores_twice`]: [`reach`] of each buffer stored into.
+    pub(crate) reached: HashMap<Place, Rc<Reach>>,
 }
 
 impl<'s> Aliases<'s> {
@@ -667,7 +708,9 @@ impl<'s> Aliases<'s> {
         Self {
             s,
             ends: SameEnds::new(s),
+            near: Near::new(&s.edges),
             memo: HashMap::default(),
+            reached: HashMap::default(),
         }
     }
 
@@ -680,10 +723,9 @@ impl<'s> Aliases<'s> {
                     let holder = (e.0, e.1[..e.1.len() - 1].to_vec());
                     let mut out: Vec<Place> = self
                         .ends
-                        .reach(&holder)
+                        .whole(&holder)
                         .into_iter()
-                        .filter(|(sub, _)| sub.is_empty())
-                        .map(|(_, h)| extend(&h, &[ELEM]))
+                        .map(|h| extend(&h, &[ELEM]))
                         .collect();
                     if !out.contains(&e) {
                         out.push(e);
@@ -752,19 +794,86 @@ pub(crate) fn summary_edges(
 /// of one buffer are taken to be distinct objects unless that buffer
 /// may hold one twice.
 pub(crate) fn reach(s: &St, start: &Place, own: &[Place]) -> (Vec<Place>, Vec<Place>) {
+    reach_in(&mut Near::new(&s.edges), start, own)
+}
+
+/// An edge's end on a local: (its path, order in `Edges::of`, the edge).
+pub(crate) type NearEnd<'s> = (&'s [u32], usize, &'s Edge);
+
+/// The edges of a place, found without scanning its local's: each
+/// local's ends sorted by path, built on first use (a recursive value
+/// has thousands of edges on one local, nearly all at other paths).
+pub(crate) struct Near<'s> {
+    pub(crate) edges: &'s Edges,
+    pub(crate) by: HashMap<LocalId, Vec<NearEnd<'s>>>,
+    /// Ends looked at past the binary searches.
+    pub(crate) looked: u64,
+}
+
+impl<'s> Near<'s> {
+    pub(crate) fn new(edges: &'s Edges) -> Self {
+        Self {
+            edges,
+            by: HashMap::default(),
+            looked: 0,
+        }
+    }
+
+    /// The edges of `Edges::of(q.0)`, in its order, with an end at `q`,
+    /// inside it or around it: the only ones a walk from `q` follows.
+    pub(crate) fn of(&mut self, q: &Place) -> Vec<&'s Edge> {
+        let edges = self.edges;
+        let ends = self.by.entry(q.0).or_insert_with(|| {
+            let mut list = Vec::new();
+            for (i, e) in edges.of(q.0).enumerate() {
+                for y in <[_; 2]>::from(e.ends()) {
+                    if y.0 == q.0 {
+                        list.push((y.1.as_slice(), i, e));
+                    }
+                }
+            }
+            list.sort_unstable_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
+            list
+        });
+        let mut hit: Vec<(usize, &'s Edge)> = Vec::new();
+        let lo = ends.partition_point(|e| e.0 < q.1.as_slice());
+        for &(_, i, e) in ends[lo..].iter().take_while(|e| e.0.starts_with(&q.1)) {
+            hit.push((i, e));
+        }
+        for n in 0..q.1.len() {
+            let pre = &q.1[..n];
+            let lo = ends.partition_point(|e| e.0 < pre);
+            for &(_, i, e) in ends[lo..].iter().take_while(|e| e.0 == pre) {
+                hit.push((i, e));
+            }
+        }
+        self.looked += (hit.len() + q.1.len() + 1) as u64;
+        hit.sort_unstable_by_key(|h| h.0);
+        hit.dedup_by_key(|h| h.0);
+        hit.into_iter().map(|(_, e)| e).collect()
+    }
+}
+
+/// [`reach`] through an index of the state's edges.
+pub(crate) fn reach_in(
+    near: &mut Near<'_>,
+    start: &Place,
+    own: &[Place],
+) -> (Vec<Place>, Vec<Place>) {
     let (mut inner, mut stops) = (Vec::new(), Vec::new());
     let mut seen: HashSet<Place> = HashSet::default();
     let mut work = vec![start.clone()];
     while let Some(q) = work.pop() {
-        if q.1.len() > MAX_DEPTH || !seen.insert(q.clone()) {
+        if q.1.len() > MAX_DEPTH || seen.contains(&q) {
             continue;
         }
+        seen.insert(q.clone());
         let foreign = q.1.contains(&ELEM) && !own.iter().any(|h| within(&q, h));
         if foreign && q != *start {
             stops.push(q);
             continue;
         }
-        for e in s.edges.of(q.0) {
+        for e in near.of(&q) {
             match e {
                 Edge::Same(a, b) => {
                     for (x, y) in [(a, b), (b, a)] {
@@ -802,10 +911,14 @@ pub(crate) fn reach(s: &St, start: &Place, own: &[Place]) -> (Vec<Place>, Vec<Pl
 /// buffers and copies each element of another buffer once: only a plain
 /// value (a parameter, a callback's result) stored twice counts.
 pub(crate) fn stores_twice(al: &mut Aliases<'_>, at: &Place, v: &Place, trusted: bool) -> bool {
-    let s = al.s;
     let own = al.elems(at).to_vec();
-    let (a_in, a_stop) = reach(s, at, &own);
-    let (v_in, v_stop) = reach(s, v, &own);
+    if !al.reached.contains_key(at) {
+        let r = reach_in(&mut al.near, at, &own);
+        al.reached.insert(at.clone(), Rc::new(r));
+    }
+    let (v_in, v_stop) = reach_in(&mut al.near, v, &own);
+    let a = al.reached[at].clone();
+    let (a_in, a_stop) = &*a;
     // A call's argument slot is reused on each pass of a loop.
     let moved = |p: &Place| p.1.contains(&ELEM) || (TEMP..TAG_KEY).contains(&p.0.0);
     let inner = v_in.iter().any(|x| {
@@ -857,6 +970,11 @@ pub(crate) struct SameEnds<'s> {
     pub(crate) next: Vec<Option<Steps>>,
     /// The walk that last visited a place.
     pub(crate) seen: Vec<u32>,
+    /// Deeper than followed.
+    pub(crate) deep: Vec<bool>,
+    /// [`Self::lens_of`].
+    pub(crate) lens: Vec<(u32, u32)>,
+    pub(crate) lens_at: Vec<Option<(usize, usize)>>,
     pub(crate) walk: u32,
 }
 
@@ -869,6 +987,9 @@ impl<'s> SameEnds<'s> {
             places: Vec::new(),
             next: Vec::new(),
             seen: Vec::new(),
+            deep: Vec::new(),
+            lens: Vec::new(),
+            lens_at: Vec::new(),
             walk: 0,
         }
     }
@@ -879,8 +1000,10 @@ impl<'s> SameEnds<'s> {
         }
         let i = self.places.len();
         self.ids.insert(p.clone(), i);
+        self.deep.push(p.1.len() > MAX_DEPTH);
         self.places.push(p);
         self.next.push(None);
+        self.lens_at.push(None);
         self.seen.push(0);
         i
     }
@@ -893,6 +1016,58 @@ impl<'s> SameEnds<'s> {
             Visit::Step
         });
         out
+    }
+
+    /// The places of [`Self::reach`] with an empty `sub`, in its order:
+    /// the same walk, keeping only the length of each `sub` (a dup's
+    /// roots walk most of a recursive value's places, many times).
+    pub(crate) fn whole(&mut self, start: &Place) -> Vec<Place> {
+        self.walk += 1;
+        let walk = self.walk;
+        let first = self.id(start.clone());
+        let mut out = Vec::new();
+        #[allow(clippy::cast_possible_truncation)]
+        let mut work: Vec<(u32, u32)> = vec![(0, first as u32)];
+        while let Some((sub, c)) = work.pop() {
+            let c = c as usize;
+            if self.deep[c] || sub as usize > MAX_DEPTH || self.seen[c] == walk {
+                continue;
+            }
+            self.seen[c] = walk;
+            if sub == 0 {
+                out.push(self.places[c].clone());
+            }
+            let (lo, n) = self.lens_of(c);
+            for &(x, more) in &self.lens[lo..lo + n] {
+                let (x, sub) = (x as usize, sub + more);
+                if self.deep[x] || sub as usize > MAX_DEPTH || self.seen[x] == walk {
+                    continue;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                work.push((sub, x as u32));
+            }
+        }
+        out
+    }
+
+    /// Where place `c`'s steps are in `lens`: (place id, length added to
+    /// `sub`) each.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn lens_of(&mut self, c: usize) -> (usize, usize) {
+        if let Some(at) = self.lens_at[c] {
+            return at;
+        }
+        if self.next[c].is_none() {
+            let steps = self.steps(c);
+            self.next[c] = Some(steps);
+        }
+        let lo = self.lens.len();
+        for (more, x) in self.next[c].iter().flatten() {
+            self.lens.push((*x as u32, more.len() as u32));
+        }
+        let at = (lo, self.lens.len() - lo);
+        self.lens_at[c] = Some(at);
+        at
     }
 
     /// Visit each place that is `start ++ sub`, depth first; the first
