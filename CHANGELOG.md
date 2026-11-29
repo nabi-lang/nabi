@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.11 (2026-11-29)
+
+<!-- begin summary -->
+Summary: Status output in the logo's pink, csh and tcsh in the installer, HTTPS with TLS 1.2 for every download, and a package index mirror for places where GitHub is slow.
+<!-- end summary -->
+
+### Added
+
+- The installer sets up csh and tcsh (`~/.nabi/env.csh`) (#107)
+- An install from a mirror (NABI_DIST) keeps using it for nabi toolchain update, and sets up the package index mirror on dist.nabi-lang.org (#110)
+
+### Changed
+
+- Status words (`Compiling`, `Finished`, ...) are the logo's pink (#109)
+- The installer's status words use the logo's pink (#107)
+- The installer downloads over HTTPS with TLS 1.2 or newer only (#107)
+- Nabi toolchain downloads over HTTPS with TLS 1.2 or newer only (#108)
+
+<!-- silent: #106 #111 #112 -->
+
 ## 0.1.10 (2026-11-29)
 
 <!-- begin summary -->
