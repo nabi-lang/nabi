@@ -11,7 +11,12 @@
 #
 # Environment: NABI_HOME, NABI_VERSION (default below), NABI_DIST (where
 # releases are downloaded from), NABI_NO_MODIFY_PATH, NABI_NO_PACKAGES,
-# NO_COLOR, CLICOLOR_FORCE. Downloads go over HTTPS with TLS 1.2 or newer
+# NABI_NO_INDEX_MIRROR, NO_COLOR, CLICOLOR_FORCE. With NABI_DIST set to
+# another server it is written to $NABI_HOME\config.nabion as `dist`, so
+# `nabi toolchain update` keeps using it; for dist.nabi-lang.org it also
+# writes $NABI_HOME\sources.nabion, the package index from its mirror,
+# unless the file exists or -NoIndexMirror (or NABI_NO_INDEX_MIRROR=1)
+# is given. Downloads go over HTTPS with TLS 1.2 or newer
 # only: NABI_DIST must be an https:// URL (plain http only from a loopback
 # host, a local test server). A download is checked against the release's
 # SHA256SUMS; with minisign.exe on PATH, SHA256SUMS.minisig must verify
@@ -36,7 +41,7 @@
 # short runs nothing.
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '',
     Justification = 'Status lines for a person, colored on a console.')]
-param([string]$Archive, [string]$Version, [string]$Key, [switch]$NoModifyPath, [switch]$NoPackages, [switch]$Quiet, [switch]$Verbose)
+param([string]$Archive, [string]$Version, [string]$Key, [switch]$NoModifyPath, [switch]$NoPackages, [switch]$NoIndexMirror, [switch]$Quiet, [switch]$Verbose)
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 redraws a progress bar per chunk (a download many
 # times slower) and may offer TLS 1.0 only: TLS 1.2 and nothing older.
@@ -53,6 +58,10 @@ $dist = if ($env:NABI_DIST) { $env:NABI_DIST } else { 'https://github.com/nabi-l
 $home_ = if ($env:NABI_HOME) { $env:NABI_HOME } else { Join-Path $env:USERPROFILE '.nabi' }
 if ($env:NABI_NO_MODIFY_PATH -and $env:NABI_NO_MODIFY_PATH -ne '0') { $NoModifyPath = $true }
 if ($env:NABI_NO_PACKAGES -and $env:NABI_NO_PACKAGES -ne '0') { $NoPackages = $true }
+if ($env:NABI_NO_INDEX_MIRROR -and $env:NABI_NO_INDEX_MIRROR -ne '0') { $NoIndexMirror = $true }
+# https, or plain http from a loopback host (a local test server); no
+# quote or backslash, which config.nabion could not take as it is.
+$distOk = $dist -match '^(https://.|http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$))' -and $dist -notmatch '["\\]'
 $forced = $env:CLICOLOR_FORCE -and $env:CLICOLOR_FORCE -ne '0'
 $color = if ($env:NO_COLOR) { $false }
     elseif ($forced) { $true }
@@ -131,13 +140,17 @@ function Main([string]$Archive, [string]$Key) {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) "nabi-install-$([Guid]::NewGuid())"
         New-Item -ItemType Directory $tmp | Out-Null
         try {
+            # A NABI_DIST is kept in config.nabion, so it is checked for -Archive too.
+            if ($env:NABI_DIST -and -not $distOk) {
+                throw "NABI_DIST must be an https:// URL, not $dist; set NABI_DIST=https://<host>/<path> (or remove it for the GitHub releases), or download the archive yourself and run: install.ps1 -Archive <file>"
+            }
             # An unpacked toolchain around this script installs itself.
             $here = if ($PSScriptRoot) { $PSScriptRoot } else { '' }
             if (-not $Archive -and $here -and (Test-Path "$here\bin\nabi.exe") -and (Test-Path "$here\bin\nabic.exe")) {
                 $src = $here
             } else {
                 if (-not $Archive) {
-                    if ($dist -notmatch '^(https://.|http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$))') {
+                    if (-not $distOk) {
                         throw "NABI_DIST must be an https:// URL, not $dist; set NABI_DIST=https://<host>/<path> (or remove it for the GitHub releases), or download the archive yourself and run: install.ps1 -Archive <file>"
                     }
                     $triple = HostTriple
@@ -242,6 +255,38 @@ function Main([string]$Archive, [string]$Key) {
     $shown = Shown $home_
     Status 'Installed' "nabi $full to $shown"
     Note "toolchain in $home_\toolchains, proxies in $home_\bin"
+
+    # A mirror's url as `dist` in config.nabion, which `nabi toolchain
+    # default` just wrote: the field's value replaced, else put first. The
+    # toolchain must still read the file, or it goes back as it was.
+    $mirror = $dist.TrimEnd('/')
+    if ($env:NABI_DIST -and $mirror -ne 'https://github.com/nabi-lang/nabi/releases') {
+        $config = Join-Path $home_ 'config.nabion'
+        $old = if (Test-Path $config) { [IO.File]::ReadAllText($config) } else { "Config {}`n" }
+        $field = "dist: `"$mirror`""
+        $re = [regex]'dist: *"[^"]*"'
+        $new = if ($re.IsMatch($old)) { $re.Replace($old, { $field }, 1) }
+            else {
+                ([regex]'Config *\{ ?(\}?)').Replace($old, {
+                    param($m)
+                    $sep = if ($m.Groups[1].Value) { ' ' } elseif ($old.Substring($m.Index + $m.Length).StartsWith("`n") -or $old.Substring($m.Index + $m.Length).StartsWith("`r")) { ',' } else { ', ' }
+                    "Config { $field$sep$($m.Groups[1].Value)"
+                }, 1)
+            }
+        [IO.File]::WriteAllText($config, $new)
+        & "$home_\bin\nabi.exe" -q toolchain list | Out-Null
+        if ($LASTEXITCODE) {
+            [IO.File]::WriteAllText($config, $old)
+            Err "cannot add $field to $config; add it yourself for ``nabi toolchain update`` to use $mirror"
+        } else {
+            Status 'Configured' "nabi toolchain update from $mirror ($(Shown $config))"
+        }
+        $sources = Join-Path $home_ 'sources.nabion'
+        if ($mirror -match '^https://dist\.nabi-lang\.org(/|$)' -and -not $NoIndexMirror -and -not (Test-Path $sources)) {
+            [IO.File]::WriteAllText($sources, "Sources { replace: { `"https://github.com/nabi-lang/packages-index`": `"https://dist.nabi-lang.org/packages-index`" } }`n")
+            Status 'Configured' "package index from https://dist.nabi-lang.org/packages-index ($(Shown $sources))"
+        }
+    }
 
     # Whether this PowerShell runs profile scripts (the execution policy
     # without this process's -ExecutionPolicy).
