@@ -18,7 +18,7 @@
 //! $NABI_HOME/cache/advisories/        each index's advisory list, for an hour (see `audit`)
 //! $NABI_HOME/components.nabion         optional parts `nabi component` added (see `component`)
 //! <toolchain>/lib/nabi/packages/      the official packages a release carries (see `bundle`)
-//! $NABI_HOME/config.nabion             `Config { toolchain: "<default>" }`
+//! $NABI_HOME/config.nabion             `Config { toolchain: "<default>", dist: "<release server>" }`
 //! $NABI_HOME/tokens.nabion             publish tokens, per index
 //! $NABI_HOME/sources.nabion            index mirrors (see `registry`)
 //! $NABI_HOME/cache/scripts/<hash>/    a script's lock and prebuilt dependencies

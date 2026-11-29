@@ -939,13 +939,25 @@ fn report_completions(done: &[Result<String, String>], verbose: bool) {
 
 /// Release server in GitHub releases' layout:
 /// `download/v<version>/nabi-<version>-<triple>.<ext>` (+ `.sha256`) and
-/// `latest/download/nabi-version`. `NABI_DIST` overrides it, with an
-/// https:// URL (plain http only to this machine).
-fn dist() -> Result<String, String> {
-    let d = std::env::var("NABI_DIST")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| "https://github.com/nabi-lang/nabi/releases".to_owned());
+/// `latest/download/nabi-version`. `NABI_DIST` overrides it, else
+/// `dist` in `$NABI_HOME/config.nabion` (an install from a mirror writes
+/// it), with an https:// URL (plain http only to this machine).
+fn dist(home: &Path) -> Result<String, String> {
+    let env = std::env::var("NABI_DIST").ok().filter(|d| !d.is_empty());
+    let d = match env {
+        Some(d) => d,
+        None => match crate::config(home, "dist")?.filter(|d| !d.is_empty()) {
+            Some(d) if !net::https_or_local(&d) => {
+                return Err(format!(
+                    "`dist` in {} must be an https:// URL, not {d}; write \
+                     `dist: \"https://<host>/<path>\"`, or remove it for the GitHub releases",
+                    home.join("config.nabion").display()
+                ));
+            }
+            Some(d) => d,
+            None => "https://github.com/nabi-lang/nabi/releases".to_owned(),
+        },
+    };
     if !net::https_or_local(&d) {
         return Err(format!(
             "NABI_DIST must be an https:// URL, not {d}; set NABI_DIST=https://<host>/<path> \
@@ -1120,7 +1132,7 @@ fn update(
     [quiet, verbose]: [bool; 2],
     key: Option<&Path>,
 ) -> Result<(), String> {
-    let dist = dist()?;
+    let dist = dist(home)?;
     let current = default_pin(home)?.and_then(|p| find(home, &p));
     let full = match version {
         Some(v) => exact(v, "nabi toolchain update")?,
@@ -1277,7 +1289,7 @@ pub fn cmd(args: &[String], quiet: bool, verbose: bool) -> Result<i32, String> {
                 Some(f) => install(&h, version, f, key)?,
                 // A release, downloaded; the default stays.
                 None => {
-                    let dist = dist()?;
+                    let dist = dist(&h)?;
                     let full = exact(version, "nabi toolchain install")?;
                     let name = format!("{full}-{HOST}");
                     if root(&h).join(&name).is_dir() {
