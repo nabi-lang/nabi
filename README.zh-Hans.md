@@ -30,7 +30,7 @@ Windows（x64 或 arm64），在 PowerShell 中：
 powershell -ExecutionPolicy Bypass -c "irm https://nabi.sh/install.ps1 | iex"
 ```
 
-安装脚本像 rustup 一样把 `~/.nabi/bin` 加入 `PATH`：`install.sh` 写入 `~/.nabi/env`，并在 `~/.profile`、`~/.bashrc`、`~/.bash_profile` 和 `~/.zshenv`（fish 为 `conf.d/nabi.fish`）中加载它；`install.ps1` 设置用户 `PATH`。它还会安装 `nabi` 的 shell 补全（`nabi completions <shell>` 输出脚本）。安装后请打开新的 shell。若不想改动 shell 配置文件，可传入 `--no-modify-path`（`curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh -s -- --no-modify-path`）或 `-NoModifyPath`，或设置 `NABI_NO_MODIFY_PATH=1`。工具链自带官方包，因此使用它们的代码无需联网即可构建。若不需要，可传入 `--no-packages`（`-NoPackages`）或设置 `NABI_NO_PACKAGES=1`（之后也可用 `nabi component remove packages` 移除）。
+安装脚本像 rustup 一样把 `~/.nabi/bin` 加入 `PATH`：`install.sh` 写入 `~/.nabi/env`，并在 `~/.profile`、`~/.bashrc`、`~/.bash_profile` 和 `~/.zshenv`（fish 为 `conf.d/nabi.fish`，csh 和 tcsh 为 `~/.tcshrc` 或 `~/.cshrc`）中加载它；`install.ps1` 设置用户 `PATH`。它还会安装 `nabi` 的 shell 补全（`nabi completions <shell>` 输出脚本）。安装后请打开新的 shell。若不想改动 shell 配置文件，可传入 `--no-modify-path`（`curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh -s -- --no-modify-path`）或 `-NoModifyPath`，或设置 `NABI_NO_MODIFY_PATH=1`。工具链自带官方包，因此使用它们的代码无需联网即可构建。若不需要，可传入 `--no-packages`（`-NoPackages`）或设置 `NABI_NO_PACKAGES=1`（之后也可用 `nabi component remove packages` 移除）。
 
 Nix：
 

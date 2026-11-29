@@ -34,7 +34,8 @@ powershell -ExecutionPolicy Bypass -c "irm https://nabi.sh/install.ps1 | iex"
 
 설치 스크립트는 rustup과 같은 방식으로 `~/.nabi/bin`을 `PATH`에 넣습니다.
 `install.sh`는 `~/.nabi/env`를 만들고 `~/.profile`, `~/.bashrc`,
-`~/.bash_profile`, `~/.zshenv`(fish는 `conf.d/nabi.fish`)에서 불러오게 하며,
+`~/.bash_profile`, `~/.zshenv`(fish는 `conf.d/nabi.fish`, csh와 tcsh는
+`~/.tcshrc`나 `~/.cshrc`)에서 불러오게 하며,
 `install.ps1`은 사용자 `PATH`를 설정합니다. `nabi`의 셸 자동 완성도 함께
 설치합니다(`nabi completions <shell>`이 스크립트를 출력합니다). 설치 후 새 셸을
 여세요. 셸 설정 파일을 건드리지 않으려면 `--no-modify-path`
