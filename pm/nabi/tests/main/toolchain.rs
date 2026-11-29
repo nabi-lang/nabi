@@ -692,6 +692,7 @@ fn toolchain_downloads_https_only() {
 
 /// Without `NABI_DIST`, `dist` in `$NABI_HOME/config.nabion` names the
 /// release server; the variable wins, and both must be https.
+#[cfg(unix)]
 #[test]
 fn toolchain_dist_from_config() {
     let root = scratch("toolchain-dist-config");
