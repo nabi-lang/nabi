@@ -247,19 +247,19 @@ fn status_lines_coloured_when_forced() {
     let root = scratch("colour-forced");
     let home = root.join("home");
     let err = stderr_with(&home, &root, &[("CLICOLOR_FORCE", "1")], &["new", "a"]);
-    assert!(err.starts_with("\x1b[1;96m     Created\x1b[0m "), "{err:?}");
+    assert!(err.starts_with("\x1b[1;95m     Created\x1b[0m "), "{err:?}");
     let err = stderr_with(&home, &root, &[], &["--color=always", "new", "b"]);
-    assert!(err.starts_with("\x1b[1;96m     Created\x1b[0m "), "{err:?}");
+    assert!(err.starts_with("\x1b[1;95m     Created\x1b[0m "), "{err:?}");
     let vars = [("CLICOLOR_FORCE", "1"), ("TERM", "xterm-256color")];
     let err = stderr_with(&home, &root, &vars, &["new", "c"]);
     assert!(
-        err.starts_with("\x1b[1;38;5;81m     Created\x1b[0m "),
+        err.starts_with("\x1b[1;38;5;211m     Created\x1b[0m "),
         "{err:?}"
     );
     let vars = [("CLICOLOR_FORCE", "1"), ("COLORTERM", "24bit")];
     let err = stderr_with(&home, &root, &vars, &["new", "d"]);
     assert!(
-        err.starts_with("\x1b[1;38;2;56;189;248m     Created\x1b[0m "),
+        err.starts_with("\x1b[1;38;2;236;127;169m     Created\x1b[0m "),
         "{err:?}"
     );
     // Labels are coloured, and there without colour.
@@ -323,7 +323,7 @@ fn no_colour_when_piped_or_no_color() {
         .env_remove("COLORTERM")
         .output()
         .unwrap();
-    assert_eq!(text(&list.stdout), "\x1b[1;96m*\x1b[0m e1 (active)\n");
+    assert_eq!(text(&list.stdout), "\x1b[1;95m*\x1b[0m e1 (active)\n");
     let out = nabi(&home, &root, &["--color=sometimes", "new", "x"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(

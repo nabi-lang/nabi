@@ -54,7 +54,7 @@
   --n:#8a5300;
   --c:#6b6268;
   /* nabic terminal colours, darkened on white so they pass contrast */
-  --cli-sky:#245e8f;
+  --cli-pink:#93356a;
   --cli-red:#b42a2a;
   --cli-amber:#8a5300;
   /* the wordmark's letters */
@@ -98,7 +98,7 @@
   --s:#a3d48a;
   --n:#e8b96a;
   --c:#958b90;
-  --cli-sky:#7cc4ef;
+  --cli-pink:#ec7fa9;
   --cli-red:#ff7a7a;
   --cli-amber:#e8b96a;
   --wm:#faf7f8;
@@ -215,7 +215,7 @@ html.nb:not(.js) .ib.theme,html.nb:not(.js) .seg{display:none}
 .term-bar+.term{border-top-left-radius:0;border-top-right-radius:0}
 .term .p,.term .d,.term .t-label{color:var(--ink-3)}
 .term .t-label{font-weight:500}
-.term .v,.term .g{color:var(--cli-sky);font-weight:600}
+.term .v,.term .g{color:var(--cli-pink);font-weight:600}
 .term .e{color:var(--cli-red);font-weight:600}
 .term .w{color:var(--cli-amber);font-weight:600}
 .term .h{color:var(--acc)}
