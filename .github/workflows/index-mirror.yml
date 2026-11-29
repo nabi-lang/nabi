@@ -1,0 +1,111 @@
+# Copy the index to dist.nabi-lang.org/packages-index as a "dumb HTTP" git
+# repository (plain files: info/refs, HEAD, objects/info/packs, one pack),
+# for places where GitHub is slow or blocked. `nabi` reads it through
+# $NABI_HOME/sources.nabion:
+#
+#   Sources { replace: { "https://github.com/nabi-lang/packages-index": "https://dist.nabi-lang.org/packages-index" } }
+#
+# The bucket is nabi-dist (Cloudflare R2), the same one release archives
+# are mirrored to (release-mirror.yml); it runs here, where the mirror
+# environment has the R2 credentials, every 20 minutes and on dispatch.
+# Skipped while the environment has none.
+name: Mirror / packages-index
+
+on:
+  schedule:
+    - cron: "7,27,47 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: index-mirror
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mirror:
+    name: Mirror to dist.nabi-lang.org
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: mirror
+    permissions:
+      contents: read
+    env:
+      BUCKET: nabi-dist
+      PREFIX: packages-index
+      URL: https://dist.nabi-lang.org/packages-index
+      R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+    steps:
+      - name: Check the credentials
+        id: creds
+        run: |
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::notice::the mirror environment has no R2 credentials yet; skipped"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the bare repository
+        if: steps.creds.outputs.ok == 'true'
+        env:
+          REPO: https://github.com/nabi-lang/packages-index
+        run: |
+          set -eu
+          git clone --quiet --bare "$REPO" bare.git
+          cd bare.git
+          # Every object in one pack, refs in info/refs: what a dumb
+          # client reads.
+          git repack -a -d -q
+          git prune-packed
+          git update-server-info
+          mkdir -p ../site/info ../site/objects/info ../site/objects/pack
+          cp HEAD ../site/HEAD
+          cp info/refs ../site/info/refs
+          cp objects/info/packs ../site/objects/info/packs
+          cp objects/pack/*.pack objects/pack/*.idx ../site/objects/pack/
+          git rev-parse HEAD > ../head
+          find ../site -type f | sort
+          cat ../site/info/refs
+
+      - name: Upload
+        if: steps.creds.outputs.ok == 'true'
+        run: |
+          set -eu
+          s3() {
+            aws s3 "$@" --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
+              --region auto --only-show-errors
+          }
+          dst="s3://$BUCKET/$PREFIX"
+          # Packs first: a pack's name is its hash, so it never changes.
+          s3 cp --recursive site/objects/pack/ "$dst/objects/pack/" \
+            --cache-control "public, max-age=31536000, immutable" \
+            --content-type application/octet-stream
+          # Then the files naming them, never cached.
+          for f in objects/info/packs info/refs HEAD; do
+            s3 cp "site/$f" "$dst/$f" --cache-control "no-cache" --content-type text/plain
+          done
+          # Last, drop what the new info/packs no longer names. Every
+          # local file was just uploaded, so this only deletes.
+          s3 sync site/ "$dst/" --delete --size-only
+
+      - name: Check the mirror
+        if: steps.creds.outputs.ok == 'true'
+        run: |
+          set -eu
+          want=$(cat head)
+          got=$(git ls-remote "$URL" HEAD | cut -f1)
+          [ "$got" = "$want" ] || {
+            echo "::error::$URL serves HEAD $got, want $want"
+            exit 1
+          }
+          git clone --quiet --bare "$URL" check.git
+          [ "$(git -C check.git rev-parse HEAD)" = "$want" ]
+          git -C check.git fsck --no-progress
+          echo "mirror: $URL at $want"
