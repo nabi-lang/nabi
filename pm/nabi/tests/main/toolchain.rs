@@ -636,6 +636,60 @@ fn default_to_older_keeps_newest_proxies() {
     proxies_are(&home, "9.10.0");
 }
 
+/// Downloads are https only: a plain http `NABI_DIST` or `--from` URL is
+/// refused before anything is fetched (loopback http, the tests' own
+/// servers, aside).
+#[test]
+fn toolchain_downloads_https_only() {
+    let root = scratch("toolchain-https");
+    let home = root.join("home");
+    for dist in [
+        "http://example.com/releases",
+        "ftp://example.com",
+        "releases",
+    ] {
+        for args in [
+            &["toolchain", "install", "9.9.1"][..],
+            &["toolchain", "update"],
+        ] {
+            let mut c = nabi_cmd(&home, &root, args);
+            let out = c.env("NABI_DIST", dist).output().unwrap();
+            fails(
+                &out,
+                &format!(
+                    "NABI_DIST must be an https:// URL, not {dist}; set \
+                     NABI_DIST=https://<host>/<path> (or unset it for the GitHub releases), or \
+                     install a downloaded archive with `nabi toolchain install <version> --from \
+                     <file>`"
+                ),
+            );
+            assert!(!text(&out.stderr).contains("Downloading"), "{args:?}");
+        }
+    }
+    fails(
+        &nabi(
+            &home,
+            &root,
+            &[
+                "toolchain",
+                "install",
+                "9.9.1",
+                "--from",
+                "http://example.com/nabi.tar.gz",
+            ],
+        ),
+        "--from http://example.com/nabi.tar.gz: a download must be an https:// URL; write \
+         --from https://<host>/<path>, or download the archive yourself and give its file: \
+         --from <file>",
+    );
+    let installed = fs::read_dir(home.join("toolchains"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("9.9.1"));
+    assert!(!installed);
+}
+
 /// Removing the newest toolchain makes the proxies the next newest's.
 #[cfg(unix)]
 #[test]

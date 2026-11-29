@@ -4,6 +4,7 @@
 
 pub mod cache;
 pub mod child;
+pub mod net;
 pub mod sign;
 pub mod toolchain;
 

@@ -32,6 +32,7 @@
 use crate::git::{self, Cache};
 use crate::manifest::{self, Dep, Features, GitRef, Manifest, Source};
 use crate::semver::{Req, Version};
+use nabi_toolchain::net::{curl_flags, https_or_local};
 use nabic_nabion::{Decoder, Doc, Kind, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1128,15 +1129,6 @@ pub fn api(home: &Path, url: &str, quiet: bool) -> Result<String, String> {
     Ok(a.trim_end_matches('/').to_owned())
 }
 
-/// `https://`, or plain http to this machine (tests, a local server).
-fn https_or_local(a: &str) -> bool {
-    a.starts_with("https://")
-        || ["http://127.0.0.1", "http://localhost"].iter().any(|h| {
-            a.strip_prefix(h)
-                .is_some_and(|r| r.is_empty() || r.starts_with([':', '/']))
-        })
-}
-
 fn check_api(a: &str) -> Result<(), String> {
     if https_or_local(a) {
         Ok(())
@@ -1192,7 +1184,9 @@ fn call(api: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Resul
         None => e,
     };
     let mut child = Command::new("curl")
-        .args(["-sS", "--proto", "=https,http", "-w", "\n%{http_code}"])
+        .arg("-sS")
+        .args(curl_flags(&url))
+        .args(["-w", "\n%{http_code}"])
         .args(["--config", "-"])
         .arg(&url)
         .stdin(Stdio::piped())
