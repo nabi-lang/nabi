@@ -9,7 +9,7 @@
 
 pub use nabi_manifest::pin::{PIN_FORMS, ToolchainReq, admits, builds_with, series};
 
-use crate::{VERSION, home, manifest, sign};
+use crate::{VERSION, home, manifest, net, sign};
 use nabi_manifest::pin::pin_matches;
 use nabic_core::term::{self, Role, Stream};
 use std::ffi::OsString;
@@ -597,7 +597,9 @@ fn check_signed(
 fn curl(url: &str, to: &Path, what: &str) -> Result<(), String> {
     run(
         Command::new("curl")
-            .args(["-fsSL", "--proto", "=https,http", "-o"])
+            .arg("-fsSL")
+            .args(net::curl_flags(url))
+            .arg("-o")
             .arg(to)
             .arg(url),
         &format!("curl {url}"),
@@ -613,7 +615,13 @@ fn curl(url: &str, to: &Path, what: &str) -> Result<(), String> {
 /// is beside it, else against its `.sha256` if there is one.
 fn unpack(from: &str, tmp: &Path, key: Option<&Path>) -> Result<PathBuf, String> {
     let mut archive = PathBuf::from(from);
-    if from.starts_with("https://") || from.starts_with("http://") {
+    if from.contains("://") && !from.starts_with("file://") {
+        if !net::https_or_local(from) {
+            return Err(format!(
+                "--from {from}: a download must be an https:// URL; write --from https://<host>/<path>, \
+                 or download the archive yourself and give its file: --from <file>"
+            ));
+        }
         let (base, name) = from.rsplit_once('/').unwrap_or(("", from));
         // `tar` tells the format by the content.
         archive = tmp.join("download");
@@ -931,14 +939,33 @@ fn report_completions(done: &[Result<String, String>], verbose: bool) {
 
 /// Release server in GitHub releases' layout:
 /// `download/v<version>/nabi-<version>-<triple>.<ext>` (+ `.sha256`) and
-/// `latest/download/nabi-version`. `NABI_DIST` overrides it.
-fn dist() -> String {
-    std::env::var("NABI_DIST")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| "https://github.com/nabi-lang/nabi/releases".to_owned())
-        .trim_end_matches('/')
-        .to_owned()
+/// `latest/download/nabi-version`. `NABI_DIST` overrides it, else
+/// `dist` in `$NABI_HOME/config.nabion` (an install from a mirror writes
+/// it), with an https:// URL (plain http only to this machine).
+fn dist(home: &Path) -> Result<String, String> {
+    let env = std::env::var("NABI_DIST").ok().filter(|d| !d.is_empty());
+    let d = match env {
+        Some(d) => d,
+        None => match crate::config(home, "dist")?.filter(|d| !d.is_empty()) {
+            Some(d) if !net::https_or_local(&d) => {
+                return Err(format!(
+                    "`dist` in {} must be an https:// URL, not {d}; write \
+                     `dist: \"https://<host>/<path>\"`, or remove it for the GitHub releases",
+                    home.join("config.nabion").display()
+                ));
+            }
+            Some(d) => d,
+            None => "https://github.com/nabi-lang/nabi/releases".to_owned(),
+        },
+    };
+    if !net::https_or_local(&d) {
+        return Err(format!(
+            "NABI_DIST must be an https:// URL, not {d}; set NABI_DIST=https://<host>/<path> \
+             (or unset it for the GitHub releases), or install a downloaded archive with \
+             `nabi toolchain install <version> --from <file>`"
+        ));
+    }
+    Ok(d.trim_end_matches('/').to_owned())
 }
 
 const ARCHIVE: &str = if cfg!(windows) { "zip" } else { "tar.gz" };
@@ -958,14 +985,10 @@ fn release_version(v: &str, from: &str) -> Result<String, String> {
 /// The text at `url`; `None` when the server has no such file (404).
 fn fetch(url: &str) -> Result<Option<String>, String> {
     let out = run(
-        Command::new("curl").args([
-            "-sSL",
-            "--proto",
-            "=https,http",
-            "-w",
-            "\n%{http_code}",
-            url,
-        ]),
+        Command::new("curl")
+            .arg("-sSL")
+            .args(net::curl_flags(url))
+            .args(["-w", "\n%{http_code}", url]),
         &format!("curl {url}"),
     )?;
     let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
@@ -1109,7 +1132,7 @@ fn update(
     [quiet, verbose]: [bool; 2],
     key: Option<&Path>,
 ) -> Result<(), String> {
-    let dist = dist();
+    let dist = dist(home)?;
     let current = default_pin(home)?.and_then(|p| find(home, &p));
     let full = match version {
         Some(v) => exact(v, "nabi toolchain update")?,
@@ -1266,7 +1289,7 @@ pub fn cmd(args: &[String], quiet: bool, verbose: bool) -> Result<i32, String> {
                 Some(f) => install(&h, version, f, key)?,
                 // A release, downloaded; the default stays.
                 None => {
-                    let dist = dist();
+                    let dist = dist(&h)?;
                     let full = exact(version, "nabi toolchain install")?;
                     let name = format!("{full}-{HOST}");
                     if root(&h).join(&name).is_dir() {

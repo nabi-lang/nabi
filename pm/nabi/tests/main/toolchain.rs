@@ -636,6 +636,99 @@ fn default_to_older_keeps_newest_proxies() {
     proxies_are(&home, "9.10.0");
 }
 
+/// Downloads are https only: a plain http `NABI_DIST` or `--from` URL is
+/// refused before anything is fetched (loopback http, the tests' own
+/// servers, aside).
+#[test]
+fn toolchain_downloads_https_only() {
+    let root = scratch("toolchain-https");
+    let home = root.join("home");
+    for dist in [
+        "http://example.com/releases",
+        "ftp://example.com",
+        "releases",
+    ] {
+        for args in [
+            &["toolchain", "install", "9.9.1"][..],
+            &["toolchain", "update"],
+        ] {
+            let mut c = nabi_cmd(&home, &root, args);
+            let out = c.env("NABI_DIST", dist).output().unwrap();
+            fails(
+                &out,
+                &format!(
+                    "NABI_DIST must be an https:// URL, not {dist}; set \
+                     NABI_DIST=https://<host>/<path> (or unset it for the GitHub releases), or \
+                     install a downloaded archive with `nabi toolchain install <version> --from \
+                     <file>`"
+                ),
+            );
+            assert!(!text(&out.stderr).contains("Downloading"), "{args:?}");
+        }
+    }
+    fails(
+        &nabi(
+            &home,
+            &root,
+            &[
+                "toolchain",
+                "install",
+                "9.9.1",
+                "--from",
+                "http://example.com/nabi.tar.gz",
+            ],
+        ),
+        "--from http://example.com/nabi.tar.gz: a download must be an https:// URL; write \
+         --from https://<host>/<path>, or download the archive yourself and give its file: \
+         --from <file>",
+    );
+    let installed = fs::read_dir(home.join("toolchains"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("9.9.1"));
+    assert!(!installed);
+}
+
+/// Without `NABI_DIST`, `dist` in `$NABI_HOME/config.nabion` names the
+/// release server; the variable wins, and both must be https.
+#[cfg(unix)]
+#[test]
+fn toolchain_dist_from_config() {
+    let root = scratch("toolchain-dist-config");
+    let home = root.join("home");
+    let config = home.join("config.nabion");
+    let served = format!("http://127.0.0.1:{}", serve_dir(root.join("empty")));
+    let install = |env: Option<&str>| {
+        let mut c = nabi_cmd(&home, &root, &["toolchain", "install", "9.9.1"]);
+        match env {
+            Some(d) => c.env("NABI_DIST", d),
+            None => c.env_remove("NABI_DIST"),
+        };
+        c.output().unwrap()
+    };
+    write(
+        &config,
+        &format!("Config {{ toolchain: \"9.9.0\", dist: \"{served}/\" }}\n"),
+    );
+    fails(
+        &install(None),
+        &format!("{served}/download/v9.9.1/nabi-9.9.1-"),
+    );
+    write(&config, "Config { dist: \"http://example.com\" }\n");
+    fails(
+        &install(None),
+        &format!(
+            "`dist` in {} must be an https:// URL, not http://example.com; write `dist: \
+             \"https://<host>/<path>\"`, or remove it for the GitHub releases",
+            config.display()
+        ),
+    );
+    let out = install(Some(&served));
+    fails(&out, &format!("{served}/download/v9.9.1/nabi-9.9.1-"));
+    assert!(!text(&out.stderr).contains("example.com"));
+}
+
 /// Removing the newest toolchain makes the proxies the next newest's.
 #[cfg(unix)]
 #[test]

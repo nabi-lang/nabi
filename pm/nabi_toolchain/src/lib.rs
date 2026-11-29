@@ -4,6 +4,7 @@
 
 pub mod cache;
 pub mod child;
+pub mod net;
 pub mod sign;
 pub mod toolchain;
 
@@ -17,8 +18,9 @@ use std::process::Command;
 /// `VERSION`, and the commit and its date when built from git.
 pub const VERSION_LINE: &str = concat!(env!("CARGO_PKG_VERSION"), env!("NABI_COMMIT_INFO"));
 
-/// Fields of `$NABI_HOME/config.nabion` (`Config { .. }`).
-const CONFIG_FIELDS: [&str; 1] = ["toolchain"];
+/// Fields of `$NABI_HOME/config.nabion` (`Config { .. }`): the default
+/// toolchain, and the release server `nabi toolchain` downloads from.
+const CONFIG_FIELDS: [&str; 2] = ["toolchain", "dist"];
 
 /// String field `field` of `$NABI_HOME/config.nabion`.
 pub fn config(home: &Path, field: &str) -> Result<Option<String>, String> {

@@ -503,8 +503,9 @@ toolchain's first. `--bundle <dir>` writes them as a toolchain's
         about: "\
 Toolchains live in $NABI_HOME/toolchains/<version>-<triple>/ ($NABI_HOME:
 default ~/.nabi); the $NABI_HOME/bin proxies run the default one. `update`
-installs the newest release, or <version>, from $NABI_DIST (default:
-https://github.com/nabi-lang/nabi/releases), checked against the release's
+installs the newest release, or <version>, from $NABI_DIST, else `dist` in
+$NABI_HOME/config.nabion (default: https://github.com/nabi-lang/nabi/releases;
+https:// only), checked against the release's
 SHA256SUMS once its signature verifies with the nabi release key (--key
 <file>: a minisign public key file instead, with a warning), and makes it
 the default; it is rolled back if the proxies then do not

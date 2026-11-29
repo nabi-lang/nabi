@@ -25,6 +25,7 @@
 use crate::manifest::{self, NativeDep, NativeSource};
 use crate::registry;
 use crate::semver::{Req, Version};
+use nabi_toolchain::net::{curl_flags, https_or_local};
 use nabic_core::hash::{hex, sha256};
 use nabic_nabion::{Decoder, Doc, Kind, Value};
 use nabic_target::{ObjectFormat, TargetSpec};
@@ -317,8 +318,16 @@ pub fn dir_of(loc: &str) -> String {
 /// Bytes at `loc`: `http(s)://` via curl (into `tmp`), else a file.
 pub(crate) fn fetch(loc: &str, tmp: &Path) -> Result<Vec<u8>, String> {
     let file = if remote(loc) {
+        if !https_or_local(loc) {
+            return Err(format!(
+                "cannot download {loc}: a download must be an https:// URL; write the url \
+                 as https://<host>/<path>"
+            ));
+        }
         let out = Command::new("curl")
-            .args(["-fsSL", "--proto", "=https,http", "-o"])
+            .arg("-fsSL")
+            .args(curl_flags(loc))
+            .arg("-o")
             .arg(tmp)
             .arg(loc)
             .output()
@@ -803,6 +812,15 @@ pub fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plain http artifact url is refused before curl runs.
+    #[test]
+    fn https_only() {
+        let tmp = std::env::temp_dir().join("nabi-native-https-only");
+        let err = fetch("http://example.com/zz.tar.gz", &tmp).unwrap_err();
+        assert!(err.contains("must be an https:// URL"), "{err}");
+        assert!(!tmp.exists());
+    }
 
     /// A newer nabi's fields: skipped in an index line, rejected in a file
     /// of one's own.
