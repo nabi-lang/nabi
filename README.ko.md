@@ -23,7 +23,7 @@ Nabi 언어의 구현입니다. 컴파일러 `nabic`, 패키지·빌드 도구 `
 macOS, Linux, FreeBSD:
 
 ```sh
-curl -fsSL https://nabi.sh | sh
+curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh
 ```
 
 Windows(x64, arm64)에서는 PowerShell로:
@@ -38,7 +38,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://nabi.sh/install.ps1 | iex"
 `install.ps1`은 사용자 `PATH`를 설정합니다. `nabi`의 셸 자동 완성도 함께
 설치합니다(`nabi completions <shell>`이 스크립트를 출력합니다). 설치 후 새 셸을
 여세요. 셸 설정 파일을 건드리지 않으려면 `--no-modify-path`
-(`curl -fsSL https://nabi.sh | sh -s -- --no-modify-path`)나 `-NoModifyPath`를
+(`curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh -s -- --no-modify-path`)나 `-NoModifyPath`를
 넘기거나 `NABI_NO_MODIFY_PATH=1`을 설정하세요.
 툴체인에는 공식 패키지가 들어 있어서, 이를 쓰는 코드는 네트워크 없이 빌드됩니다.
 빼려면 `--no-packages`(`-NoPackages`)를 넘기거나 `NABI_NO_PACKAGES=1`을 설정하세요
