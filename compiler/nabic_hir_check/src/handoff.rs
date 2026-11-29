@@ -50,6 +50,8 @@ mod report;
 mod state;
 mod stmts;
 mod summary;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use crate::handoff::state::*;
 pub(crate) use crate::handoff::summary::*;

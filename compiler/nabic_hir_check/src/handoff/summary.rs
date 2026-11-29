@@ -640,10 +640,9 @@ impl Walk<'_, '_> {
                 .entry(p.clone())
                 .or_insert_with(|| {
                     Rc::new(
-                        ends.reach(p)
+                        ends.whole(p)
                             .into_iter()
-                            .filter(|(sub, _)| sub.is_empty())
-                            .filter_map(|(_, x)| Some((root_of(x.0)?, x.1)))
+                            .filter_map(|x| Some((root_of(x.0)?, x.1)))
                             .collect(),
                     )
                 })
@@ -688,19 +687,14 @@ impl Walk<'_, '_> {
                     }
                 }
             }
-            let mut probe = St {
-                gone: BTreeMap::new(),
-                tied: BTreeMap::new(),
-                edges: exit.edges.clone(),
-                dup: exit.dup.clone(),
-                stored: BTreeMap::new(),
-            };
-            mark_gone(
-                &mut probe,
+            let mut gone = BTreeMap::new();
+            gone_from(
+                exit,
+                &mut gone,
                 start.clone(),
                 Gone::To(Span::DUMMY, What::Mutex),
             );
-            for q in probe.gone.keys() {
+            for q in gone.keys() {
                 let Some(r2) = root_of(q.0).filter(|r2| r2 != r) else {
                     continue;
                 };
@@ -726,17 +720,16 @@ impl Walk<'_, '_> {
             if !self.f.params[i].by_ref && gpath.is_empty() && self.stream_view(*g) {
                 continue;
             }
-            let mut probe = St {
-                gone: BTreeMap::new(),
-                tied: BTreeMap::new(),
-                edges: exit.edges.clone(),
-                dup: exit.dup.clone(),
-                stored: BTreeMap::new(),
-            };
+            let mut gone = BTreeMap::new();
             for q in tied.keys() {
-                mark_gone(&mut probe, q.clone(), Gone::To(Span::DUMMY, What::Mutex));
+                gone_from(
+                    exit,
+                    &mut gone,
+                    q.clone(),
+                    Gone::To(Span::DUMMY, What::Mutex),
+                );
             }
-            for q in probe.gone.keys() {
+            for q in gone.keys() {
                 if let Some(r) = root_of(q.0) {
                     #[allow(clippy::cast_possible_truncation)]
                     s.ties.insert(((i as u32, gpath.clone()), (r, q.1.clone())));
