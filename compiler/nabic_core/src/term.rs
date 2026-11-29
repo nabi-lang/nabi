@@ -166,21 +166,25 @@ pub const fn sgr(d: Depth, r: Role) -> &'static str {
     match (d, r) {
         (Depth::Off, _) => "",
         (_, Role::Emph) => "\x1b[1m",
-        (Depth::True, Role::Status | Role::Gutter | Role::Current) => "\x1b[1;38;2;56;189;248m",
-        (Depth::Ansi256, Role::Status | Role::Gutter | Role::Current) => "\x1b[1;38;5;81m",
-        (Depth::Ansi16, Role::Status | Role::Gutter | Role::Current) => "\x1b[1;96m",
+        // The logo's pink, #ec7fa9; 211 (#ff87af) is the nearest of 256.
+        (Depth::True, Role::Status | Role::Gutter | Role::Current) => "\x1b[1;38;2;236;127;169m",
+        (Depth::Ansi256, Role::Status | Role::Gutter | Role::Current) => "\x1b[1;38;5;211m",
+        (Depth::Ansi16, Role::Status | Role::Gutter | Role::Current) => "\x1b[1;95m",
         (Depth::True, Role::Error) => "\x1b[1;38;2;255;95;95m",
         (Depth::Ansi256, Role::Error) => "\x1b[1;38;5;203m",
         (Depth::Ansi16, Role::Error) => "\x1b[1;91m",
         (Depth::True, Role::Warning) => "\x1b[1;38;2;224;176;87m",
         (Depth::Ansi256, Role::Warning) => "\x1b[1;38;5;179m",
         (Depth::Ansi16, Role::Warning) => "\x1b[1;33m",
-        (Depth::True, Role::Note | Role::Type) => "\x1b[38;2;56;189;248m",
-        (Depth::Ansi256, Role::Note | Role::Type) => "\x1b[38;5;81m",
-        (Depth::Ansi16, Role::Note | Role::Type) => "\x1b[96m",
+        (Depth::True, Role::Note) => "\x1b[38;2;236;127;169m",
+        (Depth::Ansi256, Role::Note) => "\x1b[38;5;211m",
+        (Depth::True, Role::Type) => "\x1b[38;2;56;189;248m",
+        (Depth::Ansi256, Role::Type) => "\x1b[38;5;81m",
+        (Depth::Ansi16, Role::Type) => "\x1b[96m",
         (Depth::True, Role::Help | Role::Keyword | Role::Attribute) => "\x1b[38;2;249;168;212m",
         (Depth::Ansi256, Role::Help | Role::Keyword | Role::Attribute) => "\x1b[38;5;218m",
-        (Depth::Ansi16, Role::Help | Role::Keyword | Role::Attribute) => "\x1b[95m",
+        // Pink and light pink are one colour of 16.
+        (Depth::Ansi16, Role::Note | Role::Help | Role::Keyword | Role::Attribute) => "\x1b[95m",
         (Depth::True, Role::Number) => "\x1b[38;2;224;176;87m",
         (Depth::Ansi256, Role::Number) => "\x1b[38;5;179m",
         (Depth::Ansi16, Role::Number) => "\x1b[33m",
@@ -371,8 +375,10 @@ mod tests {
         let row = |r| [Depth::True, Depth::Ansi256, Depth::Ansi16].map(|d| sgr(d, r));
         assert_eq!(
             row(Role::Status),
-            ["\x1b[1;38;2;56;189;248m", "\x1b[1;38;5;81m", "\x1b[1;96m"]
+            ["\x1b[1;38;2;236;127;169m", "\x1b[1;38;5;211m", "\x1b[1;95m"]
         );
+        assert_eq!(row(Role::Gutter), row(Role::Status));
+        assert_eq!(row(Role::Current), row(Role::Status));
         assert_eq!(
             row(Role::Error),
             ["\x1b[1;38;2;255;95;95m", "\x1b[1;38;5;203m", "\x1b[1;91m"]
@@ -383,14 +389,17 @@ mod tests {
         );
         assert_eq!(
             row(Role::Note),
-            ["\x1b[38;2;56;189;248m", "\x1b[38;5;81m", "\x1b[96m"]
+            ["\x1b[38;2;236;127;169m", "\x1b[38;5;211m", "\x1b[95m"]
         );
         assert_eq!(
             row(Role::Help),
             ["\x1b[38;2;249;168;212m", "\x1b[38;5;218m", "\x1b[95m"]
         );
         assert_eq!(row(Role::Keyword), row(Role::Help));
-        assert_eq!(row(Role::Type), row(Role::Note));
+        assert_eq!(
+            row(Role::Type),
+            ["\x1b[38;2;56;189;248m", "\x1b[38;5;81m", "\x1b[96m"]
+        );
         assert_eq!(
             row(Role::Str),
             ["\x1b[38;5;114m", "\x1b[38;5;114m", "\x1b[32m"]
@@ -409,7 +418,7 @@ mod tests {
         assert_eq!(status_in(Depth::Off, "Created", "x"), "     Created x");
         assert_eq!(
             status_in(Depth::Ansi16, "Created", "x"),
-            "\x1b[1;96m     Created\x1b[0m x"
+            "\x1b[1;95m     Created\x1b[0m x"
         );
         assert_eq!(label_in(Depth::Off, Role::Error), "error:");
         assert_eq!(
@@ -432,7 +441,7 @@ mod tests {
         );
         assert_eq!(
             list_in(Depth::Ansi16, &tcs, Some(0), "(default)"),
-            "\x1b[1;96m*\x1b[0m 0.1.4-x (default)\n  0.1.5-x\n"
+            "\x1b[1;95m*\x1b[0m 0.1.4-x (default)\n  0.1.5-x\n"
         );
         assert_eq!(
             list_in(Depth::Off, &tcs, None, "(default)"),

@@ -42,7 +42,7 @@ fn json_and_colored_diagnostics() {
     let always = ["--color=always"];
     let err = stderr(&[], &always);
     assert!(err.contains("\x1b[1;91merror[E0027]\x1b[0m"), "{err:?}");
-    assert!(err.contains("\x1b[1;96m-->\x1b[0m"), "{err:?}");
+    assert!(err.contains("\x1b[1;95m-->\x1b[0m"), "{err:?}");
     let err = stderr(&[("TERM", "xterm-256color")], &always);
     assert!(
         err.contains("\x1b[1;38;5;203merror[E0027]\x1b[0m"),

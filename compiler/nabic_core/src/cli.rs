@@ -715,7 +715,7 @@ mod tests {
         assert!(!render_help_in(Depth::Off, "nabi", t, &[]).contains("harness"));
         let painted = render_help_in(Depth::Ansi16, "nabi", h, &[]);
         assert!(
-            painted.starts_with("\x1b[1;96musage:\x1b[0m nabi build"),
+            painted.starts_with("\x1b[1;95musage:\x1b[0m nabi build"),
             "{painted:?}"
         );
     }
