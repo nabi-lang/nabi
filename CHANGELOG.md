@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.10 (2026-11-29)
+
+<!-- begin summary -->
+Summary: Checking code with recursive types, such as trees and interpreters, is many times faster: seconds become a fraction of a second.
+<!-- end summary -->
+
+### Fixed
+
+- Checking a function with a large match over a recursive type is several times faster (#103)
+- Checking a recursive function over a recursive type (a tree, an interpreter's values) takes a fraction of a second, not several seconds (#104)
+
+<!-- silent: #101 #102 -->
+
 ## 0.1.9 (2026-11-28)
 
 <!-- begin summary -->
