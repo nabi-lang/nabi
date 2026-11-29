@@ -8,10 +8,18 @@
 #   nabi-<version>-<triple>/install.sh          (from an unpacked archive)
 #   sh install.sh --version 0.1.0              (that release)
 #   sh install.sh --no-packages                (without the official packages)
+#   NABI_DIST=https://dist.nabi-lang.org sh install.sh   (from the mirror)
 #
 # Environment: NABI_HOME, NABI_VERSION (default below), NABI_DIST (where
 # releases are downloaded from), NABI_NO_MODIFY_PATH, NABI_NO_PACKAGES,
-# NO_COLOR, CLICOLOR_FORCE.
+# NABI_NO_INDEX_MIRROR, NO_COLOR, CLICOLOR_FORCE.
+#
+# With NABI_DIST set to another server it is written to
+# $NABI_HOME/config.nabion as `dist`, so `nabi toolchain update` keeps
+# using it. For dist.nabi-lang.org it also writes
+# $NABI_HOME/sources.nabion, which fetches the package index from its
+# mirror there, unless the file exists or --no-index-mirror (or
+# NABI_NO_INDEX_MIRROR=1) is given.
 #
 # Downloads go over HTTPS with TLS 1.2 or newer only (curl, else GNU
 # wget), redirects included. NABI_DIST must be an https:// URL; plain
@@ -32,8 +40,9 @@
 # Like rustup, it writes $NABI_HOME/env (and env.fish, env.csh), which
 # put $NABI_HOME/bin first on PATH, sources it from the shell startup
 # files (~/.profile, ~/.bashrc, ~/.bash_profile, ~/.zshenv, fish's
-# conf.d, ~/.tcshrc or ~/.cshrc) and installs the shell completions. --no-modify-path (or
-# NABI_NO_MODIFY_PATH=1) touches none of them and says what to add.
+# conf.d, ~/.tcshrc or ~/.cshrc) and installs the shell completions.
+# --no-modify-path (or NABI_NO_MODIFY_PATH=1) touches none of them and
+# says what to add.
 #
 # Output goes to stderr in the style of `nabi toolchain update`: status
 # words right-aligned, in the logo's pink, on a terminal or with
@@ -60,6 +69,10 @@ esac
 case ${NABI_NO_PACKAGES-} in
   "" | 0) no_packages="" ;;
   *) no_packages=1 ;;
+esac
+case ${NABI_NO_INDEX_MIRROR-} in
+  "" | 0) index_mirror=1 ;;
+  *) index_mirror="" ;;
 esac
 
 # The hosts with a release archive (scripts/check/targets.sh checks it).
@@ -108,7 +121,7 @@ main() {
     exit 1
   }
   usage() {
-    say "usage: install.sh [-q | --quiet] [-v | --verbose] [--no-modify-path] [--no-packages] [--archive <nabi-*.tar.xz | nabi-*.tar.gz>] [--version <version>] [--key <minisign .pub file>]"
+    say "usage: install.sh [-q | --quiet] [-v | --verbose] [--no-modify-path] [--no-packages] [--no-index-mirror] [--archive <nabi-*.tar.xz | nabi-*.tar.gz>] [--version <version>] [--key <minisign .pub file>]"
     say "installs into \$NABI_HOME (now $home)"
   }
 
@@ -152,6 +165,10 @@ main() {
         ;;
       --no-packages)
         no_packages=1
+        shift
+        ;;
+      --no-index-mirror)
+        index_mirror=""
         shift
         ;;
       -h | --help)
@@ -271,8 +288,10 @@ main() {
   }
 
   # https only, also after a redirect, with TLS 1.2 or newer; plain
-  # http only from a loopback host (a local test server).
+  # http only from a loopback host (a local test server). A quote or
+  # backslash could not go into config.nabion as it is.
   case $dist in
+    *'"'* | *\\*) proto="" ;;
     https://?*) proto='=https' ;;
     http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]* | "http://[::1]" | "http://[::1]"[:/]*) proto='=http,https' ;;
     *) proto="" ;;
@@ -315,6 +334,12 @@ main() {
     printf '  https://github.com/nabi-lang/nabi#building-from-source\n' >&2
     exit 1
   }
+
+  # A NABI_DIST is kept in config.nabion, so it is checked for --archive
+  # too.
+  if [ -n "${NABI_DIST-}" ] && [ -z "$proto" ]; then
+    die "NABI_DIST must be an https:// URL, not $dist; set NABI_DIST=https://<host>/<path> (or unset it for the GitHub releases), or download the archive yourself and run: sh install.sh --archive <file>"
+  fi
 
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/nabi-install.XXXXXX") || die "cannot make a temporary directory in ${TMPDIR:-/tmp}; set TMPDIR to a writable directory"
   trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -400,6 +425,47 @@ main() {
   shown=$(shown_path "$home")
   status Installed "nabi $full to $shown"
   note "toolchain in $home/toolchains, proxies in $home/bin"
+
+  # A mirror's url as `dist` in config.nabion, which `nabi toolchain
+  # default` just wrote: the field's value replaced, else put first. The
+  # toolchain must still read the file, or it goes back as it was.
+  dist=${dist%/}
+  if [ -n "${NABI_DIST-}" ] && [ "$dist" != https://github.com/nabi-lang/nabi/releases ]; then
+    config="$home/config.nabion"
+    [ -f "$config" ] || printf 'Config {}\n' > "$config"
+    cp "$config" "$tmp/config.nabion"
+    awk -v d="$dist" '
+      !done && match($0, /dist: *"[^"]*"/) {
+        $0 = substr($0, 1, RSTART - 1) "dist: \"" d "\"" substr($0, RSTART + RLENGTH); done = 1
+      }
+      { lines[NR] = $0 }
+      END {
+        for (i = 1; i <= NR; i++) {
+          if (!done && match(lines[i], /Config *\{/)) {
+            rest = substr(lines[i], RSTART + RLENGTH)
+            sep = rest ~ /^ *}/ ? " " : rest == "" ? "," : ", "
+            lines[i] = substr(lines[i], 1, RSTART + RLENGTH - 1) " dist: \"" d "\"" sep substr(rest, rest ~ /^ / ? 2 : 1)
+            done = 1
+          }
+          print lines[i]
+        }
+      }' "$tmp/config.nabion" > "$config"
+    if NABI_HOME=$home "$home/bin/nabi" -q toolchain list > /dev/null 2>&1; then
+      status Configured "nabi toolchain update from $dist ($(shown_path "$config"))"
+    else
+      cp "$tmp/config.nabion" "$config"
+      err "cannot add dist: \"$dist\" to $config; add it yourself for \`nabi toolchain update\` to use $dist"
+    fi
+    case $dist in
+      https://dist.nabi-lang.org | https://dist.nabi-lang.org/*)
+        sources="$home/sources.nabion"
+        if [ -n "$index_mirror" ] && [ ! -e "$sources" ]; then
+          printf '%s\n' 'Sources { replace: { "https://github.com/nabi-lang/packages-index": "https://dist.nabi-lang.org/packages-index" } }' > "$sources"
+          status Configured "package index from https://dist.nabi-lang.org/packages-index ($(shown_path "$sources"))"
+        fi
+        ;;
+    esac
+  fi
 
   # $1 as "$HOME/.." when under $HOME, for the shell files below.
   sh_path() {

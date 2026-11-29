@@ -16,6 +16,7 @@ pub(crate) fn install_sh(root: &Path, user: &Path, shell: &str) -> Command {
         .env_remove("NABI_HOME")
         .env_remove("NABI_NO_MODIFY_PATH")
         .env_remove("NABI_DIST")
+        .env_remove("NABI_NO_INDEX_MIRROR")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("ZDOTDIR")
@@ -329,6 +330,112 @@ fn install_sh_https_only() {
     assert!(err.contains("Downloading nabi 9.9.9"), "{err}");
     assert!(err.contains("cannot download http://127.0.0.1:1/"), "{err}");
     assert!(!root.join("home").exists());
+}
+
+/// The `sources.nabion` an install from dist.nabi-lang.org writes.
+#[cfg(unix)]
+const MIRROR_SOURCES: &str = "Sources { replace: { \"https://github.com/nabi-lang/packages-index\": \
+                              \"https://dist.nabi-lang.org/packages-index\" } }\n";
+
+/// An install with `NABI_DIST` keeps it as `dist` in config.nabion (the
+/// other fields kept), and for dist.nabi-lang.org writes sources.nabion
+/// unless one exists or `--no-index-mirror` / `NABI_NO_INDEX_MIRROR=1`.
+#[cfg(unix)]
+#[test]
+fn install_sh_mirror() {
+    let root = scratch("install-sh-mirror");
+    fake_archive(&root, "9.9.9");
+    let install = |user: &str, vars: &[(&str, &str)], args: &[&str]| {
+        let user = root.join(user);
+        let out = install_sh(&root, &user, "/bin/sh")
+            .args(["--no-modify-path", "--archive", "nabi.tar.gz"])
+            .args(args)
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
+        ok(&out);
+        (user.join(".nabi"), text(&out.stderr))
+    };
+    let dist = [("NABI_DIST", "https://dist.nabi-lang.org/")];
+
+    let (home, err) = install("a", &dist, &[]);
+    assert_eq!(
+        read(&home.join("config.nabion")),
+        "Config { dist: \"https://dist.nabi-lang.org\", toolchain: \"9.9.9\" }\n"
+    );
+    assert_eq!(read(&home.join("sources.nabion")), MIRROR_SOURCES);
+    assert!(
+        err.contains(
+            "  Configured nabi toolchain update from https://dist.nabi-lang.org \
+             (~/.nabi/config.nabion)\n  Configured package index from \
+             https://dist.nabi-lang.org/packages-index (~/.nabi/sources.nabion)\n"
+        ),
+        "{err}"
+    );
+    // Again, with another mirror and a sources.nabion of one's own: the
+    // value is replaced, the file kept.
+    write(&home.join("sources.nabion"), "Sources { replace: {} }\n");
+    let (_, err) = install("a", &[("NABI_DIST", "https://dist.nabi-lang.org/x")], &[]);
+    assert!(!err.contains("package index"), "{err}");
+    assert_eq!(
+        read(&home.join("sources.nabion")),
+        "Sources { replace: {} }\n"
+    );
+    assert_eq!(
+        read(&home.join("config.nabion")),
+        "Config { dist: \"https://dist.nabi-lang.org/x\", toolchain: \"9.9.9\" }\n"
+    );
+
+    // Opted out of the index mirror.
+    let (home, _) = install("b", &dist, &["--no-index-mirror"]);
+    assert!(home.join("config.nabion").is_file());
+    assert!(!home.join("sources.nabion").exists());
+    let (home, _) = install("c", &[dist[0], ("NABI_NO_INDEX_MIRROR", "1")], &[]);
+    assert!(!home.join("sources.nabion").exists());
+
+    // Another host: `dist` only; a config written over several lines
+    // keeps its other fields.
+    let other = root.join("d/.nabi/config.nabion");
+    write(&other, "Config {\n    toolchain: \"9.9.9\",\n}\n");
+    let (home, err) = install("d", &[("NABI_DIST", "https://example.org/rel")], &[]);
+    assert!(!home.join("sources.nabion").exists());
+    assert!(!err.contains("package index"), "{err}");
+    assert_eq!(
+        read(&other),
+        "Config { dist: \"https://example.org/rel\",\n    toolchain: \"9.9.9\",\n}\n"
+    );
+    let list = Command::new(home.join("bin/nabi"))
+        .args(["toolchain", "list"])
+        .env("NABI_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(ok(&list).contains("9.9.9"));
+
+    // No NABI_DIST, or the default one: neither file is touched.
+    for vars in [
+        &[][..],
+        &[("NABI_DIST", "https://github.com/nabi-lang/nabi/releases")],
+    ] {
+        let (home, err) = install("e", vars, &[]);
+        assert!(!read(&home.join("config.nabion")).contains("dist"));
+        assert!(!home.join("sources.nabion").exists());
+        assert!(!err.contains("Configured"), "{err}");
+    }
+
+    // A plain http NABI_DIST is refused with --archive too.
+    let out = install_sh(&root, &root.join("f"), "/bin/sh")
+        .args(["--archive", "nabi.tar.gz"])
+        .env("NABI_DIST", "http://dist.nabi-lang.org")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).starts_with("install.sh: error: NABI_DIST must be an https:// URL"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!root.join("f/.nabi").exists());
 }
 
 /// `--no-modify-path` and `NABI_NO_MODIFY_PATH=1` write no shell files and
