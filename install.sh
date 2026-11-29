@@ -3,7 +3,7 @@
 # $NABI_HOME/toolchains/<version>-<triple>/, made the default, with the
 # proxies $NABI_HOME/bin/{nabi,nabic,nabicc,nabils}.
 #
-#   curl -fsSL https://nabi.sh | sh
+#   curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh
 #   sh install.sh --archive nabi-<version>-<triple>.tar.xz   (or .tar.gz)
 #   nabi-<version>-<triple>/install.sh          (from an unpacked archive)
 #   sh install.sh --version 0.1.0              (that release)
@@ -12,6 +12,11 @@
 # Environment: NABI_HOME, NABI_VERSION (default below), NABI_DIST (where
 # releases are downloaded from), NABI_NO_MODIFY_PATH, NABI_NO_PACKAGES,
 # NO_COLOR, CLICOLOR_FORCE.
+#
+# Downloads go over HTTPS with TLS 1.2 or newer only (curl, else GNU
+# wget), redirects included. NABI_DIST must be an https:// URL; plain
+# http is taken only from a loopback host (127.0.0.1, localhost, [::1]),
+# a local test server.
 #
 # A download is checked against the release's SHA256SUMS. With minisign
 # on PATH, SHA256SUMS.minisig must verify with the release key below
@@ -24,15 +29,15 @@
 # network. --no-packages (or NABI_NO_PACKAGES=1) runs `nabi component
 # remove packages` after the install.
 #
-# Like rustup, it writes $NABI_HOME/env (and env.fish), which put
-# $NABI_HOME/bin first on PATH, sources it from the shell startup files
-# (~/.profile, ~/.bashrc, ~/.bash_profile, ~/.zshenv, fish's conf.d) and
-# installs the shell completions. --no-modify-path (or
+# Like rustup, it writes $NABI_HOME/env (and env.fish, env.csh), which
+# put $NABI_HOME/bin first on PATH, sources it from the shell startup
+# files (~/.profile, ~/.bashrc, ~/.bash_profile, ~/.zshenv, fish's
+# conf.d, ~/.tcshrc or ~/.cshrc) and installs the shell completions. --no-modify-path (or
 # NABI_NO_MODIFY_PATH=1) touches none of them and says what to add.
 #
 # Output goes to stderr in the style of `nabi toolchain update`: status
-# words right-aligned, coloured as nabi colours them: on a
-# terminal or with CLICOLOR_FORCE, never with NO_COLOR or TERM=dumb.
+# words right-aligned, in the logo's pink, on a terminal or with
+# CLICOLOR_FORCE, never with NO_COLOR or TERM=dumb.
 # -q prints errors only, -v adds notes (URLs, paths).
 #
 # Everything runs from main, called on the last line, so a download cut
@@ -73,18 +78,20 @@ main() {
   else
     color=""
   fi
-  sky="" red="" dim_sky="" reset=""
+  # The logo's pink, #ec7fa9 (236,127,169); of xterm-256's colours 211
+  # (#ff87af) is the nearest, bright magenta the 16-colour stand-in.
+  pink="" red="" dim_pink="" reset=""
   if [ -n "$color" ]; then
     e=$(printf '\033')
     case ${COLORTERM-}:${TERM-} in
       truecolor:* | 24bit:*)
-        sky="${e}[1;38;2;56;189;248m" red="${e}[1;38;2;255;95;95m" dim_sky="${e}[38;2;56;189;248m"
+        pink="${e}[1;38;2;236;127;169m" red="${e}[1;38;2;255;95;95m" dim_pink="${e}[38;2;236;127;169m"
         ;;
       *:*256color*)
-        sky="${e}[1;38;5;81m" red="${e}[1;38;5;203m" dim_sky="${e}[38;5;81m"
+        pink="${e}[1;38;5;211m" red="${e}[1;38;5;203m" dim_pink="${e}[38;5;211m"
         ;;
       *)
-        sky="${e}[1;96m" red="${e}[1;91m" dim_sky="${e}[96m"
+        pink="${e}[1;95m" red="${e}[1;91m" dim_pink="${e}[95m"
         ;;
     esac
     reset="${e}[0m"
@@ -92,8 +99,8 @@ main() {
 
   say() { printf '%s\n' "$*"; }
   # A status line: $1 right-aligned, then $2.
-  status() { [ -n "$quiet" ] || printf '%s%12s%s %s\n' "$sky" "$1" "$reset" "$2" >&2; }
-  note() { [ -z "$verbose" ] || printf '%s%12s:%s %s\n' "$dim_sky" note "$reset" "$*" >&2; }
+  status() { [ -n "$quiet" ] || printf '%s%12s%s %s\n' "$pink" "$1" "$reset" "$2" >&2; }
+  note() { [ -z "$verbose" ] || printf '%s%12s:%s %s\n' "$dim_pink" note "$reset" "$*" >&2; }
   info() { [ -n "$quiet" ] || printf '%s\n' "$*" >&2; }
   err() { printf 'install.sh: %serror:%s %s\n' "$red" "$reset" "$*" >&2; }
   die() {
@@ -263,18 +270,31 @@ main() {
     printf '%s  %s\n' "$want" "$2" > "$1.sha256"
   }
 
-  # https only, also after a redirect; plain http only for a NABI_DIST
-  # that asks for it (a local test server).
+  # https only, also after a redirect, with TLS 1.2 or newer; plain
+  # http only from a loopback host (a local test server).
   case $dist in
-    http://*) proto='=http,https' ;;
-    *) proto='=https' ;;
+    https://?*) proto='=https' ;;
+    http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]* | "http://[::1]" | "http://[::1]"[:/]*) proto='=http,https' ;;
+    *) proto="" ;;
   esac
 
   # Download $1 to $2; fail with 1 on a 404, die on anything else.
   download() {
-    command -v curl > /dev/null 2>&1 || die "curl is needed to download nabi; install it (e.g. apt install curl), or download the archive yourself and run: sh install.sh --archive <file>"
-    code=$(curl -sSL --proto "$proto" --proto-redir "$proto" --tlsv1.2 -o "$2" -w '%{http_code}' "$1") ||
-      die "cannot download $1 (no network, a proxy, or the host is unreachable?)"
+    if command -v curl > /dev/null 2>&1; then
+      code=$(curl -sSL --proto "$proto" --proto-redir "$proto" --tlsv1.2 -o "$2" -w '%{http_code}' "$1") ||
+        die "cannot download $1 (no network, a proxy, or the host is unreachable?)"
+    elif wget --version 2> /dev/null | grep -q 'GNU Wget'; then
+      # BusyBox wget has no --https-only. Exit 8: the server said no.
+      https_only=--https-only
+      [ "$proto" = '=https' ] || https_only=""
+      code=200
+      log=$(wget -q -S ${https_only:+"$https_only"} --secure-protocol=TLSv1_2 -O "$2" "$1" 2>&1) || {
+        [ $? = 8 ] || die "cannot download $1 (no network, a proxy, or the host is unreachable?)"
+        code=$(printf '%s\n' "$log" | awk '$1 ~ /^HTTP\// { c = $2 } END { print c }')
+      }
+    else
+      die "curl or GNU wget is needed to download nabi; install curl (e.g. apt install curl), or download the archive yourself and run: sh install.sh --archive <file>"
+    fi
     case $code in
       2??) ;;
       404) return 1 ;;
@@ -305,6 +325,7 @@ main() {
     src=$here
   else
     if [ -z "$archive" ]; then
+      [ -n "$proto" ] || die "NABI_DIST must be an https:// URL, not $dist; set NABI_DIST=https://<host>/<path> (or unset it for the GitHub releases), or download the archive yourself and run: sh install.sh --archive <file>"
       triple=$(host_triple)
       case $version in
         [0-9]*.*.*) ;;
@@ -450,6 +471,15 @@ if not contains -- "$env/bin" \$PATH
     set -gx PATH "$env/bin" \$PATH
 end
 EOF
+    cat > "$home/env.csh" << EOF
+# nabi shell setup for csh and tcsh: $env/bin first on PATH, once.
+# Written by install.sh.
+if ( ! \$?PATH ) then
+    setenv PATH "$env/bin"
+else if ( ":\${PATH}:" !~ *":$env/bin:"* ) then
+    setenv PATH "$env/bin:\${PATH}"
+endif
+EOF
     # Guarded: with $NABI_HOME gone the shell still starts.
     line="[ -f \"$env/env\" ] && . \"$env/env\""
     zdot=${ZDOTDIR:-$HOME}
@@ -471,7 +501,7 @@ EOF
         fi
         ;;
       zsh) add_line "$zdot/.zshenv" ;;
-      fish) ;;
+      fish | tcsh | csh) ;;
       *) add_line "$HOME/.profile" ;;
     esac
     fish_dir=${XDG_CONFIG_HOME:-$HOME/.config}/fish
@@ -479,6 +509,17 @@ EOF
     if [ "$login" = fish ] || [ -d "$fish_dir" ]; then
       fish=1
       put_file "$fish_dir/conf.d/nabi.fish" "test -f \"$env/env.fish\"; and source \"$env/env.fish\""
+    fi
+    # tcsh reads ~/.tcshrc, else ~/.cshrc; csh only ~/.cshrc.
+    line="if ( -f \"$env/env.csh\" ) source \"$env/env.csh\""
+    if [ -f "$HOME/.tcshrc" ]; then
+      add_line "$HOME/.tcshrc"
+    elif [ -f "$HOME/.cshrc" ]; then
+      add_line "$HOME/.cshrc"
+    elif [ "$login" = tcsh ]; then
+      add_line "$HOME/.tcshrc"
+    elif [ "$login" = csh ]; then
+      add_line "$HOME/.cshrc"
     fi
     bash_dir=${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions
     completion nabi bash "$bash_dir/nabi"
@@ -501,6 +542,7 @@ EOF
         info "A new shell finds nabi on PATH; to use it in this one, run:"
         info "  . \"$env/env\"            (sh, bash, zsh)"
         info "  source \"$env/env.fish\"  (fish)"
+        info "  source \"$env/env.csh\"   (csh, tcsh)"
         info ""
         ;;
     esac
@@ -511,6 +553,7 @@ EOF
         info "Add $shown/bin to PATH (then open a new shell):"
         info "  bash / zsh:  echo 'export PATH=\"$home/bin:\$PATH\"' >> ~/.zshrc   (or ~/.bashrc)"
         info "  fish:        fish_add_path $home/bin"
+        info "  csh / tcsh:  echo 'setenv PATH \"$home/bin:\$PATH\"' >> ~/.tcshrc   (or ~/.cshrc)"
         info ""
         ;;
     esac

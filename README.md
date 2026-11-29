@@ -34,7 +34,8 @@ powershell -ExecutionPolicy Bypass -c "irm https://nabi.sh/install.ps1 | iex"
 
 The installer puts `~/.nabi/bin` on `PATH` the way rustup does: `install.sh` writes
 `~/.nabi/env` and sources it from `~/.profile`, `~/.bashrc`, `~/.bash_profile` and
-`~/.zshenv` (and fish's `conf.d/nabi.fish`), and `install.ps1` sets the user `PATH`. It
+`~/.zshenv` (fish's `conf.d/nabi.fish`, and `~/.tcshrc` or `~/.cshrc` for csh and
+tcsh), and `install.ps1` sets the user `PATH`. It
 also installs shell completion for `nabi` (`nabi completions <shell>` prints the
 script). Open a new shell afterwards. To leave your shell files alone, pass
 `--no-modify-path` (`curl -fsSL https://nabi.sh | sh -s -- --no-modify-path`)

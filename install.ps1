@@ -11,7 +11,9 @@
 #
 # Environment: NABI_HOME, NABI_VERSION (default below), NABI_DIST (where
 # releases are downloaded from), NABI_NO_MODIFY_PATH, NABI_NO_PACKAGES,
-# NO_COLOR, CLICOLOR_FORCE. A download is checked against the release's
+# NO_COLOR, CLICOLOR_FORCE. Downloads go over HTTPS with TLS 1.2 or newer
+# only: NABI_DIST must be an https:// URL (plain http only from a loopback
+# host, a local test server). A download is checked against the release's
 # SHA256SUMS; with minisign.exe on PATH, SHA256SUMS.minisig must verify
 # with the release key first, else the end says how to check it by hand.
 # -Key <file> (a minisign .pub file) replaces the release key, to test a
@@ -26,9 +28,9 @@
 # alone and says what to add.
 #
 # Output is that of install.sh and `nabi toolchain update`: status words
-# right-aligned, coloured as nabi colours them: on a console
-# that takes escapes or with CLICOLOR_FORCE, never with NO_COLOR or
-# TERM=dumb. -Quiet prints errors only, -Verbose adds notes (URLs, paths).
+# right-aligned, in the logo's pink, on a console or with CLICOLOR_FORCE,
+# never with NO_COLOR or TERM=dumb. -Quiet prints errors only, -Verbose
+# adds notes (URLs, paths).
 #
 # Everything runs from Main, called on the last line, so a download cut
 # short runs nothing.
@@ -37,10 +39,11 @@
 param([string]$Archive, [string]$Version, [string]$Key, [switch]$NoModifyPath, [switch]$NoPackages, [switch]$Quiet, [switch]$Verbose)
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 redraws a progress bar per chunk (a download many
-# times slower) and may offer TLS 1.0 only.
+# times slower) and may offer TLS 1.0 only: TLS 1.2 and nothing older.
+# PowerShell 7 never offers less than 1.2.
 $ProgressPreference = 'SilentlyContinue'
 if ($PSVersionTable.PSEdition -ne 'Core') {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
 if (-not $Version) { $Version = if ($env:NABI_VERSION) { $env:NABI_VERSION } else { '0.1.10' } }
@@ -50,18 +53,25 @@ $dist = if ($env:NABI_DIST) { $env:NABI_DIST } else { 'https://github.com/nabi-l
 $home_ = if ($env:NABI_HOME) { $env:NABI_HOME } else { Join-Path $env:USERPROFILE '.nabi' }
 if ($env:NABI_NO_MODIFY_PATH -and $env:NABI_NO_MODIFY_PATH -ne '0') { $NoModifyPath = $true }
 if ($env:NABI_NO_PACKAGES -and $env:NABI_NO_PACKAGES -ne '0') { $NoPackages = $true }
+$forced = $env:CLICOLOR_FORCE -and $env:CLICOLOR_FORCE -ne '0'
 $color = if ($env:NO_COLOR) { $false }
-    elseif ($env:CLICOLOR_FORCE -and $env:CLICOLOR_FORCE -ne '0') { $true }
+    elseif ($forced) { $true }
     elseif ($env:TERM -eq 'dumb') { $false }
-    else { -not [Console]::IsOutputRedirected -and $Host.UI.SupportsVirtualTerminal }
+    else { -not [Console]::IsOutputRedirected }
+# Escapes where the console takes them (Windows Terminal, PowerShell 7),
+# else conhost's own colours: Magenta, the nearest of its 16 to the pink.
+$vt = $color -and ($forced -or $Host.UI.SupportsVirtualTerminal)
+$fg = @{ Status = 'Magenta'; Error = 'Red'; Note = 'Magenta' }
 $e = [char]27
-$sgr = if (-not $color) { @{ Status = ''; Error = ''; Note = ''; Reset = '' } }
-    elseif ($env:COLORTERM -in 'truecolor', '24bit') {
-        @{ Status = "${e}[1;38;2;56;189;248m"; Error = "${e}[1;38;2;255;95;95m"; Note = "${e}[38;2;56;189;248m"; Reset = "${e}[0m" }
+# The logo's pink, #ec7fa9 (236,127,169); 211 (#ff87af) is the nearest
+# xterm-256 colour. Windows Terminal takes 24-bit colour.
+$sgr = if (-not $vt) { @{ Status = ''; Error = ''; Note = ''; Reset = '' } }
+    elseif ($env:COLORTERM -in 'truecolor', '24bit' -or $env:WT_SESSION) {
+        @{ Status = "${e}[1;38;2;236;127;169m"; Error = "${e}[1;38;2;255;95;95m"; Note = "${e}[38;2;236;127;169m"; Reset = "${e}[0m" }
     } elseif ($env:TERM -like '*256color*') {
-        @{ Status = "${e}[1;38;5;81m"; Error = "${e}[1;38;5;203m"; Note = "${e}[38;5;81m"; Reset = "${e}[0m" }
+        @{ Status = "${e}[1;38;5;211m"; Error = "${e}[1;38;5;203m"; Note = "${e}[38;5;211m"; Reset = "${e}[0m" }
     } else {
-        @{ Status = "${e}[1;96m"; Error = "${e}[1;91m"; Note = "${e}[96m"; Reset = "${e}[0m" }
+        @{ Status = "${e}[1;95m"; Error = "${e}[1;91m"; Note = "${e}[95m"; Reset = "${e}[0m" }
     }
 $quiet_ = [bool]$Quiet
 $verbose_ = [bool]$Verbose
@@ -71,15 +81,25 @@ $supported = 'aarch64-apple-darwin', 'x86_64-unknown-linux-gnu', 'aarch64-unknow
 
 # The archive and key are parameters: Main assigns the archive when it downloads one.
 function Main([string]$Archive, [string]$Key) {
+    # $Text in role $Role's colour, then $Rest, as one line.
+    function Paint([string]$Role, [string]$Lead, [string]$Text, [string]$Rest) {
+        if ($vt -or -not $color) {
+            Write-Host ('{0}{1}{2}{3}{4}' -f $Lead, $sgr[$Role], $Text, $sgr.Reset, $Rest)
+        } else {
+            Write-Host -NoNewline $Lead
+            Write-Host -NoNewline -ForegroundColor $fg[$Role] $Text
+            Write-Host $Rest
+        }
+    }
     # A status line: $Word right-aligned, then $Text.
     function Status([string]$Word, [string]$Text) {
-        if (-not $quiet_) { Write-Host ('{0}{1,12}{2} {3}' -f $sgr.Status, $Word, $sgr.Reset, $Text) }
+        if (-not $quiet_) { Paint 'Status' '' ('{0,12}' -f $Word) " $Text" }
     }
     function Note([string]$Text) {
-        if ($verbose_) { Write-Host ('{0}{1,12}:{2} {3}' -f $sgr.Note, 'note', $sgr.Reset, $Text) }
+        if ($verbose_) { Paint 'Note' '' ('{0,12}:' -f 'note') " $Text" }
     }
     function Info([string]$Text) { if (-not $quiet_) { Write-Host $Text } }
-    function Err([string]$Text) { Write-Host ('install.ps1: {0}error:{1} {2}' -f $sgr.Error, $sgr.Reset, $Text) }
+    function Err([string]$Text) { Paint 'Error' 'install.ps1: ' 'error:' " $Text" }
 
     # The machine's architecture, not this PowerShell's: an x64 or x86
     # PowerShell on arm64 Windows runs emulated and sees its own.
@@ -117,6 +137,9 @@ function Main([string]$Archive, [string]$Key) {
                 $src = $here
             } else {
                 if (-not $Archive) {
+                    if ($dist -notmatch '^(https://.|http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$))') {
+                        throw "NABI_DIST must be an https:// URL, not $dist; set NABI_DIST=https://<host>/<path> (or remove it for the GitHub releases), or download the archive yourself and run: install.ps1 -Archive <file>"
+                    }
                     $triple = HostTriple
                     if ($Version -notmatch '^\d+\.\d+\.\d+') {
                         throw "-Version takes a full version like 0.1.0, not $Version"
@@ -148,7 +171,7 @@ function Main([string]$Archive, [string]$Key) {
                         $pub = (Get-Content $Key | Where-Object { $_.Trim() -and $_ -notmatch '^untrusted comment:' } | Select-Object -Last 1).Trim()
                         $raw = [Convert]::FromBase64String($pub)
                         $id = (($raw[9..2] | ForEach-Object { '{0:X2}' -f $_ }) -join '')
-                        Write-Host ('install.ps1: {0}warning:{1} trusting key {2} from {3} instead of the nabi release key B33E6FE61BE5314C' -f $sgr.Error, $sgr.Reset, $id, $Key)
+                        Paint 'Error' 'install.ps1: ' 'warning:' " trusting key $id from $Key instead of the nabi release key B33E6FE61BE5314C"
                     }
                     $signed = $false
                     if (Get-Command minisign -ErrorAction SilentlyContinue) {

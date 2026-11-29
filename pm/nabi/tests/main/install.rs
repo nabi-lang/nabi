@@ -15,6 +15,7 @@ pub(crate) fn install_sh(root: &Path, user: &Path, shell: &str) -> Command {
         .env("SHELL", shell)
         .env_remove("NABI_HOME")
         .env_remove("NABI_NO_MODIFY_PATH")
+        .env_remove("NABI_DIST")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("ZDOTDIR")
@@ -68,12 +69,17 @@ fn install_sh_sets_up_path() {
     );
     assert!(err.contains("A new shell finds nabi on PATH"), "{err}");
     assert!(err.contains("  . \"$HOME/.nabi/env\""), "{err}");
+    assert!(
+        err.contains("  source \"$HOME/.nabi/env.csh\"   (csh, tcsh)\n"),
+        "{err}"
+    );
     let bashrc = format!("alias ll='ls -l'\n{PROFILE_LINE}\n");
     assert_eq!(read(&user.join(".bashrc")), bashrc);
     assert_eq!(read(&user.join(".zshenv")), format!("{PROFILE_LINE}\n"));
     assert!(!user.join(".profile").exists());
     assert!(!user.join(".bash_profile").exists());
     assert!(!user.join(".config/fish").exists());
+    assert!(!user.join(".tcshrc").exists() && !user.join(".cshrc").exists());
     let bash = read(&user.join(".local/share/bash-completion/completions/nabi"));
     assert!(bash.contains("complete -o bashdefault -o default -F _nabi nabi"));
     assert!(read(&user.join(".nabi/zsh/_nabi")).starts_with("#compdef nabi\n"));
@@ -196,6 +202,135 @@ fn install_sh_fish_conf_d() {
     }
 }
 
+/// The line install.sh adds to `~/.tcshrc` or `~/.cshrc`.
+#[cfg(unix)]
+const CSH_LINE: &str = "if ( -f \"$HOME/.nabi/env.csh\" ) source \"$HOME/.nabi/env.csh\"";
+
+/// csh and tcsh: `env.csh` is sourced from `~/.tcshrc`, else `~/.cshrc`,
+/// else a new file for a csh or tcsh login shell only; once.
+#[cfg(unix)]
+#[test]
+fn install_sh_csh() {
+    let root = scratch("install-sh-csh");
+    fake_archive(&root, "9.9.8");
+    let install = |user: &Path, shell: &str| {
+        let out = install_sh(&root, user, shell)
+            .args(["--archive", "nabi.tar.gz"])
+            .output()
+            .unwrap();
+        ok(&out);
+        text(&out.stderr)
+    };
+
+    // A tcsh login with no startup file: ~/.tcshrc, and no ~/.profile.
+    let user = root.join("tcsh");
+    let err = install(&user, "/bin/tcsh");
+    assert!(err.contains("    Modified ~/.tcshrc (PATH)\n"), "{err}");
+    assert_eq!(read(&user.join(".tcshrc")), format!("{CSH_LINE}\n"));
+    assert!(!user.join(".profile").exists());
+    assert!(!user.join(".cshrc").exists());
+    let env = read(&user.join(".nabi/env.csh"));
+    assert!(
+        env.contains(
+            "else if ( \":${PATH}:\" !~ *\":$HOME/.nabi/bin:\"* ) then\n    \
+             setenv PATH \"$HOME/.nabi/bin:${PATH}\"\n"
+        ),
+        "{env}"
+    );
+    let err = install(&user, "/bin/tcsh");
+    assert!(!err.contains("Modified"), "{err}");
+    assert_eq!(read(&user.join(".tcshrc")), format!("{CSH_LINE}\n"));
+
+    // csh reads only ~/.cshrc.
+    let user = root.join("csh");
+    install(&user, "/bin/csh");
+    assert_eq!(read(&user.join(".cshrc")), format!("{CSH_LINE}\n"));
+    assert!(!user.join(".tcshrc").exists());
+
+    // An existing ~/.cshrc gets it, whatever the login shell; with both,
+    // ~/.tcshrc (tcsh then skips ~/.cshrc).
+    let user = root.join("zsh");
+    write(&user.join(".cshrc"), "set prompt='%~ '");
+    let err = install(&user, "/bin/zsh");
+    assert!(
+        err.contains("    Modified ~/.zshenv, ~/.cshrc (PATH)\n"),
+        "{err}"
+    );
+    let cshrc = format!("set prompt='%~ '\n{CSH_LINE}\n");
+    assert_eq!(read(&user.join(".cshrc")), cshrc);
+    let user = root.join("both");
+    write(&user.join(".cshrc"), "# c\n");
+    write(&user.join(".tcshrc"), "# t\n");
+    install(&user, "/bin/zsh");
+    assert_eq!(read(&user.join(".tcshrc")), format!("# t\n{CSH_LINE}\n"));
+    assert_eq!(read(&user.join(".cshrc")), "# c\n");
+
+    // A real tcsh: sourced twice, the proxies are on PATH once; without
+    // ~/.nabi the startup file still runs.
+    let user = root.join("tcsh");
+    if Command::new("tcsh").args(["-fc", "true"]).status().is_ok() {
+        let run = |script: &str| {
+            let out = Command::new("tcsh")
+                .args(["-c", script])
+                .env("HOME", &user)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            ok(&out)
+        };
+        let bin = user.join(".nabi/bin");
+        assert_eq!(
+            run("source $HOME/.nabi/env.csh; echo $PATH; which nabi"),
+            format!("{0}:/usr/bin:/bin\n{0}/nabi\n", bin.display())
+        );
+        fs::remove_dir_all(user.join(".nabi")).unwrap();
+        assert_eq!(run("echo started"), "started\n");
+    }
+}
+
+/// Downloads are https only: a plain http `NABI_DIST` is refused before
+/// anything is fetched, except from a loopback host (a test server).
+#[cfg(unix)]
+#[test]
+fn install_sh_https_only() {
+    let root = scratch("install-sh-https");
+    let user = root.join("user");
+    let install = |dist: &str| {
+        install_sh(&root, &user, "/bin/sh")
+            .args(["--version", "9.9.9"])
+            .env("NABI_DIST", dist)
+            .env("NABI_HOME", root.join("home"))
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap()
+    };
+    for dist in [
+        "http://example.com/releases",
+        "ftp://example.com",
+        "file:///tmp",
+        "releases",
+    ] {
+        let out = install(dist);
+        assert_eq!(out.status.code(), Some(1), "{dist}");
+        let err = text(&out.stderr);
+        assert_eq!(
+            err,
+            format!(
+                "install.sh: error: NABI_DIST must be an https:// URL, not {dist}; set \
+                 NABI_DIST=https://<host>/<path> (or unset it for the GitHub releases), or \
+                 download the archive yourself and run: sh install.sh --archive <file>\n"
+            )
+        );
+    }
+    // Port 1 on loopback: past the check, then nothing listens.
+    let out = install("http://127.0.0.1:1");
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    assert!(err.contains("Downloading nabi 9.9.9"), "{err}");
+    assert!(err.contains("cannot download http://127.0.0.1:1/"), "{err}");
+    assert!(!root.join("home").exists());
+}
+
 /// `--no-modify-path` and `NABI_NO_MODIFY_PATH=1` write no shell files and
 /// print what to add to PATH instead.
 #[cfg(unix)]
@@ -206,7 +341,8 @@ fn install_sh_no_modify_path() {
     for (i, how) in ["flag", "env"].into_iter().enumerate() {
         let user = root.join(format!("user{i}"));
         write(&user.join(".profile"), "# mine\n");
-        let mut c = install_sh(&root, &user, "/bin/zsh");
+        write(&user.join(".tcshrc"), "# mine\n");
+        let mut c = install_sh(&root, &user, "/bin/tcsh");
         c.args(["--archive", "nabi.tar.gz"]);
         if how == "flag" {
             c.arg("--no-modify-path");
@@ -218,9 +354,15 @@ fn install_sh_no_modify_path() {
         let err = text(&out.stderr);
         assert!(err.contains("Add ~/.nabi/bin to PATH"), "{how}: {err}");
         assert!(!err.contains("Modified"), "{how}: {err}");
+        assert!(
+            err.contains("  csh / tcsh:  echo 'setenv PATH "),
+            "{how}: {err}"
+        );
         assert_eq!(read(&user.join(".profile")), "# mine\n");
+        assert_eq!(read(&user.join(".tcshrc")), "# mine\n");
         assert!(!user.join(".zshenv").exists());
         assert!(!user.join(".nabi/env").exists());
+        assert!(!user.join(".nabi/env.csh").exists());
         assert!(!user.join(".nabi/zsh").exists());
         assert!(!user.join(".local").exists());
     }
@@ -315,9 +457,10 @@ pub(crate) fn stderr_on_tty(mut c: Command) -> String {
     text(&reader.join().unwrap())
 }
 
-/// install.sh colours its status lines as nabi does: on a terminal (its
-/// stderr, so `curl .. | sh` too) or with `CLICOLOR_FORCE`, never with
-/// `NO_COLOR` or `TERM=dumb` or when piped.
+/// install.sh colours its status words the logo's pink (#ec7fa9, xterm-256
+/// 211, bright magenta): on a terminal (its stderr, so `curl .. | sh`
+/// too) or with `CLICOLOR_FORCE`, never with `NO_COLOR` or `TERM=dumb` or
+/// when piped.
 #[cfg(unix)]
 #[test]
 fn install_sh_colours() {
@@ -335,12 +478,17 @@ fn install_sh_colours() {
             .stdout(std::process::Stdio::null());
         c
     };
-    let sky = "\x1b[1;96m   Installed\x1b[0m nabi 9.9.4 to ";
+    let pink = "\x1b[1;95m   Installed\x1b[0m nabi 9.9.4 to ";
     let err = stderr_on_tty(install(&[]));
-    assert!(err.starts_with(sky), "{err:?}");
+    assert!(err.starts_with(pink), "{err:?}");
     let err = stderr_on_tty(install(&[("TERM", "xterm-256color")]));
     assert!(
-        err.starts_with("\x1b[1;38;5;81m   Installed\x1b[0m "),
+        err.starts_with("\x1b[1;38;5;211m   Installed\x1b[0m "),
+        "{err:?}"
+    );
+    let err = stderr_on_tty(install(&[("COLORTERM", "24bit")]));
+    assert!(
+        err.starts_with("\x1b[1;38;2;236;127;169m   Installed\x1b[0m "),
         "{err:?}"
     );
     for vars in [&[("NO_COLOR", "1")][..], &[("TERM", "dumb")]] {
@@ -363,7 +511,7 @@ fn install_sh_colours() {
     );
     let err = piped(&[("CLICOLOR_FORCE", "1"), ("COLORTERM", "truecolor")]);
     assert!(
-        err.starts_with("\x1b[1;38;2;56;189;248m   Installed\x1b[0m "),
+        err.starts_with("\x1b[1;38;2;236;127;169m   Installed\x1b[0m "),
         "{err:?}"
     );
     let err = piped(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]);
