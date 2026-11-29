@@ -1,0 +1,24 @@
+// needs: threads
+// expect-error: 22:5: `root.kids` still holds a value, which was handed to another owner at line 20
+// A recursive function's summary keeps the parts of a node's children
+// as one place each: a list handed over four levels down is
+// still one the caller may not touch.
+use std::thread;
+struct Tree { val: List<i32>; kids: List<Tree>; }
+fn send_deep(tx: Sender<List<i32>>, t: Tree, d: i32) {
+    if d == 0 {
+        try! tx.send(t.val);
+        return;
+    }
+    send_deep(tx, t.kids[0], d - 1);
+}
+fn leaf(i: i32) -> Tree { Tree { val: [i], kids: [] } }
+fn main() {
+    let root = Tree { val: [0], kids: [Tree { val: [1], kids: [Tree { val: [2], kids: [Tree { val: [3], kids: [leaf(4)] }] }] }] };
+    let (tx, rx) = channel::<List<i32>>();
+    let c = thread::spawn(|| { let n: usize = 0; for p in rx.iter() { n += p.len(); } n });
+    send_deep(tx, root, 4);
+    tx.close();
+    root.kids[0].kids[0].kids[0].kids[0].val.push(9);
+    println(f"{try! c.join()}");
+}
