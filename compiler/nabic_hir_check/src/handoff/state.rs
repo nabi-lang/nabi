@@ -141,6 +141,10 @@ pub(crate) struct St {
     pub(crate) dup: BTreeSet<Place>,
     /// Where values were stored into buffer elements (for messages).
     pub(crate) stored: BTreeMap<Place, BTreeSet<Span>>,
+    /// It holds the `In` edges of a summary place (`fold`): the walks
+    /// that follow only `Same` edges follow those too, where more aliases
+    /// mean more errors.
+    pub(crate) folds: bool,
 }
 
 /// An edge worth keeping: between two places, of followed depth.
@@ -161,6 +165,7 @@ pub(crate) fn join_st(mut a: St, b: St) -> St {
     }
     a.edges.extend(b.edges);
     a.dup.extend(b.dup);
+    a.folds |= b.folds;
     for (p, sp) in b.stored {
         a.stored.entry(p).or_default().extend(sp);
     }
@@ -659,6 +664,7 @@ pub(crate) fn hold_st(s: &mut St, at: &Place, fl: &[Flow], check: bool) {
             edges: s.edges.clone(),
             dup: BTreeSet::new(),
             stored: BTreeMap::new(),
+            folds: false,
         };
         mark_gone(&mut probe, at.clone(), Gone::To(Span::DUMMY, What::Mutex));
         if fl
@@ -701,6 +707,8 @@ pub(crate) struct Aliases<'s> {
     pub(crate) memo: HashMap<Place, Vec<Place>>,
     /// [`stores_twice`]: [`reach`] of each buffer stored into.
     pub(crate) reached: HashMap<Place, Rc<Reach>>,
+    /// [`Self::is_dup`] through a summary place's edges.
+    pub(crate) dup_through: HashMap<Place, bool>,
 }
 
 impl<'s> Aliases<'s> {
@@ -711,6 +719,7 @@ impl<'s> Aliases<'s> {
             near: Near::new(&s.edges),
             memo: HashMap::default(),
             reached: HashMap::default(),
+            dup_through: HashMap::default(),
         }
     }
 
@@ -741,25 +750,64 @@ impl<'s> Aliases<'s> {
     /// [`is_dup`] on this state.
     pub(crate) fn is_dup(&mut self, b: &Place) -> bool {
         let s = self.s;
-        !s.dup.is_empty()
-            && self
-                .elems(b)
-                .iter()
-                .any(|x| s.dup.iter().any(|d| within(x, d)))
+        if s.dup.is_empty() {
+            return false;
+        }
+        if self
+            .elems(b)
+            .iter()
+            .any(|x| s.dup.iter().any(|d| within(x, d)))
+        {
+            return true;
+        }
+        if !s.folds {
+            return false;
+        }
+        if let Some(&v) = self.dup_through.get(b) {
+            return v;
+        }
+        let (inner, stops) = reach_in(&mut self.near, b, &[]);
+        let v = inner
+            .iter()
+            .chain(&stops)
+            .any(|x| s.dup.iter().any(|d| within(x, d)));
+        self.dup_through.insert(b.clone(), v);
+        v
     }
 }
 
 /// Summary `s`'s edges at a call (`map`: a root to the caller's place),
-/// and its stores into a buffer: (its elements, the stored value).
+/// its stores into a buffer: (its elements, the stored value), and
+/// whether a summary place's edge is among them.
 /// `takes`: the value is an element taken out of argument 0's buffer.
 pub(crate) fn summary_edges(
     s: &Summary,
     map: &dyn Fn(&Root) -> Option<Place>,
     takes: bool,
-) -> (Vec<Edge>, Vec<(Place, Place)>) {
+) -> (Vec<Edge>, Vec<(Place, Place)>, bool) {
     let mut add: Vec<Edge> = Vec::new();
     let mut stores: Vec<(Place, Place)> = Vec::new();
+    let mut folds = false;
     for edge in &s.edges {
+        let (SEdge::Same(rx, ry) | SEdge::Into(rx, ry) | SEdge::Taken(rx, ry)) = edge;
+        if folded(&rx.1) || folded(&ry.1) {
+            // A summary place: whatever part of it the fact is about, the
+            // two go away together, both ways.
+            let Some((x, y)) = map(rx).zip(map(ry)) else {
+                continue;
+            };
+            let between = rx.0 != RET_ROOT && ry.0 != RET_ROOT && rx.0 != ry.0;
+            if matches!(edge, SEdge::Same(..)) && between {
+                match (elem_of(&x), elem_of(&y)) {
+                    (Some(at), _) => stores.push((at, y.clone())),
+                    (None, Some(at)) => stores.push((at, x.clone())),
+                    (None, None) => {}
+                }
+            }
+            add.push(Edge::In(x, y));
+            folds = true;
+            continue;
+        }
         let mapped = match edge {
             SEdge::Same(x, y) if takes && (x.0 == RET_ROOT) != (y.0 == RET_ROOT) => {
                 let (ret, from) = if x.0 == RET_ROOT { (x, y) } else { (y, x) };
@@ -786,7 +834,7 @@ pub(crate) fn summary_edges(
         }
         add.push(mapped);
     }
-    (add, stores)
+    (add, stores, folds)
 }
 
 /// The places aliased to `start`, not walking past the elements of a

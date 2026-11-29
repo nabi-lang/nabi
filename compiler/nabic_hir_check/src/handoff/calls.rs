@@ -145,7 +145,7 @@ impl Walk<'_, '_> {
                     let q = place(args.get(*j as usize)?)?;
                     let path = [&q.1[..], &sub[..]].concat();
                     // Recursion through a field would grow the path forever.
-                    (path.len() <= MAX_DEPTH).then_some(())?;
+                    (open(&path).len() <= MAX_DEPTH).then_some(())?;
                     Some((w.param_index(q.0)?, path))
                 })
                 .collect()
@@ -204,7 +204,7 @@ impl Walk<'_, '_> {
             };
             let mut fl = Vec::new();
             w.flows(arg, &mut fl);
-            fl.into_iter().map(|(_, q)| extend(&q, sub)).collect()
+            fl.into_iter().map(|(_, q)| extend(&q, open(sub))).collect()
         };
         let handed: Vec<&Root> = s
             .gives
@@ -239,6 +239,7 @@ impl Walk<'_, '_> {
                                         edges: st.edges.clone(),
                                         dup: BTreeSet::new(),
                                         stored: BTreeMap::new(),
+                                        folds: false,
                                     };
                                     mark_gone(
                                         &mut probe,
@@ -358,6 +359,7 @@ impl Walk<'_, '_> {
                 edges: st.edges.clone(),
                 dup: BTreeSet::new(),
                 stored: BTreeMap::new(),
+                folds: false,
             };
             for (_, q) in &fl {
                 mark_gone(&mut probe, q.clone(), Gone::To(Span::DUMMY, What::Mutex));
@@ -415,7 +417,7 @@ impl Walk<'_, '_> {
                 [a, b]
             })
             .filter(|r| r.0 == RET_ROOT)
-            .filter_map(|r| elem_of(&(ret, r.1.clone())))
+            .filter_map(|r| elem_of(&(ret, open(&r.1).to_vec())))
             .collect();
         let args: Vec<LocalId> = (0..8)
             .filter_map(|i| self.temps.get(&(key, i)).copied())
@@ -427,6 +429,7 @@ impl Walk<'_, '_> {
                 edges: st.edges.clone(),
                 dup: BTreeSet::new(),
                 stored: BTreeMap::new(),
+                folds: false,
             };
             for a in &args {
                 mark_gone(
@@ -512,8 +515,8 @@ impl Walk<'_, '_> {
         if used.contains(&WORLD_ROOT) {
             slot.insert(WORLD_ROOT, (WORLD, Vec::new()));
         }
-        let map = |r: &Root| slot.get(&r.0).map(|p| extend(p, &r.1));
-        let (add, stores) = summary_edges(s, &map, takes);
+        let map = |r: &Root| slot.get(&r.0).map(|p| extend(p, open(&r.1)));
+        let (add, stores, folds) = summary_edges(s, &map, takes);
         let trusted = TRUSTED.iter().any(|m| self.f.name.starts_with(m));
         for st in self.cur.states() {
             let mut dup = Vec::new();
@@ -530,11 +533,14 @@ impl Walk<'_, '_> {
             }
             drop(al);
             st.dup.extend(dup);
+            st.folds |= folds;
             for (at, _) in &stores {
                 st.stored.entry(at.clone()).or_default().insert(e.span);
             }
             for edge in &add {
-                if kept(edge) {
+                // A summary place may share objects with itself.
+                let blob = matches!(edge, Edge::In(a, b) if a == b && a.1.len() <= MAX_DEPTH);
+                if kept(edge) || blob {
                     st.edges.insert(edge.clone());
                 }
             }

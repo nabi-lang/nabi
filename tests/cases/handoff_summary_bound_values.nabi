@@ -1,0 +1,60 @@
+// needs: threads
+// expect-error: 58:5: `env.vars` was sent through a channel at line 56
+// Values that hold lists of values and closures over chained scopes: the
+// summary of the recursive `eval` folds what lies below a value inside a
+// value and below a scope inside a scope. Handing over a value found two
+// scopes up still takes that scope's variables along.
+use std::thread;
+enum Value {
+    Nil,
+    Num(f64),
+    List(List<Value>),
+    Fn(Closure),
+}
+struct Closure { body: Node; env: Env; }
+struct Env { vars: Dict<str, Value>; up: List<Env>; }
+struct Node { op: i32; name: str; kids: List<Node>; }
+fn child(env: Env) -> Env { Env { vars: Dict::new(), up: [env] } }
+fn get(env: Env, name: str) -> Value {
+    if let v: Value = env.vars.get(name) { return v; }
+    if env.up.is_empty() { Value::Nil } else { get(env.up[0], name) }
+}
+fn eval(n: Node, env: Env) -> Value {
+    match n.op {
+        0 => Value::Num(1.0),
+        1 => get(env, n.name),
+        2 => {
+            let xs: List<Value> = [];
+            for k in n.kids { xs.push(eval(k, env)); }
+            Value::List(xs)
+        }
+        3 => Value::Fn(Closure { body: n.kids[0], env }),
+        4 => {
+            let inner = child(env);
+            let last = Value::Nil;
+            for k in n.kids { last = eval(k, inner); }
+            last
+        }
+        5 => {
+            let v = eval(n.kids[0], env);
+            env.vars.insert(n.name, v);
+            v
+        }
+        _ => match eval(n.kids[0], env) {
+            Value::Fn(c) => eval(c.body, child(c.env)),
+            v => v,
+        },
+    }
+}
+fn main() {
+    let env = Env { vars: Dict::new(), up: [] };
+    env.vars.insert("xs", Value::List([Value::Num(2.0)]));
+    let prog = Node { op: 1, name: "xs", kids: [] };
+    let (tx, rx) = channel::<Value>();
+    let c = thread::spawn(|| { let n: usize = 0; for _ in rx.iter() { n += 1; } n });
+    // Found two scopes up: below the scope inside a scope.
+    try! tx.send(eval(prog, child(child(env))));
+    tx.close();
+    env.vars.insert("ys", Value::Nil);
+    println(f"{try! c.join()}");
+}

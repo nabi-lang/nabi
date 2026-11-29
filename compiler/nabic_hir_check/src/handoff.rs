@@ -35,6 +35,9 @@
 //! the exit state on entry parameters and the return, split by the tag of
 //! the result (error, `none`, `false`). An `async` future carries its
 //! body's final tag. Summaries are a call-graph fixpoint and ship in NABIHIR.
+//! A summary keeps the places below a recursive type's value inside one of
+//! its own type as one summary place (`fold`): a fact about any of them is
+//! one about all, so the check stays conservative and the paths bounded.
 //! A call through a function value may reach any function used as a value
 //! with those parameter types and return type (unless loose; closed world,
 //! as for `any`); `extern` and intrinsics keep nothing; a `Handoff::new`
@@ -249,6 +252,11 @@ const WITH: &[&str] = &[
 ];
 /// A path step: the elements of the buffer the place holds.
 const ELEM: u32 = 0x3fff_fffe;
+/// The last step of a summary root: the place and everything below it.
+const BELOW: u32 = 0x3fff_ffff;
+/// Times a summary root's path may reach one recursive type; once more
+/// and it is folded there (`fold`).
+const MAX_REPEAT: usize = 1;
 /// A path step: argument `i` of an enum value's variant `v`
 /// (`payload(v, i)`).
 const PAYLOAD: u32 = 0x2000_0000;
@@ -349,6 +357,8 @@ struct Checker<'a> {
     kept_at: RefCell<HashSet<(u32, u32)>>,
     cands: HashMap<usize, Vec<Cand>>,
     tracked_memo: RefCell<HashMap<HirTy, bool>>,
+    /// Types that hold a value of their own type (`Walk::recursive`).
+    recursive_memo: RefCell<HashMap<HirTy, bool>>,
     whys: RefCell<(Vec<Why>, HashMap<Why, u32>)>,
     /// A `Mutex::new` / `RwLock::new` / `Handoff::new` call (its span
     /// start) -> the variable that holds what it made, and its block.
@@ -617,6 +627,7 @@ pub fn check(
         kept_at: RefCell::default(),
         cands: HashMap::default(),
         tracked_memo: RefCell::default(),
+        recursive_memo: RefCell::default(),
         whys: RefCell::default(),
         owners: RefCell::default(),
         direct: RefCell::default(),
@@ -663,6 +674,16 @@ pub fn check(
         for d in deps {
             readers.entry(d).or_default().insert(id);
         }
+        // Folding is not monotone: a summary with summary places only
+        // grows, or a recursive function's walks may take turns.
+        let s = match c.summary(id) {
+            Some(old) if s.folds() || old.folds() => {
+                let mut m = (*old).clone();
+                m.merge(&s);
+                m
+            }
+            _ => s,
+        };
         let changed = c
             .summary(id)
             .is_none_or(|old| !(old.same_facts(&s) || old.is_empty() && s.is_empty()));

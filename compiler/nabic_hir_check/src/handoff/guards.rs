@@ -235,6 +235,7 @@ impl<'h> Walk<'_, 'h> {
                     edges: s.edges.clone(),
                     dup: BTreeSet::new(),
                     stored: BTreeMap::new(),
+                    folds: false,
                 };
                 for q in tied.keys() {
                     mark_gone(&mut probe, q.clone(), Gone::To(Span::DUMMY, What::Mutex));
@@ -560,6 +561,7 @@ impl<'h> Walk<'_, 'h> {
                     edges: s.edges.clone(),
                     dup: BTreeSet::new(),
                     stored: BTreeMap::new(),
+                    folds: false,
                 };
                 for q in tied.keys() {
                     mark_gone(&mut probe, q.clone(), Gone::To(Span::DUMMY, What::Mutex));
@@ -712,6 +714,7 @@ impl<'h> Walk<'_, 'h> {
                 edges: s.edges.clone(),
                 dup: s.dup.clone(),
                 stored: BTreeMap::new(),
+                folds: false,
             };
             for q in qs {
                 mark_gone(&mut probe, q.clone(), Gone::To(Span::DUMMY, What::Mutex));

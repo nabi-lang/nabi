@@ -154,3 +154,143 @@ fn near_looks_only_near() {
     let (inner, _) = reach_in(&mut near, &(LocalId(1), vec![3, ELEM]), &[]);
     assert!(inner.len() > 1);
 }
+
+/// A tree node `T { val, kids: List<T> }` (struct 0, the list struct 2)
+/// and a value `V = List(List<V>) | Fn(C)`, `C { env: E }`,
+/// `E { vars: List<V>, up: List<E> }` (`V` 3, `List<V>` 4, `C` 5, `E` 6,
+/// `List<E>` 7): their path steps.
+fn toy_step(t: &HirTy, k: u32, out: &mut Vec<HirTy>) {
+    let s = |i| HirTy::Struct(StructId(i));
+    let HirTy::Struct(StructId(id)) = t else {
+        return;
+    };
+    let next = match (id, k) {
+        (0, 0) => s(1),
+        (0, 1) => s(2),
+        (2, ELEM) => s(0),
+        (3, k) if k == payload(0, 0) => s(4),
+        (3, k) if k == payload(1, 0) => s(5),
+        (4, ELEM) => s(3),
+        (5, 0) | (7, ELEM) => s(6),
+        (6, 0) => s(4),
+        (6, 1) => s(7),
+        _ => return,
+    };
+    out.push(next);
+}
+
+const fn toy_recursive(t: &HirTy) -> bool {
+    matches!(t, HirTy::Struct(StructId(0 | 2..=7)))
+}
+
+/// Every path of `ty`'s parts up to `MAX_DEPTH` steps.
+fn toy_paths(ty: u32) -> Vec<Vec<u32>> {
+    let steps = [0, 1, ELEM, payload(0, 0), payload(1, 0)];
+    let mut out = Vec::new();
+    let mut work = vec![(HirTy::Struct(StructId(ty)), Vec::new())];
+    while let Some((t, p)) = work.pop() {
+        if p.len() == MAX_DEPTH {
+            continue;
+        }
+        for &k in &steps {
+            let mut next = Vec::new();
+            toy_step(&t, k, &mut next);
+            for n in next {
+                let q = [&p[..], &[k]].concat();
+                out.push(q.clone());
+                work.push((n, q));
+            }
+        }
+    }
+    out
+}
+
+/// A recursive type's summary roots fold to a few places, each covering
+/// the paths folded into it; a path ending where its type repeats keeps
+/// its exact end (a tree node's child itself).
+#[test]
+fn fold_bounds_recursive_roots() {
+    for (ty, least, most) in [(0, 15, 4), (3, 200, 11)] {
+        let t = Some(HirTy::Struct(StructId(ty)));
+        let paths = toy_paths(ty);
+        let mut roots = BTreeSet::new();
+        for p in &paths {
+            let r = fold(&(1, p.clone()), t.clone(), &toy_step, &toy_recursive);
+            assert!(
+                r.1 == *p || folded(&r.1) && p.starts_with(open(&r.1)),
+                "{p:?} folded to {r:?}"
+            );
+            assert_eq!(fold(&r, t.clone(), &toy_step, &toy_recursive), r);
+            roots.insert(r);
+        }
+        assert!(paths.len() >= least, "{} paths", paths.len());
+        assert!(
+            roots.len() <= most,
+            "{} roots for {} paths: {roots:?}",
+            roots.len(),
+            paths.len()
+        );
+    }
+    let t = Some(HirTy::Struct(StructId(0)));
+    let child = (1, vec![1, ELEM]);
+    assert_eq!(fold(&child, t.clone(), &toy_step, &toy_recursive), child);
+    let deep = (1, vec![1, ELEM, 1, ELEM, 0]);
+    assert_eq!(
+        fold(&deep, t, &toy_step, &toy_recursive),
+        (1, vec![1, ELEM, BELOW])
+    );
+}
+
+/// A fact on a summary place holds of every place below it, both ways:
+/// handing over the deep part takes what it aliases along, and handing
+/// over what it aliases takes the deep part.
+#[test]
+fn summary_places_keep_aliases() {
+    let arg: Place = (LocalId(1), Vec::new());
+    let ret: Place = (LocalId(2), Vec::new());
+    let s = Summary {
+        edges: BTreeSet::from([SEdge::Same(
+            (0, vec![1, ELEM, 1, BELOW]),
+            (RET_ROOT, vec![]),
+        )]),
+        gives: BTreeMap::from([(
+            (0, vec![1, ELEM, 1, BELOW]),
+            Why {
+                what: What::Channel,
+                func: String::new(),
+                file: String::new(),
+                line: 0,
+                lib: false,
+            },
+        )]),
+        ..Summary::default()
+    };
+    let map = |r: &Root| {
+        let at = if r.0 == RET_ROOT { &ret } else { &arg };
+        Some(extend(at, open(&r.1)))
+    };
+    let (add, _, folds) = summary_edges(&s, &map, false);
+    assert!(folds);
+    let mut st = St::default();
+    for e in add {
+        st.edges.insert(e);
+    }
+    let deep: Place = (LocalId(1), vec![1, ELEM, 1, ELEM, 1, ELEM, 0]);
+    let mut a = st.clone();
+    mark_gone(&mut a, deep.clone(), Gone::To(Span::DUMMY, What::Channel));
+    assert!(
+        in_gone(&a.gone, &ret),
+        "{:?}",
+        a.gone.keys().collect::<Vec<_>>()
+    );
+    let mut b = st.clone();
+    mark_gone(&mut b, ret.clone(), Gone::To(Span::DUMMY, What::Channel));
+    assert!(
+        in_gone(&b.gone, &deep),
+        "{:?}",
+        b.gone.keys().collect::<Vec<_>>()
+    );
+    // The handed-over summary place covers every place below it.
+    let given: BTreeMap<Place, u8> = s.gives.keys().filter_map(map).map(|p| (p, 0)).collect();
+    assert!(in_gone(&given, &deep));
+}

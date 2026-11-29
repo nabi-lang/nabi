@@ -6,6 +6,16 @@ use crate::handoff::*;
 /// A parameter (`RET_ROOT`: the return value) and a path into it.
 pub(crate) type Root = (u32, Vec<u32>);
 
+/// A root's path is a summary place (`BELOW`).
+pub(crate) fn folded(path: &[u32]) -> bool {
+    path.last() == Some(&BELOW)
+}
+
+/// A root's path without its `BELOW` mark.
+pub(crate) fn open(path: &[u32]) -> &[u32] {
+    path.strip_suffix(&[BELOW]).unwrap_or(path)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SEdge {
     Same(Root, Root),
@@ -55,6 +65,14 @@ impl Summary {
             && self.uses.is_empty()
             && self.renews.is_empty()
             && self.keeps.is_empty()
+    }
+
+    /// Some root is a summary place.
+    pub(crate) fn folds(&self) -> bool {
+        self.roots()
+            .chain(&self.uses)
+            .chain(&self.sent_from)
+            .any(|r| folded(&r.1))
     }
 
     /// The same facts (which hand-off is named does not matter).
@@ -143,6 +161,49 @@ impl Summary {
             sent_from: self.sent_from.iter().filter_map(root).collect(),
             renews: self.renews.iter().filter_map(root).collect(),
             keeps: self.keeps.iter().filter_map(|&i| map(i)).collect(),
+        }
+    }
+
+    /// Every root through `bound`, but a tie's guard. A renewed part
+    /// folded into a summary place is dropped: the caller keeps it gone.
+    pub(crate) fn bounded(&self, bound: &dyn Fn(&Root) -> Root) -> Self {
+        let mut gives = BTreeMap::new();
+        for (r, w) in &self.gives {
+            gives.entry(bound(r)).or_insert_with(|| w.clone());
+        }
+        let edges = self
+            .edges
+            .iter()
+            .map(|e| match e {
+                SEdge::Same(a, b) => {
+                    let (a, b) = (bound(a), bound(b));
+                    SEdge::Same(a.clone().min(b.clone()), a.max(b))
+                }
+                SEdge::Into(a, b) => SEdge::Into(bound(a), bound(b)),
+                SEdge::Taken(a, b) => SEdge::Taken(bound(a), bound(b)),
+            })
+            .collect();
+        let set = |s: &BTreeSet<Root>| s.iter().map(bound).collect();
+        Self {
+            gives,
+            edges,
+            ties: self
+                .ties
+                .iter()
+                .map(|(g, r)| (g.clone(), bound(r)))
+                .collect(),
+            exits: self.exits.iter().map(|(t, rs)| (*t, set(rs))).collect(),
+            dups: set(&self.dups),
+            sends: self.sends,
+            uses: set(&self.uses),
+            sent_from: set(&self.sent_from),
+            renews: self
+                .renews
+                .iter()
+                .filter(|r| bound(r) == **r && !folded(&r.1))
+                .cloned()
+                .collect(),
+            keeps: self.keeps.clone(),
         }
     }
 
@@ -548,7 +609,152 @@ pub(crate) fn breaks_to<'e>(
     }
 }
 
+/// Root `r` (of type `root`) folded: inside a recursive type, a path that
+/// reaches one type more than `MAX_REPEAT` times, or takes a step whose
+/// type is not known, ends there in a summary place (`BELOW`): that part
+/// and every place below it, as one. Facts about the parts below hold of
+/// it, so callers see more aliases and more handed over, never fewer. A
+/// path ending there keeps its exact end. A step's type is not always one
+/// (`ELEM` of a `List` is its head or an element): any of them counts.
+pub(crate) fn fold(
+    r: &Root,
+    root: Option<HirTy>,
+    step: &dyn Fn(&HirTy, u32, &mut Vec<HirTy>),
+    recursive: &dyn Fn(&HirTy) -> bool,
+) -> Root {
+    let path = open(&r.1);
+    // Too short to fold: it would end at the fold.
+    if path.len() < 2 {
+        return r.clone();
+    }
+    let mut seen: Vec<Vec<HirTy>> = vec![root.into_iter().collect()];
+    let mut inside = seen[0].iter().any(recursive);
+    for (i, &k) in path.iter().enumerate() {
+        let mut next = Vec::new();
+        for t in &seen[i] {
+            step(t, k, &mut next);
+        }
+        let again = next.is_empty()
+            || next.iter().any(|t| {
+                recursive(t) && seen.iter().filter(|s| s.contains(t)).count() >= MAX_REPEAT
+            });
+        if inside && again {
+            if i + 1 == path.len() && !folded(&r.1) {
+                break;
+            }
+            return (r.0, [&path[..=i], &[BELOW]].concat());
+        }
+        if next.is_empty() {
+            break;
+        }
+        inside |= next.iter().any(recursive);
+        seen.push(next);
+    }
+    r.clone()
+}
+
 impl Walk<'_, '_> {
+    /// The types the part at path step `k` of a value of type `t` may
+    /// have, into `out`.
+    pub(crate) fn step_tys(&self, t: &HirTy, k: u32, out: &mut Vec<HirTy>) {
+        match t {
+            _ if k == ELEM => self.elem_tys(t, out),
+            // A carrier: `(is_err, ok, err)`, the `ok` slot only when used.
+            HirTy::Throws { ok, err } => match (k ^ TUPLE, ok_slot(t)) {
+                (1, true) => out.push((**ok).clone()),
+                (2, _) | (1, false) => out.push((**err).clone()),
+                _ => {}
+            },
+            // A sum's member is the sum's place.
+            HirTy::Sum(ts) => ts.iter().for_each(|m| self.step_tys(m, k, out)),
+            _ => out.extend(
+                self.fields(t)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(s, _)| *s == k)
+                    .map(|(_, t)| t),
+            ),
+        }
+    }
+
+    /// The types of the elements of the buffers a value of type `t` holds
+    /// (`ELEM`): a buffer's, and those of the buffers of a head it holds
+    /// (`List`'s `ListHead`).
+    pub(crate) fn elem_tys(&self, t: &HirTy, out: &mut Vec<HirTy>) {
+        let buf = |t: HirTy| match t {
+            HirTy::GcBuf(e) | HirTy::Array(e, _) => Some(*e),
+            _ => None,
+        };
+        let held: Vec<HirTy> = match t {
+            HirTy::GcBuf(e) | HirTy::Array(e, _) => vec![(**e).clone()],
+            HirTy::Sum(ts) => {
+                ts.iter().for_each(|m| self.elem_tys(m, out));
+                return;
+            }
+            _ => self
+                .fields(t)
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, f)| buf(f))
+                .collect(),
+        };
+        for e in held {
+            out.extend(
+                self.fields(&e)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, f)| buf(f)),
+            );
+            out.push(e);
+        }
+    }
+
+    /// A value of type `t` may hold a value of type `t`.
+    pub(crate) fn recursive(&self, t: &HirTy) -> bool {
+        if let Some(&v) = self.c.recursive_memo.borrow().get(t) {
+            return v;
+        }
+        let parts = |t: &HirTy| -> Vec<HirTy> {
+            match t {
+                HirTy::GcBuf(e) | HirTy::Array(e, _) => vec![(**e).clone()],
+                HirTy::Sum(ts) => ts.clone(),
+                HirTy::Throws { ok, err } => vec![(**ok).clone(), (**err).clone()],
+                _ => self
+                    .fields(t)
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, t)| t)
+                    .collect(),
+            }
+        };
+        let mut seen: HashSet<HirTy> = HashSet::default();
+        let mut work = parts(t);
+        let mut v = false;
+        while let Some(x) = work.pop() {
+            if x == *t {
+                v = true;
+                break;
+            }
+            if seen.insert(x.clone()) {
+                work.extend(parts(&x));
+            }
+        }
+        self.c.recursive_memo.borrow_mut().insert(t.clone(), v);
+        v
+    }
+
+    /// Root `r` as a summary keeps it ([`fold`]).
+    pub(crate) fn bound(&self, r: &Root) -> Root {
+        let root = match r.0 {
+            RET_ROOT => Some(self.f.ret_ty.clone()),
+            WORLD_ROOT => None,
+            i => self.f.params.get(i as usize).map(|p| p.ty.clone()),
+        };
+        fold(r, root, &|t, k, out| self.step_tys(t, k, out), &|t| {
+            self.recursive(t)
+        })
+    }
+
     /// What `exit` has handed over of the parameters.
     pub(crate) fn gives(&self, exit: &St) -> BTreeMap<Root, Why> {
         let mut out = BTreeMap::new();
@@ -634,23 +840,30 @@ impl Walk<'_, '_> {
         };
         // One walk per place: a recursive value's exit has thousands of
         // `Taken` ends over the same places.
-        let mut roots_of: HashMap<Place, Rc<Vec<Root>>> = HashMap::default();
-        let mut to_roots = |p: &Place| -> Rc<Vec<Root>> {
-            roots_of
+        let mut whole_of: HashMap<Place, Rc<Vec<Place>>> = HashMap::default();
+        let mut whole = |p: &Place| -> Rc<Vec<Place>> {
+            whole_of
                 .entry(p.clone())
-                .or_insert_with(|| {
-                    Rc::new(
-                        ends.whole(p)
-                            .into_iter()
-                            .filter_map(|x| Some((root_of(x.0)?, x.1)))
-                            .collect(),
-                    )
-                })
+                .or_insert_with(|| Rc::new(ends.whole(p)))
                 .clone()
+        };
+        let to_roots = |ps: &[Place]| -> Vec<Root> {
+            ps.iter()
+                .filter_map(|x| Some((root_of(x.0)?, x.1.clone())))
+                .collect()
+        };
+        let mut roots_of: HashMap<Place, Rc<Vec<Root>>> = HashMap::default();
+        let mut taken_roots = |p: &Place| -> Rc<Vec<Root>> {
+            if let Some(rs) = roots_of.get(p) {
+                return rs.clone();
+            }
+            let rs = Rc::new(to_roots(&whole(p)));
+            roots_of.insert(p.clone(), rs.clone());
+            rs
         };
         for e in exit.edges.0.values().flatten() {
             if let Edge::Taken(a, b) = e {
-                let (ras, rbs) = (to_roots(a), to_roots(b));
+                let (ras, rbs) = (taken_roots(a), taken_roots(b));
                 for ra in ras.iter() {
                     for rb in rbs.iter() {
                         s.edges.insert(SEdge::Taken(ra.clone(), rb.clone()));
@@ -658,8 +871,34 @@ impl Walk<'_, '_> {
                 }
             }
         }
+        // The locals with an `In` end, when a summary place may be one.
+        let ins: HashSet<LocalId> = exit
+            .edges
+            .0
+            .iter()
+            .filter(|(_, es)| exit.folds && es.iter().any(|e| matches!(e, Edge::In(..))))
+            .map(|(l, _)| *l)
+            .collect();
+        let mut held: BTreeSet<Place> = BTreeSet::new();
         for d in &exit.dup {
-            s.dups.extend(to_roots(d).iter().cloned());
+            let al = whole(d);
+            s.dups.extend(to_roots(&al));
+            held.extend(al.iter().filter(|a| ins.contains(&a.0)).cloned());
+        }
+        // Through a summary place: the other end of an `In` edge at or
+        // around a dup's alias holds it. (A `Taken` end met so needs no
+        // edge: the `Into` edges of the roots below cover it.)
+        for e in exit.edges.0.values().flatten().filter(|_| !held.is_empty()) {
+            let Edge::In(x, y) = e else { continue };
+            for (q, end) in [(x, y), (y, x)] {
+                let below = held
+                    .range(end.clone()..)
+                    .next()
+                    .is_some_and(|a| within(a, end));
+                if let Some(r) = root_of(q.0).filter(|_| below) {
+                    s.dups.insert((r, q.1.clone()));
+                }
+            }
         }
         let mut roots: Vec<(u32, Place)> = self
             .f
@@ -706,7 +945,17 @@ impl Walk<'_, '_> {
             }
         }
         for (r, start) in &roots {
-            if *r != RET_ROOT && *r != WORLD_ROOT && keeps_param(&mut ends, start, *r, &root_of) {
+            if *r == RET_ROOT || *r == WORLD_ROOT {
+                continue;
+            }
+            // Through a summary place: any part of another parameter.
+            let folded_in = exit.folds
+                && reach(exit, start, &[]).0.iter().any(|q| {
+                    root_of(q.0).is_some_and(|r2| {
+                        r2 != *r && r2 != RET_ROOT && (r2 == WORLD_ROOT || !q.1.is_empty())
+                    })
+                });
+            if folded_in || keeps_param(&mut ends, start, *r, &root_of) {
                 s.keeps.insert(*r);
             }
         }
@@ -736,6 +985,18 @@ impl Walk<'_, '_> {
                 }
             }
         }
+        // Roots repeat across facts: each folded once.
+        let folds: RefCell<HashMap<Root, Root>> = RefCell::default();
+        let bound = |r: &Root| {
+            if let Some(b) = folds.borrow().get(r) {
+                return b.clone();
+            }
+            let b = self.bound(r);
+            folds.borrow_mut().insert(r.clone(), b.clone());
+            b
+        };
+        let mut s = s.bounded(&bound);
+        s.trim();
         s
     }
 }
