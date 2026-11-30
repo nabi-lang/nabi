@@ -29,7 +29,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh
 Windows(x64, arm64)에서는 PowerShell로:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://nabi.sh/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://nabi.sh/install.ps1 | iex"
 ```
 
 설치 스크립트는 rustup과 같은 방식으로 `~/.nabi/bin`을 `PATH`에 넣습니다.
