@@ -29,7 +29,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh
 Windows (x64 or arm64), in PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://nabi.sh/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://nabi.sh/install.ps1 | iex"
 ```
 
 The installer puts `~/.nabi/bin` on `PATH` the way rustup does: `install.sh` writes

@@ -3,7 +3,7 @@
 # made the default, with the proxies $NABI_HOME\bin\{nabi,nabic,nabicc,nabils}.exe,
 # and $NABI_HOME\bin put on the user's PATH. The counterpart of install.sh.
 #
-#   powershell -ExecutionPolicy Bypass -c "irm https://nabi.sh/install.ps1 | iex"
+#   powershell -ExecutionPolicy Bypass -c "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://nabi.sh/install.ps1 | iex"
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Archive nabi-<version>-<triple>.zip
 #   nabi-<version>-<triple>\install.ps1          (from an unpacked archive)
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Version 0.1.0   (that release)
@@ -205,13 +205,19 @@ function Main([string]$Archive, [string]$Key) {
                 # file against the one beside it, if any.
                 if (Test-Path "$Archive.sha256") {
                     $want = ((Get-Content -Raw "$Archive.sha256").Trim() -split '\s+')[0].ToLower()
-                    $got = (Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLower()
+                    # .NET, not Get-FileHash or Expand-Archive: Windows PowerShell
+                    # started from PowerShell 7 inherits its PSModulePath and
+                    # cannot load either.
+                    $sha = [Security.Cryptography.SHA256]::Create()
+                    $fs = [IO.File]::OpenRead((Resolve-Path $Archive).Path)
+                    try { $got = -join ($sha.ComputeHash($fs) | ForEach-Object { $_.ToString('x2') }) } finally { $fs.Dispose(); $sha.Dispose() }
                     if ($got -ne $want) {
                         throw "$Archive has SHA-256 $got, but its .sha256 says $want (a damaged or altered download)"
                     }
                     Note "SHA-256 matches $Archive.sha256"
                 }
-                Expand-Archive -Path $Archive -DestinationPath "$tmp\files"
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $Archive).Path, "$tmp\files")
                 $bin = Get-ChildItem -Directory "$tmp\files\*\bin" | Select-Object -First 1
                 if (-not $bin) { throw "$Archive is not a nabi toolchain (no bin\)" }
                 $src = $bin.Parent.FullName

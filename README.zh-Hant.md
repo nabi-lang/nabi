@@ -27,7 +27,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh
 Windows（x64 或 arm64），在 PowerShell 中：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://nabi.sh/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://nabi.sh/install.ps1 | iex"
 ```
 
 安裝程式會像 rustup 一樣把 `~/.nabi/bin` 加入 `PATH`：`install.sh` 寫入 `~/.nabi/env`，並在 `~/.profile`、`~/.bashrc`、`~/.bash_profile` 與 `~/.zshenv`（fish 為 `conf.d/nabi.fish`，csh 與 tcsh 為 `~/.tcshrc` 或 `~/.cshrc`）中載入它；`install.ps1` 設定使用者 `PATH`。它也會安裝 `nabi` 的 shell 自動完成（`nabi completions <shell>` 會輸出指令稿）。安裝後請開啟新的 shell。若不想變更 shell 設定檔，可傳入 `--no-modify-path`（`curl --proto '=https' --tlsv1.2 -sSf https://nabi.sh | sh -s -- --no-modify-path`）或 `-NoModifyPath`，或設定 `NABI_NO_MODIFY_PATH=1`。工具鏈內含官方套件，因此使用這些套件的程式碼不需網路即可建置。若不需要，可傳入 `--no-packages`（`-NoPackages`）或設定 `NABI_NO_PACKAGES=1`（之後也能用 `nabi component remove packages` 移除）。
