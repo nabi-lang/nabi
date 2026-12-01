@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.1.12 (2026-12-01)
+
+<!-- begin summary -->
+Summary: A REPL that starts with the official packages, completes only what the session has in a readable list, and saves scripts `nabi run` can run.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `nabi repl` and the Jupyter kernel start with every official package the toolchain carries: `use json;` works at once, nothing is built until a cell uses it, and `--packages` picks them (#129)
+- Packages with dependencies (`table`, `stats`) link in the REPL, and `:deps`, `:remove` and `:doc json` show and manage them (#128)
+- Cells need no `try`, and `:save` adds it back so the saved script runs with `nabi run` (#127, #131)
+<!-- end highlights -->
+
+### Added
+
+- `nabi repl` in a library package loads it (#127)
+- A REPL cell's throwing call needs no `try`; an error is printed (#127)
+- `:doc` on a package, a module, a type or a method, before the package is added (#128)
+- `:deps` and `:remove` in the REPL; `:vars` lists the packages (#128)
+- `nabi deps --format json` package records have `direct` (#128)
+- `nabi repl` and the Jupyter kernel start with every official package the toolchain carries, built on first use and never written to a manifest; `--packages <names>` picks them (`none`: none) (#129)
+- The Jupyter kernel reports completion kinds (#129)
+- `:vars` and `:deps` list the session's packages (#129)
+- `nabi jupyter install --packages <names>` keeps the kernel's session packages; `--name <id>` installs several kernels side by side (#131)
+
+### Changed
+
+- A REPL cell or `:doc` that uses an official package the session lacks says how to add it (`:add <name>`) instead of adding it (#129)
+- REPL completion lists only the session's packages (#129)
+- REPL completion lists candidates in columns with their kinds, and cuts a long list with a count (#129)
+
+### Fixed
+
+- Install.ps1 works from Windows PowerShell started inside PowerShell 7, and the documented line forces TLS 1.2 for irm (#116)
+- A REPL cell with `try` at its top level keeps its bindings (#127)
+- The REPL links a package that has dependencies, and several packages at once (#128)
+- A REPL cell whose package does not link fails instead of hanging (#128)
+- `use json;` and `use json as j;` add an official package (#128)
+- `use units::` and `units::` complete in the REPL and the Jupyter kernel (#129)
+- REPL and language server path completion lists `pub use` re-exports (#129)
+- REPL `:save` adds `try` to throwing calls a cell ran without it, so `nabi run` runs the script (#131)
+
+<!-- silent: #114 #130 -->
+
 ## 0.1.11 (2026-11-29)
 
 <!-- begin summary -->
