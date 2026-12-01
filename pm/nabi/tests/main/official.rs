@@ -667,7 +667,7 @@ fn jupyter_install_takes_a_name_and_packages() {
     ok(&install(&[]));
     let spec = read(&jupyter.join("kernels/nabi/kernel.json"));
     assert!(
-        spec.contains(r#""--connection-file","{connection_file}"],"display_name":"nabi""#),
+        spec.contains(r#""--connection-file","{connection_file}"],"display_name":"Nabi""#),
         "{spec}"
     );
     ok(&install(&["--name=bare", "--packages=none"]));

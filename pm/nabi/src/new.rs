@@ -351,8 +351,8 @@ pub(crate) fn install_kernel(g: &Global, args: &[String]) -> Result<i32, String>
     }
     let (name, display) = match (id, &g.env) {
         (Some(id), _) => (id.clone(), format!("Nabi ({id})")),
-        (None, Some(e)) => (format!("nabi-{e}"), format!("nabi ({e})")),
-        (None, None) => ("nabi".to_owned(), "nabi".to_owned()),
+        (None, Some(e)) => (format!("nabi-{e}"), format!("Nabi ({e})")),
+        (None, None) => ("nabi".to_owned(), "Nabi".to_owned()),
     };
     let file = nabirepl_jupyter::spec::install(&name, display, argv, &home())?;
     if !g.quiet {
