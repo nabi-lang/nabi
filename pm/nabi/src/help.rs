@@ -530,19 +530,28 @@ nabi.nabion's `toolchain`.",
         name: "jupyter",
         summary: "the Jupyter kernel",
         usage: &[
-            "jupyter install [--env <name>]",
+            "jupyter install [--env <name>] [--name <id>] [--packages <names>]",
             "jupyter --connection-file <file> [--packages <names>]",
         ],
         about: "\
 `install` installs the `nabi` Jupyter kernel; with --env it is `nabi-<env>`,
-running in that environment. Jupyter itself runs the kernel with
---connection-file.",
+running in that environment. --name <id> installs it as kernel <id>
+(shown as `Nabi (<id>)`) beside the others; --packages is kept in its
+command line. Jupyter itself runs the kernel with --connection-file.",
         examples: &[
             ("nabi jupyter install", "the `nabi` kernel"),
             ("nabi --env sci jupyter install", "the `nabi-sci` kernel"),
+            (
+                "nabi jupyter install --name web --packages json,regex",
+                "the `web` kernel, with only those official packages",
+            ),
         ],
         flags: &[
             ("--connection-file <file>", "the file Jupyter wrote"),
+            (
+                "--name <id>",
+                "install: the kernel's name (`nabi`, `nabi-<env>`)",
+            ),
             (
                 "--packages <names>",
                 "only these official packages besides the dependencies (`none`: no other)",

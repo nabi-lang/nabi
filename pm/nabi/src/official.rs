@@ -184,6 +184,62 @@ pub(crate) fn add_used(
     Ok(())
 }
 
+/// `--packages none`.
+fn none(chosen: &[String]) -> bool {
+    chosen.iter().all(|n| n == "none")
+}
+
+/// `(name, version)` of each official package the toolchain carries.
+fn carried() -> Result<Vec<(String, semver::Version)>, String> {
+    let star = semver::Req::parse("*")?;
+    let bundle = crate::bundle::Bundle::here();
+    Ok(bundle
+        .iter()
+        .flat_map(|b| b.names().into_iter().map(move |n| b.entries(&n)))
+        .filter(|all| registry::is_official(all))
+        .filter_map(|all| {
+            let best = registry::best_here(&all, &star).0?;
+            Some((best.name.clone(), best.version.clone()))
+        })
+        .collect())
+}
+
+/// The packages of `carried` that `names` (`--packages`) gives, once
+/// each; a name it lacks fails.
+fn pick<'a>(
+    carried: &'a [(String, semver::Version)],
+    names: &[String],
+) -> Result<Vec<&'a (String, semver::Version)>, String> {
+    let mut out = Vec::new();
+    for n in names {
+        let Some(c) = carried.iter().find(|(c, _)| manifest::same(c, n)) else {
+            let has: Vec<&str> = carried.iter().map(|(c, _)| c.as_str()).collect();
+            let has = if has.is_empty() {
+                "it carries none (`nabi component add packages` adds them)".to_owned()
+            } else {
+                format!("it carries {}", has.join(", "))
+            };
+            return Err(format!(
+                "`--packages {n}`: not an official package this toolchain carries; \
+                 {has}; add any other in the session: `:add {n}`"
+            ));
+        };
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the toolchain carries each package `--packages` names, as a
+/// session would check them.
+pub(crate) fn check(chosen: &[String]) -> Result<(), String> {
+    if none(chosen) {
+        return Ok(());
+    }
+    pick(&carried()?, chosen).map(drop)
+}
+
 /// What a REPL or kernel session has besides its dependencies `have`:
 /// the official packages the toolchain carries, or those `--packages`
 /// names (`none`: no package). Resolved offline from the toolchain's
@@ -194,45 +250,13 @@ pub(crate) fn session(
     chosen: Option<&[String]>,
     have: &resolve::Graph,
 ) -> Result<nabirepl::Packages, String> {
-    let none = chosen.is_some_and(|c| c.iter().all(|n| n == "none"));
-    if none {
+    if chosen.is_some_and(none) {
         return Ok(nabirepl::Packages::default());
     }
-    let star = semver::Req::parse("*")?;
-    let bundle = crate::bundle::Bundle::here();
-    // `(name, version)` of each official package it carries.
-    let carried: Vec<(String, semver::Version)> = bundle
-        .iter()
-        .flat_map(|b| b.names().into_iter().map(move |n| b.entries(&n)))
-        .filter(|all| registry::is_official(all))
-        .filter_map(|all| {
-            let best = registry::best_here(&all, &star).0?;
-            Some((best.name.clone(), best.version.clone()))
-        })
-        .collect();
-    let picked: Vec<&(String, semver::Version)> = match chosen {
+    let carried = carried()?;
+    let picked = match chosen {
         None => carried.iter().collect(),
-        Some(names) => {
-            let mut out = Vec::new();
-            for n in names {
-                let Some(c) = carried.iter().find(|(c, _)| manifest::same(c, n)) else {
-                    let has: Vec<&str> = carried.iter().map(|(c, _)| c.as_str()).collect();
-                    let has = if has.is_empty() {
-                        "it carries none (`nabi component add packages` adds them)".to_owned()
-                    } else {
-                        format!("it carries {}", has.join(", "))
-                    };
-                    return Err(format!(
-                        "`--packages {n}`: not an official package this toolchain carries; \
-                         {has}; add any other in the session: `:add {n}`"
-                    ));
-                };
-                if !out.contains(&c) {
-                    out.push(c);
-                }
-            }
-            out
-        }
+        Some(names) => pick(&carried, names)?,
     };
     if picked.is_empty() {
         return Ok(nabirepl::Packages::default());

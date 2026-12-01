@@ -297,12 +297,65 @@ impl Repl {
 
     /// `:save <file>`: the session's items, then the cells that ran, as a
     /// script. An expression cell is a statement, or `let it = ..` where a
-    /// later cell reads `it`.
+    /// later cell reads `it`. A throwing call gets the `try` its cell's
+    /// own `try` gave it (`with_try`).
     pub(crate) fn save(&self, path: &str) {
-        match std::fs::write(path, self.script()) {
-            Ok(()) => eprintln!("wrote {path}"),
+        let (script, added) = self.with_try(self.script());
+        match std::fs::write(path, script) {
+            Ok(()) if added == 0 => eprintln!("wrote {path}"),
+            Ok(()) => {
+                let calls = if added == 1 { "call" } else { "calls" };
+                eprintln!("wrote {path} (added `try` to {added} throwing {calls} for `nabi run`)");
+            }
             Err(e) => eprintln!("error: cannot write {path}: {e}"),
         }
+    }
+
+    /// `script` with `try ` before each throwing call it leaves unmarked
+    /// (E0062) as `nabi run` checks it, again until none is left (a call
+    /// inside one marked in the same pass waits for the next); the count
+    /// added.
+    pub(crate) fn with_try(&self, mut script: String) -> (String, usize) {
+        let mut added = 0;
+        // Each pass marks at least one call; the bound stops a fix that
+        // does not take.
+        for _ in 0..64 {
+            let (a, path) = self.analyze(&script);
+            let here = |s: Span| a.file(s).is_some_and(|(p, _)| *p == path);
+            let marks: Vec<(u32, Option<Span>)> = a
+                .diags
+                .iter()
+                .filter(|d| d.code == nabic_diagnostic::Code::UNHANDLED_ERROR)
+                .flat_map(|d| {
+                    let call = d.primary.as_ref().map(|l| l.span);
+                    d.fixes
+                        .iter()
+                        .filter(move |f| f.text == "try " && f.span.start == f.span.end)
+                        .filter(|f| here(f.span))
+                        .map(move |f| (f.span.start, call))
+                })
+                .collect();
+            let inner = |at: u32| {
+                marks
+                    .iter()
+                    .any(|&(o, call)| o < at && call.is_some_and(|c| c.start <= at && at < c.end))
+            };
+            let mut at: Vec<usize> = marks
+                .iter()
+                .map(|&(o, _)| o)
+                .filter(|&o| !inner(o))
+                .map(|o| o as usize)
+                .filter(|&o| script.is_char_boundary(o))
+                .collect();
+            at.sort_unstable();
+            at.dedup();
+            if at.is_empty() {
+                break;
+            }
+            script = insert_try(&script, &at);
+            added += at.len();
+        }
+        (script, added)
     }
 
     /// The session as a script (`:save`): each cell as typed, a
@@ -466,6 +519,19 @@ fn is_path(s: &str) -> bool {
         p.starts_with(|c: char| c.is_alphabetic() || c == '_')
             && p.chars().all(|c| c.is_alphanumeric() || c == '_')
     })
+}
+
+/// `text` with `try ` at each offset of `at` (ascending).
+pub(crate) fn insert_try(text: &str, at: &[usize]) -> String {
+    let mut out = String::with_capacity(text.len() + 4 * at.len());
+    let mut from = 0;
+    for &o in at {
+        out.push_str(&text[from..o]);
+        out.push_str("try ");
+        from = o;
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// The first line of a `:save` script, and the line before each cell.

@@ -24,7 +24,7 @@ fn named_environments() {
     );
     let spec = read(&jupyter.join("kernels/nabi-work/kernel.json"));
     assert!(
-        spec.contains(r#""--env","work","jupyter","--connection-file","{connection_file}"],"display_name":"nabi (work)""#),
+        spec.contains(r#""--env","work","jupyter","--connection-file","{connection_file}"],"display_name":"Nabi (work)""#),
         "{spec}"
     );
     // A kernel started from a GUI still finds the tools.

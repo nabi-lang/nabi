@@ -773,7 +773,7 @@ pub(crate) fn invocation(
 
 /// `args` without `--packages <names>` (comma-separated, repeated;
 /// `none`) before `--`, and the names it gave.
-fn take_packages(args: &[String]) -> Result<(Option<Vec<String>>, Vec<String>), String> {
+pub(crate) fn take_packages(args: &[String]) -> Result<(Option<Vec<String>>, Vec<String>), String> {
     let mut names: Option<Vec<String>> = None;
     let mut rest = Vec::new();
     let mut it = args.iter();
