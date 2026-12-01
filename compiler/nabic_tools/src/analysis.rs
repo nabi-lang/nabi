@@ -852,10 +852,26 @@ fn item_sig(item: &Item, method: Option<&nabic_ast::FnDef>) -> String {
             short(&s.name),
             crate::doc::sig::generics(&s.generics)
         ),
-        Item::Enum(e) => format!("pub enum {}{}", short(&e.name), crate::doc::sig::generics(&e.generics)),
-        Item::Trait(t) => format!("pub trait {}{}", short(&t.name), crate::doc::sig::generics(&t.generics)),
-        Item::Const(c) => format!("pub const {}: {}", short(&c.name), crate::doc::sig::ty(&c.ty)),
-        Item::Static(s) => format!("pub static {}: {}", short(&s.name), crate::doc::sig::ty(&s.ty)),
+        Item::Enum(e) => format!(
+            "pub enum {}{}",
+            short(&e.name),
+            crate::doc::sig::generics(&e.generics)
+        ),
+        Item::Trait(t) => format!(
+            "pub trait {}{}",
+            short(&t.name),
+            crate::doc::sig::generics(&t.generics)
+        ),
+        Item::Const(c) => format!(
+            "pub const {}: {}",
+            short(&c.name),
+            crate::doc::sig::ty(&c.ty)
+        ),
+        Item::Static(s) => format!(
+            "pub static {}: {}",
+            short(&s.name),
+            crate::doc::sig::ty(&s.ty)
+        ),
         Item::TypeAlias(a) => format!("pub type {}", short(&a.name)),
         _ => shown(item).map(short).unwrap_or_default(),
     }
