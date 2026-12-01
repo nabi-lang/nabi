@@ -836,12 +836,11 @@ pub fn reexport(nabihir: &Path, name: &str) -> Option<String> {
 /// The signature of a public item (or of `method` of the impl `item`),
 /// named as a user writes it.
 fn item_sig(item: &Item, method: Option<&nabic_ast::FnDef>) -> String {
-    use crate::doc::sig;
     let short = |n: &str| n.rsplit("::").next().unwrap_or(n).to_owned();
     let fn_sig = |f: &nabic_ast::FnDef| {
         let mut f = f.clone();
         f.name = short(&f.name);
-        sig::fn_sig(&f, false)
+        crate::doc::sig::fn_sig(&f, false)
     };
     if let Some(m) = method {
         return fn_sig(m);
@@ -851,12 +850,12 @@ fn item_sig(item: &Item, method: Option<&nabic_ast::FnDef>) -> String {
         Item::Struct(s) => format!(
             "pub struct {}{}",
             short(&s.name),
-            sig::generics(&s.generics)
+            crate::doc::sig::generics(&s.generics)
         ),
-        Item::Enum(e) => format!("pub enum {}{}", short(&e.name), sig::generics(&e.generics)),
-        Item::Trait(t) => format!("pub trait {}{}", short(&t.name), sig::generics(&t.generics)),
-        Item::Const(c) => format!("pub const {}: {}", short(&c.name), sig::ty(&c.ty)),
-        Item::Static(s) => format!("pub static {}: {}", short(&s.name), sig::ty(&s.ty)),
+        Item::Enum(e) => format!("pub enum {}{}", short(&e.name), crate::doc::sig::generics(&e.generics)),
+        Item::Trait(t) => format!("pub trait {}{}", short(&t.name), crate::doc::sig::generics(&t.generics)),
+        Item::Const(c) => format!("pub const {}: {}", short(&c.name), crate::doc::sig::ty(&c.ty)),
+        Item::Static(s) => format!("pub static {}: {}", short(&s.name), crate::doc::sig::ty(&s.ty)),
         Item::TypeAlias(a) => format!("pub type {}", short(&a.name)),
         _ => shown(item).map(short).unwrap_or_default(),
     }
