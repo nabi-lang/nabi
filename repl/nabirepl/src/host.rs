@@ -340,20 +340,24 @@ impl Repl {
     }
 
     /// Link the native packages' libraries, then the prebuilt
-    /// dependencies `r` uses, into the host, once each.
-    pub(crate) fn link_archives(&mut self, r: &CompileResult) {
+    /// dependencies `r` uses, into the host, once each. The host links
+    /// each archive as it comes, so dependencies go first: `archives` is
+    /// in a static link's order, dependents first.
+    pub(crate) fn link_archives(&mut self, r: &CompileResult) -> bool {
         let mut files = native_files(&self.opts);
         files.extend(
             r.modules
                 .first()
                 .into_iter()
-                .flat_map(|m| m.archives.clone()),
+                .flat_map(|m| m.archives.iter().rev().cloned()),
         );
         for a in &files {
             if self.linked.contains(a) {
                 continue;
             }
-            let Some(host) = self.host() else { return };
+            let Some(host) = self.host() else {
+                return false;
+            };
             let path = a.display().to_string();
             let reply = (|| {
                 writeln!(host.ctl, "lib {}", path.len())?;
@@ -366,8 +370,10 @@ impl Repl {
                 self.linked.insert(a.clone());
             } else {
                 eprintln!("error: cannot link {path} into the session");
+                return false;
             }
         }
+        true
     }
 
     /// Send the host (started on first use) `cell <len>` and the

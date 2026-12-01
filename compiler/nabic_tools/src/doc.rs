@@ -25,12 +25,13 @@
 //! the package's dependencies in the sidebar. There is no page above the
 //! packages': the dependency links and search reach the whole doc set.
 
+pub(crate) mod sig;
+
 mod highlight;
 mod kit;
 mod model;
 mod nav;
 mod page;
-mod sig;
 
 use crate::doc::model::File;
 use crate::doc::page::{Package, Site};
