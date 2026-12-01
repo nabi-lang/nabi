@@ -520,6 +520,14 @@ fn repl_has_the_official_packages() {
     for tier in ["core", "std", "bare"] {
         copy_tree(&library.join(tier), &tc.join("lib/nabi").join(tier));
     }
+    // The build's target runtimes: Linux links the shipped libc.
+    let targets = Path::new(NABI)
+        .parent()
+        .unwrap()
+        .join("../lib/nabi/targets");
+    if targets.is_dir() {
+        std::os::unix::fs::symlink(&targets, tc.join("lib/nabi/targets")).unwrap();
+    }
     let packages = tc.join("lib/nabi/packages");
     ok(&nabi(
         &home,
