@@ -855,6 +855,48 @@ pub(crate) fn load_of_saved_session_keeps_redeclared_binding() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `:save` marks a throwing call with the `try` its cell did without:
+/// `nabi run` of the script works.
+#[test]
+#[cfg_attr(
+    not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            not(target_env = "musl"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        windows
+    )),
+    ignore = "the REPL host runs on arm64 macOS, Linux glibc and Windows (arm64, x86_64)"
+)]
+pub(crate) fn save_adds_try_for_nabi_run() {
+    let env = setup();
+    let nabir = env.nabir.display().to_string();
+    let dir = scratch("repl-save-try");
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = dir.join("s.nabi").display().to_string();
+    let input = format!(
+        "fn half(x: i32) throws -> i32 {{ if x % 2 != 0 {{ throw ValueError::new(\"odd\"); }} \
+         x / 2 }}\nlet a = half(8)\nprintln(f\"{{half(a)}}\")\n:save {saved}\n"
+    );
+    let out = piped(NABI, &["repl", "--nabir", &nabir], &input);
+    let stderr = text(&out.stderr);
+    assert_eq!(text(&out.stdout), "2\n", "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "wrote {saved} (added `try` to 2 throwing calls for `nabi run`)"
+        )),
+        "{stderr}"
+    );
+    let script = std::fs::read_to_string(&saved).unwrap();
+    assert!(script.contains("let a = try half(8);"), "{script}");
+    let out = piped(NABI, &["run", "-q", "--nabir", &nabir, &saved], "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "2\n", "{}", text(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `:edit` runs what the editor leaves in its file.
 #[test]
 #[cfg_attr(

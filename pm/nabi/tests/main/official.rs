@@ -613,6 +613,92 @@ fn repl_has_the_official_packages() {
     );
 }
 
+/// `nabi jupyter install --name <id> --packages <names>`: a kernelspec of
+/// its own whose kernel starts with those packages; the names are checked
+/// as a session checks them.
+#[test]
+fn jupyter_install_takes_a_name_and_packages() {
+    let root = scratch("official-jupyter");
+    let home = root.join("home");
+    official_index(&root, &home);
+    // A toolchain (its `lib/nabi/core/src` marks it) with the official
+    // packages.
+    let tc = root.join("tc");
+    let exe = tc.join(format!("bin/nabi{}", std::env::consts::EXE_SUFFIX));
+    fs::create_dir_all(tc.join("bin")).unwrap();
+    fs::create_dir_all(tc.join("lib/nabi/core/src")).unwrap();
+    fs::copy(crate::toolchain::small_nabi(), &exe).unwrap();
+    let packages = tc.join("lib/nabi/packages");
+    ok(&nabi(
+        &home,
+        &root,
+        &[
+            "component",
+            "add",
+            "packages",
+            "--bundle",
+            packages.to_str().unwrap(),
+        ],
+    ));
+    let jupyter = root.join("jupyter");
+    let install = |args: &[&str]| {
+        let mut all = vec!["jupyter", "install"];
+        all.extend(args);
+        let base = nabi_cmd(&home, &root, &all);
+        let mut c = Command::new(&exe);
+        c.current_dir(&root).args(&all);
+        for (k, v) in base.get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c.env("JUPYTER_DATA_DIR", &jupyter).output().unwrap()
+    };
+    ok(&install(&["--name", "web", "--packages", "json"]));
+    let spec = read(&jupyter.join("kernels/web/kernel.json"));
+    assert!(
+        spec.contains(
+            r#""jupyter","--connection-file","{connection_file}","--packages","json"],"display_name":"Nabi (web)""#
+        ),
+        "{spec}"
+    );
+    // Side by side with the plain one, which takes them all.
+    ok(&install(&[]));
+    let spec = read(&jupyter.join("kernels/nabi/kernel.json"));
+    assert!(
+        spec.contains(r#""--connection-file","{connection_file}"],"display_name":"nabi""#),
+        "{spec}"
+    );
+    ok(&install(&["--name=bare", "--packages=none"]));
+    let spec = read(&jupyter.join("kernels/bare/kernel.json"));
+    assert!(spec.contains(r#""--packages","none"]"#), "{spec}");
+    let fails_with = |args: &[&str], want: &str| {
+        let out = install(args);
+        assert!(!out.status.success());
+        let err = text(&out.stderr);
+        assert!(err.contains(want), "{err}");
+    };
+    fails_with(
+        &["--packages", "geom"],
+        "`--packages geom`: not an official package this toolchain carries; it carries json",
+    );
+    fails_with(
+        &["--packages", "json,none"],
+        "`--packages json,none`: `none` stands alone",
+    );
+    fails_with(
+        &["--name", "a/b"],
+        "`--name a/b`: a kernel name is letters, digits, `-`, `_` and `.`: `--name sci`",
+    );
+    fails_with(
+        &["--env-name", "x"],
+        "`nabi jupyter install` takes no `--env-name`; it takes `--name <id>` and \
+         `--packages <names>`",
+    );
+    assert!(!jupyter.join("kernels/a").exists());
+}
+
 /// The packages an archive carries stay installed; `install.sh
 /// --no-packages` (or `NABI_NO_PACKAGES=1`) removes them.
 #[test]

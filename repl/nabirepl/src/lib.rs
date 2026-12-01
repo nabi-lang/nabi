@@ -1141,6 +1141,34 @@ a;
     }
 
     #[test]
+    fn save_marks_throwing_calls_with_try() {
+        assert_eq!(
+            commands::insert_try("f(); g(h());", &[0, 5, 7]),
+            "try f(); try g(try h());"
+        );
+        let mut r = repl();
+        r.state.items.push(Item::new(
+            Some("fn f".to_owned()),
+            "fn f(x: i32) throws -> i32 { if x < 0 { throw ValueError::new(\"neg\"); } x }"
+                .to_owned(),
+        ));
+        r.history = vec![
+            saved("let a = f(1)\n;", None, false),
+            // Nested: the outer call's `try` covers the inner one.
+            saved("", Some("f(f(a))"), false),
+            saved("let b = try f(2);", None, false),
+            saved("", Some("a + 1"), false),
+        ];
+        let (script, added) = r.with_try(r.script());
+        assert_eq!(added, 2, "{script}");
+        assert!(script.contains("let a = try f(1);"), "{script}");
+        assert!(script.contains("\ntry f(f(a));"), "{script}");
+        assert!(script.contains("let b = try f(2);"), "{script}");
+        // Nothing left to add: as written.
+        assert_eq!(r.with_try(script.clone()), (script, 0));
+    }
+
+    #[test]
     fn unformattable_uses_tag() {
         let src = format!("let a = 1;\n{SHOWN} = f\"{{v}}\";\n");
         let show = src.find(SHOWN).unwrap() as u32;

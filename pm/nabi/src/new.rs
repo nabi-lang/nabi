@@ -300,11 +300,34 @@ pub(crate) fn init_script(g: &Global, file: &Path) -> Result<i32, String> {
     Ok(0)
 }
 
-/// `nabi jupyter install`: the kernel spec (`nabirepl_jupyter::spec`),
-/// launching this `nabi`.
+/// `nabi jupyter install [--name <id>] [--packages <names>]`: the kernel
+/// spec (`nabirepl_jupyter::spec`), launching this `nabi`.
 pub(crate) fn install_kernel(g: &Global, args: &[String]) -> Result<i32, String> {
-    if let Some(a) = args.first() {
-        return Err(format!("`nabi jupyter install` takes no `{a}`"));
+    let (packages, rest) = crate::delegate::take_packages(args)?;
+    let mut id: Option<String> = None;
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        let v = match a.strip_prefix("--name=") {
+            Some(v) => v.to_owned(),
+            None if a == "--name" => it.next().cloned().unwrap_or_default(),
+            None => {
+                return Err(format!(
+                    "`nabi jupyter install` takes no `{a}`; it takes `--name <id>` and \
+                     `--packages <names>`"
+                ));
+            }
+        };
+        let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        if v.is_empty() || !v.chars().all(ok) {
+            return Err(format!(
+                "`--name {v}`: a kernel name is letters, digits, `-`, `_` and `.`: \
+                 `--name sci`"
+            ));
+        }
+        id = Some(v);
+    }
+    if let Some(p) = &packages {
+        crate::official::check(p)?;
     }
     if g.env.is_some() {
         selected_env(g)?;
@@ -323,9 +346,13 @@ pub(crate) fn install_kernel(g: &Global, args: &[String]) -> Result<i32, String>
         argv.extend(["--env".to_owned(), e.clone()]);
     }
     argv.extend(["jupyter", "--connection-file", "{connection_file}"].map(str::to_owned));
-    let (name, display) = match &g.env {
-        Some(e) => (format!("nabi-{e}"), format!("nabi ({e})")),
-        None => ("nabi".to_owned(), "nabi".to_owned()),
+    if let Some(p) = &packages {
+        argv.extend(["--packages".to_owned(), p.join(",")]);
+    }
+    let (name, display) = match (id, &g.env) {
+        (Some(id), _) => (id.clone(), format!("Nabi ({id})")),
+        (None, Some(e)) => (format!("nabi-{e}"), format!("nabi ({e})")),
+        (None, None) => ("nabi".to_owned(), "nabi".to_owned()),
     };
     let file = nabirepl_jupyter::spec::install(&name, display, argv, &home())?;
     if !g.quiet {
