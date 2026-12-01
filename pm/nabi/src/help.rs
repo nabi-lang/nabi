@@ -552,15 +552,20 @@ running in that environment. Jupyter itself runs the kernel with
 Each cell is compiled and run. In the session, :type <expr> shows a type,
 :reset starts over, :exit leaves and :add <dep> adds a dependency (`nabi
 add` in a package, else `nabi install`). A program path runs in the
-session first; a library is loaded and `use`d. Outside a package the
-session uses the active environment's libraries (see `nabi help env`).
-Bare `nabi` is `nabi repl`.",
+session first; a library is loaded and `use`d. Without a path, a
+package's src/lib.nabi is loaded and `use`d (not its program). A cell's
+throwing call needs no `try`: its error is printed. Outside a package
+the session uses the active environment's libraries (see `nabi help
+env`). Bare `nabi` is `nabi repl`.",
         examples: &[
-            ("nabi", "an empty session"),
+            ("nabi", "a session (in a package: with its library)"),
             ("nabi repl src/main.nabi", "start from a program's bindings"),
             ("nabi --env sci repl", "with the sci environment"),
         ],
-        flags: &[("-q, --quiet", "no banner")],
+        flags: &[
+            ("-q, --quiet", "no banner"),
+            ("--empty", "without the package's library"),
+        ],
         ..CmdHelp::EMPTY
     },
     CmdHelp {

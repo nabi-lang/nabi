@@ -212,9 +212,17 @@ pub(crate) fn top_fns(hir: &HirModule) -> Vec<usize> {
 }
 
 /// Whether `s` is the cell's block: the block expression at offset `at`
-/// of the session source.
-pub(crate) const fn is_cell(s: &HirStmt, at: u32) -> bool {
-    matches!(s, HirStmt::Expr(e) if e.span.start == at && matches!(e.kind, HirExprKind::Block(_)))
+/// of the session source. The innermost: a throwing `main` wraps its body
+/// in blocks that may start there too.
+pub(crate) fn is_cell(s: &HirStmt, at: u32) -> bool {
+    match s {
+        HirStmt::Expr(HirExpr {
+            kind: HirExprKind::Block(b),
+            span,
+            ..
+        }) if span.start == at => !b.stmts.iter().any(|s| is_cell(s, at)),
+        _ => false,
+    }
 }
 
 /// In `f`, the statements before the cell's block (`is_cell`) in the

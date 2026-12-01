@@ -362,3 +362,81 @@ error[E0027]: cannot find value `a` in this scope
 "
     );
 }
+
+/// A typed cell's throwing call needs no `try`: the value shows, or the
+/// error as an uncaught throw prints it. Closures and functions the cell
+/// defines, and a loaded program, keep the rule.
+#[test]
+#[cfg_attr(
+    not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            not(target_env = "musl"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        windows
+    )),
+    ignore = "the REPL host runs on arm64 macOS, Linux glibc and Windows (arm64, x86_64)"
+)]
+pub(crate) fn repl_cells_need_no_try() {
+    let env = setup();
+    let nabir = env.nabir.display().to_string();
+    let dir = scratch("repl-no-try");
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = dir.join("p.nabi");
+    std::fs::write(
+        &prog,
+        "fn g(x: i32) throws (str) -> i32 { x }\nlet v = g(1);\n",
+    )
+    .unwrap();
+    let input = format!(
+        "\
+fn f(x: i32) throws (str) -> i32 {{ if x < 0 {{ throw \"neg\"; }} x }}
+f(3)
+f(-1)
+try f(-2)
+let y = f(4)
+y
+let a = 1i32; let b = f(a) + f(2); a + b
+try f(5)
+let n: i32 | none = try? f(-1)
+n
+:type f(1)
+let c = |x: i32| f(x);
+fn h() -> i32 {{ f(1) }}
+:load {}
+",
+        prog.display()
+    );
+    let out = piped(NABI, &["repl", "--nabir", &nabir], &input);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        text(&out.stdout),
+        "3\n4\n4\n5\nnone\ni32\n",
+        "stderr: {stderr}"
+    );
+    // As `try f(-2)` reports it, at the call.
+    let threw = "error: the cell threw `neg`; the session is unchanged";
+    assert!(
+        stderr.contains(&format!(
+            "{threw}\n  --> <repl cell 3>:1:1\n  raised at <repl cell 1>:1:"
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("{threw}\n  --> <repl cell 4>:1:5\n")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("warning"), "{stderr}");
+    assert_eq!(stderr.matches("error[E0062]").count(), 3, "{stderr}");
+    for cell in [
+        "let c = |x: i32| f(x);",
+        "fn h() -> i32 { f(1) }",
+        "let v = g(1);",
+    ] {
+        assert!(stderr.contains(cell), "{cell}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

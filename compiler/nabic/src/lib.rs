@@ -94,6 +94,8 @@ pub struct Args {
     pub dump: bool,
     /// `jupyter --connection-file`.
     pub connection_file: Option<PathBuf>,
+    /// `repl --empty`: not the package it starts in.
+    pub empty: bool,
     /// `doc --open`.
     pub open: bool,
     /// `--emit-harness <file>`: write the test / bench harness manifest

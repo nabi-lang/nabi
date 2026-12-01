@@ -1176,6 +1176,29 @@ a;
         assert_eq!(old.name(), "impl P");
     }
 
+    #[test]
+    fn a_typed_cell_is_a_try_block() {
+        let mut r = repl();
+        let state = State::default();
+        assert!(
+            r.session(&state, "f();", None)
+                .ends_with("}\ntry {\nf();\n};\n")
+        );
+        // A loaded program's statements keep the rule.
+        r.program = Some(Program {
+            session: PathBuf::new(),
+            anonymous: true,
+            path: String::new(),
+            text: Arc::from(""),
+            items: Vec::new(),
+            cell: Some(0),
+        });
+        assert!(
+            r.session(&state, "f();", None)
+                .ends_with("}\n{\nf();\n};\n")
+        );
+    }
+
     fn classify_key(t: &str) -> Option<String> {
         items_of(t).remove(0).0
     }

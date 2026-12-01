@@ -13,12 +13,41 @@ pub(crate) fn cmd_repl(mut a: Args) {
         usage_error("`nabi repl -`: standard input is the cell input; give a path or none");
     }
     let pkg = a.positional.first().map(|p| discover_at(&a, p));
-    let (prelude, program) = repl_load(&mut a, pkg.as_ref());
+    let (mut prelude, program) = repl_load(&mut a, pkg.as_ref());
     let here = nabic_interface::discover(Path::new(".")).ok();
-    let deps = prebuild(&mut a, pkg.as_ref().or(here.as_ref())).unwrap_or_else(|e| fail(&e));
-    // In a package it does not load, the session hints at its names.
+    // Without a path, the library of the package it starts in is loaded
+    // as `nabi repl .` loads one (a program is not run); not with
+    // `--empty`, nor in an environment's session (`--env`).
+    let in_env = nabic_core::handoff_var("NABI_ENV").is_some_and(|e| !e.is_empty());
+    let own = here
+        .as_ref()
+        .filter(|h| pkg.is_none() && !a.empty && !in_env && !h.anonymous)
+        .filter(|h| h.lib || h.library.is_some())
+        .map(|_| discover_at(&a, "."));
+    if let Some(p) = &own {
+        prelude = Some(own_library(&mut a, p));
+    }
+    let deps = prebuild(&mut a, pkg.as_ref().or(here.as_ref())).unwrap_or_else(|e| {
+        if own.is_some() {
+            fail(&format!(
+                "{e}\nhelp: fix it, or start without this package: `nabi repl --empty`"
+            ))
+        }
+        fail(&e)
+    });
+    if let Some(p) = own.as_ref().filter(|_| !a.quiet) {
+        nabic_core::term::status(
+            "Loaded",
+            &format!(
+                "{} (src/lib.nabi); `nabi repl --empty` starts without it",
+                p.name
+            ),
+        );
+    }
+    // In a package whose program it does not load, the session hints at
+    // its names.
     let package = here
-        .filter(|_| pkg.is_none())
+        .filter(|h| pkg.is_none() && !(own.is_some() && h.lib))
         .and_then(|h| h.root.parent().map(Path::to_path_buf));
     let interactive = std::io::stdin().is_terminal();
     let start = nabirepl::Start {
@@ -61,6 +90,16 @@ pub(crate) fn repl_load(
         return (Some(format!("use {name}::*;")), None);
     }
     (None, Some((p.root.clone(), p.anonymous)))
+}
+
+/// Add `p`'s library to the session's dependencies; the first cell,
+/// `use <name>::*;`.
+fn own_library(a: &mut Args, p: &Package) -> String {
+    let name = lib_name(p);
+    // A library package's root is its library.
+    let file = p.library.clone().unwrap_or_else(|| p.root.clone());
+    a.externs.push((name.clone(), file));
+    format!("use {name}::*;")
 }
 
 /// `nabi jupyter --connection-file <file>`: the kernel Jupyter starts.
