@@ -57,7 +57,7 @@ jobs:
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - name: Check shell format with shfmt 3.14.0
         run: |
-          sudo curl -fsSL -o /usr/local/bin/shfmt \
+          sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /usr/local/bin/shfmt \
             https://github.com/mvdan/sh/releases/download/v3.14.0/shfmt_v3.14.0_linux_amd64
           echo "fe42021c7272ef2d67ea36cbc3031683c625d0badec733ef3a57b567246a0b66  /usr/local/bin/shfmt" | sha256sum -c -
           sudo chmod +x /usr/local/bin/shfmt
@@ -66,7 +66,7 @@ jobs:
         run: just lint-sh
       - name: Lint workflows with actionlint 1.7.12
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/actionlint.tar.gz" \
             https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
@@ -84,7 +84,7 @@ jobs:
       - name: Check dependencies with cargo-deny 0.22.0
         run: |
           a=cargo-deny-0.22.0-x86_64-unknown-linux-musl
-          curl -fsSL -o "$RUNNER_TEMP/$a.tar.gz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/$a.tar.gz" \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.0/$a.tar.gz"
           echo "98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786  $RUNNER_TEMP/$a.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$a.tar.gz" -C "$RUNNER_TEMP" "$a/cargo-deny"

@@ -31,7 +31,7 @@ runs:
         esac
         tmp=$RUNNER_TEMP
         [ "$RUNNER_OS" = Windows ] && tmp=$(cygpath -u "$RUNNER_TEMP")
-        curl -fsSL -o "$tmp/$a" "https://github.com/jedisct1/minisign/releases/download/$V/$a"
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmp/$a" "https://github.com/jedisct1/minisign/releases/download/$V/$a"
         if command -v sha256sum > /dev/null 2>&1; then got=$(sha256sum "$tmp/$a"); else got=$(shasum -a 256 "$tmp/$a"); fi
         [ "${got%% *}" = "$sum" ] || {
           echo "::error::sha256 mismatch for $a"
