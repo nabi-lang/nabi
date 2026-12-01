@@ -20,22 +20,54 @@ impl Repl {
                     println!("{ty}");
                 }
             }
-            ":add" if arg.is_empty() => needs("a dependency", "<name> --path <dir>"),
+            ":add" if arg.is_empty() => {
+                needs("a package", "json");
+                eprintln!(
+                    "  also `:add json@0.1`, `:add <name> --path <dir>`, `:add <name> --git <url>`"
+                );
+            }
             ":add" => self.add_dep(arg),
+            ":remove" if arg.is_empty() => needs("a package", "json"),
+            ":remove" => self.remove_dep(arg),
+            ":deps" => Self::list_deps(),
             ":doc" => {
                 let start = arg
                     .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
                     .len();
                 if start == arg.len() {
                     needs("a name", "xs.len");
-                } else if let Some(text) = self
-                    .help(arg, start, arg.len())
+                    return true;
+                }
+                // `:doc json::parse` before any cell used json.
+                if is_path(arg) {
+                    self.add_official(&format!("use {arg};"));
+                }
+                // A package: its own doc.
+                let package = self.externs.iter().find(|(n, _)| n == arg);
+                let text = package
+                    .and_then(|(_, f)| nabic_tools::analysis::package_doc(f))
+                    .map(|d| shown_doc(&format!("```\npackage {arg}\n```\n\n{d}")))
+                    .or_else(|| self.item_doc(arg))
+                    .or_else(|| self.help(arg, start, arg.len()))
                     // A method is found in a call.
-                    .or_else(|| self.help(&format!("{arg}()"), start, arg.len()))
-                {
-                    println!("{text}");
+                    .or_else(|| self.help(&format!("{arg}()"), start, arg.len()));
+                // A module or package: its items.
+                let items = if is_path(arg) {
+                    let code = format!("{arg}::");
+                    self.complete(&code, code.len()).1
                 } else {
-                    eprintln!("error: the session defines no `{arg}`; `:vars` lists what it does");
+                    Vec::new()
+                };
+                if let Some(text) = &text {
+                    println!("{text}");
+                }
+                if !items.is_empty() {
+                    println!("items: {}", items.join(", "));
+                }
+                if text.is_none() && items.is_empty() {
+                    eprintln!(
+                        "error: the session defines no `{arg}`; `:vars` lists what it does, `:add <package>` adds one"
+                    );
                 }
             }
             ":time" if arg.is_empty() => needs("an expression", "fib(30)"),
@@ -105,6 +137,50 @@ impl Repl {
             })
     }
 
+    /// Doc of the package item the path `path` names, as `help` shows it.
+    pub(crate) fn item_doc(&self, path: &str) -> Option<String> {
+        if !is_path(path) || !path.contains("::") {
+            return None;
+        }
+        // What the compiler resolves the path to, when it is a function.
+        let (src, base) = self.source(&format!("{path};"));
+        let (a, key) = self.analyze(&src);
+        let at = base + path.len() - 1;
+        let resolved = a
+            .find_expr(
+                &key,
+                |s| (s.start as usize..s.end as usize).contains(&at),
+                false,
+            )
+            .and_then(|e| match &e.kind {
+                nabic_hir::HirExprKind::FnRef(f)
+                | nabic_hir::HirExprKind::Call { callee: f, .. } => {
+                    let f = a.hir.as_ref()?.functions.iter().find(|x| x.id == *f)?;
+                    Some(
+                        f.name
+                            .split("__mono__")
+                            .next()
+                            .unwrap_or(&f.name)
+                            .to_owned(),
+                    )
+                }
+                _ => None,
+            });
+        // `pkg::name` the package re-exports from a module.
+        let resolved = resolved.or_else(|| {
+            let (pkg, name) = path.split_once("::").filter(|(_, n)| !n.contains("::"))?;
+            let (_, file) = self.externs.iter().find(|(n, _)| n == pkg)?;
+            nabic_tools::analysis::reexport(file, name)
+        });
+        // A path that is no expression (a type) leaves that check without
+        // the packages' items: look them up in the session as it is.
+        let md = a.item_doc(path, resolved.as_deref()).or_else(|| {
+            let (src, _) = self.source("");
+            self.analyze(&src).0.item_doc(path, resolved.as_deref())
+        })?;
+        Some(shown_doc(&md))
+    }
+
     /// Help for the name at `code[start..end]`: the language
     /// server's hover as text, from the cell checked in the session, else
     /// from the expression ending at the name alone.
@@ -116,8 +192,7 @@ impl Repl {
         };
         let from = nabic_tools::cursor::receiver_start(code, end);
         let md = at(code, start).or_else(|| at(&format!("{};", &code[from..end]), start - from))?;
-        let lines: Vec<&str> = md.lines().filter(|l| !l.starts_with("```")).collect();
-        Some(lines.join("\n"))
+        Some(shown_doc(&md))
     }
 
     /// `:vars`: the bindings as `name: type`, types aligned, then the
@@ -136,6 +211,11 @@ impl Repl {
             .filter(|i| i.key.as_deref().is_some_and(|k| !k.starts_with("impl ")));
         for item in named {
             println!("{}", header(&item.text));
+        }
+        if !self.externs.is_empty() {
+            if let Some((direct, ..)) = Self::deps().filter(|d| !d.0.is_empty()) {
+                println!("packages: {}", direct.join(", "));
+            }
         }
     }
 
@@ -348,6 +428,40 @@ impl Repl {
         found.sort();
         (start - at, found)
     }
+}
+
+/// Hover markdown for a terminal: the signature first, then the text;
+/// code blocks indented, without their hidden (`# `) lines.
+fn shown_doc(md: &str) -> String {
+    let mut out = Vec::new();
+    let mut fence = 0;
+    for l in md.lines() {
+        if l.trim_start().starts_with("```") {
+            fence += 1;
+            continue;
+        }
+        let code = fence % 2 == 1;
+        // The first fence is the signature; later ones are examples.
+        if code && fence > 1 {
+            let t = l.trim_start();
+            if t == "#" || t.starts_with("# ") {
+                continue;
+            }
+            out.push(format!("    {l}"));
+        } else {
+            out.push(l.to_owned());
+        }
+    }
+    out.join("\n")
+}
+
+/// Whether `s` is a path of names (`json`, `json::Value`), not an
+/// expression.
+fn is_path(s: &str) -> bool {
+    s.split("::").all(|p| {
+        p.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && p.chars().all(|c| c.is_alphanumeric() || c == '_')
+    })
 }
 
 /// The first line of a `:save` script, and the line before each cell.

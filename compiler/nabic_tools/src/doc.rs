@@ -30,7 +30,7 @@ mod kit;
 mod model;
 mod nav;
 mod page;
-mod sig;
+pub(crate) mod sig;
 
 use crate::doc::model::File;
 use crate::doc::page::{Package, Site};

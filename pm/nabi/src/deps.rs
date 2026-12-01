@@ -197,6 +197,15 @@ pub(crate) fn deps_json(g: &Global, graph: &resolve::Graph) -> Result<i32, Strin
                 ("source", Json::str(&p.source)),
                 ("path", Json::str(p.root.display().to_string())),
                 ("features", strs(&p.features)),
+                // The root names it (not only another dependency).
+                (
+                    "direct",
+                    Json::Bool(
+                        std::iter::once(&p.code)
+                            .chain(&p.aliases)
+                            .any(|n| graph.deps.contains(n)),
+                    ),
+                ),
             ],
         );
     }
