@@ -28,7 +28,7 @@ runs:
         tmp=$RUNNER_TEMP
         [ "$RUNNER_OS" = Windows ] && tmp=$(cygpath -u "$RUNNER_TEMP")
         a=sccache-v$V-$t
-        curl -fsSL -o "$tmp/$a.tar.gz" "https://github.com/mozilla/sccache/releases/download/v$V/$a.tar.gz"
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmp/$a.tar.gz" "https://github.com/mozilla/sccache/releases/download/v$V/$a.tar.gz"
         if command -v sha256sum > /dev/null 2>&1; then got=$(sha256sum "$tmp/$a.tar.gz"); else got=$(shasum -a 256 "$tmp/$a.tar.gz"); fi
         [ "${got%% *}" = "$sum" ] || {
           echo "::error::sha256 mismatch for $a"
