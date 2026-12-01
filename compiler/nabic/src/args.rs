@@ -326,6 +326,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             "--doc" if a.cmd == "test" => a.doc_tests = Some(true),
             "--no-doc" if a.cmd == "test" => a.doc_tests = Some(false),
             "--dump" => a.dump = true,
+            "--empty" => a.empty = true,
             "--connection-file" => {
                 a.connection_file = Some(value(&name, inline, &mut it).into());
             }

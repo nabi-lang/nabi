@@ -887,8 +887,9 @@ pub(crate) fn repl_edit_runs_the_editors_cells() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// In a package the session does not load, a name the package defines
-/// gets a hint; `repl .` names the package's directory.
+/// Without a path, the session loads the library of the package it
+/// starts in (`--empty`: not); a name of a package it does not load gets
+/// a hint. A program is not run.
 #[test]
 #[cfg_attr(
     not(any(
@@ -931,21 +932,40 @@ pub(crate) fn repl_hints_at_the_package_it_runs_in() {
             .unwrap();
         child.wait_with_output().unwrap()
     };
-    let out = run(&["repl"], "add(1, 2)\nnope(1)\n");
+    let hint = "help: `add` is defined in this package; load this package: `nabi repl .`";
+    let out = run(&["repl", "--empty"], "add(1, 2)\nnope(1)\n");
     let stderr = text(&out.stderr);
     assert_eq!(text(&out.stdout), "", "{stderr}");
-    assert_eq!(
-        stderr
-            .matches("help: `add` is defined in this package; load this package: `nabi repl .`")
-            .count(),
-        1,
-        "{stderr}"
-    );
-    // The package's library built, the cell runs.
-    let out = run(&["repl", "."], "add(1, 2)\n");
+    assert_eq!(stderr.matches(hint).count(), 1, "{stderr}");
+    assert!(!stderr.contains("Loaded"), "{stderr}");
+    // The package's library built, the cell runs; again after `:reset`.
+    let loaded = "Loaded nabipk (src/lib.nabi); `nabi repl --empty` starts without it";
+    for args in [&["repl", "."][..], &["repl"]] {
+        let out = run(args, "add(1, 2)\n:reset\nadd(2, 2)\n");
+        let stderr = text(&out.stderr);
+        assert_eq!(text(&out.stdout), "3\n4\n", "{args:?}: {stderr}");
+        assert_eq!(
+            stderr.contains(loaded),
+            args.len() == 1,
+            "{args:?}: {stderr}"
+        );
+    }
+    let out = run(&["repl", "-q"], "add(1, 2)\n");
     let stderr = text(&out.stderr);
     assert_eq!(text(&out.stdout), "3\n", "{stderr}");
-    assert!(stderr.contains("Compiling nabipk (.)"), "{stderr}");
+    assert!(!stderr.contains("Loaded"), "{stderr}");
+    // A program alone is neither run nor loaded.
+    std::fs::remove_file(dir.join("src/lib.nabi")).unwrap();
+    std::fs::write(
+        dir.join("src/main.nabi"),
+        "fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() { println(\"ran\"); }\n",
+    )
+    .unwrap();
+    let out = run(&["repl"], "add(1, 2)\n");
+    let stderr = text(&out.stderr);
+    assert_eq!(text(&out.stdout), "", "{stderr}");
+    assert_eq!(stderr.matches(hint).count(), 1, "{stderr}");
+    assert!(!stderr.contains("Loaded"), "{stderr}");
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
