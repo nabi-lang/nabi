@@ -26,7 +26,6 @@ pub(crate) use crate::cells::*;
 pub use crate::cells::{incomplete, open_brackets, split_cells};
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::commands::*;
-pub(crate) use crate::complete::Peek;
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::display::*;
 pub use crate::host::*;
@@ -82,10 +81,12 @@ const HELP: &str = "  <expr>         evaluate and print its value (`Display`, el
   :add <name>[@<req>] | <name> --path <dir> | <name> --git <url>
                  [--rev|--tag|--branch <r>]
                  add a dependency: `nabi install` into the environment, or
-                 in a package `nabi add` (`nabi repl`); a cell that uses an
-                 official package (`json`, `regex`, ..) adds it
+                 in a package `nabi add` (`nabi repl`)
   :remove <name> remove one (`nabi uninstall`, in a package `nabi remove`)
-  :deps          list the packages, with versions
+  :deps          list the packages, with versions: the dependencies, then
+                 those in this session only (the official packages, or
+                 `nabi repl --packages <names>`), built when a cell first
+                 uses one
   :reset         forget every cell
   :help, :h      print this help
   :exit, :quit, :q, exit, quit
@@ -310,8 +311,10 @@ pub struct Repl {
     /// The check completion last used: the session source with the
     /// packages it saw, its analysis and the path its spans name.
     checked: std::cell::RefCell<Option<(String, Analysis, String)>>,
-    /// The official packages completion found for each root name.
-    peeked: std::cell::RefCell<HashMap<String, Peek>>,
+    /// Packages built when a cell first names one (`Start::packages`).
+    pub packages: Packages,
+    /// `(<lib.nabi>, <name>.nabihir)` of each of them built so far.
+    built_packages: Vec<(PathBuf, PathBuf)>,
 }
 
 /// A running cell's stdin.
@@ -421,7 +424,8 @@ impl Repl {
             live: None,
             rich: false,
             checked: std::cell::RefCell::default(),
-            peeked: std::cell::RefCell::default(),
+            packages: Packages::default(),
+            built_packages: Vec::new(),
         })
     }
 
@@ -528,9 +532,69 @@ impl Repl {
     }
 }
 
+/// Packages a session has besides its dependencies (`nabi repl
+/// --packages`), as sources: each is built and linked when a cell first
+/// names it, the compiler sees it when the code being completed does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Packages {
+    /// The names cells use them by.
+    pub names: Vec<String>,
+    /// `(name, <lib.nabi>)` of them and of what they need, dependencies
+    /// first; another name of a path is an alias (`--extern`).
+    pub roots: Vec<(String, PathBuf)>,
+    /// `(name, feature)`.
+    pub features: Vec<(String, String)>,
+    /// `(package, dependency)`: what each may use.
+    pub deps: Vec<(String, String)>,
+    /// `(name, how :vars and :deps show it)`: `("json", "json 0.1.0")`.
+    pub shown: Vec<(String, String)>,
+    /// They are every official package the toolchain carries.
+    pub all: bool,
+}
+
+impl Packages {
+    /// `json 0.1.0, regex 0.1.0 (all official)`; empty for none.
+    pub fn shown(&self) -> String {
+        let rows: Vec<&str> = self.shown.iter().map(|(_, r)| r.as_str()).collect();
+        let mut out = rows.join(", ");
+        if self.all && !out.is_empty() {
+            out.push_str(" (all official)");
+        }
+        out
+    }
+
+    /// `name` and the packages it needs, dependencies first, with the
+    /// other names of their paths.
+    fn closure(&self, name: &str) -> Vec<(String, PathBuf)> {
+        let mut want: Vec<&str> = vec![name];
+        let mut i = 0;
+        while let Some(n) = want.get(i).copied() {
+            i += 1;
+            for (_, d) in self.deps.iter().filter(|(p, _)| p == n) {
+                if !want.contains(&d.as_str()) {
+                    want.push(d);
+                }
+            }
+        }
+        let paths: Vec<&PathBuf> = self
+            .roots
+            .iter()
+            .filter(|(n, _)| want.contains(&n.as_str()))
+            .map(|(_, p)| p)
+            .collect();
+        self.roots
+            .iter()
+            .filter(|(_, p)| paths.contains(&p))
+            .cloned()
+            .collect()
+    }
+}
+
 /// What a session loads before its first cell.
 #[derive(Default)]
 pub struct Start<'a> {
+    /// Packages built when a cell first uses one.
+    pub packages: Packages,
     /// The first cell (`repl <lib>`: `use <lib>::*;`).
     pub prelude: Option<&'a str>,
     /// A program (its root file, whether it is a lone file): `repl <path>`.
@@ -547,6 +611,7 @@ impl Repl {
     /// Run `s`'s prelude, then load its program.
     pub fn start(&mut self, s: Start<'_>) {
         self.package = s.package;
+        self.packages = s.packages;
         if let Some(p) = s.prelude {
             self.prelude = Some(p.to_owned());
             self.run_prelude(p);
@@ -911,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn completion_lists_a_package_and_one_not_added_yet() {
+    fn completion_lists_only_the_sessions_packages() {
         let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
         let roots = [lib.join("core/src/lib.nabi"), lib.join("std/src/lib.nabi")];
         let mut r = Repl::new(
@@ -928,10 +993,18 @@ mod tests {
                 .map(|c| (c.text, c.kind))
                 .collect::<Vec<_>>()
         };
-        // Not added and not official: nothing.
+        // Not in the session: nothing.
+        let bare = |r: &Repl| {
+            let (_, found) = r.complete("use dem", 7);
+            found
+                .into_iter()
+                .map(|c| (c.text, c.kind))
+                .collect::<Vec<_>>()
+        };
         assert!(list(&r, "use demo::").is_empty());
-        // Not added, but official (as `nabi deps` found it): its public
-        // items, re-exports and default features included.
+        assert!(bare(&r).is_empty());
+        // In the session, not built yet: its public items, re-exports and
+        // features included, from its sources.
         let want = vec![
             ("LIMIT".to_owned(), Kind::Constant),
             ("Meter".to_owned(), Kind::Struct),
@@ -940,25 +1013,45 @@ mod tests {
             ("resize".to_owned(), Kind::Function),
             ("shapes".to_owned(), Kind::Module),
         ];
-        r.peeked.borrow_mut().insert(
-            "demo".to_owned(),
-            Peek::parse(&format!(
-                "demo={}\n--extern-feature=demo=extra\n# native x\n-lstatic=x\n",
-                root.display()
-            )),
-        );
+        r.packages = Packages {
+            names: vec!["demo".to_owned()],
+            roots: vec![("demo".to_owned(), root.clone())],
+            features: vec![("demo".to_owned(), "extra".to_owned())],
+            ..Packages::default()
+        };
         assert_eq!(list(&r, "use demo::"), want);
         assert_eq!(list(&r, "1 + demo::"), want);
         assert_eq!(
             list(&r, "use demo::shapes::"),
             [("Square".to_owned(), Kind::Struct)]
         );
-        // Added: the same, from the session's packages.
-        r.peeked.borrow_mut().clear();
+        assert_eq!(bare(&r), [("demo".to_owned(), Kind::Module)]);
+        // A dependency: the same, from the session's dependencies.
+        r.packages = Packages::default();
         r.externs.push(("demo".to_owned(), root));
         let mut added = want;
         added.retain(|(n, _)| n != "extra");
         assert_eq!(list(&r, "use demo::"), added);
+    }
+
+    #[test]
+    fn a_package_comes_with_what_it_needs() {
+        let p = Packages {
+            names: vec!["top".to_owned(), "other".to_owned()],
+            roots: [
+                ("base", "b/lib.nabi"),
+                ("alias", "b/lib.nabi"),
+                ("other", "o/lib.nabi"),
+                ("top", "t/lib.nabi"),
+            ]
+            .map(|(n, p)| (n.to_owned(), PathBuf::from(p)))
+            .to_vec(),
+            deps: vec![("top".to_owned(), "alias".to_owned())],
+            ..Packages::default()
+        };
+        let names = |n: &str| -> Vec<String> { p.closure(n).into_iter().map(|(n, _)| n).collect() };
+        assert_eq!(names("top"), ["base", "alias", "top"]);
+        assert_eq!(names("other"), ["other"]);
     }
 
     #[test]

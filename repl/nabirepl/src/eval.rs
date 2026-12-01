@@ -31,23 +31,26 @@ impl Repl {
         self.refresh_deps();
     }
 
-    /// `:deps`: the packages cells can `use`, then what they pull in.
-    pub(crate) fn list_deps() {
+    /// `:deps`: the packages cells can `use`, then what they pull in,
+    /// then the session's own (`Packages`).
+    pub(crate) fn list_deps(&self) {
         let Some((direct, under, place)) = Self::deps() else {
             return;
         };
         if direct.is_empty() {
-            println!(
-                "no packages in {place}; `:add json` adds one, and a cell that uses an official package adds it"
-            );
-            return;
+            println!("no packages in {place}; `:add json` adds one");
+        } else {
+            println!("packages ({place}):");
+            for d in &direct {
+                println!("  {d}");
+            }
+            if !under.is_empty() {
+                println!("used by them: {}", under.join(", "));
+            }
         }
-        println!("packages ({place}):");
-        for d in &direct {
-            println!("  {d}");
-        }
-        if !under.is_empty() {
-            println!("used by them: {}", under.join(", "));
+        let shown = self.packages.shown();
+        if !shown.is_empty() {
+            println!("in this session only: {shown}; `nabi repl --packages <names>` picks them");
         }
     }
 
@@ -112,7 +115,9 @@ impl Repl {
         Some((run, in_env))
     }
 
-    /// Read the dependencies again and prebuild them for later cells.
+    /// Read the dependencies again and prebuild them for later cells,
+    /// then the session's packages built so far (`load_packages`) after
+    /// them.
     fn refresh_deps(&mut self) {
         let Some((run, _)) = Self::frontend() else {
             return;
@@ -141,6 +146,19 @@ impl Repl {
                 deps.push((n.to_owned(), PathBuf::from(p)));
             }
         }
+        let count = deps.len();
+        // Built from the session's packages: again, after these.
+        let again: Vec<(String, PathBuf)> = self
+            .externs
+            .iter()
+            .filter_map(|(n, built)| {
+                let (src, _) = self.built_packages.iter().find(|(_, b)| b == built)?;
+                Some((n.clone(), src.clone()))
+            })
+            .filter(|(n, _)| !deps.iter().any(|(m, _)| m == n))
+            .collect();
+        deps.extend(again);
+        features.extend(self.packages.features.iter().cloned());
         let build = nabic_interface::DepBuild {
             bootstrap: &self.bootstrap,
             cfg: &[],
@@ -152,39 +170,126 @@ impl Repl {
             quiet: true,
         };
         match build.prebuild(&deps) {
-            Ok(externs) => self.externs = externs,
+            Ok(externs) => {
+                self.built_packages = deps[count..]
+                    .iter()
+                    .zip(&externs[count..])
+                    .map(|((_, src), (_, built))| (src.clone(), built.clone()))
+                    .collect();
+                self.externs = externs;
+            }
             Err(e) => eprintln!("error: {e}"),
         }
     }
 
-    /// Add each official package `cell` uses that the session lacks, as
-    /// `:add` does (`nabi __official <root>` prints the package and the
-    /// requirement, or nothing).
-    pub(crate) fn add_official(&mut self, cell: &str) {
-        let Some(nabi) = nabic_core::handoff_var("NABI") else {
-            return;
-        };
-        for code in nabic_tools::roots::missing_roots([cell]) {
-            if self.externs.iter().any(|(n, _)| *n == code) {
-                continue;
-            }
-            let Some(out) = Command::new(&nabi)
-                .args(["__official", &code])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-            else {
-                continue;
-            };
-            let Some((name, req)) = out.split_once(' ') else {
-                continue;
-            };
-            self.add_dep(&format!("-q {name}@{req}"));
-            if self.externs.iter().any(|(n, _)| *n == code) {
-                nabic_core::term::status("Added", &format!("{name} {req} (official)"));
+    /// The session's packages cells may name that are not built yet:
+    /// `(name, <lib.nabi>)`.
+    pub(crate) fn unbuilt(&self) -> impl Iterator<Item = &(String, PathBuf)> {
+        let p = &self.packages;
+        p.names
+            .iter()
+            .filter(|n| !self.externs.iter().any(|(m, _)| m == *n))
+            .filter_map(|n| p.roots.iter().find(|(m, _)| m == n))
+    }
+
+    /// The unbuilt session packages `src` names, with what they need
+    /// (a built one by its `.nabihir`), dependencies first.
+    pub(crate) fn named_packages(&self, src: &str) -> Vec<(String, PathBuf)> {
+        let roots = nabic_tools::roots::missing_roots([src]);
+        let mut out: Vec<(String, PathBuf)> = Vec::new();
+        let named: Vec<String> = self
+            .unbuilt()
+            .filter(|(n, _)| roots.contains(n))
+            .map(|(n, _)| n.clone())
+            .collect();
+        for n in &named {
+            for (m, p) in self.packages.closure(n) {
+                if out.iter().any(|(o, _)| *o == m) || self.externs.iter().any(|(o, _)| *o == m) {
+                    continue;
+                }
+                let built = self.built_packages.iter().find(|(s, _)| *s == p);
+                out.push((m, built.map_or(p, |(_, b)| b.clone())));
             }
         }
+        // Dependencies first, as the packages list them.
+        let at = |n: &str| self.packages.roots.iter().position(|(m, _)| m == n);
+        out.sort_by_key(|(n, _)| at(n));
+        out
+    }
+
+    /// Build the session's packages `cell` names and add them, as
+    /// dependencies (`Packages`). `Err` after an error: an official
+    /// package the session does not have (`:add` adds it), or a build
+    /// that failed.
+    pub(crate) fn load_packages(&mut self, cell: &str) -> Result<(), ()> {
+        for root in nabic_tools::roots::missing_roots([cell]) {
+            if self.externs.iter().any(|(n, _)| *n == root) || self.packages.names.contains(&root) {
+                continue;
+            }
+            if let Some(e) = Self::not_in_session(&root) {
+                eprintln!("error: {e}");
+                return Err(());
+            }
+        }
+        let want = self.named_packages(cell);
+        if want.is_empty() {
+            return Ok(());
+        }
+        for (i, (n, p)) in want.iter().enumerate() {
+            // Not a prebuilt one, nor another name of one before it.
+            let new = p.extension().is_none_or(|e| e != "nabihir")
+                && !want[..i].iter().any(|(_, q)| q == p);
+            if new && !self.deps_dir.join(format!("lib{n}.a")).is_file() {
+                nabic_core::term::status("Compiling", n);
+            }
+        }
+        let mut list = self.externs.clone();
+        let count = list.len();
+        list.extend(want.iter().cloned());
+        let build = nabic_interface::DepBuild {
+            bootstrap: &self.bootstrap,
+            cfg: &[],
+            features: &self.packages.features,
+            deps: &self.packages.deps,
+            opts: &self.opts,
+            target: nabic_interface::TargetSpec::host(),
+            dir: &self.deps_dir,
+            quiet: true,
+        };
+        match build.prebuild(&list) {
+            Ok(built) => {
+                for ((_, src), (n, b)) in want.iter().zip(&built[count..]) {
+                    let new = src.extension().is_none_or(|e| e != "nabihir");
+                    if new && !self.built_packages.iter().any(|(s, _)| s == src) {
+                        self.built_packages.push((src.clone(), b.clone()));
+                    }
+                    self.externs.push((n.clone(), b.clone()));
+                }
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                Err(())
+            }
+        }
+    }
+
+    /// Why official package `root` cannot be used: the session does not
+    /// have it (`nabi __official <root>` prints the package, or nothing).
+    pub(crate) fn not_in_session(root: &str) -> Option<String> {
+        let nabi = nabic_core::handoff_var("NABI")?;
+        let out = Command::new(&nabi)
+            .args(["--offline", "__official", root])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let out = String::from_utf8_lossy(&out.stdout);
+        let (name, _) = out.trim().split_once(' ')?;
+        Some(format!(
+            "`{root}` is not in this session; `:add {name}` adds it"
+        ))
     }
 
     pub(crate) fn item(&mut self, cell: &str) -> bool {
@@ -747,9 +852,23 @@ impl Repl {
     }
 
     /// Check a session source (`source`) for the tools, reporting
-    /// nothing: the analysis and the path its spans name.
+    /// nothing: the analysis and the path its spans name. The session's
+    /// packages `src` names and has not built are checked from their
+    /// sources.
     pub fn analyze(&self, src: &str) -> (Analysis, String) {
-        let (s, path) = self.compiler();
+        self.check(src, &self.named_packages(src))
+    }
+
+    /// `analyze` with the unbuilt session packages `named`.
+    pub(crate) fn check(&self, src: &str, named: &[(String, PathBuf)]) -> (Analysis, String) {
+        let (mut s, path) = self.compiler();
+        for (n, p) in named {
+            s.add_extern(n.clone(), p.clone());
+        }
+        let features = self.packages.features.iter();
+        for (n, f) in features.filter(|(n, _)| named.iter().any(|(m, _)| m == n)) {
+            s.add_extern_feature(n.clone(), f.clone());
+        }
         let a =
             nabic_tools::analysis::analyze(s, src, &path, &nabic_tools::lint::Levels::default());
         (a, path.display().to_string())

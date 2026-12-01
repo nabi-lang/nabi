@@ -162,8 +162,9 @@ fn official_packages_come_in_on_use() {
     assert_eq!(ok(&out), "2\n", "{}", text(&out.stderr));
     assert!(read(&s).starts_with("//! ```nabion\n"), "{}", read(&s));
     assert!(read(&s).contains("\"json\": \"^0.2\""), "{}", read(&s));
-    // The REPL adds it for the cell that uses it (where the REPL runs:
-    // not FreeBSD or a static musl nabic).
+    // A REPL cell does not add it: the session has the official packages
+    // the toolchain carries (none here), and says how to add another
+    // (where the REPL runs: not FreeBSD or a static musl nabic).
     if nabic_interface::repl_host() {
         let lib = root.join("replapp");
         write(&lib.join("src/main.nabi"), "println(0);\n");
@@ -184,13 +185,12 @@ fn official_packages_come_in_on_use() {
             .write_all(b"json::one() + 41\n")
             .unwrap();
         let out = child.wait_with_output().unwrap();
-        assert!(ok(&out).contains("42"), "{}", text(&out.stderr));
         assert!(
-            text(&out.stderr).contains("Added json ^0.2 (official)"),
+            text(&out.stderr).contains("error: `json` is not in this session; `:add json` adds it"),
             "{}",
             text(&out.stderr)
         );
-        assert!(read(&lib.join("nabi.nabion")).contains("json"));
+        assert!(!read(&lib.join("nabi.nabion")).contains("json"));
     }
     // Offline, with the index cached but not the package: what to run.
     let home2 = root.join("home2");
@@ -482,6 +482,126 @@ fn toolchain_carries_official_packages() {
     fails(
         &tool(&exe, &bare, &root, &["component", "remove", "packages"]),
         "the `packages` component is not added",
+    );
+}
+
+/// `from`'s files under `to`.
+#[cfg(unix)]
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_tree(&p, &to.join(e.file_name()));
+        } else {
+            fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// A REPL session has the official packages the toolchain carries, built
+/// when a cell first uses one and never written to the environment;
+/// `--packages` picks them, and a cell that uses one the session lacks
+/// says how to add it.
+#[cfg(unix)]
+#[test]
+fn repl_has_the_official_packages() {
+    if !nabic_interface::repl_host() {
+        return;
+    }
+    let root = scratch("official-repl");
+    let home = root.join("home");
+    official_index(&root, &home);
+    // A toolchain with the standard library and the official packages.
+    let tc = root.join("tc");
+    fs::create_dir_all(tc.join("bin")).unwrap();
+    fs::copy(crate::toolchain::small_nabi(), tc.join("bin/nabi")).unwrap();
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
+    for tier in ["core", "std", "bare"] {
+        copy_tree(&library.join(tier), &tc.join("lib/nabi").join(tier));
+    }
+    let packages = tc.join("lib/nabi/packages");
+    ok(&nabi(
+        &home,
+        &root,
+        &[
+            "component",
+            "add",
+            "packages",
+            "--bundle",
+            packages.to_str().unwrap(),
+        ],
+    ));
+    let nabir = crate::tools::setup().nabir.display().to_string();
+    let session = |args: &[&str], input: &str| {
+        let mut all = vec!["repl"];
+        all.extend(args);
+        all.extend(["--nabir", &nabir]);
+        let base = nabi_cmd(&home, &root, &all);
+        let mut c = Command::new(tc.join("bin/nabi"));
+        c.current_dir(&root).args(&all);
+        for (k, v) in base.get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        let mut child = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (text(&out.stdout), text(&out.stderr), out.status.success())
+    };
+    // By default: every official package, built on first use.
+    let (out, err, _) = session(&[], "1 + 1\n:vars\nuse json::one;\none() + 1\n:deps\n");
+    assert!(
+        out.contains("\npackages: json 0.2.0 (all official)\n2\n"),
+        "{out}\n{err}"
+    );
+    assert!(
+        out.contains("in this session only: json 0.2.0 (all official)"),
+        "{out}"
+    );
+    assert!(err.contains("Compiling json"), "{err}");
+    // Not written to the environment.
+    let env = home.join("envs/default/nabi.nabion");
+    assert!(
+        !env.exists() || !read(&env).contains("json"),
+        "{}",
+        read(&env)
+    );
+    // Built once: a new session links it as it is.
+    let (out, err, _) = session(&[], "json::one()\n");
+    assert_eq!(out, "1\n", "{err}");
+    assert!(!err.contains("Compiling json"), "{err}");
+    // `--packages none`: none, and a cell that uses one says how to add it.
+    let (out, err, _) = session(&["--packages", "none"], "json::one()\n:vars\n:doc json\n");
+    assert!(!out.contains("packages:"), "{out}");
+    assert_eq!(
+        err.matches("error: `json` is not in this session; `:add json` adds it")
+            .count(),
+        2,
+        "{err}"
+    );
+    let (out, err, _) = session(&["--packages=json"], "json::one()\n:vars\n");
+    assert!(out.ends_with("packages: json 0.2.0\n"), "{out}\n{err}");
+    let (_, err, ok) = session(&["--packages", "geom"], "");
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "`--packages geom`: not an official package this toolchain carries; it carries \
+             json; add any other in the session: `:add geom`"
+        ),
+        "{err}"
     );
 }
 

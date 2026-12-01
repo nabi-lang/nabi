@@ -155,6 +155,11 @@ pub(crate) fn manifest_to_edit(env: Option<&str>) -> Result<(PathBuf, bool), Str
         let dir = env_dir(name);
         if !dir.is_dir() {
             env::create(name)?;
+        } else if !dir.join(MANIFEST).is_file() {
+            // Only its `target/` so far (a REPL session's packages).
+            let file = dir.join(MANIFEST);
+            let text = format!("// nabi environment `{name}`\n{}", manifest::EMPTY);
+            std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         return Ok((dir.join(MANIFEST), true));
     }

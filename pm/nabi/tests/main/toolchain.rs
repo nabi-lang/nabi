@@ -162,7 +162,7 @@ pub(crate) fn fake_toolchain(dir: &Path, version: &str) {
 /// copy and the three proxies would hold one, enough to fill a disk over
 /// the run. Without `strip`, a plain copy.
 #[cfg(unix)]
-fn small_nabi() -> &'static Path {
+pub(crate) fn small_nabi() -> &'static Path {
     static SMALL: OnceLock<PathBuf> = OnceLock::new();
     SMALL.get_or_init(|| {
         let small = scratch("small-nabi").join("nabi");

@@ -839,20 +839,30 @@ pub fn short_name(name: &str) -> &str {
     last.rsplit("__").next().unwrap_or(last)
 }
 
-/// The doc text (`//!`) of the prebuilt package `nabihir`.
-pub fn package_doc(nabihir: &Path) -> Option<String> {
-    let lib = nabic_interface::nabihir::Nabihir::load(nabihir).ok()?;
-    let (_, text) = lib.files.iter().find(|(p, _)| p == "lib.nabi")?;
-    let doc = crate::doc::doc_text(&crate::cursor::parse_doc(text, "lib.nabi").attrs);
+/// The text of package `file`'s root: of a prebuilt `.nabihir`, or of
+/// its `lib.nabi` source.
+fn root_text(file: &Path) -> Option<String> {
+    if file.extension().is_some_and(|e| e == "nabi") {
+        return std::fs::read_to_string(file).ok();
+    }
+    let lib = nabic_interface::nabihir::Nabihir::load(file).ok()?;
+    let (_, text) = lib.files.into_iter().find(|(p, _)| p == "lib.nabi")?;
+    Some(text)
+}
+
+/// The doc text (`//!`) of package `file` (`root_text`).
+pub fn package_doc(file: &Path) -> Option<String> {
+    let text = root_text(file)?;
+    let doc = crate::doc::doc_text(&crate::cursor::parse_doc(&text, "lib.nabi").attrs);
     (!doc.is_empty()).then_some(doc)
 }
 
-/// What the root `pub use` of the prebuilt package `nabihir` binds `name`
-/// to, as a path from the package (`stats::descriptive::mean`).
-pub fn reexport(nabihir: &Path, name: &str) -> Option<String> {
-    let lib = nabic_interface::nabihir::Nabihir::load(nabihir).ok()?;
-    let (_, text) = lib.files.iter().find(|(p, _)| p == "lib.nabi")?;
-    let program = crate::cursor::parse_doc(text, "lib.nabi");
+/// What the root `pub use` of package `pkg` (its `file`, `root_text`)
+/// binds `name` to, as a path from the package
+/// (`stats::descriptive::mean`).
+pub fn reexport(pkg: &str, file: &Path, name: &str) -> Option<String> {
+    let text = root_text(file)?;
+    let program = crate::cursor::parse_doc(&text, "lib.nabi");
     program.items.iter().find_map(|item| {
         let Item::Use(u) = item else { return None };
         if u.vis != Pub {
@@ -861,7 +871,7 @@ pub fn reexport(nabihir: &Path, name: &str) -> Option<String> {
         let mut bound = Vec::new();
         crate::doc::sig::use_tree(&u.tree, &mut bound);
         let (path, _) = bound.into_iter().find(|(_, b)| b == name)?;
-        Some(format!("{}::{path}", lib.name))
+        Some(format!("{pkg}::{path}"))
     })
 }
 

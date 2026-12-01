@@ -59,6 +59,14 @@ impl Bundle {
         self.entries.is_empty()
     }
 
+    /// The names of the packages it holds, sorted, each once.
+    pub fn names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The versions of `name` it holds (`_` and `-` alike).
     pub fn entries(&self, name: &str) -> Vec<Entry> {
         self.entries
