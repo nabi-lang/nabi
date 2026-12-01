@@ -501,6 +501,118 @@ impl Analysis {
         out
     }
 
+    /// Doc of the public item a written path names (`json::parse`,
+    /// `regex::Regex`, `regex::Regex::new`), found in the sources and
+    /// packages by name, so a re-export, a generic or an uncalled item
+    /// has one too: its signature in a `nabi` fence, then its doc text.
+    /// `resolved` is the full path the compiler resolved `path` to, if
+    /// any; it wins over a name the package defines elsewhere.
+    pub fn item_doc(&self, path: &str, resolved: Option<&str>) -> Option<String> {
+        let segs: Vec<&str> = path.split("::").collect();
+        let (root, name) = (*segs.first()?, *segs.last()?);
+        // `List::new`: a prelude type's member, from any package.
+        let bare_type = segs.len() == 2 && root.starts_with(|c: char| c.is_uppercase());
+        let owner = if bare_type {
+            Some(root)
+        } else {
+            // `regex::Regex::new`: a type's member; `stats::axis::mean`
+            // is a module's item.
+            segs.len()
+                .checked_sub(2)
+                .filter(|&i| i > 0)
+                .map(|i| segs[i])
+                .filter(|s| s.starts_with(|c: char| c.is_uppercase()))
+        };
+        let last = |n: &str| n.rsplit("::").next().unwrap_or(n).to_owned();
+        let in_root = |m: &str| bare_type || m == root || m.starts_with(&format!("{root}::"));
+        let library = self.library.map(|p| p.items.as_slice()).unwrap_or_default();
+        // Private modules: a root name from one is a re-export, which a
+        // public module's item of the same name is not.
+        let hidden: HashSet<&str> = library
+            .iter()
+            .filter_map(|i| match i {
+                Item::Mod(m) if shown(i).is_none() => Some(m.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        // (rank: 2 the path or what it resolved to, 1 a re-export, 0
+        // another item of that name; signature; attrs)
+        let mut found: Vec<(u8, String, &[nabic_ast::Attribute])> = Vec::new();
+        let mut items: Vec<(&Item, String)> = Vec::new();
+        for f in self.sources.iter().filter(|f| f.package == root) {
+            fn flat<'a>(items: &'a [Item], module: &str, out: &mut Vec<(&'a Item, String)>) {
+                for item in items {
+                    if let Item::Mod(m) = item {
+                        let sub = m.items.as_deref().unwrap_or_default();
+                        flat(sub, &format!("{module}::{}", m.name), out);
+                    } else {
+                        out.push((item, module.to_owned()));
+                    }
+                }
+            }
+            flat(&f.items, &f.module.join("::"), &mut items);
+        }
+        // The packages' items are flat, named by their full path.
+        for item in library {
+            let module = match item {
+                Item::Impl(i) => i.module.clone(),
+                _ => shown(item)
+                    .and_then(|n| n.rsplit_once("::"))
+                    .map_or_else(String::new, |m| m.0.to_owned()),
+            };
+            if in_root(&module) {
+                items.push((item, module));
+            }
+        }
+        for (item, module) in items {
+            match item {
+                Item::Impl(i) if owner.is_some() => {
+                    let nabic_ast::TyKind::Path(p) = &i.self_ty.kind else {
+                        continue;
+                    };
+                    if p.segments.last().map(|s| s.name.as_str()) != owner {
+                        continue;
+                    }
+                    for ii in &i.items {
+                        let ImplItem::Method(m) = ii else { continue };
+                        let open = m.vis == Pub || i.trait_path.is_some();
+                        if last(&m.name) == name && open && !doc_hidden(&m.attrs) {
+                            let exact = resolved.is_some_and(|r| {
+                                r.ends_with(&format!("{}.{name}", owner.unwrap_or("")))
+                            });
+                            found.push((u8::from(exact) * 2, item_sig(item, Some(m)), &m.attrs));
+                        }
+                    }
+                }
+                Item::Impl(_) | Item::Mod(_) | Item::Use(_) => {}
+                _ if owner.is_none() => {
+                    let Some(shown) = shown(item) else { continue };
+                    if last(shown) != name {
+                        continue;
+                    }
+                    let full = format!("{module}::{name}");
+                    let rank = if full == path || resolved == Some(full.as_str()) {
+                        2
+                    } else {
+                        u8::from(hidden.contains(module.as_str()))
+                    };
+                    found.push((rank, item_sig(item, None), item.attrs()));
+                }
+                _ => {}
+            }
+        }
+        // The first of the best rank.
+        let best = found.iter().map(|f| f.0).max()?;
+        let (_, sig, attrs) = found.iter().find(|f| f.0 == best)?;
+        let doc = crate::doc::doc_text(attrs);
+        let code = format!("```nabi\n{sig}\n```");
+        Some(if doc.is_empty() {
+            code
+        } else {
+            format!("{code}\n\n{doc}")
+        })
+    }
+
     /// `(module path, name, kind)` of each public item of the library and
     /// the packages, `pub use` re-exports among them.
     pub fn public_items(&self) -> Names {
@@ -725,4 +837,74 @@ pub fn short_name(name: &str) -> &str {
         return method.split("__").next().unwrap_or(method);
     }
     last.rsplit("__").next().unwrap_or(last)
+}
+
+/// The doc text (`//!`) of the prebuilt package `nabihir`.
+pub fn package_doc(nabihir: &Path) -> Option<String> {
+    let lib = nabic_interface::nabihir::Nabihir::load(nabihir).ok()?;
+    let (_, text) = lib.files.iter().find(|(p, _)| p == "lib.nabi")?;
+    let doc = crate::doc::doc_text(&crate::cursor::parse_doc(text, "lib.nabi").attrs);
+    (!doc.is_empty()).then_some(doc)
+}
+
+/// What the root `pub use` of the prebuilt package `nabihir` binds `name`
+/// to, as a path from the package (`stats::descriptive::mean`).
+pub fn reexport(nabihir: &Path, name: &str) -> Option<String> {
+    let lib = nabic_interface::nabihir::Nabihir::load(nabihir).ok()?;
+    let (_, text) = lib.files.iter().find(|(p, _)| p == "lib.nabi")?;
+    let program = crate::cursor::parse_doc(text, "lib.nabi");
+    program.items.iter().find_map(|item| {
+        let Item::Use(u) = item else { return None };
+        if u.vis != Pub {
+            return None;
+        }
+        let mut bound = Vec::new();
+        crate::doc::sig::use_tree(&u.tree, &mut bound);
+        let (path, _) = bound.into_iter().find(|(_, b)| b == name)?;
+        Some(format!("{}::{path}", lib.name))
+    })
+}
+
+/// The signature of a public item (or of `method` of the impl `item`),
+/// named as a user writes it.
+fn item_sig(item: &Item, method: Option<&nabic_ast::FnDef>) -> String {
+    let short = |n: &str| n.rsplit("::").next().unwrap_or(n).to_owned();
+    let fn_sig = |f: &nabic_ast::FnDef| {
+        let mut f = f.clone();
+        f.name = short(&f.name);
+        crate::doc::sig::fn_sig(&f, false)
+    };
+    if let Some(m) = method {
+        return fn_sig(m);
+    }
+    match item {
+        Item::Fn(f) => fn_sig(f),
+        Item::Struct(s) => format!(
+            "pub struct {}{}",
+            short(&s.name),
+            crate::doc::sig::generics(&s.generics)
+        ),
+        Item::Enum(e) => format!(
+            "pub enum {}{}",
+            short(&e.name),
+            crate::doc::sig::generics(&e.generics)
+        ),
+        Item::Trait(t) => format!(
+            "pub trait {}{}",
+            short(&t.name),
+            crate::doc::sig::generics(&t.generics)
+        ),
+        Item::Const(c) => format!(
+            "pub const {}: {}",
+            short(&c.name),
+            crate::doc::sig::ty(&c.ty)
+        ),
+        Item::Static(s) => format!(
+            "pub static {}: {}",
+            short(&s.name),
+            crate::doc::sig::ty(&s.ty)
+        ),
+        Item::TypeAlias(a) => format!("pub type {}", short(&a.name)),
+        _ => shown(item).map(short).unwrap_or_default(),
+    }
 }

@@ -705,6 +705,9 @@ fn deps_format_json() {
     );
     let path = recs[1].get("path").as_str().unwrap();
     assert!(path.ends_with("lib.nabi"), "{out}");
+    // `a` is the app's own; `b` only `a`'s.
+    assert_eq!(recs[0].get("direct"), &Json::Bool(false), "{out}");
+    assert_eq!(recs[1].get("direct"), &Json::Bool(true), "{out}");
     assert_eq!(recs[2].get("type").as_str(), Some("summary"), "{out}");
     assert_eq!(recs[2].get("packages").as_u32(), Some(2), "{out}");
     // A path is still found after the format's value.
@@ -904,6 +907,63 @@ fn build_run_and_repl_with_dependencies() {
     let stdout = ok(&out);
     assert!(stdout.contains("41\n"), "{stdout}\n{}", text(&out.stderr));
     assert!(read(&home.join("envs/r/nabi.nabion")).contains("\"g\": Dep::path("));
+}
+
+/// A REPL session links a package after the packages it uses, also when
+/// a new session starts with them installed; `:deps` lists them and
+/// `:remove` takes one out.
+#[test]
+fn repl_links_dependencies_first() {
+    if !nabic_interface::repl_host() {
+        return;
+    }
+    let root = scratch("repl-dep-order");
+    let home = root.join("home");
+    write(
+        &root.join("base/src/lib.nabi"),
+        "pub fn base() -> i32 { return 40; }\n",
+    );
+    write(
+        &root.join("base/nabi.nabion"),
+        "Package { name: \"base\" }\n",
+    );
+    write(
+        &root.join("mid/src/lib.nabi"),
+        "pub fn mid() -> i32 { return base::base() + 2; }\n",
+    );
+    write(
+        &root.join("mid/nabi.nabion"),
+        "Package { name: \"mid\", version: \"0.3.0\", deps: { \"base\": Dep::path(\"../base\") } }\n",
+    );
+    ok(&nabi(&home, &root, &["env", "create", "o"]));
+    let session = |input: &str| {
+        let mut child = nabi_cmd(&home, &root, &["-q", "--env", "o"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (ok(&out), text(&out.stderr))
+    };
+    let mid = root.join("mid").display().to_string();
+    let (out, err) = session(&format!(":add mid --path {mid}\nmid::mid()\n"));
+    assert!(out.contains("42\n"), "{out}\n{err}");
+    assert!(!err.contains("cannot link"), "{err}");
+    // A new session: the installed packages link before the cell runs.
+    let (out, err) = session("mid::mid() + 1\n:deps\n:remove mid\n:deps\n");
+    assert!(out.contains("43\n"), "{out}\n{err}");
+    assert!(
+        out.contains("packages (environment `o`):\n  mid 0.3.0\nused by them: base"),
+        "{out}"
+    );
+    assert!(out.contains("no packages in environment `o`"), "{out}");
 }
 
 /// `nabi build` builds each dependency once into `target/<profile>/deps`

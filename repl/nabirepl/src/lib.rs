@@ -69,7 +69,8 @@ const HELP: &str = "  <expr>         evaluate and print its value (`Display`, el
                  `impl S` the one with its methods; one cell may define
                  several)
   :type <expr>, :t <expr>   print the type of an expression
-  :doc <name>    print its signature and doc comment
+  :doc <name>    print its signature and doc comment; a package's or
+                 module's doc and items (`:doc json`)
   :time <expr>   evaluate it; print the time of each phase and the total
   :vars          list the bindings (`name: type`) and items
   :load <file>   load a program into the session (as `nabi repl <file>`)
@@ -81,7 +82,10 @@ const HELP: &str = "  <expr>         evaluate and print its value (`Display`, el
   :add <name>[@<req>] | <name> --path <dir> | <name> --git <url>
                  [--rev|--tag|--branch <r>]
                  add a dependency: `nabi install` into the environment, or
-                 in a package `nabi add` (`nabi repl`)
+                 in a package `nabi add` (`nabi repl`); a cell that uses an
+                 official package (`json`, `regex`, ..) adds it
+  :remove <name> remove one (`nabi uninstall`, in a package `nabi remove`)
+  :deps          list the packages, with versions
   :reset         forget every cell
   :help, :h      print this help
   :exit, :quit, :q, exit, quit

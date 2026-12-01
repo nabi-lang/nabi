@@ -7,16 +7,99 @@ impl Repl {
     /// `:add <args>`: `nabi install --env` in an environment's session, else
     /// `nabi add`; then prebuild `nabi deps`.
     pub(crate) fn add_dep(&mut self, args: &str) {
-        let Some(nabi) = nabic_core::handoff_var("NABI") else {
-            eprintln!("`:add` needs a session started by `nabi repl`");
+        let Some((run, env)) = Self::frontend() else {
             return;
+        };
+        let words: Vec<&str> = args.split_whitespace().collect();
+        if run(if env { "install" } else { "add" }, &words).is_none() {
+            return;
+        }
+        self.refresh_deps();
+    }
+
+    /// `:remove <name>..`: `nabi uninstall` from the environment, or in a
+    /// package `nabi remove`. What earlier cells linked stays loaded;
+    /// later cells no longer see it.
+    pub(crate) fn remove_dep(&mut self, args: &str) {
+        let Some((run, env)) = Self::frontend() else {
+            return;
+        };
+        let words: Vec<&str> = args.split_whitespace().collect();
+        if run(if env { "uninstall" } else { "remove" }, &words).is_none() {
+            return;
+        }
+        self.refresh_deps();
+    }
+
+    /// `:deps`: the packages cells can `use`, then what they pull in.
+    pub(crate) fn list_deps() {
+        let Some((direct, under, place)) = Self::deps() else {
+            return;
+        };
+        if direct.is_empty() {
+            println!(
+                "no packages in {place}; `:add json` adds one, and a cell that uses an official package adds it"
+            );
+            return;
+        }
+        println!("packages ({place}):");
+        for d in &direct {
+            println!("  {d}");
+        }
+        if !under.is_empty() {
+            println!("used by them: {}", under.join(", "));
+        }
+    }
+
+    /// The packages (`name version`) the root names, those only they
+    /// use, and where they are (``environment `default` ``, `this package`).
+    pub(crate) fn deps() -> Option<(Vec<String>, Vec<String>, String)> {
+        let (run, env) = Self::frontend()?;
+        let out = run("deps", &["--format", "json"])?;
+        let (mut direct, mut under) = (Vec::new(), Vec::new());
+        for l in String::from_utf8_lossy(&out.stdout).lines() {
+            let Ok(j) = nabic_diagnostic::Json::parse(l) else {
+                continue;
+            };
+            if j.get("type").as_str() != Some("package") {
+                continue;
+            }
+            let name = j.get("name").as_str().unwrap_or_default();
+            let row = match j.get("version").as_str() {
+                Some(v) => format!("{name} {v}"),
+                None => name.to_owned(),
+            };
+            if matches!(j.get("direct"), nabic_diagnostic::Json::Bool(true)) {
+                direct.push(row);
+            } else {
+                under.push(row);
+            }
+        }
+        let place = match nabic_core::handoff_var("NABI_ENV").and_then(|e| e.into_string().ok()) {
+            Some(e) if env => format!("environment `{e}`"),
+            _ => "this package".to_owned(),
+        };
+        Some((direct, under, place))
+    }
+
+    /// `nabi` as the session's front-end runs it (`--env` in an
+    /// environment), and whether the session is in an environment.
+    #[allow(clippy::type_complexity)]
+    fn frontend() -> Option<(
+        impl Fn(&str, &[&str]) -> Option<std::process::Output> + use<>,
+        bool,
+    )> {
+        let Some(nabi) = nabic_core::handoff_var("NABI") else {
+            eprintln!("this needs a session started by `nabi repl`");
+            return None;
         };
         let env: Vec<String> = nabic_core::handoff_var("NABI_ENV")
             .and_then(|e| e.into_string().ok())
             .filter(|e| !e.is_empty())
             .map(|e| vec!["--env".to_owned(), e])
             .unwrap_or_default();
-        let run = |cmd: &str, extra: &[&str]| {
+        let in_env = !env.is_empty();
+        let run = move |cmd: &str, extra: &[&str]| {
             Command::new(&nabi)
                 .arg(cmd)
                 .args(&env)
@@ -26,10 +109,14 @@ impl Repl {
                 .ok()
                 .filter(|o| o.status.success())
         };
-        let words: Vec<&str> = args.split_whitespace().collect();
-        if run(if env.is_empty() { "add" } else { "install" }, &words).is_none() {
+        Some((run, in_env))
+    }
+
+    /// Read the dependencies again and prebuild them for later cells.
+    fn refresh_deps(&mut self) {
+        let Some((run, _)) = Self::frontend() else {
             return;
-        }
+        };
         let Some(out) = run("deps", &[]) else { return };
         // `name=<lib.nabi>` lines, each followed by `--extern-feature` lines,
         // then native nabic arguments under `# native ..` lines.
@@ -331,7 +418,10 @@ impl Repl {
             out.reused,
             ir.len()
         ));
-        self.link_archives(&r);
+        // A cell whose packages did not link would call what is not there.
+        if !self.link_archives(&r) {
+            return Err(Fail::Reported);
+        }
         let value = self.load(&ir);
         lap.mark("jit + run");
         let value = value.ok_or(Fail::Reported)?;

@@ -48,8 +48,9 @@ fn scan(src: &str, used: &mut BTreeSet<String>, declared: &mut BTreeSet<String>)
                 {
                     declared.insert(name.clone());
                 }
+                // `use json;` and `use json as j;` name the root alone.
                 let root = !after_path
-                    && matches!(next, Some(T::ColonColon))
+                    && (matches!(next, Some(T::ColonColon)) || matches!(prev, Some(T::Use)))
                     && name.starts_with(|c: char| c.is_ascii_lowercase())
                     && !RESERVED.contains(&name.as_str());
                 if root {
@@ -76,6 +77,10 @@ mod tests {
             ["a"]
         );
         assert!(missing_roots(["// json::parse\nlet s = \"toml::x\";"]).is_empty());
+        assert_eq!(
+            missing_roots(["use json;\nuse regex as re;\nuse std;"]),
+            ["json", "regex"]
+        );
         // Declared in one file, used in another.
         assert!(missing_roots(["mod util;", "fn f() { util::x(); }"]).is_empty());
     }
