@@ -326,28 +326,6 @@ impl Repl {
             .chain(items)
             .collect()
     }
-
-    /// Completions of the word ending at byte `end` of the cell `code`:
-    /// where the word starts and the candidates, sorted: the language
-    /// server's completion, with the session's names. The terminal and
-    /// the kernel share it.
-    pub fn complete(&self, code: &str, end: usize) -> (usize, Vec<String>) {
-        let session = self.source("").0;
-        let mut checked = self.checked.borrow_mut();
-        if checked.as_ref().is_none_or(|(s, ..)| *s != session) {
-            let (a, key) = self.analyze(&session);
-            *checked = Some((session, a, key));
-        }
-        let (_, good, key) = checked.as_ref().expect("checked above");
-        let (src, at) = self.source(code);
-        let compile = |t: &str| self.analyze(t).0;
-        let names = self.names();
-        let (start, found) =
-            nabic_tools::complete::complete(&src, key, at + end, compile, Some(good), &names);
-        let mut found: Vec<String> = found.into_iter().map(|(l, ..)| l).collect();
-        found.sort();
-        (start - at, found)
-    }
 }
 
 /// The first line of a `:save` script, and the line before each cell.

@@ -417,6 +417,13 @@ pub(crate) fn completion_inspect_history(
         &Json::Arr(vec![Json::str("while")]),
         "{reply}"
     );
+    let types = reply.get("metadata").get("_jupyter_types_experimental");
+    let Json::Arr(types) = types else {
+        panic!("{reply}")
+    };
+    assert_eq!(types[0].get("text").as_str(), Some("while"), "{reply}");
+    assert_eq!(types[0].get("type").as_str(), Some("keyword"), "{reply}");
+    assert_eq!(types[0].get("start"), &Json::num(0), "{reply}");
     let inspect = |pos: u32| {
         Json::obj([
             ("code", Json::str("1 + x + nope")),

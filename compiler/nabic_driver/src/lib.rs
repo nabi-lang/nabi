@@ -103,6 +103,9 @@ pub struct CompilerConfig {
     /// built) depends on extern `name`. With any, a package sees only the
     /// externs it depends on (`package::scopes`); without, every extern.
     pub extern_deps: Vec<(String, String)>,
+    /// `(name, feature)`: the features of a `lib.nabi` extern compiled
+    /// with the package (a prebuilt one has those it was built with).
+    pub extern_features: Vec<(String, String)>,
     /// The extern that is the package's own library (`src/lib.nabi` of
     /// the `src/main.nabi` being built).
     pub own_library: Option<String>,
@@ -285,6 +288,9 @@ pub struct CompiledProject {
     /// The library's items when a library stage stood for its files
     /// (`CompilerConfig::library_items`).
     pub library: Option<&'static nabic_ast::Program>,
+    /// `(module, name, path)` of each `pub use`: `name` in `module` is
+    /// the item at `path`.
+    pub reexports: Vec<(String, String, String)>,
     /// The source files read from disk (`#[path]` ones outside the
     /// package too).
     pub files: Vec<PathBuf>,

@@ -3,6 +3,7 @@
 
 pub use nabic_hir::each_block;
 
+use crate::complete::{MODULE, guess_kind, item_kind};
 use crate::lint::{self, Levels};
 use nabic_ast::{ImplItem, Item, TraitItem, doc_hidden};
 use nabic_core::HashSet;
@@ -126,8 +127,8 @@ pub fn isolate<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res
     r
 }
 
-/// `(module path, name, is a module)` of public items.
-pub type Names = Vec<(String, String, bool)>;
+/// `(module path, name, LSP kind)` of public items.
+pub type Names = Vec<(String, String, u32)>;
 
 /// The name of a `pub` item that is not `#[doc(hidden)]` or `#[internal]`.
 fn shown(item: &Item) -> Option<&str> {
@@ -160,6 +161,8 @@ pub struct Analysis {
     pub sources: Vec<SourceFile>,
     /// The items of the library files `sources` leaves out.
     pub library: Option<&'static nabic_ast::Program>,
+    /// `(module, name, path)` of each `pub use`.
+    pub reexports: Vec<(String, String, String)>,
 }
 
 /// `core::prelude`'s source: the names every user file sees.
@@ -186,6 +189,7 @@ pub fn analyze(mut session: Session, source: &str, path: &Path, levels: &Levels)
             partial: is_partial,
             sources,
             library: r.library,
+            reexports: r.reexports,
         }
     })
     .unwrap_or_else(|e| Analysis {
@@ -195,6 +199,7 @@ pub fn analyze(mut session: Session, source: &str, path: &Path, levels: &Levels)
         partial: false,
         sources: Vec::new(),
         library: None,
+        reexports: Vec::new(),
     })
 }
 
@@ -444,8 +449,8 @@ impl Analysis {
         // modules right below by name.
         fn glob(names: &Names, path: &str, deep: bool, out: &mut Vec<String>) {
             let under = format!("{path}::");
-            for (m, n, is_mod) in names {
-                if m == path || (deep && !is_mod && m.starts_with(&under)) {
+            for (m, n, kind) in names {
+                if m == path || (deep && *kind != MODULE && m.starts_with(&under)) {
                     out.push(n.clone());
                 }
             }
@@ -496,23 +501,37 @@ impl Analysis {
         out
     }
 
-    /// `(module path, name, is a module)` of each public item of the
-    /// library and the packages.
+    /// `(module path, name, kind)` of each public item of the library and
+    /// the packages, `pub use` re-exports among them.
     pub fn public_items(&self) -> Names {
-        fn walk(items: &[Item], path: &str, out: &mut Names) {
+        // `out`: the public items under a public `path`; `every`: each
+        // item by full path, its kind and whether it is hidden
+        // (`#[doc(hidden)]`, `#[internal]`).
+        fn walk(items: &[Item], path: &str, out: Option<&mut Names>, every: &mut Every) {
+            let mut out = out;
             for item in items {
-                let Some(name) = shown(item) else { continue };
-                out.push((
-                    path.to_owned(),
-                    name.to_owned(),
-                    matches!(item, Item::Mod(_)),
-                ));
+                let (Some(name), Some(kind)) = (item.name(), item_kind(item)) else {
+                    continue;
+                };
+                let full = if path.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{path}::{name}")
+                };
+                every.insert(full, (kind, doc_hidden(item.attrs())));
+                let shown = shown(item).is_some();
+                if let (true, Some(o)) = (shown, out.as_deref_mut()) {
+                    o.push((path.to_owned(), name.to_owned(), kind));
+                }
                 if let Item::Mod(m) = item {
                     let sub = m.items.as_deref().unwrap_or_default();
-                    walk(sub, &format!("{path}::{name}"), out);
+                    let o = out.as_deref_mut().filter(|_| shown);
+                    walk(sub, &format!("{path}::{name}"), o, every);
                 }
             }
         }
+        type Every = nabic_core::HashMap<String, (u32, bool)>;
+        let mut every = Every::default();
         let mut names = Names::new();
         // The library's items are flat, named by their full path; a
         // module's stub carries its visibility.
@@ -525,6 +544,9 @@ impl Analysis {
             })
             .collect();
         for item in library {
+            if let (Some(name), Some(kind)) = (item.name(), item_kind(item)) {
+                every.insert(name.to_owned(), (kind, doc_hidden(item.attrs())));
+            }
             let Some((module, name)) = shown(item).and_then(|n| n.rsplit_once("::")) else {
                 continue;
             };
@@ -535,17 +557,27 @@ impl Analysis {
                 }
                 up = m.rsplit_once("::").map(|(p, _)| p);
             }
-            if up.is_none() {
-                names.push((
-                    module.to_owned(),
-                    name.to_owned(),
-                    matches!(item, Item::Mod(_)),
-                ));
+            if let (None, Some(kind)) = (up, item_kind(item)) {
+                names.push((module.to_owned(), name.to_owned(), kind));
             }
         }
         for f in &self.sources {
-            walk(&f.items, &f.module.join("::"), &mut names);
+            walk(&f.items, &f.module.join("::"), Some(&mut names), &mut every);
         }
+        // `pub use`s, of the kind of the item they name (from a private
+        // module too), not of a hidden one; a name of its own wins.
+        let mut more = Names::new();
+        for (module, name, path) in &self.reexports {
+            let kind = match every.get(path) {
+                Some((_, true)) => continue,
+                Some((k, false)) => *k,
+                None => guess_kind(name),
+            };
+            if !names.iter().any(|x| x.0 == *module && x.1 == *name) {
+                more.push((module.clone(), name.clone(), kind));
+            }
+        }
+        names.extend(more);
         names
     }
 

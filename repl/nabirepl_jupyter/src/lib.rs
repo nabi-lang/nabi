@@ -798,20 +798,31 @@ impl Kernel {
                 let pos = c.get("cursor_pos").as_u32().unwrap_or(0) as usize;
                 let end = code.char_indices().nth(pos).map_or(code.len(), |(i, _)| i);
                 let (start, matches) = self.repl.complete(code, end);
+                let from = code[..start].chars().count() as u32;
+                // Each match's kind, where the frontend shows one.
+                let types = matches.iter().map(|m| {
+                    Json::obj([
+                        ("start", Json::num(from)),
+                        ("end", Json::num(pos as u32)),
+                        ("text", Json::str(&m.text)),
+                        ("type", Json::str(m.kind.name())),
+                    ])
+                });
+                let types = Json::Arr(types.collect());
                 (
                     "complete_reply",
                     Json::obj([
                         ok,
                         (
                             "matches",
-                            Json::Arr(matches.into_iter().map(Json::Str).collect()),
+                            Json::Arr(matches.iter().map(|m| Json::str(&m.text)).collect()),
                         ),
-                        (
-                            "cursor_start",
-                            Json::num(code[..start].chars().count() as u32),
-                        ),
+                        ("cursor_start", Json::num(from)),
                         ("cursor_end", Json::num(pos as u32)),
-                        ("metadata", Json::obj([])),
+                        (
+                            "metadata",
+                            Json::obj([("_jupyter_types_experimental", types)]),
+                        ),
                     ]),
                 )
             }

@@ -5,8 +5,11 @@
 //! `$NABI_HOME/repl_history`. Long lines scroll sideways by display width.
 
 mod highlight;
+mod menu;
 #[rustfmt::skip]
 mod width;
+
+pub use menu::{Candidate, Kind};
 
 use highlight::Class;
 use nabic_core::term::{Depth, Stream, depth, sgr};
@@ -26,7 +29,7 @@ pub enum Input {
 
 /// Tab completion: given the line and the cursor's byte offset, where the
 /// word being completed starts and its candidates.
-pub type Complete<'a> = dyn FnMut(&str, usize) -> (usize, Vec<String>) + 'a;
+pub type Complete<'a> = dyn FnMut(&str, usize) -> (usize, Vec<Candidate>) + 'a;
 
 /// History entries kept on disk.
 const KEEP: usize = 1000;
@@ -450,8 +453,8 @@ impl<'a> Line<'a> {
     }
 
     /// Tab: complete the word before the cursor to the candidates'
-    /// common prefix; when that adds nothing, list them. At the start of
-    /// a line it indents.
+    /// common prefix; when that adds nothing, list them (`menu`). At the
+    /// start of a line it indents.
     fn complete(&mut self, out: &mut impl Write, width: usize, complete: &mut Complete<'_>) {
         let st = &mut self.st;
         let before: String = st.buf[..st.pos].iter().collect();
@@ -463,17 +466,17 @@ impl<'a> Line<'a> {
         }
         let line: String = st.buf.iter().collect();
         let (start, mut found) = complete(&line, before.len());
-        found.sort();
-        found.dedup();
+        found.sort_by(|a, b| a.text.cmp(&b.text));
+        found.dedup_by(|a, b| a.text == b.text);
         let start = before[..start.min(before.len())].chars().count();
         let Some(first) = found.first() else {
             return;
         };
-        let mut common: Vec<char> = first.chars().collect();
+        let mut common: Vec<char> = first.text.chars().collect();
         for f in &found[1..] {
             let n = common
                 .iter()
-                .zip(f.chars())
+                .zip(f.text.chars())
                 .take_while(|(a, b)| **a == *b)
                 .count();
             common.truncate(n);
@@ -482,7 +485,7 @@ impl<'a> Line<'a> {
             st.buf.splice(start..st.pos, common.iter().copied());
             st.pos = start + common.len();
         } else if found.len() > 1 {
-            let _ = write!(out, "\r\n{}", columnize(&found, width));
+            let _ = write!(out, "\r\n{}", menu::menu(&found, width, self.color));
         }
     }
 
@@ -589,26 +592,6 @@ fn render(buf: &[char], range: std::ops::Range<usize>, depth: Depth, cont: Optio
     }
     if cur.is_some() {
         out.push_str("\x1b[0m");
-    }
-    out
-}
-
-/// Candidates in columns across a `width` columns wide terminal.
-fn columnize(items: &[String], width: usize) -> String {
-    const MAX: usize = 200;
-    let col = items.iter().map(|s| str_width(s)).max().unwrap_or(0) + 2;
-    let per = (width / col).max(1);
-    let mut out = String::new();
-    for (i, s) in items.iter().take(MAX).enumerate() {
-        out.push_str(s);
-        if (i + 1) % per == 0 || i + 1 == items.len().min(MAX) {
-            out.push_str("\r\n");
-        } else {
-            out.push_str(&" ".repeat(col - str_width(s)));
-        }
-    }
-    if items.len() > MAX {
-        out.push_str(&format!("({} more)\r\n", items.len() - MAX));
     }
     out
 }
@@ -1049,12 +1032,17 @@ mod tests {
         let history: Vec<String> = history.iter().map(|&h| h.to_owned()).collect();
         let mut ed = Line::new(">>> ", &history, Depth::Off);
         let mut out = Vec::new();
-        let names = ["println", "print", "List", "len"];
+        let names = [
+            ("println", Kind::Function),
+            ("print", Kind::Function),
+            ("List", Kind::Struct),
+            ("len", Kind::Method),
+        ];
         let complete = &mut |line: &str, at: usize| {
             let start = line[..at].trim_end_matches(is_word).len();
             let word = &line[start..at];
-            let found = names.iter().filter(|n| n.starts_with(word));
-            (start, found.map(|n| (*n).to_owned()).collect())
+            let found = names.iter().filter(|n| n.0.starts_with(word));
+            (start, found.map(|(n, k)| Candidate::new(*n, *k)).collect())
         };
         let mut r = bytes;
         while let Some(k) = key(&mut r) {
@@ -1166,7 +1154,14 @@ mod tests {
         // No common prefix to add: the candidates are listed.
         let (got, out) = feed(b"print\t\r", &[]);
         assert_eq!(got, line("print"));
-        assert!(out.contains("\r\nprint    println\r\n"), "{out:?}");
+        assert!(out.contains("\r\nprint   fn  println fn\r\n"), "{out:?}");
+        // The common prefix first, the list on the next Tab.
+        let (got, out) = feed(b"pr\t", &[]);
+        assert_eq!(got, Input::Eof);
+        assert!(!out.contains("println fn"), "{out:?}");
+        let (got, out) = feed(b"pr\t\t\r", &[]);
+        assert_eq!(got, line("print"));
+        assert!(out.contains("\r\nprint   fn  println fn\r\n"), "{out:?}");
         // At the start of a line Tab indents.
         assert_eq!(feed(b"\tx\r", &[]).0, line("    x"));
     }

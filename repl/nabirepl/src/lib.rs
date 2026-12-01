@@ -15,6 +15,7 @@
 
 mod cells;
 mod commands;
+mod complete;
 mod display;
 mod eval;
 mod host;
@@ -25,6 +26,7 @@ pub(crate) use crate::cells::*;
 pub use crate::cells::{incomplete, open_brackets, split_cells};
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::commands::*;
+pub(crate) use crate::complete::Peek;
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::display::*;
 pub use crate::host::*;
@@ -301,9 +303,11 @@ pub struct Repl {
     /// Under the kernel: a value with `RichDisplay` shows through
     /// `display`, and the host sees `NABI_JUPYTER`.
     pub rich: bool,
-    /// The check of the session source completion last used: the
-    /// source, its analysis and the path its spans name.
+    /// The check completion last used: the session source with the
+    /// packages it saw, its analysis and the path its spans name.
     checked: std::cell::RefCell<Option<(String, Analysis, String)>>,
+    /// The official packages completion found for each root name.
+    peeked: std::cell::RefCell<HashMap<String, Peek>>,
 }
 
 /// A running cell's stdin.
@@ -413,6 +417,7 @@ impl Repl {
             live: None,
             rich: false,
             checked: std::cell::RefCell::default(),
+            peeked: std::cell::RefCell::default(),
         })
     }
 
@@ -585,6 +590,7 @@ pub fn main(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nabirepl_lineedit::{Candidate, Kind};
 
     #[test]
     fn cells_classify_and_continue() {
@@ -820,10 +826,10 @@ mod tests {
         let has = |r: &Repl, code: &str, name: &str| {
             let (start, found) = r.complete(code, code.len());
             assert!(
-                found.iter().all(|f| f.starts_with(&code[start..])),
+                found.iter().all(|f| f.text.starts_with(&code[start..])),
                 "{found:?}"
             );
-            found.iter().any(|f| f == name)
+            found.iter().any(|f| f.text == name)
         };
         assert!(has(&r, "pri", "println"));
         assert!(has(&r, "let xs = Lis", "List"));
@@ -843,6 +849,14 @@ mod tests {
         assert!(has(&r, "fil", "files"));
         assert!(has(&r, "1 + tw", "twice"));
         assert!(!has(&r, "x", "x25519") && has(&r, "tas", "task"));
+        // Each with its kind: the session's items by their keyword.
+        let kind = |r: &Repl, code: &str, name: &str| {
+            let (_, found) = r.complete(code, code.len());
+            found.into_iter().find(|f| f.text == name).map(|f| f.kind)
+        };
+        assert_eq!(kind(&r, "1 + tw", "twice"), Some(Kind::Function));
+        assert_eq!(kind(&r, "whi", "while"), Some(Kind::Keyword));
+        assert_eq!(kind(&r, "let xs = Lis", "List"), Some(Kind::Type));
         // Members after `x.` when x's type is known.
         r.state.items.push(Item::new(
             Some("struct P".to_owned()),
@@ -857,9 +871,90 @@ mod tests {
             r.complete(code, code.len()),
             (
                 code.len(),
-                vec!["sum".to_owned(), "x".to_owned(), "y".to_owned()]
+                vec![
+                    Candidate::new("sum", Kind::Method),
+                    Candidate::new("x", Kind::Field),
+                    Candidate::new("y", Kind::Field),
+                ]
             )
         );
+    }
+
+    /// A package `demo` in `dir`: a module, re-exports (one of a hidden
+    /// item), a constant and a module behind a feature.
+    fn demo_package(dir: &std::path::Path) -> PathBuf {
+        let src = dir.join("demo/src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("lib.nabi"),
+            "pub mod shapes;\nmod inner;\n#[cfg(feature = \"extra\")]\npub mod extra;\n\
+             pub use inner::{Meter, scale as resize, secret};\npub const LIMIT: i32 = 3;\n\
+             pub fn area(x: i32) -> i32 { x * x }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("shapes.nabi"),
+            "pub struct Square { pub side: i32 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("inner.nabi"),
+            "pub struct Meter { pub v: f64 }\npub fn scale(x: i32) -> i32 { x }\n#[doc(hidden)]\npub fn secret() {}\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("extra.nabi"), "pub fn more() -> i32 { 1 }\n").unwrap();
+        src.join("lib.nabi")
+    }
+
+    #[test]
+    fn completion_lists_a_package_and_one_not_added_yet() {
+        let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
+        let roots = [lib.join("core/src/lib.nabi"), lib.join("std/src/lib.nabi")];
+        let mut r = Repl::new(
+            nabic_interface::bootstrap_tiers(&roots),
+            BuildOptions::default(),
+        )
+        .unwrap();
+        let root = demo_package(r.tmp.path());
+        let list = |r: &Repl, code: &str| {
+            let (start, found) = r.complete(code, code.len());
+            assert_eq!(start, code.len());
+            found
+                .into_iter()
+                .map(|c| (c.text, c.kind))
+                .collect::<Vec<_>>()
+        };
+        // Not added and not official: nothing.
+        assert!(list(&r, "use demo::").is_empty());
+        // Not added, but official (as `nabi deps` found it): its public
+        // items, re-exports and default features included.
+        let want = vec![
+            ("LIMIT".to_owned(), Kind::Constant),
+            ("Meter".to_owned(), Kind::Struct),
+            ("area".to_owned(), Kind::Function),
+            ("extra".to_owned(), Kind::Module),
+            ("resize".to_owned(), Kind::Function),
+            ("shapes".to_owned(), Kind::Module),
+        ];
+        r.peeked.borrow_mut().insert(
+            "demo".to_owned(),
+            Peek::parse(&format!(
+                "demo={}\n--extern-feature=demo=extra\n# native x\n-lstatic=x\n",
+                root.display()
+            )),
+        );
+        assert_eq!(list(&r, "use demo::"), want);
+        assert_eq!(list(&r, "1 + demo::"), want);
+        assert_eq!(
+            list(&r, "use demo::shapes::"),
+            [("Square".to_owned(), Kind::Struct)]
+        );
+        // Added: the same, from the session's packages.
+        r.peeked.borrow_mut().clear();
+        r.externs.push(("demo".to_owned(), root));
+        let mut added = want;
+        added.retain(|(n, _)| n != "extra");
+        assert_eq!(list(&r, "use demo::"), added);
     }
 
     #[test]
@@ -875,17 +970,17 @@ mod tests {
         let code = "let width = 3;\nprintln(wi";
         let (start, found) = r.complete(code, code.len());
         assert_eq!(&code[start..], "wi");
-        assert!(found.iter().any(|f| f == "width"), "{found:?}");
+        assert!(found.iter().any(|f| f.text == "width"), "{found:?}");
         let (_, found) = r.complete("pri", 3);
-        assert!(found.iter().any(|f| f == "println"), "{found:?}");
+        assert!(found.iter().any(|f| f.text == "println"), "{found:?}");
         let (_, found) = r.complete("1 + to", 6);
-        assert!(found.iter().any(|f| f == "total"), "{found:?}");
+        assert!(found.iter().any(|f| f.text == "total"), "{found:?}");
         // A list's methods, not its internals.
         let code = "let xs: List<i32> = [1];\nxs.";
         let (_, found) = r.complete(code, code.len());
-        assert!(found.iter().any(|f| f == "push"), "{found:?}");
+        assert!(found.iter().any(|f| f.text == "push"), "{found:?}");
         assert!(
-            !found.iter().any(|f| f == "h" || f.contains('(')),
+            !found.iter().any(|f| f.text == "h" || f.text.contains('(')),
             "{found:?}"
         );
     }
