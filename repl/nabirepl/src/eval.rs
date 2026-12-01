@@ -206,6 +206,7 @@ impl Repl {
         if body.is_empty() && show.is_none() {
             return src;
         }
+        src.push_str(self.cell_try());
         src.push_str("{\n");
         src.push_str(body);
         src.push('\n');
@@ -215,6 +216,17 @@ impl Repl {
         // `;`: a cell ending in a value is a statement, not E0067.
         src.push_str("};\n");
         src
+    }
+
+    /// What goes before a cell's block: `try ` for a typed cell, whose
+    /// throwing calls need none (an error escaping it is the cell's, as
+    /// with `try`); a loaded program's statements keep the rule.
+    pub(crate) fn cell_try(&self) -> &'static str {
+        if self.program.as_ref().is_none_or(|p| p.cell.is_none()) {
+            "try "
+        } else {
+            ""
+        }
     }
 
     /// Build `cell` as a library, run it in the host, keep its top-level
@@ -362,7 +374,8 @@ impl Repl {
             return Ok(None);
         };
         // Where the cell's block starts in the session source.
-        let at = u32::try_from(self.session(&self.state, "", None).len()).unwrap_or(u32::MAX);
+        let at = self.session(&self.state, "", None).len() + self.cell_try().len();
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
         let Some((f, outer, block)) = top_fns(hir)
             .into_iter()
             .find_map(|f| cell_scope(&hir.functions[f], at).map(|(o, b)| (f, o, b)))
@@ -546,13 +559,24 @@ impl Repl {
             );
         }
         let (text, at) = (src.to_owned(), path.clone());
-        let r = match nabic_tools::analysis::isolate(move || s.compile_source(&text, &at, map)) {
+        let mut r = match nabic_tools::analysis::isolate(move || s.compile_source(&text, &at, map))
+        {
             Ok(r) => r,
             Err(e) => {
                 SourceMap::new().report(&nabic_tools::analysis::ice(&e));
                 return Err(false);
             }
         };
+        // The cell's own `try` may cover no throwing call.
+        let cell_try = u32::try_from(self.session(state, "", None).len()).ok();
+        let ours = |d: &NabiDiagnostic| {
+            d.code == nabic_diagnostic::Code::UNNEEDED_TRY
+                && d.primary
+                    .as_ref()
+                    .is_some_and(|l| l.span.file == session && Some(l.span.start) == cell_try)
+        };
+        r.errors.retain(|d| !ours(d));
+        r.warnings.retain(|d| !ours(d));
         if !r.has_errors() {
             return Ok(r);
         }
