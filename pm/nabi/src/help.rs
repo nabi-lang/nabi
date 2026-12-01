@@ -531,7 +531,7 @@ nabi.nabion's `toolchain`.",
         summary: "the Jupyter kernel",
         usage: &[
             "jupyter install [--env <name>]",
-            "jupyter --connection-file <file>",
+            "jupyter --connection-file <file> [--packages <names>]",
         ],
         about: "\
 `install` installs the `nabi` Jupyter kernel; with --env it is `nabi-<env>`,
@@ -541,7 +541,13 @@ running in that environment. Jupyter itself runs the kernel with
             ("nabi jupyter install", "the `nabi` kernel"),
             ("nabi --env sci jupyter install", "the `nabi-sci` kernel"),
         ],
-        flags: &[("--connection-file <file>", "the file Jupyter wrote")],
+        flags: &[
+            ("--connection-file <file>", "the file Jupyter wrote"),
+            (
+                "--packages <names>",
+                "only these official packages besides the dependencies (`none`: no other)",
+            ),
+        ],
         ..CmdHelp::EMPTY
     },
     CmdHelp {
@@ -556,15 +562,25 @@ session first; a library is loaded and `use`d. Without a path, a
 package's src/lib.nabi is loaded and `use`d (not its program). A cell's
 throwing call needs no `try`: its error is printed. Outside a package
 the session uses the active environment's libraries (see `nabi help
-env`). Bare `nabi` is `nabi repl`.",
+env`). Besides them, every official package the toolchain carries is in
+the session (offline, never written to a manifest), built when a cell
+first uses it; --packages picks which. Bare `nabi` is `nabi repl`.",
         examples: &[
             ("nabi", "a session (in a package: with its library)"),
             ("nabi repl src/main.nabi", "start from a program's bindings"),
             ("nabi --env sci repl", "with the sci environment"),
+            (
+                "nabi repl --packages json,regex",
+                "with only those official packages",
+            ),
         ],
         flags: &[
             ("-q, --quiet", "no banner"),
             ("--empty", "without the package's library"),
+            (
+                "--packages <names>",
+                "only these official packages besides the dependencies (`none`: no other)",
+            ),
         ],
         ..CmdHelp::EMPTY
     },

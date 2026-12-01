@@ -465,7 +465,7 @@ fn run(g: &Global, cmd: &str, pre: &[String], post: &[String]) -> i32 {
         "cache" => cache::cmd(post, g.quiet),
         "completions" => cmd_completions(post),
         "__complete" => complete(post),
-        // The REPL asks before it adds an official package a cell uses.
+        // The REPL says how to add an official package a cell uses.
         "__official" => {
             if let Some((name, req)) = post
                 .first()

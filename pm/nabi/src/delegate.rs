@@ -403,7 +403,7 @@ pub(crate) fn tool(g: &Global, cmd: &str, pre: &[String], post: &[String]) -> Re
         fetch_for_fmt(g, post);
     }
     let deps = (cmd == "lsp").then(|| lsp_deps(g, pre, post));
-    Ok(crate::tools::run(inv.args, inv.tail, deps))
+    Ok(crate::tools::run(inv.args, inv.tail, deps, inv.session))
 }
 
 /// `nabi fmt` lexes a package with its dependencies' operators, read from
@@ -478,6 +478,8 @@ pub(crate) struct Invocation {
     pub(crate) args: Vec<String>,
     pub(crate) tail: Vec<std::ffi::OsString>,
     pub(crate) handoffs: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    /// A REPL's or kernel's packages besides its dependencies.
+    pub(crate) session: Option<nabirepl::Packages>,
     /// The manifest's `deployment_target`, for `MACOSX_DEPLOYMENT_TARGET`
     /// and `IPHONEOS_DEPLOYMENT_TARGET`.
     pub(crate) deployment: (Option<String>, Option<String>),
@@ -583,10 +585,16 @@ pub(crate) fn invocation(
     let mut opts = options(g);
     opts.dev = matches!(cmd, "test" | "bench");
     let resolves = !matches!(cmd, "fmt" | "clean" | "demangle" | "bindgen" | "inspect");
-    let post = &if resolves {
-        feature_flags(post, &mut opts)?
+    let repl = matches!(cmd, "repl" | "jupyter");
+    let (chosen, post) = if repl {
+        take_packages(post)?
     } else {
-        post.to_vec()
+        (None, post.to_vec())
+    };
+    let post = &if resolves {
+        feature_flags(&post, &mut opts)?
+    } else {
+        post
     };
     // The path is the first positional argument after the command.
     let first = positional(post);
@@ -660,6 +668,7 @@ pub(crate) fn invocation(
     };
     let mut extra: Vec<String> = Vec::new();
     let mut manifest_lints = None;
+    let mut session = None;
     // The manifest's `name` is the package's.
     let named = package.as_deref().filter(|_| t.env.is_none() && !stdin);
     if let (Some(name), Some(_)) = (&t.ctx.manifest.name, named) {
@@ -687,6 +696,9 @@ pub(crate) fn invocation(
             }
             Err(e) => return Err(e),
         };
+        if repl {
+            session = Some(official::session(g, chosen.as_deref(), &graph)?);
+        }
         let (skip, more) = plugin_setup(g, &t, &graph, package.as_deref(), cmd, post, on_package)?;
         for p in graph.packages.iter().filter(|p| !skip.contains(&p.name)) {
             extra.extend(extern_args(p));
@@ -751,11 +763,61 @@ pub(crate) fn invocation(
         args,
         tail,
         handoffs,
+        session,
         deployment: (
             t.ctx.manifest.deployment_target.clone(),
             t.ctx.manifest.ios_deployment_target.clone(),
         ),
     })
+}
+
+/// `args` without `--packages <names>` (comma-separated, repeated;
+/// `none`) before `--`, and the names it gave.
+fn take_packages(args: &[String]) -> Result<(Option<Vec<String>>, Vec<String>), String> {
+    let mut names: Option<Vec<String>> = None;
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let value = match a.as_str() {
+            "--" => {
+                rest.push(a.clone());
+                rest.extend(it.by_ref().cloned());
+                break;
+            }
+            "--packages" => it.next().cloned().unwrap_or_default(),
+            _ => {
+                let Some(v) = a.strip_prefix("--packages=") else {
+                    rest.push(a.clone());
+                    continue;
+                };
+                v.to_owned()
+            }
+        };
+        let given: Vec<String> = value
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if given.is_empty() {
+            return Err(
+                "`--packages` takes package names: `--packages json,regex`, or `--packages none` \
+                 for none"
+                    .to_owned(),
+            );
+        }
+        names.get_or_insert_with(Vec::new).extend(given);
+    }
+    if let Some(n) = names
+        .as_ref()
+        .filter(|n| n.len() > 1 && n.iter().any(|n| n == "none"))
+    {
+        return Err(format!(
+            "`--packages {}`: `none` stands alone; drop it, or the others",
+            n.join(",")
+        ));
+    }
+    Ok((names, rest))
 }
 
 /// Hand `value` to nabic as `__<name>` (`None`: unset it).

@@ -7,7 +7,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process;
 
-pub(crate) fn cmd_repl(mut a: Args) {
+pub(crate) fn cmd_repl(mut a: Args, packages: nabirepl::Packages) {
     // Standard input is the cell input.
     if a.positional.first().is_some_and(|p| p == "-") {
         usage_error("`nabi repl -`: standard input is the cell input; give a path or none");
@@ -51,6 +51,7 @@ pub(crate) fn cmd_repl(mut a: Args) {
         .and_then(|h| h.root.parent().map(Path::to_path_buf));
     let interactive = std::io::stdin().is_terminal();
     let start = nabirepl::Start {
+        packages: beside(packages, &a.externs),
         prelude: prelude.as_deref(),
         program: program.as_ref().map(|(p, anon)| (p.as_path(), *anon)),
         package,
@@ -64,6 +65,44 @@ pub(crate) fn cmd_repl(mut a: Args) {
         interactive,
         start,
     ));
+}
+
+/// `p` without the packages named as `externs` are (the package's own
+/// library), nor those that need one of them.
+fn beside(mut p: nabirepl::Packages, externs: &[(String, PathBuf)]) -> nabirepl::Packages {
+    let taken = |n: &String| externs.iter().any(|(e, _)| e == n);
+    let mut out: Vec<String> = p
+        .roots
+        .iter()
+        .map(|(n, _)| n)
+        .filter(|n| taken(n))
+        .cloned()
+        .collect();
+    if out.is_empty() {
+        return p;
+    }
+    // What needs a package left out goes too.
+    let mut i = 0;
+    while let Some(n) = out.get(i).cloned() {
+        i += 1;
+        for (d, _) in p.deps.iter().filter(|(_, d)| *d == n) {
+            if !out.contains(d) {
+                out.push(d.clone());
+            }
+        }
+    }
+    let gone: Vec<PathBuf> = p
+        .roots
+        .iter()
+        .filter(|(n, _)| out.contains(n))
+        .map(|(_, r)| r.clone())
+        .collect();
+    p.roots.retain(|(_, r)| !gone.contains(r));
+    p.names.retain(|n| p.roots.iter().any(|(m, _)| m == n));
+    p.shown.retain(|(n, _)| p.names.contains(n));
+    p.features.retain(|(n, _)| !out.contains(n));
+    p.deps.retain(|(n, _)| !out.contains(n));
+    p
 }
 
 /// The REPL's and kernel's first line: the `--version` text and the host.
@@ -103,7 +142,7 @@ fn own_library(a: &mut Args, p: &Package) -> String {
 }
 
 /// `nabi jupyter --connection-file <file>`: the kernel Jupyter starts.
-pub(crate) fn cmd_jupyter(mut a: Args) {
+pub(crate) fn cmd_jupyter(mut a: Args, packages: nabirepl::Packages) {
     let Some(file) = a.connection_file.take() else {
         usage_error(crate::JUPYTER_BARE);
     };
@@ -115,6 +154,7 @@ pub(crate) fn cmd_jupyter(mut a: Args) {
     let (prelude, program) = repl_load(&mut a, pkg.as_ref());
     let deps = prebuild(&mut a, pkg.as_ref()).unwrap_or_else(|e| fail(&e));
     let start = nabirepl::Start {
+        packages: beside(packages, &a.externs),
         prelude: prelude.as_deref(),
         program: program.as_ref().map(|(p, anon)| (p.as_path(), *anon)),
         package: None,

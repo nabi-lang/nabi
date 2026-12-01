@@ -20,7 +20,7 @@ const FUNCTION: u32 = 3;
 const FIELD: u32 = 5;
 const VARIABLE: u32 = 6;
 const CLASS: u32 = 7;
-const MODULE: u32 = 9;
+pub(crate) const MODULE: u32 = 9;
 const KEYWORD: u32 = 14;
 
 /// Completion at `off`: the word start and the candidates.
@@ -405,7 +405,7 @@ fn path_completions(
 /// can name), from the ASTs.
 fn module_paths(a: &Analysis, segs: &[&str], push: &mut impl FnMut(&str, u32, String)) {
     let n = segs.len();
-    for (module, name, is_mod) in a.public_items() {
+    for (module, name, kind) in a.public_items() {
         let full = if module.is_empty() {
             name
         } else {
@@ -413,18 +413,14 @@ fn module_paths(a: &Analysis, segs: &[&str], push: &mut impl FnMut(&str, u32, St
         };
         let parts: Vec<&str> = full.split("::").collect();
         if parts.len() > n && parts[..n] == *segs {
-            let kind = if is_mod || parts.len() > n + 1 {
-                MODULE
-            } else {
-                guess_kind(parts[n])
-            };
+            let kind = if parts.len() > n + 1 { MODULE } else { kind };
             push(parts[n], kind, full.clone());
         }
     }
 }
 
 /// A name's kind by its case: types are capitalised.
-fn guess_kind(name: &str) -> u32 {
+pub(crate) fn guess_kind(name: &str) -> u32 {
     if name.starts_with(char::is_uppercase) {
         CLASS
     } else {
@@ -432,7 +428,7 @@ fn guess_kind(name: &str) -> u32 {
     }
 }
 
-const fn item_kind(item: &Item) -> Option<u32> {
+pub(crate) const fn item_kind(item: &Item) -> Option<u32> {
     Some(match item {
         Item::Fn(_) => FUNCTION,
         Item::Struct(_) | Item::Union(_) => 22,

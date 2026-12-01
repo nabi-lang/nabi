@@ -324,12 +324,18 @@ pub(crate) fn compile_unit_in(
         .chain(roots.iter().map(|(prefix, _)| {
             let p = prefix.join("::");
             // The library being built has the build's features; a
-            // prebuilt one those it was built with; others none.
+            // prebuilt one those it was built with; others their
+            // `extern_features`.
             if lib == Some(p.as_str()) {
                 cfg_env.clone()
+            } else if let Some(b) = prebuilt.iter().find(|b| b.nabihir.name == p) {
+                package_cfg(config, Some(&b.nabihir.features))
             } else {
-                let built = prebuilt.iter().find(|b| b.nabihir.name == p);
-                package_cfg(config, Some(built.map_or(&[], |b| &b.nabihir.features)))
+                let fs: Vec<String> = (config.extern_features.iter())
+                    .filter(|(n, _)| *n == p)
+                    .map(|(_, f)| f.clone())
+                    .collect();
+                package_cfg(config, Some(&fs))
             }
         }))
         .collect();
@@ -795,6 +801,10 @@ pub(crate) fn compile_unit_in(
         tests,
         sources,
         library: library_items,
+        reexports: (reexports.into_iter())
+            .filter(|r| r.vis == nabic_core::Visibility::Pub)
+            .map(|r| (r.module_path, r.short_name, r.full_path))
+            .collect(),
         files: READ.with(std::cell::RefCell::take),
         reuse: None,
     })

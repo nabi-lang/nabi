@@ -37,8 +37,14 @@ pub(crate) const TOOLS: [&str; 12] = [
 
 /// Run tool `raw[..]`'s command (nabic's options, up to `--`), the
 /// program's arguments `tail` after it; its exit code.
-/// `lsp`: the language server's per-package dependencies.
-pub(crate) fn run(raw: Vec<String>, tail: Vec<OsString>, lsp: Option<Deps>) -> i32 {
+/// `lsp`: the language server's per-package dependencies; `session`: a
+/// REPL's or kernel's packages besides its dependencies.
+pub(crate) fn run(
+    raw: Vec<String>,
+    tail: Vec<OsString>,
+    lsp: Option<Deps>,
+    session: Option<nabirepl::Packages>,
+) -> i32 {
     nabic::in_compiler(move || {
         nabic::started();
         let a = nabic::parse_args(raw, tail);
@@ -57,7 +63,7 @@ pub(crate) fn run(raw: Vec<String>, tail: Vec<OsString>, lsp: Option<Deps>) -> i
                 a.cmd
             ));
         }
-        dispatch(a, lsp);
+        dispatch(a, lsp, session.unwrap_or_default());
     });
     0
 }
@@ -70,14 +76,14 @@ fn takes_one(cmd: &str) -> bool {
     )
 }
 
-fn dispatch(a: Args, lsp: Option<Deps>) {
+fn dispatch(a: Args, lsp: Option<Deps>, session: nabirepl::Packages) {
     match a.cmd.as_str() {
         "run" => cmd_run(with_defaults(a)),
         "lint" if a.list => print!("{}", nabic_tools::lint::list()),
         "lint" => cmd_check(with_defaults(a), false),
         "fix" => cmd_fix(with_defaults(a)),
-        "repl" => cmd_repl(with_defaults(a)),
-        "jupyter" => cmd_jupyter(a),
+        "repl" => cmd_repl(with_defaults(a), session),
+        "jupyter" => cmd_jupyter(a, session),
         "lsp" => cmd_lsp(with_defaults(a), lsp),
         "fmt" => cmd_fmt(&a),
         "doc" => cmd_doc(with_defaults(a)),

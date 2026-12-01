@@ -67,7 +67,7 @@ pub fn set_config(home: &Path, field: &str, value: &str) -> Result<(), String> {
 }
 
 /// nabic's options that take a separate value (`--target x86_64-..`).
-pub const VALUE_OPTIONS: [&str; 37] = [
+pub const VALUE_OPTIONS: [&str; 38] = [
     "--bundle",
     "--color",
     "--cwd",
@@ -92,6 +92,7 @@ pub const VALUE_OPTIONS: [&str; 37] = [
     "--codegen",
     "--topn",
     "--connection-file",
+    "--packages",
     "-A",
     "-W",
     "-D",

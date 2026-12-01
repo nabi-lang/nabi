@@ -15,6 +15,7 @@
 
 mod cells;
 mod commands;
+mod complete;
 mod display;
 mod eval;
 mod host;
@@ -80,10 +81,12 @@ const HELP: &str = "  <expr>         evaluate and print its value (`Display`, el
   :add <name>[@<req>] | <name> --path <dir> | <name> --git <url>
                  [--rev|--tag|--branch <r>]
                  add a dependency: `nabi install` into the environment, or
-                 in a package `nabi add` (`nabi repl`); a cell that uses an
-                 official package (`json`, `regex`, ..) adds it
+                 in a package `nabi add` (`nabi repl`)
   :remove <name> remove one (`nabi uninstall`, in a package `nabi remove`)
-  :deps          list the packages, with versions
+  :deps          list the packages, with versions: the dependencies, then
+                 those in this session only (the official packages, or
+                 `nabi repl --packages <names>`), built when a cell first
+                 uses one
   :reset         forget every cell
   :help, :h      print this help
   :exit, :quit, :q, exit, quit
@@ -305,9 +308,13 @@ pub struct Repl {
     /// Under the kernel: a value with `RichDisplay` shows through
     /// `display`, and the host sees `NABI_JUPYTER`.
     pub rich: bool,
-    /// The check of the session source completion last used: the
-    /// source, its analysis and the path its spans name.
+    /// The check completion last used: the session source with the
+    /// packages it saw, its analysis and the path its spans name.
     checked: std::cell::RefCell<Option<(String, Analysis, String)>>,
+    /// Packages built when a cell first names one (`Start::packages`).
+    pub packages: Packages,
+    /// `(<lib.nabi>, <name>.nabihir)` of each of them built so far.
+    built_packages: Vec<(PathBuf, PathBuf)>,
 }
 
 /// A running cell's stdin.
@@ -417,6 +424,8 @@ impl Repl {
             live: None,
             rich: false,
             checked: std::cell::RefCell::default(),
+            packages: Packages::default(),
+            built_packages: Vec::new(),
         })
     }
 
@@ -523,9 +532,69 @@ impl Repl {
     }
 }
 
+/// Packages a session has besides its dependencies (`nabi repl
+/// --packages`), as sources: each is built and linked when a cell first
+/// names it, the compiler sees it when the code being completed does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Packages {
+    /// The names cells use them by.
+    pub names: Vec<String>,
+    /// `(name, <lib.nabi>)` of them and of what they need, dependencies
+    /// first; another name of a path is an alias (`--extern`).
+    pub roots: Vec<(String, PathBuf)>,
+    /// `(name, feature)`.
+    pub features: Vec<(String, String)>,
+    /// `(package, dependency)`: what each may use.
+    pub deps: Vec<(String, String)>,
+    /// `(name, how :vars and :deps show it)`: `("json", "json 0.1.0")`.
+    pub shown: Vec<(String, String)>,
+    /// They are every official package the toolchain carries.
+    pub all: bool,
+}
+
+impl Packages {
+    /// `json 0.1.0, regex 0.1.0 (all official)`; empty for none.
+    pub fn shown(&self) -> String {
+        let rows: Vec<&str> = self.shown.iter().map(|(_, r)| r.as_str()).collect();
+        let mut out = rows.join(", ");
+        if self.all && !out.is_empty() {
+            out.push_str(" (all official)");
+        }
+        out
+    }
+
+    /// `name` and the packages it needs, dependencies first, with the
+    /// other names of their paths.
+    fn closure(&self, name: &str) -> Vec<(String, PathBuf)> {
+        let mut want: Vec<&str> = vec![name];
+        let mut i = 0;
+        while let Some(n) = want.get(i).copied() {
+            i += 1;
+            for (_, d) in self.deps.iter().filter(|(p, _)| p == n) {
+                if !want.contains(&d.as_str()) {
+                    want.push(d);
+                }
+            }
+        }
+        let paths: Vec<&PathBuf> = self
+            .roots
+            .iter()
+            .filter(|(n, _)| want.contains(&n.as_str()))
+            .map(|(_, p)| p)
+            .collect();
+        self.roots
+            .iter()
+            .filter(|(_, p)| paths.contains(&p))
+            .cloned()
+            .collect()
+    }
+}
+
 /// What a session loads before its first cell.
 #[derive(Default)]
 pub struct Start<'a> {
+    /// Packages built when a cell first uses one.
+    pub packages: Packages,
     /// The first cell (`repl <lib>`: `use <lib>::*;`).
     pub prelude: Option<&'a str>,
     /// A program (its root file, whether it is a lone file): `repl <path>`.
@@ -542,6 +611,7 @@ impl Repl {
     /// Run `s`'s prelude, then load its program.
     pub fn start(&mut self, s: Start<'_>) {
         self.package = s.package;
+        self.packages = s.packages;
         if let Some(p) = s.prelude {
             self.prelude = Some(p.to_owned());
             self.run_prelude(p);
@@ -589,6 +659,7 @@ pub fn main(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nabirepl_lineedit::{Candidate, Kind};
 
     #[test]
     fn cells_classify_and_continue() {
@@ -824,10 +895,10 @@ mod tests {
         let has = |r: &Repl, code: &str, name: &str| {
             let (start, found) = r.complete(code, code.len());
             assert!(
-                found.iter().all(|f| f.starts_with(&code[start..])),
+                found.iter().all(|f| f.text.starts_with(&code[start..])),
                 "{found:?}"
             );
-            found.iter().any(|f| f == name)
+            found.iter().any(|f| f.text == name)
         };
         assert!(has(&r, "pri", "println"));
         assert!(has(&r, "let xs = Lis", "List"));
@@ -847,6 +918,14 @@ mod tests {
         assert!(has(&r, "fil", "files"));
         assert!(has(&r, "1 + tw", "twice"));
         assert!(!has(&r, "x", "x25519") && has(&r, "tas", "task"));
+        // Each with its kind: the session's items by their keyword.
+        let kind = |r: &Repl, code: &str, name: &str| {
+            let (_, found) = r.complete(code, code.len());
+            found.into_iter().find(|f| f.text == name).map(|f| f.kind)
+        };
+        assert_eq!(kind(&r, "1 + tw", "twice"), Some(Kind::Function));
+        assert_eq!(kind(&r, "whi", "while"), Some(Kind::Keyword));
+        assert_eq!(kind(&r, "let xs = Lis", "List"), Some(Kind::Type));
         // Members after `x.` when x's type is known.
         r.state.items.push(Item::new(
             Some("struct P".to_owned()),
@@ -861,9 +940,118 @@ mod tests {
             r.complete(code, code.len()),
             (
                 code.len(),
-                vec!["sum".to_owned(), "x".to_owned(), "y".to_owned()]
+                vec![
+                    Candidate::new("sum", Kind::Method),
+                    Candidate::new("x", Kind::Field),
+                    Candidate::new("y", Kind::Field),
+                ]
             )
         );
+    }
+
+    /// A package `demo` in `dir`: a module, re-exports (one of a hidden
+    /// item), a constant and a module behind a feature.
+    fn demo_package(dir: &std::path::Path) -> PathBuf {
+        let src = dir.join("demo/src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("lib.nabi"),
+            "pub mod shapes;\nmod inner;\n#[cfg(feature = \"extra\")]\npub mod extra;\n\
+             pub use inner::{Meter, scale as resize, secret};\npub const LIMIT: i32 = 3;\n\
+             pub fn area(x: i32) -> i32 { x * x }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("shapes.nabi"),
+            "pub struct Square { pub side: i32 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("inner.nabi"),
+            "pub struct Meter { pub v: f64 }\npub fn scale(x: i32) -> i32 { x }\n#[doc(hidden)]\npub fn secret() {}\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("extra.nabi"), "pub fn more() -> i32 { 1 }\n").unwrap();
+        src.join("lib.nabi")
+    }
+
+    #[test]
+    fn completion_lists_only_the_sessions_packages() {
+        let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
+        let roots = [lib.join("core/src/lib.nabi"), lib.join("std/src/lib.nabi")];
+        let mut r = Repl::new(
+            nabic_interface::bootstrap_tiers(&roots),
+            BuildOptions::default(),
+        )
+        .unwrap();
+        let root = demo_package(r.tmp.path());
+        let list = |r: &Repl, code: &str| {
+            let (start, found) = r.complete(code, code.len());
+            assert_eq!(start, code.len());
+            found
+                .into_iter()
+                .map(|c| (c.text, c.kind))
+                .collect::<Vec<_>>()
+        };
+        // Not in the session: nothing.
+        let bare = |r: &Repl| {
+            let (_, found) = r.complete("use dem", 7);
+            found
+                .into_iter()
+                .map(|c| (c.text, c.kind))
+                .collect::<Vec<_>>()
+        };
+        assert!(list(&r, "use demo::").is_empty());
+        assert!(bare(&r).is_empty());
+        // In the session, not built yet: its public items, re-exports and
+        // features included, from its sources.
+        let want = vec![
+            ("LIMIT".to_owned(), Kind::Constant),
+            ("Meter".to_owned(), Kind::Struct),
+            ("area".to_owned(), Kind::Function),
+            ("extra".to_owned(), Kind::Module),
+            ("resize".to_owned(), Kind::Function),
+            ("shapes".to_owned(), Kind::Module),
+        ];
+        r.packages = Packages {
+            names: vec!["demo".to_owned()],
+            roots: vec![("demo".to_owned(), root.clone())],
+            features: vec![("demo".to_owned(), "extra".to_owned())],
+            ..Packages::default()
+        };
+        assert_eq!(list(&r, "use demo::"), want);
+        assert_eq!(list(&r, "1 + demo::"), want);
+        assert_eq!(
+            list(&r, "use demo::shapes::"),
+            [("Square".to_owned(), Kind::Struct)]
+        );
+        assert_eq!(bare(&r), [("demo".to_owned(), Kind::Module)]);
+        // A dependency: the same, from the session's dependencies.
+        r.packages = Packages::default();
+        r.externs.push(("demo".to_owned(), root));
+        let mut added = want;
+        added.retain(|(n, _)| n != "extra");
+        assert_eq!(list(&r, "use demo::"), added);
+    }
+
+    #[test]
+    fn a_package_comes_with_what_it_needs() {
+        let p = Packages {
+            names: vec!["top".to_owned(), "other".to_owned()],
+            roots: [
+                ("base", "b/lib.nabi"),
+                ("alias", "b/lib.nabi"),
+                ("other", "o/lib.nabi"),
+                ("top", "t/lib.nabi"),
+            ]
+            .map(|(n, p)| (n.to_owned(), PathBuf::from(p)))
+            .to_vec(),
+            deps: vec![("top".to_owned(), "alias".to_owned())],
+            ..Packages::default()
+        };
+        let names = |n: &str| -> Vec<String> { p.closure(n).into_iter().map(|(n, _)| n).collect() };
+        assert_eq!(names("top"), ["base", "alias", "top"]);
+        assert_eq!(names("other"), ["other"]);
     }
 
     #[test]
@@ -879,17 +1067,17 @@ mod tests {
         let code = "let width = 3;\nprintln(wi";
         let (start, found) = r.complete(code, code.len());
         assert_eq!(&code[start..], "wi");
-        assert!(found.iter().any(|f| f == "width"), "{found:?}");
+        assert!(found.iter().any(|f| f.text == "width"), "{found:?}");
         let (_, found) = r.complete("pri", 3);
-        assert!(found.iter().any(|f| f == "println"), "{found:?}");
+        assert!(found.iter().any(|f| f.text == "println"), "{found:?}");
         let (_, found) = r.complete("1 + to", 6);
-        assert!(found.iter().any(|f| f == "total"), "{found:?}");
+        assert!(found.iter().any(|f| f.text == "total"), "{found:?}");
         // A list's methods, not its internals.
         let code = "let xs: List<i32> = [1];\nxs.";
         let (_, found) = r.complete(code, code.len());
-        assert!(found.iter().any(|f| f == "push"), "{found:?}");
+        assert!(found.iter().any(|f| f.text == "push"), "{found:?}");
         assert!(
-            !found.iter().any(|f| f == "h" || f.contains('(')),
+            !found.iter().any(|f| f.text == "h" || f.text.contains('(')),
             "{found:?}"
         );
     }

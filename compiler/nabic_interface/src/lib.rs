@@ -49,6 +49,12 @@ impl Session {
         self.config.externs.push((name, root));
     }
 
+    /// Feature `feature` of the `lib.nabi` extern `name` (a prebuilt one
+    /// has those it was built with).
+    pub fn add_extern_feature(&mut self, name: String, feature: String) {
+        self.config.extern_features.push((name, feature));
+    }
+
     /// Package `dependent` (`pkg`: the one being built) depends on extern
     /// `name` (`--extern-dep`); with any, packages see only their own.
     pub fn add_extern_dep(&mut self, dependent: String, name: String) {
@@ -189,6 +195,7 @@ impl Session {
                 tests: p.tests,
                 sources: p.sources,
                 library: p.library,
+                reexports: p.reexports,
                 files: p.files,
                 source_map,
                 reuse: p.reuse,
@@ -200,6 +207,7 @@ impl Session {
                 tests: Vec::new(),
                 sources: Vec::new(),
                 library: None,
+                reexports: Vec::new(),
                 files: Vec::new(),
                 source_map,
                 reuse: None,
@@ -220,6 +228,8 @@ pub struct CompileResult {
     /// The library's items when a library stage stood for its files
     /// (`set_library_items`).
     pub library: Option<&'static nabic_ast::Program>,
+    /// `(module, name, path)` of each `pub use`.
+    pub reexports: Vec<(String, String, String)>,
     /// The source files read from disk.
     pub files: Vec<PathBuf>,
     /// The compile's source files by span id: what its diagnostics and

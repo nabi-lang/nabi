@@ -183,3 +183,152 @@ pub(crate) fn add_used(
     }
     Ok(())
 }
+
+/// What a REPL or kernel session has besides its dependencies `have`:
+/// the official packages the toolchain carries, or those `--packages`
+/// names (`none`: no package). Resolved offline from the toolchain's
+/// copies and never written to a manifest; one `have` names, or one that
+/// needs a package `have` has at another version, stays out.
+pub(crate) fn session(
+    g: &Global,
+    chosen: Option<&[String]>,
+    have: &resolve::Graph,
+) -> Result<nabirepl::Packages, String> {
+    let none = chosen.is_some_and(|c| c.iter().all(|n| n == "none"));
+    if none {
+        return Ok(nabirepl::Packages::default());
+    }
+    let star = semver::Req::parse("*")?;
+    let bundle = crate::bundle::Bundle::here();
+    // `(name, version)` of each official package it carries.
+    let carried: Vec<(String, semver::Version)> = bundle
+        .iter()
+        .flat_map(|b| b.names().into_iter().map(move |n| b.entries(&n)))
+        .filter(|all| registry::is_official(all))
+        .filter_map(|all| {
+            let best = registry::best_here(&all, &star).0?;
+            Some((best.name.clone(), best.version.clone()))
+        })
+        .collect();
+    let picked: Vec<&(String, semver::Version)> = match chosen {
+        None => carried.iter().collect(),
+        Some(names) => {
+            let mut out = Vec::new();
+            for n in names {
+                let Some(c) = carried.iter().find(|(c, _)| manifest::same(c, n)) else {
+                    let has: Vec<&str> = carried.iter().map(|(c, _)| c.as_str()).collect();
+                    let has = if has.is_empty() {
+                        "it carries none (`nabi component add packages` adds them)".to_owned()
+                    } else {
+                        format!("it carries {}", has.join(", "))
+                    };
+                    return Err(format!(
+                        "`--packages {n}`: not an official package this toolchain carries; \
+                         {has}; add any other in the session: `:add {n}`"
+                    ));
+                };
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+            out
+        }
+    };
+    if picked.is_empty() {
+        return Ok(nabirepl::Packages::default());
+    }
+    let deps: Vec<String> = picked
+        .iter()
+        .map(|(n, v)| format!("\"{n}\": \"{}\"", caret(v)))
+        .collect();
+    let text = format!(
+        "Package {{ name: \"repl\", deps: {{ {} }} }}\n",
+        deps.join(", ")
+    );
+    let ctx = resolve::Context {
+        manifest: manifest::parse(&text, "nabi.nabion")?,
+        base: home(),
+        lock_path: None,
+        script: false,
+        workspace: None,
+    };
+    let opts = resolve::Options {
+        offline: true,
+        quiet: true,
+        ..resolve::Options::default()
+    };
+    let graph = match resolve::resolve(&home(), &ctx, &opts) {
+        Ok(graph) => graph,
+        Err(e) if chosen.is_some() => return Err(format!("`--packages`: {e}")),
+        Err(e) => {
+            if !g.quiet {
+                eprintln!(
+                    "nabi: {} the official packages are not in this session: {e}",
+                    term::label(Stream::Stderr, Role::Warning)
+                );
+            }
+            return Ok(nabirepl::Packages::default());
+        }
+    };
+    Ok(merge(&graph, have, &picked, chosen.is_none()))
+}
+
+/// Each name `p` is used by: its own, its code name and its aliases.
+fn names_of(p: &resolve::Resolved) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in std::iter::once(&p.name).chain([&p.code]).chain(&p.aliases) {
+        let n = manifest::code_name(n);
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// The session packages of `graph` (the `picked` ones and what they
+/// need) that `have` lacks: one `have` has is its; one it has at another
+/// path stays out, with what needs it.
+fn merge(
+    graph: &resolve::Graph,
+    have: &resolve::Graph,
+    picked: &[&(String, semver::Version)],
+    all: bool,
+) -> nabirepl::Packages {
+    let theirs: Vec<(String, &Path)> = have
+        .packages
+        .iter()
+        .flat_map(|p| names_of(p).into_iter().map(|n| (n, p.root.as_path())))
+        .collect();
+    let mut out = nabirepl::Packages::default();
+    // Names that are another version than the session's.
+    let mut clash: Vec<String> = Vec::new();
+    for p in &graph.packages {
+        let names = names_of(p);
+        let other = |n: &String| theirs.iter().any(|(m, r)| m == n && *r != p.root);
+        let same = |n: &String| theirs.iter().any(|(m, r)| m == n && *r == p.root);
+        let code = manifest::code_name(&p.code);
+        if names.iter().any(other) || p.deps.iter().any(|d| clash.contains(d)) {
+            clash.extend(names);
+            continue;
+        }
+        if names.iter().any(same) {
+            continue;
+        }
+        for n in &names {
+            out.roots.push((n.clone(), p.root.clone()));
+        }
+        out.features
+            .extend(p.features.iter().map(|f| (code.clone(), f.clone())));
+        out.deps
+            .extend(p.deps.iter().map(|d| (code.clone(), d.clone())));
+    }
+    for (name, v) in picked {
+        let code = manifest::code_name(name);
+        if out.roots.iter().any(|(n, _)| *n == code) {
+            out.shown.push((code.clone(), format!("{name} {v}")));
+            out.names.push(code);
+        }
+    }
+    out.all = all;
+    out
+}

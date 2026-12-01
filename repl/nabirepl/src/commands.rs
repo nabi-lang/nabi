@@ -29,7 +29,7 @@ impl Repl {
             ":add" => self.add_dep(arg),
             ":remove" if arg.is_empty() => needs("a package", "json"),
             ":remove" => self.remove_dep(arg),
-            ":deps" => Self::list_deps(),
+            ":deps" => self.list_deps(),
             ":doc" => {
                 let start = arg
                     .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
@@ -38,12 +38,23 @@ impl Repl {
                     needs("a name", "xs.len");
                     return true;
                 }
-                // `:doc json::parse` before any cell used json.
-                if is_path(arg) {
-                    self.add_official(&format!("use {arg};"));
+                // Only the session's packages: `:doc units` of one it
+                // does not have says how to add it.
+                let root = arg.split("::").next().unwrap_or(arg);
+                let have = self.externs.iter().any(|(n, _)| n == root)
+                    || self.packages.names.iter().any(|n| n == root);
+                if is_path(arg) && !have && !self.defines(root) {
+                    if let Some(e) = Self::not_in_session(root) {
+                        eprintln!("error: {e}");
+                        return true;
+                    }
                 }
                 // A package: its own doc.
-                let package = self.externs.iter().find(|(n, _)| n == arg);
+                let package = self
+                    .externs
+                    .iter()
+                    .chain(self.unbuilt())
+                    .find(|(n, _)| n == arg);
                 let text = package
                     .and_then(|(_, f)| nabic_tools::analysis::package_doc(f))
                     .map(|d| shown_doc(&format!("```\npackage {arg}\n```\n\n{d}")))
@@ -62,7 +73,8 @@ impl Repl {
                     println!("{text}");
                 }
                 if !items.is_empty() {
-                    println!("items: {}", items.join(", "));
+                    let names: Vec<&str> = items.iter().map(|c| c.text.as_str()).collect();
+                    println!("items: {}", names.join(", "));
                 }
                 if text.is_none() && items.is_empty() {
                     eprintln!(
@@ -169,8 +181,12 @@ impl Repl {
         // `pkg::name` the package re-exports from a module.
         let resolved = resolved.or_else(|| {
             let (pkg, name) = path.split_once("::").filter(|(_, n)| !n.contains("::"))?;
-            let (_, file) = self.externs.iter().find(|(n, _)| n == pkg)?;
-            nabic_tools::analysis::reexport(file, name)
+            let (_, file) = self
+                .externs
+                .iter()
+                .chain(self.unbuilt())
+                .find(|(n, _)| n == pkg)?;
+            nabic_tools::analysis::reexport(pkg, file, name)
         });
         // A path that is no expression (a type) leaves that check without
         // the packages' items: look them up in the session as it is.
@@ -212,10 +228,20 @@ impl Repl {
         for item in named {
             println!("{}", header(&item.text));
         }
-        if !self.externs.is_empty() {
-            if let Some((direct, ..)) = Self::deps().filter(|d| !d.0.is_empty()) {
-                println!("packages: {}", direct.join(", "));
+        // The dependencies, then the session's own packages.
+        let built = |f: &PathBuf| self.built_packages.iter().any(|(_, b)| b == f);
+        let mut rows = Vec::new();
+        if self.externs.iter().any(|(_, f)| !built(f)) {
+            if let Some((direct, ..)) = Self::deps() {
+                rows = direct;
             }
+        }
+        let shown = self.packages.shown();
+        if !shown.is_empty() {
+            rows.push(shown);
+        }
+        if !rows.is_empty() {
+            println!("packages: {}", rows.join(", "));
         }
     }
 
@@ -335,7 +361,7 @@ impl Repl {
         // Diagnostics quote the cell as typed (`regions`).
         cell.clone_into(&mut self.input);
         let cell = &close_stmt(cell);
-        self.add_official(cell);
+        self.load_packages(cell)?;
         if let Cell::Item(_) = classify(cell) {
             return self.item(cell).then_some(None).ok_or(());
         }
@@ -405,28 +431,6 @@ impl Repl {
             .map(|b| b.name.as_str())
             .chain(items)
             .collect()
-    }
-
-    /// Completions of the word ending at byte `end` of the cell `code`:
-    /// where the word starts and the candidates, sorted: the language
-    /// server's completion, with the session's names. The terminal and
-    /// the kernel share it.
-    pub fn complete(&self, code: &str, end: usize) -> (usize, Vec<String>) {
-        let session = self.source("").0;
-        let mut checked = self.checked.borrow_mut();
-        if checked.as_ref().is_none_or(|(s, ..)| *s != session) {
-            let (a, key) = self.analyze(&session);
-            *checked = Some((session, a, key));
-        }
-        let (_, good, key) = checked.as_ref().expect("checked above");
-        let (src, at) = self.source(code);
-        let compile = |t: &str| self.analyze(t).0;
-        let names = self.names();
-        let (start, found) =
-            nabic_tools::complete::complete(&src, key, at + end, compile, Some(good), &names);
-        let mut found: Vec<String> = found.into_iter().map(|(l, ..)| l).collect();
-        found.sort();
-        (start - at, found)
     }
 }
 
