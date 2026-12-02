@@ -425,6 +425,32 @@ fn session_addr(name: &[u8]) -> *mut u8 {
     sym_now(name).map_or(ptr::null_mut(), sym_addr)
 }
 
+/// The session symbol at or below `pc`, within 1 MiB: its name and
+/// `pc`'s offset into it. Reads only; a fault handler may call it.
+fn symbol_at(pc: usize) -> Option<(&'static [u8], usize)> {
+    const MAX: usize = 1 << 20;
+    let mut best: Option<(&'static [u8], usize)> = None;
+    // SAFETY: the table and its chains are the host's own.
+    unsafe {
+        for &head in &*SYMS.get() {
+            let mut s = head;
+            while !s.is_null() {
+                let (a, n) = ((*s).addr as usize, cstr((*s).name));
+                if a != 0
+                    && a <= pc
+                    && pc - a < MAX
+                    && !n.ends_with(b".jump")
+                    && best.is_none_or(|(_, o)| pc - a < o)
+                {
+                    best = Some((n, pc - a));
+                }
+                s = (*s).next;
+            }
+        }
+    }
+    best
+}
+
 /// The jump slot weak function `name` is called through (null: none).
 fn jump_of(name: &[u8]) -> *mut u8 {
     let mut key = Buf::<1024>::new();

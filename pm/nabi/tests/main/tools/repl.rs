@@ -225,6 +225,12 @@ zs?
 { let q = 2; q * 3 }
 if y > 1 { 1 } else { 2 }
 match y { 9 => 10, _ => 0 }
+let s = \"a-b\"
+    .replace(\"-\", \"+\")
+    .to_uppercase();
+s
+\"ab\"
+    .len()
 // done
 ";
     let out = piped(NABI, &["repl", "--nabir", &nabir], input);
@@ -232,10 +238,18 @@ match y { 9 => 10, _ => 0 }
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert_eq!(
         text(&out.stdout),
-        "(\n\"\n1\n2\n8\n4\n1\n7\n9\n[0, 2]\n6\n1\n10\n",
+        "(\n\"\n1\n2\n8\n4\n1\n7\n9\n[0, 2]\n6\n1\n10\nA+B\n2\n",
         "stderr: {stderr}"
     );
     assert!(!stderr.contains("error"), "{stderr}");
+    // After a blank line the chain's start has run: say how to write it.
+    let out = piped(NABI, &["repl", "--nabir", &nabir], "\"ab\"\n\n.len()\n");
+    let stderr = text(&out.stderr);
+    assert_eq!(text(&out.stdout), "ab\n", "{stderr}");
+    assert!(
+        stderr.contains("error: a line starting with `.` continues the cell before it"),
+        "{stderr}"
+    );
 }
 
 /// Errors quote a cell as typed, without the `;` the REPL supplies.

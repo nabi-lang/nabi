@@ -23,7 +23,7 @@ mod load;
 
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::cells::*;
-pub use crate::cells::{incomplete, open_brackets, split_cells};
+pub use crate::cells::{chain_line, incomplete, open_brackets, split_cells};
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::commands::*;
 #[allow(clippy::wildcard_imports)]
@@ -439,12 +439,18 @@ impl Repl {
         };
         let mut buf = String::new();
         prompt(false);
-        for line in input.lines() {
-            let Ok(line) = line else { break };
+        let mut lines = Lines::new(input);
+        while let Some(line) = lines.next() {
             buf.push_str(&line);
             buf.push('\n');
             if incomplete(&buf) {
                 prompt(true);
+                continue;
+            }
+            // As `split_cells`: a method chain split over lines is one cell,
+            // when its next line has arrived with this one. A cell never
+            // waits for input that may not come.
+            if !interactive && !buf.trim_start().starts_with(':') && lines.chain_next() {
                 continue;
             }
             let cell = std::mem::take(&mut buf);
@@ -514,6 +520,16 @@ impl Repl {
                     .split_once(char::is_whitespace)
                     .map_or((cell, ""), |(c, a)| (c, a.trim()));
                 return self.command(cmd, arg);
+            }
+            // The cell it continues has run (a terminal runs each cell as
+            // it ends). `.5` is not one: the compiler says how to write it.
+            _ if chain_line(cell) && !cell[1..].starts_with(|c: char| c.is_ascii_digit()) => {
+                eprintln!(
+                    "error: a line starting with `.` continues the cell before it, which has \
+                     already run\n  = help: end the line before with the `.` \
+                     (`plot::axes().`) so the REPL waits for the rest, or paste the whole \
+                     chain at once"
+                );
             }
             _ => {
                 self.next_cell();
@@ -815,6 +831,60 @@ mod tests {
             expr: expr.map(str::to_owned),
             it,
         }
+    }
+
+    #[test]
+    fn method_chains_over_lines_are_one_cell() {
+        assert_eq!(
+            split_cells("let a = f()\n    .g()\n  .h();\na\n.0\n\n.i()\n:vars\n.j()"),
+            [
+                "let a = f()\n    .g()\n  .h();",
+                "a\n.0",
+                ".i()",
+                ":vars",
+                ".j()"
+            ]
+        );
+        assert!(chain_line("  .x") && !chain_line("..5") && !chain_line("x."));
+    }
+
+    /// Input arriving in pieces; reading past the last one is a hang.
+    struct Pieces(Vec<&'static [u8]>, usize);
+
+    impl std::io::Read for Pieces {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            unreachable!()
+        }
+    }
+
+    impl std::io::BufRead for Pieces {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            assert!(self.1 < self.0.len(), "waited for input that may not come");
+            Ok(self.0[self.1])
+        }
+        fn consume(&mut self, _: usize) {
+            self.1 += 1;
+        }
+    }
+
+    #[test]
+    fn piped_lines_look_only_at_what_arrived() {
+        let mut l = Lines::new(Pieces(
+            vec![b"a\n  .b\n", b"c\n", b"e\n  ", b".d\n", b""],
+            0,
+        ));
+        assert_eq!(l.next().as_deref(), Some("a"));
+        assert!(l.chain_next());
+        assert_eq!(l.next().as_deref(), Some("  .b"));
+        // Nothing more has arrived: the cell runs.
+        assert!(!l.chain_next());
+        assert_eq!(l.next().as_deref(), Some("c"));
+        assert!(!l.chain_next());
+        assert_eq!(l.next().as_deref(), Some("e"));
+        // A line has begun: what comes next on it decides.
+        assert!(l.chain_next());
+        assert_eq!(l.next().as_deref(), Some("  .d"));
+        assert_eq!(l.next(), None);
     }
 
     #[test]
@@ -1267,10 +1337,44 @@ a;
             format!("interrupted (Ctrl-C); {same}")
         );
         assert_eq!(failure("panic"), format!("the cell panicked; {same}"));
-        assert_eq!(failure(""), format!("the cell failed; {same}"));
-        for why in ["exit 3", "throw\n\n\nbad", "interrupted", "panic", ""] {
+        assert_eq!(
+            failure(""),
+            format!("the cell's process died without saying why; {same}")
+        );
+        assert_eq!(
+            failure("link"),
+            format!("the cell could not be linked (see the error above); {same}")
+        );
+        for why in [
+            "exit 3",
+            "throw\n\n\nbad",
+            "interrupted",
+            "panic",
+            "",
+            "link",
+        ] {
             assert!(!failure(why).contains("main"), "{why}");
         }
+    }
+
+    #[test]
+    fn crashes_say_where() {
+        let same = "the session is unchanged";
+        let cg = nabic_codegen::mangle::item("3f8a1c2b", "sparse::cg", "");
+        assert_eq!(
+            failure(&format!("crash SIGSEGV\n0x10\n_{cg}.r4\n0x2c")),
+            format!(
+                "the cell crashed: invalid memory access at 0x10 (SIGSEGV); {same}\n  in sparse::cg + 0x2c"
+            )
+        );
+        assert_eq!(
+            failure("crash SIGTRAP\n\nnabi.any.12ab\n0x0"),
+            format!("the cell crashed: a trap instruction (SIGTRAP); {same}\n  in nabi.any.12ab")
+        );
+        assert_eq!(
+            failure("crash stack overflow\n\n"),
+            format!("the cell crashed: stack overflow; {same}")
+        );
     }
 
     #[test]

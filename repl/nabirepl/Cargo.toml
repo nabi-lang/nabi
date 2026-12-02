@@ -10,6 +10,7 @@ build = "build.rs"
 
 # The REPL; `nabi repl` hosts it.
 [dependencies]
+nabic_codegen = { workspace = true }
 nabic_core = { workspace = true }
 nabic_diagnostic = { workspace = true }
 nabic_hir = { workspace = true }
