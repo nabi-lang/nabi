@@ -735,6 +735,27 @@ impl Analysis {
     }
 }
 
+/// Type source `text` with each item path in it by its public path
+/// (`units::quantity::Quantity<f64>` -> `units::Quantity<f64>`).
+pub fn public_paths(hir: &HirModule, text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |w: &mut String, out: &mut String| {
+        out.push_str(hir.visible_paths.get(w.as_str()).unwrap_or(w));
+        w.clear();
+    };
+    for c in text.chars() {
+        if c.is_alphanumeric() || c == '_' || c == ':' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// User-facing type name (struct / enum by name, generics as `<..>`).
 pub fn ty_name(hir: &HirModule, ty: &HirTy) -> String {
     ty_text(hir, ty, false)

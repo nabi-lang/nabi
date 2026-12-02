@@ -8,7 +8,9 @@ use crate::repl::coff::{link_object, map_object};
 use crate::repl::elf::{link_object, map_object};
 #[cfg(target_os = "macos")]
 use crate::repl::macho::{link_object, map_object};
-use crate::repl::{CELLS, Global, Text, bare, cstr, define, report, resolve};
+use crate::repl::{
+    CELLS, Global, Text, bare, cstr, define, jump_of, report, resolve, session_addr, set_jump,
+};
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 use core::arch::asm;
 use core::ffi::c_void;
@@ -363,21 +365,94 @@ pub(crate) fn alloc_syms(o: &mut Obj, n: u32) {
     o.stub = zeroed(n as usize);
 }
 
-/// Symbol `i` defined at `addr`; `global`: the session's too.
+/// Symbol `i` defined at `addr`; `global`: the session's too. A weak
+/// one is one definition across the session, as a static link makes it:
+/// weak data is the first definition, a weak function is called through
+/// a jump slot a later strong definition retargets (a cell's `any`
+/// dispatcher over a prebuilt package's stub).
 ///
 /// # Safety
 /// `name` is a C string; `i` is a symbol of `o`.
-pub(crate) unsafe fn def_sym(o: &mut Obj, i: u32, name: *const u8, addr: *mut u8, global: bool) {
+pub(crate) unsafe fn def_sym(
+    o: &mut Obj,
+    i: u32,
+    name: *const u8,
+    addr: *mut u8,
+    global: bool,
+    weak: bool,
+) {
     // SAFETY: caller contract.
     unsafe {
-        *o.addr.add(i as usize) = addr;
-        if global {
-            define(cstr(name), addr);
+        let full = cstr(name);
+        let code = (o.code..o.code.wrapping_add(o.code_cap)).contains(&addr);
+        let jump = if global && code {
+            jump_of(full)
+        } else {
+            ptr::null_mut()
+        };
+        let (at, new) = match (global, weak, code) {
+            (true, true, true) if !jump.is_null() => (jump, false),
+            (true, true, true) => {
+                let old = session_addr(full);
+                let t = jump_slot(if old.is_null() { addr } else { old });
+                set_jump(full, t);
+                (t, true)
+            }
+            (true, true, false) => match session_addr(full) {
+                old if old.is_null() => (addr, true),
+                old => (old, false),
+            },
+            (true, false, true) if !jump.is_null() => {
+                retarget(jump, addr);
+                (addr, true)
+            }
+            (global, ..) => (addr, global),
+        };
+        *o.addr.add(i as usize) = at;
+        if new {
+            define(full, at);
         }
         if bare(name) == b"nabi_repl_cell" {
             o.entry = addr;
         }
     }
+}
+
+/// Jump slots: 16 bytes each (`stub`'s jump and its target), from
+/// mappings of their own.
+static JUMPS: Global<(usize, usize)> = Global::new((0, 0));
+
+/// A new jump slot to `target`.
+fn jump_slot(target: *mut u8) -> *mut u8 {
+    const CHUNK: usize = 64 * 1024;
+    // SAFETY: the host's thread only; slots stay inside their mapping.
+    unsafe {
+        let j = &mut *JUMPS.get();
+        if j.0 == 0 || j.1 + 16 > CHUNK {
+            let near = &mut *NEAR.get();
+            let m = map_near(*near as *mut u8, CHUNK, true);
+            if m.is_null() {
+                return target;
+            }
+            *near = m as usize + CHUNK;
+            *j = (m as usize, 0);
+        }
+        let t = (j.0 + j.1) as *mut u8;
+        j.1 += 16;
+        jit_writable(true);
+        write_jump(t, target as u64);
+        jit_writable(false);
+        flush_code(t, 16);
+        t
+    }
+}
+
+/// Jump slot `t` (or a definition no slot fronts) now goes to `target`.
+fn retarget(t: *mut u8, target: *mut u8) {
+    jit_writable(true);
+    // SAFETY: a jump slot's target word.
+    unsafe { ptr::write_unaligned(t.add(8).cast::<u64>(), target as u64) };
+    jit_writable(false);
 }
 
 /// The address of symbol `i` (`name`), defined here or resolved; 0:
@@ -432,22 +507,30 @@ fn stub(o: &mut Obj, sym: i64, target: u64) -> *mut u8 {
         if t.is_null() {
             t = o.code.add(o.stubs);
             o.stubs += 16;
-            // jmp *2(%rip): the address at +8, after the 6-byte jmp and 2 pad.
-            #[cfg(target_arch = "x86_64")]
-            let jump: [u8; 8] = [0xff, 0x25, 2, 0, 0, 0, 0x90, 0x90];
-            // ldr x16, #8; br x16
-            #[cfg(target_arch = "aarch64")]
-            let jump: [u8; 8] = {
-                let (a, b) = (0x5800_0050u32.to_le_bytes(), 0xd61f_0200u32.to_le_bytes());
-                [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
-            };
-            ptr::copy_nonoverlapping(jump.as_ptr(), t, 8);
-            ptr::write_unaligned(t.add(8).cast::<u64>(), target);
+            write_jump(t, target);
             if sym >= 0 {
                 *o.stub.add(sym as usize) = t;
             }
         }
         t
+    }
+}
+
+/// An absolute jump to `target` at `t` (16 bytes: the jump, the address).
+const fn write_jump(t: *mut u8, target: u64) {
+    // jmp *2(%rip): the address at +8, after the 6-byte jmp and 2 pad.
+    #[cfg(target_arch = "x86_64")]
+    let jump: [u8; 8] = [0xff, 0x25, 2, 0, 0, 0, 0x90, 0x90];
+    // ldr x16, #8; br x16
+    #[cfg(target_arch = "aarch64")]
+    let jump: [u8; 8] = {
+        let (a, b) = (0x5800_0050u32.to_le_bytes(), 0xd61f_0200u32.to_le_bytes());
+        [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
+    };
+    // SAFETY: the caller's 16 writable bytes.
+    unsafe {
+        ptr::copy_nonoverlapping(jump.as_ptr(), t, 8);
+        ptr::write_unaligned(t.add(8).cast::<u64>(), target);
     }
 }
 

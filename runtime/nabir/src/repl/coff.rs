@@ -251,6 +251,7 @@ pub(crate) unsafe fn map_object(o: &mut Obj, buf: *const u8, n: usize) -> bool {
                     name(o, s.name, false, &mut buf9),
                     at,
                     s.class == SYM_EXTERNAL,
+                    false,
                 );
             }
             i += 1 + u32::from(s.naux);
@@ -264,7 +265,7 @@ pub(crate) unsafe fn map_object(o: &mut Obj, buf: *const u8, n: usize) -> bool {
                 let tag: u32 = rd(s.aux);
                 if tag < o.nsyms && !o.addr(tag).is_null() {
                     let at = o.addr(tag);
-                    def_sym(o, i, name(o, s.name, false, &mut buf9), at, true);
+                    def_sym(o, i, name(o, s.name, false, &mut buf9), at, true, true);
                 }
             }
             i += 1 + u32::from(s.naux);

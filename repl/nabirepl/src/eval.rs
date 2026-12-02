@@ -538,13 +538,15 @@ impl Repl {
         if let Some(m) = r.modules.first() {
             let defined = m.mir.statics.iter().filter(|s| !s.is_extern);
             self.statics.extend(defined.map(|s| s.name.clone()));
-            // Names a later cell writes at its top level: visible there.
-            let visible = |t: &&String| {
+            // Names a later cell writes at its top level: by their public
+            // paths, visible there.
+            let visible = |t: &String| {
                 t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
                     .all(|p| p.is_empty() || nabic_typeck::type_visible(&m.hir, p, ""))
             };
-            let stored = m.hir.any_types.iter().filter(visible);
-            self.any_types.extend(stored.cloned());
+            let stored = m.hir.any_types.iter();
+            let stored = stored.map(|t| nabic_tools::analysis::public_paths(&m.hir, t));
+            self.any_types.extend(stored.filter(visible));
         }
         // A rich value went out as `display_data` already.
         Ok(show

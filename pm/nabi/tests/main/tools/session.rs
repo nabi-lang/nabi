@@ -40,6 +40,59 @@ pub(crate) fn repl_loads_and_uses_a_library() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A prebuilt package's function taking `any Trait` dispatches on what a
+/// cell passes it: the cell's dispatcher takes over the package's weak
+/// one in the session, as a static link does.
+#[test]
+#[cfg_attr(
+    not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            not(target_env = "musl"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        windows
+    )),
+    ignore = "the REPL host runs on arm64 macOS, Linux glibc and Windows (arm64, x86_64)"
+)]
+pub(crate) fn repl_calls_a_package_function_taking_any() {
+    let env = setup();
+    let nabir = env.nabir.display().to_string();
+    let dir = scratch("repl-any-pkg");
+    let pk = dir.join("pk");
+    let app = dir.join("app");
+    crate::tools::put(
+        pk.join("nabi.nabion"),
+        "Package { name: \"pk\", version: \"0.1.0\", deps: {} }\n",
+    )
+    .unwrap();
+    crate::tools::put(
+        pk.join("src/lib.nabi"),
+        "pub trait Pr { fn ap(self, x: i32) -> i32; }\n\
+         pub struct Id {}\n\
+         impl Pr for Id { fn ap(self, x: i32) -> i32 { x } }\n\
+         pub struct Two {}\n\
+         impl Pr for Two { fn ap(self, x: i32) -> i32 { 2 * x } }\n\
+         pub fn g(p: any Pr = Id {}) -> i32 { p.ap(3) }\n",
+    )
+    .unwrap();
+    crate::tools::put(
+        app.join("nabi.nabion"),
+        "Package { name: \"app\", version: \"0.1.0\", deps: { \"pk\": Dep::path(\"../pk\") } }\n",
+    )
+    .unwrap();
+    crate::tools::put(app.join("src/main.nabi"), "fn main() {}\n").unwrap();
+    let out = piped(
+        NABI,
+        &["repl", "-q", "--nabir", &nabir, &app.display().to_string()],
+        "pk::g()\npk::g(pk::Two {})\nlet p: any pk::Pr = pk::Two {};\npk::g(p)\n",
+    );
+    let stdout = text(&out.stdout);
+    assert_eq!(stdout, "3\n6\n6\n", "{}", text(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A static library's `dllimport` call (through `__imp_<name>`) reaches
 /// the DLL function.
 #[test]
@@ -171,6 +224,9 @@ geo::mk_in()
 it.v
 let k = geo::mk_in();
 k.v + 1
+let a: any Debug = geo::mk_in();
+a
+match a { x: geo::In => x.v, _ => 0 }
 let d: any Debug = 5i32;
 let pt = geo::Pt { x: 3 };
 pt.x
@@ -186,7 +242,7 @@ match q { x: Q => x.v, _ => 0 }
     let stderr = text(&out.stderr);
     // An `any Debug` shows the `Debug` of what it holds.
     assert_eq!(
-        stdout, "In { v: 7 }\n7\n8\n3\n5\nQ { v: 9 }\n9\n",
+        stdout, "In { v: 7 }\n7\n8\nIn { v: 7 }\n7\n3\n5\nQ { v: 9 }\n9\n",
         "stderr: {stderr}"
     );
     assert!(
@@ -614,7 +670,7 @@ pub(crate) fn repl_survives_a_compiler_panic() {
     let out = piped_env(
         NABI,
         &["repl", "--nabir", &nabir],
-        "let x = 40;\nx + 1 // ice-here\nx + 2\n",
+        "let x = 40;\nx + /* ice-here */ 1\nx + 2\n",
         &[("NABI_TEST_ICE", "ice-here")],
     );
     let stderr = text(&out.stderr);

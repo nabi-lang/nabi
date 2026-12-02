@@ -661,6 +661,14 @@ mod tests {
     use super::*;
     use nabirepl_lineedit::{Candidate, Kind};
 
+    /// A comment after the last token is not part of the cell.
+    #[test]
+    fn trailing_comments_leave_the_cell() {
+        assert!(matches!(classify(code("println(x);  // 4")), Cell::Stmt));
+        assert_eq!(code("f(3)  // three\n// more"), "f(3)");
+        assert_eq!(code("\"//\""), "\"//\"");
+    }
+
     #[test]
     fn cells_classify_and_continue() {
         assert!(matches!(classify("1 + 2"), Cell::Expr));

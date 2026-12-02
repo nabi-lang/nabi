@@ -25,6 +25,7 @@ const N_STAB: u8 = 0xe0;
 const N_TYPE: u8 = 0x0e;
 const N_SECT: u8 = 0x0e;
 const N_EXT: u8 = 0x01;
+const N_WEAK_DEF: u16 = 0x80;
 
 const ARM64_RELOC_UNSIGNED: u32 = 0;
 const ARM64_RELOC_BRANCH26: u32 = 2;
@@ -251,7 +252,15 @@ pub(crate) unsafe fn map_object(o: &mut Obj, buf: *const u8, n: usize) -> bool {
             let at = o
                 .base(k)
                 .wrapping_add(s.value.wrapping_sub(*o.at.add(k as usize)) as usize);
-            def_sym(o, i, strs.add(s.strx as usize), at, s.kind & N_EXT != 0);
+            let weak = s.desc & N_WEAK_DEF != 0;
+            def_sym(
+                o,
+                i,
+                strs.add(s.strx as usize),
+                at,
+                s.kind & N_EXT != 0,
+                weak,
+            );
         }
         true
     }

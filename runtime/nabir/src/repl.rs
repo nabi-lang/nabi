@@ -420,6 +420,28 @@ fn define(name: &[u8], addr: *mut u8) {
     unsafe { (**sym_slot(as_)).addr = addr };
 }
 
+/// The session's definition of `name` (null: none).
+fn session_addr(name: &[u8]) -> *mut u8 {
+    sym_now(name).map_or(ptr::null_mut(), sym_addr)
+}
+
+/// The jump slot weak function `name` is called through (null: none).
+fn jump_of(name: &[u8]) -> *mut u8 {
+    let mut key = Buf::<1024>::new();
+    key.push(name);
+    key.push(b".jump");
+    sym_addr(key.bytes())
+}
+
+fn set_jump(name: &[u8], at: *mut u8) {
+    let mut key = Buf::<1024>::new();
+    key.push(name);
+    key.push(b".jump");
+    sym_set(key.bytes(), key.bytes());
+    // SAFETY: just set.
+    unsafe { (**sym_slot(key.bytes())).addr = at };
+}
+
 /// `name` without the C prefix.
 ///
 /// # Safety
