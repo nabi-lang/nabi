@@ -740,7 +740,7 @@ pub fn ty_name(hir: &HirModule, ty: &HirTy) -> String {
     ty_text(hir, ty, false)
 }
 
-/// `ty_name` with struct / enum by their full path (`core::..`),
+/// `ty_name` with struct / enum by their full public path (`core::..`),
 /// which names them from any module without a `use`.
 pub fn ty_path(hir: &HirModule, ty: &HirTy) -> String {
     ty_text(hir, ty, true)
@@ -755,7 +755,8 @@ fn ty_text(hir: &HirModule, ty: &HirTy, full: bool) -> String {
         let base = name.split("__").next().unwrap_or(name);
         // An item in a block by its own name.
         let base = if full {
-            std::borrow::Cow::Borrowed(base)
+            // Its public path (`units::Quantity`), not the private one.
+            std::borrow::Cow::Borrowed(hir.visible_paths.get(base).map_or(base, String::as_str))
         } else {
             nabic_core::local::leaf(base.rsplit("::").next().unwrap_or(base))
         };
