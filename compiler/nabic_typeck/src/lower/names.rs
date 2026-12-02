@@ -124,13 +124,15 @@ pub(crate) fn leaves<'k>(keys: impl IntoIterator<Item = &'k String>) -> Leaves {
 /// (alias full name, arguments, module of the use, span of the use).
 pub(crate) type AliasUse = (String, Vec<Ty>, String, nabic_diagnostic::Span);
 
-/// Can code in `module` name the type-like item `full`?
-/// Unknown names (primitives, ..) are visible.
+/// Can code in `module` name the type-like item `full` by that path (its
+/// own visibility and every module on the way)? Unknown names
+/// (primitives, ..) are visible.
 #[must_use]
 pub fn type_visible(m: &crate::HirModule, full: &str, module: &str) -> bool {
     m.type_visibility
         .get(full)
         .is_none_or(|&vis| visible_from(module, &module_of(full), vis))
+        && resolve::hidden_module(&m.module_visibility, module, full).is_none()
 }
 
 impl TypeNames {

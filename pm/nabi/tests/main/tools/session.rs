@@ -135,8 +135,9 @@ p
 }
 
 /// A binding a later cell could not use is refused in the cell that
-/// makes it; one a later cell can name is kept,
-/// `any` values too (their methods and type tests work in later cells).
+/// makes it; one a later cell can name is kept (by its public path when
+/// its own module is private), `any` values too (their methods and type
+/// tests work in later cells).
 #[test]
 #[cfg_attr(
     not(any(
@@ -154,8 +155,22 @@ pub(crate) fn repl_refuses_bindings_later_cells_cannot_use() {
     let env = setup();
     let nabir = env.nabir.display().to_string();
     let input = "\
-mod geo { struct Hid { x: i32; } pub fn mk() -> Hid { Hid { x: 1 } } pub struct Pt { pub x: i32; } }
+pub mod geo {
+    struct Hid { x: i32; }
+    pub fn mk() -> Hid { Hid { x: 1 } }
+    pub struct Pt { pub x: i32; }
+    mod inner {
+        #[derive(Debug)]
+        pub struct In { pub v: i32; }
+        pub fn mk() -> In { In { v: 7 } }
+    }
+    pub use inner::{In, mk as mk_in};
+}
 let h = geo::mk();
+geo::mk_in()
+it.v
+let k = geo::mk_in();
+k.v + 1
 let d: any Debug = 5i32;
 let pt = geo::Pt { x: 3 };
 pt.x
@@ -170,7 +185,10 @@ match q { x: Q => x.v, _ => 0 }
     let stdout = text(&out.stdout);
     let stderr = text(&out.stderr);
     // An `any Debug` shows the `Debug` of what it holds.
-    assert_eq!(stdout, "3\n5\nQ { v: 9 }\n9\n", "stderr: {stderr}");
+    assert_eq!(
+        stdout, "In { v: 7 }\n7\n8\n3\n5\nQ { v: 9 }\n9\n",
+        "stderr: {stderr}"
+    );
     assert!(
         stderr.contains("`h: Hid` cannot be kept for later cells (`geo::Hid` is private"),
         "{stderr}"

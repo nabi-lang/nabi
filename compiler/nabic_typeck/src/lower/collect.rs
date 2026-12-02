@@ -1034,6 +1034,8 @@ fn finish<'a>(
         any_types,
         any_tags: sink.any_tags.take(),
         type_visibility: names.visibility.clone(),
+        visible_paths: names.visible.clone(),
+        module_visibility: names.mod_vis.clone(),
         reuse,
         summaries,
         type_descs: crate::lower::reflect::desc::take(),
