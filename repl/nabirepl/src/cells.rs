@@ -403,6 +403,14 @@ pub fn open_brackets(src: &str) -> usize {
     })
 }
 
+/// `cell` without the comments after its last token: `f();  // note`
+/// is a statement, not an expression ending in a comment.
+pub(crate) fn code(cell: &str) -> &str {
+    let (tokens, _) = nabic_lexer::Lexer::new(cell, REPL_FILE).lex_all();
+    let end = tokens.iter().rev().find(|t| t.kind != T::Eof);
+    end.map_or(cell, |t| cell.get(..t.span.end as usize).unwrap_or(cell))
+}
+
 /// `cell` with the `;` its last top-level `let` or assignment may lack.
 pub(crate) fn close_stmt(cell: &str) -> String {
     let last = split_last(cell).1;

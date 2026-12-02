@@ -413,7 +413,7 @@ impl Repl {
     pub fn eval(&mut self, cell: &str) -> Result<Option<String>, ()> {
         // Diagnostics quote the cell as typed (`regions`).
         cell.clone_into(&mut self.input);
-        let cell = &close_stmt(cell);
+        let cell = &close_stmt(code(cell));
         self.load_packages(cell)?;
         if let Cell::Item(_) = classify(cell) {
             return self.item(cell).then_some(None).ok_or(());

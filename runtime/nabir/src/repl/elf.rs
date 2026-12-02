@@ -25,6 +25,7 @@ const SHF_TLS: u64 = 0x400;
 const SHN_UNDEF: u16 = 0;
 const SHN_LORESERVE: u16 = 0xff00;
 const STB_LOCAL: u8 = 0;
+const STB_WEAK: u8 = 2;
 const STT_TLS: u8 = 6;
 
 #[repr(C)]
@@ -193,7 +194,14 @@ pub(crate) unsafe fn map_object(o: &mut Obj, buf: *const u8, n: usize) -> bool {
             }
             let global = s.info >> 4 != STB_LOCAL && s.name != 0;
             let at = o.base(u32::from(s.shndx)).wrapping_add(s.value as usize);
-            def_sym(o, i, strs.add(s.name as usize), at, global);
+            def_sym(
+                o,
+                i,
+                strs.add(s.name as usize),
+                at,
+                global,
+                s.info >> 4 == STB_WEAK,
+            );
         }
         true
     }
