@@ -48,6 +48,11 @@ pub struct HirModule {
     /// Every type-like item (struct, enum, union, alias, trait) by full
     /// name: its visibility (`type_visible`).
     pub type_visibility: nabic_core::HashMap<String, nabic_core::Visibility>,
+    /// Item full name -> the public path users name it by, where the two
+    /// differ (`units::quantity::Quantity` -> `units::Quantity`).
+    pub visible_paths: nabic_core::HashMap<String, String>,
+    /// Module full name -> the visibility of its `mod`.
+    pub module_visibility: nabic_core::HashMap<String, nabic_core::Visibility>,
     /// A prebuilt-library build's `any` seeds for its NABIHIR: `(module,
     /// Nabi source)` (see `lower::expr::any_link`).
     pub any_seeds: Vec<(String, String)>,
