@@ -11,14 +11,24 @@ pub(crate) const EXIT: [&str; 4] = ["exit", "quit", "exit()", "quit()"];
 
 /// The cells of a multi-line text: lines until the input is complete
 /// (`incomplete`), as the terminal REPL reads them.
+///
+/// A line starting with `.` joins the cell before it (a method chain split
+/// over lines), unless a blank line or comment comes between.
 pub fn split_cells(code: &str) -> Vec<String> {
-    let mut cells = Vec::new();
+    let mut cells: Vec<String> = Vec::new();
     let mut buf = String::new();
+    // The last cell can take a `.` line.
+    let mut chained = false;
     for line in code.lines() {
+        if buf.is_empty() && chained && chain_line(line) {
+            buf = cells.pop().unwrap_or_default();
+            buf.push('\n');
+        }
         buf.push_str(line);
         buf.push('\n');
         if !incomplete(&buf) {
             let cell = std::mem::take(&mut buf);
+            chained = !blank(&cell) && !cell.trim_start().starts_with(':');
             if !blank(&cell) {
                 cells.push(cell.trim().to_owned());
             }
@@ -28,6 +38,86 @@ pub fn split_cells(code: &str) -> Vec<String> {
         cells.push(buf.trim().to_owned());
     }
     cells
+}
+
+/// The lines of piped input, with a look at what has already arrived.
+pub(crate) struct Lines<R> {
+    input: R,
+    /// Read, not yet taken.
+    have: Vec<u8>,
+    eof: bool,
+}
+
+impl<R: std::io::BufRead> Lines<R> {
+    pub(crate) const fn new(input: R) -> Self {
+        Self {
+            input,
+            have: Vec::new(),
+            eof: false,
+        }
+    }
+
+    /// The next line, without its end (waits for it); `None` at the end.
+    pub(crate) fn next(&mut self) -> Option<String> {
+        loop {
+            if let Some(i) = self.have.iter().position(|&b| b == b'\n') {
+                let mut l: Vec<u8> = self.have.drain(..=i).collect();
+                l.pop();
+                if l.last() == Some(&b'\r') {
+                    l.pop();
+                }
+                return Some(String::from_utf8_lossy(&l).into_owned());
+            }
+            if !self.fill() {
+                let l = std::mem::take(&mut self.have);
+                return (!l.is_empty()).then(|| String::from_utf8_lossy(&l).into_owned());
+            }
+        }
+    }
+
+    /// Whatever the input has next (waits); false at its end.
+    fn fill(&mut self) -> bool {
+        if self.eof {
+            return false;
+        }
+        match self.input.fill_buf() {
+            Ok(b) if !b.is_empty() => {
+                let n = b.len();
+                self.have.extend_from_slice(b);
+                self.input.consume(n);
+                true
+            }
+            _ => {
+                self.eof = true;
+                false
+            }
+        }
+    }
+
+    /// The next line goes on a method chain (`chain_line`), as far as the
+    /// input read so far shows: it waits only for the rest of a line that
+    /// has begun.
+    pub(crate) fn chain_next(&mut self) -> bool {
+        loop {
+            let start = self.have.iter().position(|&b| b != b' ' && b != b'\t');
+            match start {
+                Some(i) if self.have[i] == b'.' => match self.have.get(i + 1).copied() {
+                    Some(c) => return c != b'.',
+                    None if !self.fill() => return true,
+                    None => {}
+                },
+                Some(_) => return false,
+                None if self.have.is_empty() || !self.fill() => return false,
+                None => {}
+            }
+        }
+    }
+}
+
+/// `line` goes on a method chain: it starts with `.` (not `..`).
+pub fn chain_line(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with('.') && !t.starts_with("..")
 }
 
 /// An item's text before its body or `;`, on one line, without its

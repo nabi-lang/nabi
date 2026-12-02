@@ -18,9 +18,10 @@
 
 use crate::repl::{
     Buf, CTL, Global, QUIESCE_CANCEL, QUIESCING, STDIN, WHY, clear_shown, cstr, ctl_print,
-    ctl_write, link, next_cell, quiesce, read_command, report, set_why, shown, why,
+    ctl_write, link, next_cell, quiesce, read_command, report, set_why, shown, symbol_at, why,
 };
 use core::ffi::c_void;
+use core::fmt::Write as _;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use nabir_common::sys::{nabi_page_epoch, nabi_watch_writes};
@@ -1239,11 +1240,14 @@ extern "C" fn on_exit_hook(status: i32) {
     if !on_cell_thread() {
         return;
     }
-    if why().is_empty() && status == 101 {
+    // SAFETY: the book is set.
+    let overflowed = unsafe { (*book()).overflowed.load(Ordering::SeqCst) };
+    if why().is_empty() && overflowed {
+        set_why(b"crash stack overflow\n\n");
+    } else if why().is_empty() && status == 101 {
         set_why(b"panic");
     }
-    // SAFETY: the book is set.
-    if !unsafe { (*book()).overflowed.load(Ordering::SeqCst) } {
+    if !overflowed {
         crate::stdio::nabi_stdio_flush();
     }
     // SAFETY: the cell's thread, during the cell.
@@ -1270,8 +1274,31 @@ unsafe extern "system" fn on_fault(p: *mut EXCEPTION_POINTERS) -> i32 {
         return win::EXCEPTION_CONTINUE_SEARCH;
     }
     // SAFETY: the system's exception record.
-    let code = unsafe { (*(*p).ExceptionRecord).ExceptionCode };
-    report!("error: the cell raised exception 0x{code:08x}\n");
+    let r = unsafe { &*(*p).ExceptionRecord };
+    let mut w = Buf::<{ WHY }>::new();
+    w.push(b"crash ");
+    match r.ExceptionCode {
+        0xC000_0005 => w.push(b"EXCEPTION_ACCESS_VIOLATION"),
+        0xC000_0006 => w.push(b"EXCEPTION_IN_PAGE_ERROR"),
+        0x8000_0003 => w.push(b"EXCEPTION_BREAKPOINT"),
+        0xC000_001D => w.push(b"EXCEPTION_ILLEGAL_INSTRUCTION"),
+        0xC000_0094 => w.push(b"EXCEPTION_INT_DIVIDE_BY_ZERO"),
+        0xC000_0409 => w.push(b"STATUS_STACK_BUFFER_OVERRUN"),
+        c => {
+            let _ = write!(w, "exception {c:#010x}");
+        }
+    }
+    w.push(b"\n");
+    // An access violation's second parameter is the address it touched.
+    if matches!(r.ExceptionCode, 0xC000_0005 | 0xC000_0006) && r.NumberParameters >= 2 {
+        let _ = write!(w, "{:#x}", r.ExceptionInformation[1]);
+    }
+    w.push(b"\n");
+    if let Some((name, off)) = symbol_at(r.ExceptionAddress as usize) {
+        w.push(name);
+        let _ = write!(w, "\n{off:#x}");
+    }
+    set_why(w.bytes());
     // SAFETY: the cell's thread, during the cell.
     unsafe { fail_cell() }
 }
@@ -1335,6 +1362,7 @@ unsafe fn run_cell(obj: *const u8, n: usize) -> bool {
             return false;
         }
         let Some(cell) = link::jit_cell(obj, n) else {
+            set_why(b"link");
             fail_cell();
         };
         (*book()).running.store(true, Ordering::SeqCst);

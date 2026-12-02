@@ -471,6 +471,7 @@ dependencies = [
 name = "nabirepl"
 version = "0.1.12"
 dependencies = [
+ "nabic_codegen",
  "nabic_core",
  "nabic_diagnostic",
  "nabic_hir",

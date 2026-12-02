@@ -536,7 +536,12 @@ C.load()
             .matches(&format!("error: {why}; the session is unchanged"))
             .count()
     };
-    assert_eq!(failed("the cell failed"), 1, "{stderr}");
+    // The dangling read says what it touched and where.
+    assert!(
+        stderr.contains("error: the cell crashed: invalid memory access at 0x8 (")
+            && stderr.contains("; the session is unchanged\n  in bare::ptr::Ptr__read"),
+        "{stderr}"
+    );
     assert_eq!(failed("the cell panicked"), 3, "{stderr}");
     assert_eq!(failed("the cell called exit(3)"), 1, "{stderr}");
     assert!(stderr.contains("deep") && stderr.contains("v2"), "{stderr}");
@@ -679,6 +684,48 @@ pub(crate) fn repl_survives_a_compiler_panic() {
         stderr.contains("internal compiler error") && stderr.contains("NABI_TEST_ICE"),
         "{stderr}"
     );
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+}
+
+/// A cell that crashes says how (and, for a fault in its code, where);
+/// the session goes on as it was.
+#[test]
+#[cfg_attr(
+    not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            not(target_env = "musl"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        windows
+    )),
+    ignore = "the REPL host runs on arm64 macOS, Linux glibc and Windows (arm64, x86_64)"
+)]
+pub(crate) fn repl_says_why_a_cell_crashed() {
+    let env = setup();
+    let nabir = env.nabir.display().to_string();
+    let mut input = String::from(
+        "let x = 40;\nfn down(n: i64) -> i64 { if n < 0 { 0 } else { down(n + 1) + 1 } }\ndown(0)\nx + 1\n",
+    );
+    if cfg!(unix) {
+        input.push_str("extern \"C\" { fn abort(); }\nunsafe { abort() }\nx + 2\n");
+    }
+    let out = piped(NABI, &["repl", "--nabir", &nabir], &input);
+    let stderr = text(&out.stderr);
+    let want = if cfg!(unix) { "41\n42\n" } else { "41\n" };
+    assert_eq!(text(&out.stdout), want, "{stderr}");
+    assert!(
+        stderr.contains("the cell crashed: stack overflow; the session is unchanged"),
+        "{stderr}"
+    );
+    if cfg!(unix) {
+        assert!(
+            stderr.contains("the cell crashed: aborted (SIGABRT); the session is unchanged"),
+            "{stderr}"
+        );
+    }
+    assert!(!stderr.contains("without saying why"), "{stderr}");
     assert_eq!(out.status.code(), Some(0), "{stderr}");
 }
 

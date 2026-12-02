@@ -3,9 +3,11 @@
 
 use crate::repl::{
     Buf, CTL, Global, QUIESCE_CANCEL, STDIN, WHY, WHY_BUF, clear_shown, cstr, ctl, ctl_print,
-    ctl_write, link, next_cell, quiesce, read_command, set_why, shown, why,
+    ctl_write, link, next_cell, quiesce, read_command, set_why, shown, symbol_at, why,
 };
 use core::ffi::c_void;
+use core::fmt::Write as _;
+use core::mem::MaybeUninit;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -51,6 +53,119 @@ extern "C" fn on_cell_sigint(_: i32) {
     tell_why();
     // SAFETY: ends the process.
     unsafe { libc::_exit(130) }
+}
+
+/// Signals that end a cell's process by a fault, named for `why`.
+const FATAL: [(libc::c_int, &[u8]); 6] = [
+    (libc::SIGSEGV, b"SIGSEGV"),
+    (libc::SIGBUS, b"SIGBUS"),
+    (libc::SIGILL, b"SIGILL"),
+    (libc::SIGTRAP, b"SIGTRAP"),
+    (libc::SIGFPE, b"SIGFPE"),
+    (libc::SIGABRT, b"SIGABRT"),
+];
+
+/// The actions `on_fatal` replaced (the runtime's stack overflow report
+/// for SIGSEGV and SIGBUS), which it passes the signal on to.
+static FATAL_PREV: Global<[MaybeUninit<libc::sigaction>; 6]> =
+    Global::new([MaybeUninit::uninit(); 6]);
+
+/// Install `on_fatal`, once, after the runtime's own handlers.
+///
+/// # Safety
+/// Start-up, before any other thread.
+unsafe fn catch_fatal() {
+    for (k, &(sig, _)) in FATAL.iter().enumerate() {
+        // SAFETY: a zeroed `sigaction` with the fields set below is a valid
+        // argument; `FATAL_PREV` is written only here.
+        unsafe {
+            let mut sa: libc::sigaction = core::mem::zeroed();
+            sa.sa_sigaction = on_fatal as *const () as libc::sighandler_t;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, (*FATAL_PREV.get())[k].as_mut_ptr());
+        }
+    }
+}
+
+/// The faulting instruction's address in `ctx` (0: unknown here).
+///
+/// # Safety
+/// `ctx` is the `ucontext_t` a handler was passed.
+unsafe fn fault_pc(ctx: *mut c_void) -> usize {
+    let uc = ctx.cast::<libc::ucontext_t>();
+    if uc.is_null() {
+        return 0;
+    }
+    // SAFETY: caller contract.
+    unsafe {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return (*(*uc).uc_mcontext).__ss.__pc as usize;
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        return (*(*uc).uc_mcontext).__ss.__rip as usize;
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        return (*uc).uc_mcontext.pc as usize;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        return (*uc).uc_mcontext.gregs[libc::REG_RIP as usize] as usize;
+    }
+    #[allow(unreachable_code)]
+    0
+}
+
+/// A cell's process got a fatal signal: tell the copy waiting for it which
+/// one, where, and in which symbol (`why` `crash <what>\n<address>\n<symbol>
+/// \n<offset>`), then let the earlier action end the process.
+extern "C" fn on_fatal(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut c_void) {
+    let Some(k) = FATAL.iter().position(|&(s, _)| s == sig) else {
+        return;
+    };
+    if VERDICT_FD.load(Ordering::SeqCst) >= 0 && why().is_empty() {
+        // SAFETY: the kernel's `siginfo_t` and context.
+        let (addr, pc) = unsafe { ((*info).si_addr() as usize, fault_pc(ctx)) };
+        // A fault the kernel raised (not `kill`/`raise`) touched `addr`.
+        // SAFETY: as above.
+        let code = unsafe { (*info).si_code };
+        let memory = (sig == libc::SIGSEGV || sig == libc::SIGBUS) && code > 0 && code < 0x1_0000;
+        let mut w = Buf::<{ WHY }>::new();
+        w.push(b"crash ");
+        // SAFETY: the thread's guard range, set at its start (or zero).
+        let [lo, hi] = unsafe { *nabir_common::tls::stack_guard() };
+        if memory && lo <= addr && addr < hi {
+            w.push(b"stack overflow\n\n");
+        } else {
+            w.push(FATAL[k].1);
+            w.push(b"\n");
+            if memory {
+                let _ = write!(w, "{addr:#x}");
+            }
+            w.push(b"\n");
+        }
+        if let Some((name, off)) = symbol_at(pc) {
+            w.push(name);
+            let _ = write!(w, "\n{off:#x}");
+        }
+        set_why(w.bytes());
+        tell_why();
+    }
+    // SAFETY: `catch_fatal` saved the earlier action.
+    unsafe {
+        let prev = (*FATAL_PREV.get())[k].assume_init_ref();
+        let h = prev.sa_sigaction;
+        if h != libc::SIG_DFL && h != libc::SIG_IGN {
+            if prev.sa_flags & libc::SA_SIGINFO != 0 {
+                let f: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut c_void) =
+                    core::mem::transmute(h);
+                f(sig, info, ctx);
+            } else {
+                let f: extern "C" fn(libc::c_int) = core::mem::transmute(h);
+                f(sig);
+            }
+            return;
+        }
+        // The default action, when the fault happens again (or `abort`
+        // raises the signal again).
+        libc::sigaction(sig, prev, ptr::null_mut());
+    }
 }
 
 fn on_signal(f: extern "C" fn(i32)) -> libc::sighandler_t {
@@ -275,6 +390,7 @@ pub(crate) unsafe fn main(argc: i32, argv: *const *const u8) -> i32 {
         crate::nabi_runtime_init();
         crate::stdio::nabi_stdio_line_buffered();
         crate::nabi_set_exit_hook(Some(on_exit_hook));
+        catch_fatal();
         libc::signal(libc::SIGINT, libc::SIG_IGN);
     }
     let mut line = Buf::<8192>::new();
@@ -339,7 +455,11 @@ pub(crate) unsafe fn main(argc: i32, argv: *const *const u8) -> i32 {
             let cell = link::jit_cell(ir, n);
             libc::free(ir.cast());
             // The copy, from before the cell, goes on.
-            let Some(cell) = cell else { libc::_exit(1) };
+            let Some(cell) = cell else {
+                set_why(b"link");
+                tell_why();
+                libc::_exit(1)
+            };
             clear_shown();
             cell();
             libc::signal(libc::SIGINT, libc::SIG_IGN);

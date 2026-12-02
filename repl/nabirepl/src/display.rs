@@ -192,9 +192,61 @@ pub(crate) fn failure(why: &str) -> String {
         }
         return m;
     }
+    if let Some(c) = why.strip_prefix("crash ") {
+        return crash(c);
+    }
     match why {
         "interrupted" => format!("interrupted (Ctrl-C); {SAME}"),
         "panic" => format!("the cell panicked; {SAME}"),
-        _ => format!("the cell failed; {SAME}"),
+        "link" => format!("the cell could not be linked (see the error above); {SAME}"),
+        _ => format!("the cell's process died without saying why; {SAME}"),
     }
+}
+
+/// A `crash <what>\n<address>\n<symbol>\n<offset>` reply: the signal or
+/// exception, the address a memory fault touched, and the symbol the
+/// faulting instruction is in.
+fn crash(c: &str) -> String {
+    let mut l = c.split('\n');
+    let (what, addr) = (l.next().unwrap_or(""), l.next().unwrap_or(""));
+    let (sym, off) = (l.next().unwrap_or(""), l.next().unwrap_or(""));
+    let kind = match what {
+        "stack overflow" => "stack overflow".to_owned(),
+        "SIGSEGV" | "SIGBUS" | "EXCEPTION_ACCESS_VIOLATION" | "EXCEPTION_IN_PAGE_ERROR" => {
+            let at = if addr.is_empty() {
+                String::new()
+            } else {
+                format!(" at {addr}")
+            };
+            format!("invalid memory access{at} ({what})")
+        }
+        "SIGILL" | "SIGTRAP" | "EXCEPTION_BREAKPOINT" | "EXCEPTION_ILLEGAL_INSTRUCTION" => {
+            format!("a trap instruction ({what})")
+        }
+        "SIGFPE" | "EXCEPTION_INT_DIVIDE_BY_ZERO" => format!("an arithmetic fault ({what})"),
+        "SIGABRT" => "aborted (SIGABRT)".to_owned(),
+        w => w.to_owned(),
+    };
+    let mut m = format!("the cell crashed: {kind}; the session is unchanged");
+    if !sym.is_empty() {
+        let _ = write!(m, "\n  in {}", symbol_name(sym));
+        if !off.is_empty() && off != "0x0" {
+            let _ = write!(m, " + {off}");
+        }
+    }
+    m
+}
+
+/// A session symbol as the user knows it: its item path when it is a
+/// mangled Nabi item, without a later cell's `.r<cell>` rename.
+fn symbol_name(sym: &str) -> String {
+    let base = sym
+        .rsplit_once(".r")
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let sym = base.map_or(sym, |(b, _)| b);
+    let mangled = sym
+        .strip_prefix('_')
+        .filter(|s| s.starts_with("_Y"))
+        .unwrap_or(sym);
+    nabic_codegen::demangle(mangled).map_or_else(|| sym.to_owned(), |d| d.qualified_name())
 }
