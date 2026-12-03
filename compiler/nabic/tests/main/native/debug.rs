@@ -58,6 +58,36 @@ fn debug_info_names_functions_lines_and_locals() {
     check_debuggee(dump, &target, backend);
 }
 
+/// The runtime names no function `main`: an object that holds one, when
+/// a program links it, would give the program's DWARF a second `main`
+/// (a debugger's `b main`, `debug_info_names_functions_lines_and_locals`).
+#[test]
+fn runtime_has_no_main_subprogram() {
+    let env = setup();
+    let Some(dump) = ["llvm-dwarfdump", "dwarfdump"]
+        .into_iter()
+        .find(|t| Command::new(t).arg("--version").output().is_ok())
+    else {
+        return;
+    };
+    let info = Command::new(dump)
+        .arg("--debug-info")
+        .arg(&env.nabir)
+        .output()
+        .unwrap();
+    let info = text(&info.stdout);
+    assert!(
+        info.contains("DW_TAG_subprogram"),
+        "no DWARF in {:?}",
+        env.nabir
+    );
+    let mains: Vec<&str> = info
+        .split("DW_TAG_")
+        .filter(|d| d.starts_with("subprogram") && d.contains("DW_AT_name\t(\"main\")"))
+        .collect();
+    assert!(mains.is_empty(), "{}", mains.join("\n----\n"));
+}
+
 /// `-g`: an item declared in a function body and its method and
 /// `static` read as written, not by their lifted names.
 #[test]
@@ -150,11 +180,23 @@ pub(crate) fn check_debuggee(dump: &str, target: &Path, backend: &str) {
     assert!(lines.contains("main.nabi"), "{backend}: {lines}");
     // Only the program's `main` is named so: the C entry calling it is
     // `nabi_main`, so a backtrace has one `main` frame.
-    let mains = info
-        .split("DW_TAG_")
-        .filter(|d| d.starts_with("subprogram") && d.contains("DW_AT_name\t(\"main\")"))
-        .count();
-    assert_eq!(mains, 1, "{backend}: {mains} `main` subprograms");
+    // Each `main` with the unit it is in, to tell a stray one's source.
+    let mut unit = "";
+    let mut mains = Vec::new();
+    for d in info.split("DW_TAG_") {
+        if d.starts_with("compile_unit") {
+            unit = d;
+        } else if d.starts_with("subprogram") && d.contains("DW_AT_name\t(\"main\")") {
+            mains.push(format!("{unit}\n{d}"));
+        }
+    }
+    assert_eq!(
+        mains.len(),
+        1,
+        "{backend}: {} `main` subprograms:\n{}",
+        mains.len(),
+        mains.join("\n----\n")
+    );
     assert!(
         info.contains("DW_AT_name\t(\"nabi_main\")"),
         "{backend}: no `nabi_main`:\n{info}"

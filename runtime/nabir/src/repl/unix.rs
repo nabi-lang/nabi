@@ -373,7 +373,7 @@ fn ctl_write_all(b: &[u8]) {
 
 /// # Safety
 /// Once, on the main thread, with `main`'s arguments.
-pub(crate) unsafe fn main(argc: i32, argv: *const *const u8) -> i32 {
+pub(crate) unsafe fn host_main(argc: i32, argv: *const *const u8) -> i32 {
     // SAFETY: start-up, before any other thread.
     unsafe {
         *PARENT_PID.get() = libc::getppid();

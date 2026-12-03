@@ -1360,11 +1360,11 @@ a;
     #[test]
     fn crashes_say_where() {
         let same = "the session is unchanged";
-        let cg = nabic_codegen::mangle::item("3f8a1c2b", "sparse::cg", "");
+        let read = "_Y3f8a1c2b_bare_ptr_Ptr_0_0read_";
         assert_eq!(
-            failure(&format!("crash SIGSEGV\n0x10\n_{cg}.r4\n0x2c")),
+            failure(&format!("crash SIGSEGV\n0x10\n_{read}.r4\n0x2c")),
             format!(
-                "the cell crashed: invalid memory access at 0x10 (SIGSEGV); {same}\n  in sparse::cg + 0x2c"
+                "the cell crashed: invalid memory access at 0x10 (SIGSEGV); {same}\n  in bare::ptr::Ptr::read + 0x2c"
             )
         );
         assert_eq!(

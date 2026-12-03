@@ -539,7 +539,7 @@ C.load()
     // The dangling read says what it touched and where.
     assert!(
         stderr.contains("error: the cell crashed: invalid memory access at 0x8 (")
-            && stderr.contains("; the session is unchanged\n  in bare::ptr::Ptr__read"),
+            && stderr.contains("; the session is unchanged\n  in bare::ptr::Ptr::read"),
         "{stderr}"
     );
     assert_eq!(failed("the cell panicked"), 3, "{stderr}");
