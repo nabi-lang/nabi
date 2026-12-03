@@ -101,7 +101,12 @@ pub(crate) fn localize(
         .collect();
     d.message = d
         .message
-        .replace(&format!("`let {VALUE}`"), "the expression");
+        .replace(&format!("`let {VALUE}`"), "the expression")
+        // A binding's type is fixed when its cell runs.
+        .replace(
+            "from its initializer or later uses - ",
+            "from its cell (a later cell cannot fix it) - ",
+        );
     (d, owner)
 }
 
@@ -113,6 +118,12 @@ pub(crate) enum Fmt {
     Rich,
     Display,
     Debug,
+    /// An iterator's type name, and how to see its items (`.collect()`
+    /// would use it up); with `Debug`, its `Debug` form unless that is
+    /// only a name (`Map`).
+    Iter {
+        debug: bool,
+    },
     /// Its type name (an `any` or sum value's: the held type's).
     Type,
 }
@@ -124,6 +135,24 @@ impl Fmt {
             Self::Rich => format!("{{ display({n}); \"\" }}"),
             Self::Display => format!("f\"{{{n}}}\""),
             Self::Debug => format!("f\"{{{n}:?}}\""),
+            Self::Iter { debug } => {
+                let named = format!(
+                    "{n}.type_name_of_val() + \" (an iterator: `.collect()` gives its items)\""
+                );
+                let shown = if debug {
+                    format!(
+                        "let d = f\"{{{n}:?}}\"; \
+                         if d.chars().all(|c| c.is_alphanumeric() || c == '_') {{ {named} }} \
+                         else {{ d }}"
+                    )
+                } else {
+                    named
+                };
+                format!(
+                    "{{ fn __nabi_repl_iter<I: Iterator>(_: I) {{}} __nabi_repl_iter({n}); \
+                     {shown} }}"
+                )
+            }
             Self::Type => format!("{n}.type_name_of_val()"),
         }
     }
@@ -149,14 +178,20 @@ pub(crate) fn unformattable(
     if fmt == Fmt::Rich && !errors.is_empty() && errors.iter().all(|d| in_show(d, src, file)) {
         return Some(Fmt::Display);
     }
+    // Not an iterator: the bound of `__nabi_repl_iter` is all that failed.
+    if let Fmt::Iter { debug } = fmt {
+        let not_iter = !errors.is_empty() && errors.iter().all(|d| in_show(d, src, file));
+        return not_iter.then_some(if debug { Fmt::Debug } else { Fmt::Type });
+    }
     if errors.is_empty() || !only {
         return None;
     }
+    // An adapter's `Debug` is its name alone (`Map`): an iterator says so.
     let debug = errors.iter().any(|d| d.tag == Tag::NoDisplayHasDebug);
     match fmt {
-        Fmt::Rich | Fmt::Display if debug => Some(Fmt::Debug),
-        Fmt::Rich | Fmt::Display | Fmt::Debug => Some(Fmt::Type),
-        Fmt::Type => None,
+        Fmt::Rich | Fmt::Display => Some(Fmt::Iter { debug }),
+        Fmt::Debug => Some(Fmt::Type),
+        Fmt::Iter { .. } | Fmt::Type => None,
     }
 }
 

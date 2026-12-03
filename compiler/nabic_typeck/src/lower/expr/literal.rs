@@ -1030,11 +1030,13 @@ pub(crate) fn lower_literal(
                 } else {
                     text.clone()
                 };
-                return ctx.error_expr(
+                let e = ctx.error_expr(
                     Code::LITERAL_OUT_OF_RANGE,
                     span,
                     format!("integer literal `{shown}` out of range for `{}`", ty.name()),
                 );
+                ctx.help_last(int_range_help(if negate { -value } else { value }, ty));
+                return e;
             }
             let open = !has_int_suffix(text) && expected_prim(ctx, int_slot).is_none();
             if open {
@@ -1233,4 +1235,31 @@ pub(crate) fn parse_float_literal(text: &str) -> Option<(u64, PrimTy)> {
         _ => cleaned.parse::<f64>().ok()?.to_bits(),
     };
     Some((bits, ty))
+}
+
+/// What `ty` holds, and the narrowest wider type of its sign that holds
+/// `value`.
+fn int_range_help(value: i128, ty: PrimTy) -> Option<String> {
+    let bits = ty.bit_width(crate::lower::consteval::pointer_width());
+    if bits == 0 || bits >= 128 {
+        return None;
+    }
+    let (lo, hi) = if ty.is_signed_int() {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    };
+    let order: &[PrimTy] = if ty.is_signed_int() {
+        &[PrimTy::I16, PrimTy::I32, PrimTy::I64]
+    } else {
+        &[PrimTy::U16, PrimTy::U32, PrimTy::U64]
+    };
+    let wider = order
+        .iter()
+        .find(|p| p.bit_width(64) > bits && crate::lower::pattern::int_fits(value, **p));
+    let held = format!("`{}` holds `{lo}` to `{hi}`", ty.name());
+    Some(match wider {
+        Some(w) => format!("{held}; `{}` holds this one", w.name()),
+        None => held,
+    })
 }

@@ -86,12 +86,21 @@ pub(crate) fn type_help(cur: &str, name: &str, args: Option<&str>) -> Option<Str
     if let Some(h) = path_help(cur, &name.split("::").collect::<Vec<_>>()) {
         return Some(h);
     }
-    let a = args.unwrap_or_else(|| if name.ends_with("Map") { "K, V" } else { "T" });
+    let a = args.unwrap_or_else(|| {
+        if name.ends_with("Map") || name == "Dictionary" {
+            "K, V"
+        } else {
+            "T"
+        }
+    });
     let w = nabi_type(&format!("{name}<{a}>"));
     Some(match name {
-        "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" => {
+        "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "ArrayList"
+        | "TreeMap" | "Dictionary" | "TreeSet" => {
             format!("Nabi has no `{name}`: write `{w}`")
         }
+        // Java's, Go's and TypeScript's; the iterator adapter is spelt out.
+        "Map" => format!("Nabi's map is `{w}`; `iter::Map` is the adapter `.map(f)` returns"),
         "String" => "Nabi has no `String`: write `str`, its one string type".to_owned(),
         "Box" => {
             format!(
@@ -143,10 +152,12 @@ pub(crate) fn nabi_type(t: &str) -> String {
     let args: Vec<String> = raw.iter().map(|a| nabi_type(a)).collect();
     let one = || args.first().cloned().unwrap_or_default();
     match name.trim() {
-        "Vec" => format!("List<{}>", args.join(", ")),
+        "Vec" | "ArrayList" => format!("List<{}>", args.join(", ")),
         "VecDeque" => format!("Deque<{}>", args.join(", ")),
-        "HashMap" | "BTreeMap" => format!("Dict<{}>", args.join(", ")),
-        "HashSet" | "BTreeSet" => format!("Set<{}>", args.join(", ")),
+        "HashMap" | "BTreeMap" | "Map" | "TreeMap" | "Dictionary" => {
+            format!("Dict<{}>", args.join(", "))
+        }
+        "HashSet" | "BTreeSet" | "TreeSet" => format!("Set<{}>", args.join(", ")),
         "Option" => format!("{} | none", one()),
         "Rc" | "Arc"
             if raw
@@ -277,11 +288,19 @@ fn ctor_form(
     };
     let inner_ty = inner.as_ref().map(|i| i.0.as_str());
     let out = match (*ty, *f, x) {
-        ("Vec", "new", None) => ("[]".to_owned(), ", or `List::new()`".to_owned()),
+        ("Vec" | "ArrayList", "new", None) => ("[]".to_owned(), ", or `List::new()`".to_owned()),
         ("Vec", "with_capacity", Some(n)) => (format!("List::with_capacity({n})"), String::new()),
         ("VecDeque", "new", None) => ("Deque::new()".to_owned(), String::new()),
-        ("HashMap" | "BTreeMap", "new", None) => ("Dict::new()".to_owned(), String::new()),
-        ("HashSet" | "BTreeSet", "new", None) => ("Set::new()".to_owned(), String::new()),
+        ("HashMap" | "BTreeMap" | "TreeMap" | "Dictionary", "new", None) => {
+            ("Dict::new()".to_owned(), String::new())
+        }
+        ("Map", "new", None) => (
+            "Dict::new()".to_owned(),
+            ": Nabi's map is `Dict`".to_owned(),
+        ),
+        ("HashSet" | "BTreeSet" | "TreeSet", "new", None) => {
+            ("Set::new()".to_owned(), String::new())
+        }
         ("String", "new", None) => (
             "\"\"".to_owned(),
             ": a `str` is Nabi's one string type".to_owned(),

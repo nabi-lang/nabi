@@ -1,4 +1,4 @@
-// expect-error: 9:5: non-exhaustive match on `T`: values of `T` (add a `_` arm) not covered
+// expect-error: 9:5: non-exhaustive match on `T`: other `T` values not covered
 // expect-error: 15:37: type pattern `i32` can't match a value of type `str`
 
 // A type pattern on a type parameter is refutable at the definition

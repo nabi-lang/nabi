@@ -755,6 +755,8 @@ impl Parser<'_> {
                 };
                 ExprKind::Yield(value)
             }
+            // `++i` (C, JS): no such operator. `--i` is `-(-i)`.
+            TokenKind::Plus if self.prefix_incr() => return None,
             other => {
                 let msg = format!("expected expression, found {}", other.describe());
                 let help = match other {

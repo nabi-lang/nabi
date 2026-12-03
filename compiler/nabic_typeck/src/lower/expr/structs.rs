@@ -728,11 +728,13 @@ pub(crate) fn field_access(
         // An unknown type name: reported where it is written.
         HirTy::Path(_) => return poison(span),
         other => {
-            return ctx.error_expr(
+            let e = ctx.error_expr(
                 Code::NO_FIELD,
                 span,
                 format!("no field `{name}` on type `{}`", ctx.ty_name(other)),
             );
+            ctx.help_last(ctx.len_help(other, name, span));
+            return e;
         }
     };
     let def = ctx.struct_def(struct_id);

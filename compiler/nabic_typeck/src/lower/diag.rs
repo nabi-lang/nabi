@@ -271,21 +271,8 @@ impl<'a> LowerCtx<'a> {
                 self.ty_name(&HirTy::Struct(sid))
             ),
         );
-        // `xs.length` / `.size` / `.count` (JS, Java, C#): the `len` method.
-        let recv = self
-            .src(span)
-            .and_then(|t| t.strip_suffix(name)?.strip_suffix('.'));
-        let len = suggest::is_synonym(name, "len")
-            && matches!(
-                expr::pick_method(self, &HirTy::Struct(sid), "len", None),
-                Ok(Some(_))
-            );
-        let help = recv
-            .filter(|_| len)
-            .map(|r| {
-                self.fix_last(span, format!("{r}.len()"), "call `len`");
-                format!("the length is a method: `{r}.len()`")
-            })
+        let help = self
+            .len_help(&HirTy::Struct(sid), name, span)
             .or_else(|| {
                 nabic_diagnostic::suggest(name, fields.iter().copied())
                     .map(|s| format!("did you mean `{s}`?"))
@@ -298,6 +285,33 @@ impl<'a> LowerCtx<'a> {
             });
         self.help_last(help);
         e
+    }
+
+    /// `xs.length` / `.size` / `.count` (JS, Java, C#) on a `ty` with a
+    /// `len` method: the method call, offered as a fix.
+    pub(crate) fn len_help(
+        &self,
+        ty: &HirTy,
+        name: &str,
+        span: nabic_diagnostic::Span,
+    ) -> Option<String> {
+        if !suggest::is_synonym(name, "len")
+            || !matches!(expr::pick_method(self, ty, "len", None), Ok(Some(_)))
+        {
+            return None;
+        }
+        // `(xs.length)`: the span holds the parentheses too.
+        let mut t = self.src(span)?.trim();
+        while let Some(inner) = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+            t = inner.trim();
+        }
+        let r = t
+            .strip_suffix(name)?
+            .trim_end()
+            .strip_suffix('.')?
+            .trim_end();
+        self.fix_last(span, format!("{r}.len()"), "call `len`");
+        Some(format!("the length is a method: `{r}.len()`"))
     }
 
     /// "did you mean" for an unknown type path: types of the current

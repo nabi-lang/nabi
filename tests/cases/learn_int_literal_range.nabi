@@ -1,0 +1,13 @@
+// A literal its type can't hold: the type's range, and a wider type of
+// the same sign that holds it.
+// expect-error: 10:17: integer literal `256` out of range for `u8`
+// expect-error: help: `u8` holds `0` to `255`; `u16` holds this one
+// expect-error: 11:17: integer literal `-129` out of range for `i8`
+// expect-error: help: `i8` holds `-128` to `127`; `i16` holds this one
+// expect-error: 12:18: integer literal `99999999999999999999` out of range for `u64`
+// expect-error: help: `u64` holds `0` to `18446744073709551615`
+fn main() {
+    let a: u8 = 256;
+    let b: i8 = -129;
+    let c: u64 = 99999999999999999999;
+}

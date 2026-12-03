@@ -107,6 +107,28 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
+    /// `++i` at the cursor: reports it when the two `+` touch and a name
+    /// follows.
+    pub(crate) fn prefix_incr(&mut self) -> bool {
+        let tok = |i: usize| self.tokens.get(self.pos + i);
+        let (Some(a), Some(b), Some(c)) = (tok(0), tok(1), tok(2)) else {
+            return false;
+        };
+        let (TokenKind::Plus, TokenKind::Ident(x)) = (&b.kind, &c.kind) else {
+            return false;
+        };
+        if b.span.start != a.span.end {
+            return false;
+        }
+        let at = Span {
+            end: b.span.end,
+            ..a.span
+        };
+        let help = format!("write `{x} += 1`");
+        self.error_help(Code::FOREIGN_SYNTAX, at, "Nabi has no `++` operator", help);
+        true
+    }
+
     /// Expression including pipes: `x |> f(a)` is `f(x, a)`, looser
     /// than any other operator (ranges too), left-assoc.
     pub(crate) fn parse_expr(&mut self) -> Option<Expr> {

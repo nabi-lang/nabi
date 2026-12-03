@@ -612,18 +612,12 @@ pub(crate) fn check_match_exhaustiveness(
                 .collect()
         }
         HirTy::Tuple(_) | HirTy::Struct(_) => Vec::new(),
-        other => vec![format!(
-            "values of `{}` (add a `_` arm)",
-            ctx.ty_name(other)
-        )],
+        other => vec![format!("other `{}` values", ctx.ty_name(other))],
     };
     if missing.is_empty() {
         // Every top-level case appears but a nested one is missing
         // (`(true, _)` without `(false, _)`).
-        missing.push(witness.map_or_else(
-            || "some nested values (add a `_` arm)".to_owned(),
-            |w| format!("`{w}`"),
-        ));
+        missing.push(witness.map_or_else(|| "some nested values".to_owned(), |w| format!("`{w}`")));
     }
     ctx.emit_error(
         Code::NON_EXHAUSTIVE,
