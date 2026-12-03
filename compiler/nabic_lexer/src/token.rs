@@ -417,9 +417,9 @@ impl TokenKind {
             Self::StrLit(_) | Self::RawStrLit(_) => "string literal".to_owned(),
             Self::ByteStrLit(_) => "byte string literal".to_owned(),
             Self::FStrStart(_) | Self::FStrText(_) | Self::FStrEnd(_) => "f-string".to_owned(),
-            Self::HoleStart | Self::HoleEnd | Self::HoleSpec | Self::SpecText(_) => {
-                "f-string hole".to_owned()
-            }
+            Self::HoleStart => "`{` (an f-string hole)".to_owned(),
+            Self::HoleEnd => "`}` (the end of the f-string hole)".to_owned(),
+            Self::HoleSpec | Self::SpecText(_) => "the f-string hole's format spec".to_owned(),
             Self::Label(s) => format!("label `'{s}`"),
             Self::Eof => "end of file".to_owned(),
             _ => format!("`{}`", self.text()),

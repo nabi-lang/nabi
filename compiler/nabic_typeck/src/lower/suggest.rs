@@ -284,6 +284,29 @@ pub(crate) fn no_method_help(
             };
         }
     }
+    // Python's `",".join(map(str, xs))`: a `List<str>` joins.
+    if method == "join" && !has(method) {
+        if has("next") {
+            let r = recv_src.unwrap_or("it");
+            return format!(
+                "`join` is a method of `List<str>`: write `{r}.collect::<List<str>>().join(..)`"
+            );
+        }
+        if shown.starts_with("List<") || shown.starts_with("Slice<") {
+            return format!(
+                "`join` joins text: make each item text first: \
+                 `{r}.map(|x| f\"{{x}}\").collect::<List<str>>().join(..)`"
+            );
+        }
+    }
+    // `s.split(",").len()`: an iterator counts by walking.
+    if !has(method) && has("next") && has("count") && (method == "len" || is_synonym(method, "len"))
+    {
+        return format!(
+            "`{shown}` is an iterator: `{r}.count()` counts its items (and uses them up); to \
+             keep them, collect them first: `let xs = {r}.collect();`"
+        );
+    }
     let pick = nabic_diagnostic::suggest_or_synonym(
         method,
         names.iter().map(String::as_str),
@@ -607,6 +630,9 @@ pub(crate) fn op_habit_help(
     lhs: &HirExpr,
     rhs: Option<&HirExpr>,
 ) -> Option<String> {
+    if let Some(h) = rhs.and_then(|r| list_scalar_help(ctx, sym, lhs, r)) {
+        return Some(h);
+    }
     let x = receiver(ctx.src(lhs.span).unwrap_or("x"));
     match rhs {
         None if sym == "!" && has_method(ctx, &lhs.ty, "is_empty") => Some(format!(
@@ -624,6 +650,37 @@ pub(crate) fn op_habit_help(
         }
         _ => None,
     }
+}
+
+/// `xs * 2` / `xs + 1` on a list of numbers (`NumPy`, R): item by item
+/// is a `map`.
+pub(crate) fn list_scalar_help(
+    ctx: &LowerCtx<'_>,
+    sym: &str,
+    lhs: &HirExpr,
+    rhs: &HirExpr,
+) -> Option<String> {
+    let num = |t: &HirTy| matches!(t, HirTy::Prim(p) if p.is_int() || p.is_float());
+    let HirTy::Struct(id) = crate::lower::infer::zonk(ctx, &lhs.ty) else {
+        return None;
+    };
+    let d = ctx.struct_def(id);
+    let elem = d.generic_args.first()?;
+    let rt = crate::lower::infer::zonk(ctx, &rhs.ty);
+    if leaf_name(crate::lower::expr::enum_base_name(&d.name)) != "List"
+        || !num(elem)
+        || !(num(&rt) || crate::lower::infer::literal_default(ctx, &rt).is_some_and(|t| num(&t)))
+        || !matches!(sym, "+" | "-" | "*" | "/" | "%")
+    {
+        return None;
+    }
+    let xs = receiver(ctx.src(lhs.span).unwrap_or("xs"));
+    let n = ctx.src(rhs.span).unwrap_or("n");
+    Some(format!(
+        "a `List` has no arithmetic; to apply it to each item, write \
+         `{xs}.map(|x| x {sym} {n}).collect::<{}>()`",
+        ctx.ty_name(&lhs.ty)
+    ))
 }
 
 /// `", ".join(xs)`: Nabi joins from the list.

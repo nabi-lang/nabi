@@ -415,6 +415,23 @@ impl<'a> LowerCtx<'a> {
         } {
             return Some(format!("use `{k}`"));
         }
+        // JS's `console.log`, Java's `System.out.println`, JS / Java / C#'s
+        // `Math.abs`.
+        match name {
+            "console" | "System" | "Console" => {
+                return Some(
+                    "print a line with `println(x)`, or `print(x)` without one".to_owned(),
+                );
+            }
+            "Math" => {
+                return Some(
+                    "the math functions are methods of the number: `x.abs()`, `a.max(b)`, \
+                     `x.sqrt()`, `x.pow(2)`; the constants are `f64::PI` and `f64::E`"
+                        .to_owned(),
+                );
+            }
+            _ => {}
+        }
         if name == "pass" {
             return Some(
                 "Nabi needs no `pass`: an empty block `{}` is complete; delete it".to_owned(),

@@ -101,7 +101,9 @@ pub(crate) fn type_help(cur: &str, name: &str, args: Option<&str>) -> Option<Str
         }
         // Java's, Go's and TypeScript's; the iterator adapter is spelt out.
         "Map" => format!("Nabi's map is `{w}`; `iter::Map` is the adapter `.map(f)` returns"),
-        "String" => "Nabi has no `String`: write `str`, its one string type".to_owned(),
+        "String" | "string" => {
+            format!("Nabi has no `{name}`: write `str`, its one string type")
+        }
         "Box" => {
             format!(
                 "Nabi has no `Box`: write `{w}`; the GC frees a value once nothing refers to it"

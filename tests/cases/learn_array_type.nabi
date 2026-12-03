@@ -1,0 +1,4 @@
+// Java's and TypeScript's `T[]` list type.
+// expect-error: 4:9: Nabi has no `T[]` type
+// expect-error: help: a list is `List<i64>`
+let xs: i64[] = [1];
