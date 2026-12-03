@@ -61,17 +61,9 @@ pub(crate) fn check_jump_target(
 /// `if` / `while` conditions are `bool`.
 pub(crate) fn lower_cond(ctx: &mut LowerCtx<'_>, cond: &Expr) -> HirExpr {
     let c = lower_expected(ctx, cond, HirTy::Prim(PrimTy::Bool));
-    let help = (c.ty != HirTy::Prim(PrimTy::Bool))
-        .then(|| crate::lower::suggest::truthy_help(ctx, &c))
-        .flatten();
-    let since = ctx.env.sink.diagnostics.borrow().len();
-    let c = coerce(ctx, &HirTy::Prim(PrimTy::Bool), c, &|| {
+    coerce(ctx, &HirTy::Prim(PrimTy::Bool), c, &|| {
         "the condition".to_owned()
-    });
-    if ctx.env.sink.diagnostics.borrow().len() > since {
-        ctx.help_last(help);
-    }
-    c
+    })
 }
 
 /// Loop bodies yield no value (expected `()`).

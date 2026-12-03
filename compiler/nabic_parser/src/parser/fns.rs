@@ -22,9 +22,6 @@ impl Parser<'_> {
         if !self.eat(&TokenKind::LParen) {
             return Visibility::Pub;
         }
-        if let Some(v) = self.rust_visibility() {
-            return v;
-        }
         // `pub(reach)`. Contextual identifier; only valid inside `pub(...)`.
         let v = if let TokenKind::Ident(name) = self.peek().clone() {
             match name.as_str() {
@@ -328,9 +325,6 @@ impl Parser<'_> {
         }
         let mut defaulted = false;
         while !matches!(self.peek(), TokenKind::Gt | TokenKind::Eof) {
-            if self.rust_lifetime(true) {
-                continue;
-            }
             let start = self.peek_span();
             if matches!(self.peek_next(), Some(TokenKind::Ident(_))) && self.eat_kw("const") {
                 let TokenKind::Ident(name) = self.peek().clone() else {
@@ -475,8 +469,7 @@ impl Parser<'_> {
     pub(crate) fn parse_bounds(&mut self) -> Vec<Ty> {
         let mut bounds = Vec::new();
         loop {
-            if self.rust_lifetime(false) {
-            } else if let Some(t) = self.parse_type() {
+            if let Some(t) = self.parse_type() {
                 bounds.push(t);
             }
             if !self.eat(&TokenKind::Plus) {
@@ -545,20 +538,7 @@ impl Parser<'_> {
 
     pub(crate) fn parse_param(&mut self) -> Option<Param> {
         let start = self.peek_span();
-        if let Some(p) = self.rust_param() {
-            return Some(p);
-        }
-        // Zig's `comptime T: type`: a type parameter.
-        if self.at_kw("comptime") && matches!(self.peek_next(), Some(TokenKind::Ident(_))) {
-            self.error_help(
-                Code::SYNTAX,
-                start,
-                "Nabi has no `comptime` parameters",
-                "a type parameter goes in `<..>`: `struct Vec<T> { .. }` or `fn f<T>(x: T)`",
-            );
-            self.bump();
-        }
-        let mut by_ref = self.eat(&TokenKind::Ref);
+        let by_ref = self.eat(&TokenKind::Ref);
 
         // `self` / `ref self`; its type is filled in with the trait or impl.
         if matches!(self.peek(), TokenKind::SelfLower) {
@@ -609,10 +589,6 @@ impl Parser<'_> {
                 // `...T` - three dots. Lexed as `..` then `.`.
                 let elem = self.parse_type()?;
                 (Some(elem), true)
-            } else if matches!(self.peek(), TokenKind::Amp | TokenKind::AmpAmp) {
-                let (ty, is_mut) = self.rust_ref_type(Some(&name))?;
-                by_ref |= is_mut;
-                (Some(ty), false)
             } else if self.at_some_type() {
                 // `x: some Tr`: an anonymous type parameter.
                 (Some(self.parse_some_type()?), false)

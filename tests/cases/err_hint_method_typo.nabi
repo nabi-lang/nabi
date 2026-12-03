@@ -1,7 +1,7 @@
 // A misspelt method of a generic std type names the method its impl
 // has.
 // expect-error: 8:9: no method `lenght` found for type `List<i32>`
-// expect-error: help: did you mean `len`?
+// expect-error: help: `List<i32>` is a standard type; call one of its methods, such as `len`, `get`, `gt`, `last`, `le`, `lt`
 // expect-error: 9:9: no method `frist` found for type `List<i32>`
 // expect-error: help: did you mean `first`?
 let xs: List<i32> = [1, 2];

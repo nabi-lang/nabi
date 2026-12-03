@@ -11,7 +11,6 @@ pub(crate) fn check_unresolved_types(
     module: &mut HirModule,
     spans: &HashMap<String, nabic_diagnostic::Span>,
     generics_of: &dyn Fn(&str) -> Option<(nabic_ast::Generics, nabic_diagnostic::Span)>,
-    sources: &nabic_diagnostic::SourceMap,
     names: &TypeNames,
 ) {
     // Report each unknown name at the first item naming it, not at the
@@ -132,7 +131,7 @@ pub(crate) fn check_unresolved_types(
                 .iter()
                 .copied()
                 .filter(|n| module.type_visibility.get(*n) == Some(&Visibility::Pub));
-            if let Some(h) = habit_type_help(&at, &t, span, sources) {
+            if let Some(h) = crate::lower::wide_int_help(&t) {
                 d.with_help(h)
             } else if let Some(h) = tier_type_help(&t, &named) {
                 d.with_help(h)

@@ -136,9 +136,8 @@ let ys = []
         ),
         "stderr: {stderr}"
     );
-    // `n--` ends its cell (no `n - -2`).
-    assert!(stderr.contains("Nabi has no `++` operator"), "{stderr}");
-    assert!(stderr.contains("Nabi has no `--` operator"), "{stderr}");
+    // `n++` and `n--` each end their cell (no `n - -2`).
+    assert_eq!(stderr.matches("expected expression").count(), 2, "{stderr}");
     assert!(
         stderr.contains("from its cell (a later cell cannot fix it)"),
         "{stderr}"

@@ -1062,7 +1062,6 @@ fn finish<'a>(
         &mut module,
         &names.unknown_spans.take(),
         &generics_of,
-        sources,
         &names,
     );
     check_static_cycles(&mut module);

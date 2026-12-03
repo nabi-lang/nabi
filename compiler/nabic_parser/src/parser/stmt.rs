@@ -263,9 +263,6 @@ impl Parser<'_> {
     #[allow(clippy::cognitive_complexity)] // one arm per statement form
     pub(crate) fn parse_stmt(&mut self) -> Option<(Stmt, bool)> {
         let start = self.peek_span();
-        if let Some(s) = self.python_stmt().or_else(|| self.rust_stmt()) {
-            return Some((s, false));
-        }
         if self.at_nested_fn() {
             return Some((self.parse_nested_fn()?, false));
         }
@@ -411,7 +408,7 @@ impl Parser<'_> {
                     };
                     return Some((Stmt { kind, span: start }, false));
                 }
-                let mut name = if let TokenKind::Ident(n) = self.peek() {
+                let name = if let TokenKind::Ident(n) = self.peek() {
                     n.clone()
                 } else {
                     let s = self.peek_span();
@@ -419,18 +416,6 @@ impl Parser<'_> {
                     return None;
                 };
                 self.bump();
-                // `let mut x` (Rust): every binding is mutable already.
-                if let (true, TokenKind::Ident(n)) = (name == "mut", self.peek().clone()) {
-                    let at = self.prev_span().unwrap_or(start);
-                    self.error_help(
-                        Code::FOREIGN_SYNTAX,
-                        at,
-                        "Nabi has no `let mut`: variables are mutable by default",
-                        format!("drop `mut`: `let {n} = ..;`"),
-                    );
-                    self.bump();
-                    name = n;
-                }
                 // `let whole @ (a, b) = init;` -> `let whole = init;` then
                 // a destructure of `whole`.
                 let sub = if self.eat(&TokenKind::At) {

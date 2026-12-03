@@ -442,25 +442,4 @@ fn script_add_and_remove() {
         ),
         "`nope.nabi` does not exist",
     );
-
-    // `import x` (or `include` / `require`): `mod` for x.nabi beside the
-    // file; the `use` hint for a name the file knows; else `nabi add`.
-    write(&root.join("helper.nabi"), "pub fn f() {}\n");
-    write(&root.join("i.nabi"), "import helper\n");
-    fails(
-        &nabi(&home, &root, &["check", "i.nabi"]),
-        "= help: to load helper.nabi, write `mod helper;` then call `helper::f()` or `use helper::f;`",
-    );
-    for known in ["import std\n", "mod geo { pub fn f() {} }\ninclude geo\n"] {
-        write(&root.join("i.nabi"), known);
-        fails(
-            &nabi(&home, &root, &["check", "i.nabi"]),
-            "= help: did you mean `use`?",
-        );
-    }
-    write(&root.join("i.nabi"), "require json\n");
-    fails(
-        &nabi(&home, &root, &["check", "i.nabi"]),
-        "= help: to use library `json`, run `nabi add json i.nabi`, then write `use json::f;`",
-    );
 }

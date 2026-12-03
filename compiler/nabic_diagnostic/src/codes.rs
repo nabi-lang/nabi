@@ -176,10 +176,9 @@ codes! {
     "An expression nests deeper, or a method chain runs longer, than the compiler handles. \
      Split it: bind a part to a `let` and continue from there.";
 
-    12 FOREIGN_SYNTAX Parse "syntax from another language"
-    "The code uses a form Nabi does not have: the `c ? a : b` operator, `++` / `--`, or \
-     `let mut`. The message gives the Nabi form: `if c { a } else { b }`, `x += 1`, or a \
-     plain `let` (variables are mutable).";
+    12 FOREIGN_SYNTAX Parse "no longer reported"
+    "Nabi no longer reports this code. It named forms from other languages; those are now \
+     ordinary syntax errors (E0010). The number is kept so the codes stay without gaps.";
 
     13 STRUCT_LITERAL_IN_HEAD Parse "struct literal in a block head"
     "In the head of `if`, `while`, `match` or `for`, a `{` opens the body, so a struct \

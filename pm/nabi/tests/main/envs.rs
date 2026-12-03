@@ -342,12 +342,6 @@ fn install_libraries_and_executables() {
          libraries of its own `//! nabion` block (installed libraries are for `nabi repl` / `nabi \
          jupyter`)",
     );
-    // `import greet`: the library's `nabi add`.
-    write(&root.join("i.nabi"), "import greet\n");
-    fails(
-        &nabi(&home, &root, &["check", "i.nabi"]),
-        "= help: to use library `greet`, run `nabi add greet i.nabi`, then write `use greet::f;`",
-    );
 
     // A library that does not build is not installed.
     write(
@@ -544,10 +538,4 @@ fn install_registry() {
     ok(&nabi(&home, &root, &["add", "num", "s.nabi"]));
     assert!(read(&file).contains("//!         \"num\": Dep::version(\"^1.0.0\"),\n"));
     assert_eq!(script_out(&home, &root, &["s.nabi"]), "1\n");
-    // `import num`: a library name.
-    write(&root.join("i.nabi"), "import num\n");
-    fails(
-        &nabi(&home, &root, &["check", "i.nabi"]),
-        "= help: to use library `num`, run `nabi add num i.nabi`, then write `use num::f;`",
-    );
 }

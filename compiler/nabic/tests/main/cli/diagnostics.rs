@@ -74,7 +74,7 @@ fn fixes_in_json() {
     let dir = scratch("diag-fix");
     put(
         dir.join("bad.nabi"),
-        "let xs: List<i32> = [1];\nlet n = xs.length();\n",
+        "let xs: List<i32> = [1];\nlet n = xs.lenn();\n",
     )
     .unwrap();
     let out = nabic(
@@ -86,12 +86,12 @@ fn fixes_in_json() {
     let stdout = text(&out.stdout);
     let line = stdout
         .lines()
-        .find(|l| l.contains("no method `length`"))
+        .find(|l| l.contains("no method `lenn`"))
         .unwrap_or_default();
-    // `length` at line 2, col 12, bytes 36..42.
+    // `lenn` at line 2, col 12, bytes 36..40.
     assert!(
         line.contains(
-            r#""fixes":[{"file_name":"bad.nabi","line_start":2,"col_start":12,"byte_start":36,"byte_end":42,"text":"len","title":"use `len`","line_end":2,"col_end":18}]"#
+            r#""fixes":[{"file_name":"bad.nabi","line_start":2,"col_start":12,"byte_start":36,"byte_end":40,"text":"len","title":"use `len`","line_end":2,"col_end":16}]"#
         ),
         "{stdout}"
     );

@@ -406,28 +406,10 @@ pub struct Missing<'a> {
 impl Missing<'_> {
     /// Help for `use <root>::..` when `root` names nothing (none inside a
     /// dependency); a script gets a note when its environment has `root`.
-    fn help(&self, root: &str, module: &str, path: &str) -> Option<(String, Option<String>)> {
+    fn help(&self, root: &str, module: &str) -> Option<(String, Option<String>)> {
         let first = module.split("::").next().unwrap_or_default();
         if self.packages.iter().any(|p| p == first) {
             return None;
-        }
-        // Another language's roots.
-        let other = match root {
-            "crate" => Some("this package's root is `pkg`: write `use pkg::..`".to_owned()),
-            "super" => {
-                let written = path
-                    .strip_prefix(module)
-                    .map_or(path, |r| r.trim_start_matches("::"));
-                let segs: Vec<&str> = written.split("::").collect();
-                Some(format!(
-                    "write the path from the package root: `use {};`",
-                    crate::lower::up_path(module, &segs)
-                ))
-            }
-            _ => None,
-        };
-        if let Some(h) = other {
-            return Some((h, None));
         }
         let Some(script) = self.script else {
             let help = format!(
@@ -713,7 +695,7 @@ pub fn check_use_targets(
             } else if let Some((help, note)) = root
                 .filter(|r| bare && unknown(r))
                 .zip(missing.as_ref())
-                .and_then(|(r, m)| m.help(r, module_path, path))
+                .and_then(|(r, m)| m.help(r, module_path))
             {
                 d = d.with_help(help);
                 if let Some(n) = note {

@@ -4,131 +4,6 @@
 use crate::parser::*;
 
 impl Parser<'_> {
-    /// `c ? a : b` (C, JS) at the cursor, just past `c`'s `?`.
-    pub(crate) fn ternary_ahead(&self) -> bool {
-        if self.prev_kind() != Some(&TokenKind::Question) {
-            return false;
-        }
-        match self.peek() {
-            TokenKind::Ident(w) if !matches!(w.as_str(), "catch" | "finally" | "in" | "where") => {}
-            TokenKind::IntLit(_)
-            | TokenKind::FloatLit(_)
-            | TokenKind::StrLit(_)
-            | TokenKind::CharLit(_)
-            | TokenKind::FStrStart(_)
-            | TokenKind::True
-            | TokenKind::False
-            | TokenKind::None
-            | TokenKind::LParen
-            | TokenKind::LBracket => {}
-            _ => return false,
-        }
-        let line = self.peek_span().line;
-        let mut depth = 0u32;
-        for t in &self.tokens[self.pos..] {
-            if t.span.line != line {
-                return false;
-            }
-            match t.kind {
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    let Some(d) = depth.checked_sub(1) else {
-                        return false;
-                    };
-                    depth = d;
-                }
-                TokenKind::Semi | TokenKind::Eof => return false,
-                TokenKind::Colon if depth == 0 => return true,
-                _ => {}
-            }
-        }
-        false
-    }
-
-    /// `c ? a : b` (no such operator) or Python's `a if c else b` (`cond`
-    /// is `a`): read it whole for the message and keep `cond`.
-    pub(crate) fn ternary(&mut self, cond: Expr) -> Option<Expr> {
-        if self.prev_kind() != Some(&TokenKind::Question) {
-            return self.python_ternary(cond);
-        }
-        let q = self.prev_span()?;
-        let c = self.text_in(cond.span);
-        let c = c.strip_suffix('?').unwrap_or(&c).trim_end().to_owned();
-        let a = self.parse_expr()?;
-        self.expect(&TokenKind::Colon, "`:`")?;
-        let b = self.parse_expr()?;
-        let (a, b) = (self.text_in(a.span), self.text_in(b.span));
-        self.error_help(
-            Code::FOREIGN_SYNTAX,
-            q,
-            "Nabi has no `? :` operator",
-            format!("`if` is an expression: `if {c} {{ {a} }} else {{ {b} }}`"),
-        );
-        Some(cond)
-    }
-
-    /// `i++` / `i--` (C, JS) at the cursor, after `lhs`: there are no
-    /// such operators. Reports and skips them.
-    pub(crate) fn incr_decr(&mut self, lhs: &Expr) -> bool {
-        if self.pending.is_some() {
-            return false;
-        }
-        let tok = |i: usize| self.tokens.get(self.pos + i);
-        let (Some(a), Some(b), Some(c)) = (tok(0), tok(1), tok(2)) else {
-            return false;
-        };
-        let op = match (&a.kind, &b.kind) {
-            (TokenKind::Plus, TokenKind::Plus) => "+",
-            (TokenKind::Minus, TokenKind::Minus) => "-",
-            _ => return false,
-        };
-        let ends = matches!(
-            c.kind,
-            TokenKind::Semi | TokenKind::RParen | TokenKind::RBrace | TokenKind::Eof
-        );
-        if b.span.start != a.span.end || !ends {
-            return false;
-        }
-        let at = Span {
-            end: b.span.end,
-            ..a.span
-        };
-        let x = self.text_in(lhs.span);
-        self.error_help(
-            Code::FOREIGN_SYNTAX,
-            at,
-            format!("Nabi has no `{op}{op}` operator"),
-            format!("write `{x} {op}= 1`"),
-        );
-        self.bump();
-        self.bump();
-        true
-    }
-}
-
-impl Parser<'_> {
-    /// `++i` at the cursor: reports it when the two `+` touch and a name
-    /// follows.
-    pub(crate) fn prefix_incr(&mut self) -> bool {
-        let tok = |i: usize| self.tokens.get(self.pos + i);
-        let (Some(a), Some(b), Some(c)) = (tok(0), tok(1), tok(2)) else {
-            return false;
-        };
-        let (TokenKind::Plus, TokenKind::Ident(x)) = (&b.kind, &c.kind) else {
-            return false;
-        };
-        if b.span.start != a.span.end {
-            return false;
-        }
-        let at = Span {
-            end: b.span.end,
-            ..a.span
-        };
-        let help = format!("write `{x} += 1`");
-        self.error_help(Code::FOREIGN_SYNTAX, at, "Nabi has no `++` operator", help);
-        true
-    }
-
     /// Expression including pipes: `x |> f(a)` is `f(x, a)`, looser
     /// than any other operator (ranges too), left-assoc.
     pub(crate) fn parse_expr(&mut self) -> Option<Expr> {
@@ -354,21 +229,14 @@ impl Parser<'_> {
     /// `catch pat? { .. }` arms and `finally { .. }` around `body`;
     /// loosest binding, so `try a() + b() catch _ { 0 }` covers both.
     pub(crate) fn parse_catch_tail(&mut self, body: Expr) -> Option<Expr> {
-        if !(self.at_kw("catch") || self.at_kw("finally") || self.at_except()) {
+        if !(self.at_kw("catch") || self.at_kw("finally")) {
             return Some(body);
         }
         let mut catches: Vec<CatchArm> = Vec::new();
-        while self.at_kw("catch") || self.at_except() {
+        while self.at_kw("catch") {
             let span = self.peek_span();
-            let except_as = if self.at_except() {
-                self.python_except()
-            } else {
-                self.bump();
-                false
-            };
-            let pat = if except_as {
-                self.python_except_as()?
-            } else if matches!(self.peek(), TokenKind::LBrace) {
+            self.bump();
+            let pat = if matches!(self.peek(), TokenKind::LBrace) {
                 Pattern {
                     kind: PatternKind::Wildcard,
                     span,
@@ -447,8 +315,6 @@ impl Parser<'_> {
                     },
                     span: self.to_prev(span),
                 }
-            } else if let Some(e) = self.rust_prefix() {
-                return e;
             } else {
                 self.parse_primary()?
             },
@@ -474,7 +340,6 @@ impl Parser<'_> {
                 }
                 let is_cast = matches!(self.peek(), TokenKind::As);
                 self.bump();
-                self.python_is_not(lhs.span, is_cast);
                 let ty_span = self.peek_span();
                 let ty = self.parse_cast_type()?;
                 if !is_cast {
@@ -500,9 +365,6 @@ impl Parser<'_> {
                 continue;
             }
 
-            if self.incr_decr(&lhs) {
-                break;
-            }
             let member = self.peek_member_op();
             let Some((sym, _)) = member
                 .map(|(s, _, _)| (s.to_owned(), lhs.span))
@@ -577,9 +439,6 @@ impl Parser<'_> {
             };
             last_none = matches!(assoc, Assoc::None).then(|| (prec, op_of(&lhs)));
             cmp_chain = None;
-        }
-        if min_bp == 0 && (self.ternary_ahead() || self.python_ternary_ahead()) {
-            return self.ternary(lhs);
         }
         Some(lhs)
     }
@@ -918,8 +777,8 @@ impl Parser<'_> {
     }
 
     /// `in` / `!in` (ASCII for U+2208 / U+2209) at the cursor: the operator,
-    /// its token count and, for a misspelling (`! in`, Python's
-    /// `not in`), the error to give when it is taken.
+    /// its token count and, for `! in`, the error to give when it is
+    /// taken.
     pub(crate) fn peek_member_op(&self) -> Option<MemberOp> {
         if self.pending.is_some() {
             return None;
@@ -938,7 +797,6 @@ impl Parser<'_> {
         let bad = match &first.kind {
             TokenKind::Bang if glued => None,
             TokenKind::Bang => Some("space between `!` and `in`"),
-            TokenKind::Ident(w) if w == "not" && !first.raw => Some("`not in` is not an operator"),
             _ => return None,
         };
         Some(("∉", 2, bad.map(|m| (first.span, m))))
@@ -1054,13 +912,10 @@ impl Parser<'_> {
 
     pub(crate) fn parse_call_args_inner(&mut self) -> Option<Vec<CallArg>> {
         let mut args = Vec::new();
-        if self.prev_kind() == Some(&TokenKind::LParen) && self.comprehension(self.pos - 1) {
-            return Some(args);
-        }
         while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
             // `name: expr` is a named argument.
             if let Some(name) = self.peek_name() {
-                if matches!(self.peek_next(), Some(TokenKind::Colon)) || self.python_named_arg() {
+                if matches!(self.peek_next(), Some(TokenKind::Colon)) {
                     self.bump_name(); // ident
                     self.bump(); // `:`
                     let value = self.parse_expr()?;

@@ -343,14 +343,7 @@ pub(crate) fn coerce(
             ),
         );
         convert_help(ctx, slot, &v, ann, &what());
-        // `let d: Dict<K, V> = {};` (Python, JS): `{}` is an empty block.
         let slot_name = ctx.ty_name(slot);
-        let base = slot_name.split('<').next().unwrap_or_default();
-        if v.ty == HirTy::Unit && matches!(base, "Dict" | "Set") && ctx.src(v.span) == Some("{}") {
-            ctx.help_last(Some(format!(
-                "`{{}}` is an empty block, not an empty `{base}`; write `{base}::new()`"
-            )));
-        }
         // `let fs = []; fs.push(|x| x + k); fs` into `List<fn(..)>`: the
         // closures took their own type where the list was made.
         let name = ctx

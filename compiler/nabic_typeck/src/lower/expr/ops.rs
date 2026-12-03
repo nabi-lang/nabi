@@ -1124,14 +1124,7 @@ pub(crate) fn lower_short_circuit(
         let rhs_h = lower_expr(ctx, rhs);
         return dispatch_user_op(ctx, op, Fixity::Infix, lhs_h, Some(rhs_h), span);
     }
-    let help = (lhs_h.ty != bool_ty)
-        .then(|| crate::lower::suggest::truthy_help(ctx, &lhs_h))
-        .flatten();
-    let since = ctx.env.sink.diagnostics.borrow().len();
     let lhs_h = coerce(ctx, &bool_ty, lhs_h, &|| "the condition".to_owned());
-    if ctx.env.sink.diagnostics.borrow().len() > since {
-        ctx.help_last(help);
-    }
     // `N > 0 && a[N - 1] == x` at `N = 0`: the right side never runs.
     let dead = u32::from(const_cond(ctx, &lhs_h) == Some(op != "&&"));
     ctx.dead += dead;
@@ -1238,18 +1231,14 @@ pub(crate) fn lower_prefix_typed(
             };
         }
     }
-    let e = ctx.error_expr(
+    ctx.error_expr(
         Code::INVALID_OPERATOR,
         span,
         format!(
             "operator `{op}` cannot be applied to `{}`",
             ctx.ty_name(&operand_h.ty)
         ),
-    );
-    ctx.help_last(crate::lower::suggest::op_habit_help(
-        ctx, op, &operand_h, None,
-    ));
-    e
+    )
 }
 
 /// An operator on a user type calls its trait method (`a + b` is
@@ -1462,10 +1451,7 @@ pub(crate) fn dispatch_user_op_lit(
                      no `impl {shown}<{rn}> for {ty_name}`"
                 ),
             );
-            ctx.help_last(
-                crate::lower::suggest::list_scalar_help(ctx, sym, &lhs, r)
-                    .or_else(|| rhs_mismatch_help(ctx, &lhs, r, &rt, (&ty_name, &rn))),
-            );
+            ctx.help_last(rhs_mismatch_help(ctx, &lhs, r, &rt, (&ty_name, &rn)));
             return e;
         }
         let e = ctx.error_expr(
@@ -1477,12 +1463,6 @@ pub(crate) fn dispatch_user_op_lit(
                  inherent `fn {method}` is not enough)"
             ),
         );
-        ctx.help_last(crate::lower::suggest::op_habit_help(
-            ctx,
-            sym,
-            &lhs,
-            rhs.as_ref(),
-        ));
         return e;
     };
     let sig = ctx.sig_by_id(fn_id);

@@ -94,32 +94,16 @@ impl Parser<'_> {
         if self.eat(&TokenKind::HoleEnd) {
             return Some((expr?, spec, echo));
         }
-        if let (Some(e), Some(conv)) = (&expr, self.python_conversion()) {
+        if expr.is_some() {
             let at = self.peek_span();
-            let x = self.text_in(e.span);
-            let help = if conv == "s" {
-                format!("write `{{{x}}}`: a hole already formats with `Display`")
-            } else {
-                format!("write `{{{x}:?}}`: `:?` formats with `Debug`, as `repr` does")
-            };
-            self.error_help(
-                Code::FSTRING_SYNTAX,
-                at,
-                format!("Nabi has no `!{conv}` conversion"),
-                help,
+            self.diagnostics.push(
+                NabiDiagnostic::error(
+                    Code::FSTRING_SYNTAX,
+                    at,
+                    "unexpected tokens in f-string hole (expected `}`)",
+                )
+                .with_file(self.file.clone()),
             );
-        } else if expr.is_some() {
-            let at = self.peek_span();
-            let d = NabiDiagnostic::error(
-                Code::FSTRING_SYNTAX,
-                at,
-                "unexpected tokens in f-string hole (expected `}`)",
-            )
-            .with_file(self.file.clone());
-            self.diagnostics.push(match self.bang_help() {
-                Some(help) => d.with_help(help).with_fix(at, "", "delete `!`"),
-                None => d,
-            });
         }
         let mut depth = 0u32;
         loop {

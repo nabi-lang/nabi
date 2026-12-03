@@ -12,24 +12,12 @@ impl Parser<'_> {
             .or_else(|| self.cfg_macro())
             .or_else(|| self.include_macro())
             .or_else(|| self.macro_call_expr())
-            .or_else(|| self.rust_macro())
         {
             // A literal or macro call is a primary: postfix applies to it
             // (`date"2024-01-01".days()`, `m!{ .. }.len()`).
             return self.postfix_chain(e, stmt_head);
         }
         let start = self.peek_span();
-        if matches!(
-            self.peek(),
-            TokenKind::LBracket | TokenKind::LBrace | TokenKind::LParen
-        ) && self.comprehension(self.pos)
-        {
-            self.bump();
-            return Some(Expr {
-                kind: ExprKind::Tuple(Vec::new()),
-                span: self.to_prev(start),
-            });
-        }
         let kind = match self.peek().clone() {
             // `<Type as Trait>::method(...)`. At the start of
             // a primary, `<` cannot begin a comparison.
@@ -457,7 +445,7 @@ impl Parser<'_> {
                         span: then_span,
                         kind: ExprKind::Block(then_block),
                     };
-                    let else_body = if self.eat_else() {
+                    let else_body = if self.eat(&TokenKind::Else) {
                         if matches!(self.peek(), TokenKind::If) {
                             self.parse_primary()?
                         } else {
@@ -496,7 +484,7 @@ impl Parser<'_> {
                 } else {
                     let cond = self.parse_head()?;
                     let then_branch = self.parse_block()?;
-                    let else_branch = if self.eat_else() {
+                    let else_branch = if self.eat(&TokenKind::Else) {
                         if matches!(self.peek(), TokenKind::If) {
                             // Chained `else if`: recurse into another primary.
                             Some(Box::new(self.parse_primary()?))
@@ -593,36 +581,6 @@ impl Parser<'_> {
                 } else {
                     ExprKind::Path(path)
                 }
-            }
-            // `self::f` (Rust): not a path start; say so, then read the
-            // rest as the path it meant.
-            TokenKind::SelfLower
-                if matches!(self.peek_next(), Some(TokenKind::ColonColon))
-                    && matches!(
-                        self.tokens.get(self.pos + 2).map(|t| &t.kind),
-                        Some(TokenKind::Ident(_))
-                    ) =>
-            {
-                self.bump();
-                self.bump();
-                let at = Span {
-                    end: self.peek_span().start,
-                    ..start
-                };
-                let name = match self.peek() {
-                    TokenKind::Ident(n) => n.clone(),
-                    _ => unreachable!(),
-                };
-                self.diagnostics.push(
-                    NabiDiagnostic::error(Code::SYNTAX, at, "a path cannot start with `self::`")
-                        .with_file(self.file.clone())
-                        .with_help(format!(
-                            "a path starts at the name: write `{name}`, or `pkg::{name}` from \
-                             the package root"
-                        ))
-                        .with_fix(at, "", "delete `self::`"),
-                );
-                ExprKind::Path(self.parse_path()?)
             }
             TokenKind::SelfLower => {
                 self.bump();
@@ -755,8 +713,6 @@ impl Parser<'_> {
                 };
                 ExprKind::Yield(value)
             }
-            // `++i` (C, JS): no such operator. `--i` is `-(-i)`.
-            TokenKind::Plus if self.prefix_incr() => return None,
             other => {
                 let msg = format!("expected expression, found {}", other.describe());
                 let help = match other {
@@ -1586,5 +1542,15 @@ fn quiet_unused(pat: &mut Pattern, used: &nabic_core::HashSet<&str>) {
             }
         }
         _ => {}
+    }
+}
+
+impl Parser<'_> {
+    /// A `for` head, `pat in iter`.
+    pub(crate) fn parse_for_head(&mut self) -> Option<(Pattern, Expr)> {
+        let pat = self.parse_pattern()?;
+        self.expect_kw("in")?;
+        let iter = self.parse_head()?;
+        Some((pat, iter))
     }
 }

@@ -114,7 +114,7 @@ fn head_origin(expr: &Expr) -> Option<&str> {
     }
 }
 
-/// `self` in a function without it: Python's method that forgot `self`.
+/// `self` in a function without it.
 fn self_outside_method(ctx: &LowerCtx<'_>, span: nabic_diagnostic::Span) -> HirExpr {
     let e = ctx.error_expr(
         Code::OUTSIDE_CONTEXT,
@@ -389,8 +389,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
             };
             // A struct / enum indexes through `Index::index`.
             if matches!(arr_h.ty, HirTy::Struct(_) | HirTy::Enum(_)) {
-                return iter_index(ctx, &arr_h, arr, idx, span)
-                    .unwrap_or_else(|| index_call(ctx, arr_h, "index", idx, &[], span));
+                return index_call(ctx, arr_h, "index", idx, &[], span);
             }
             // `GcBuf<T>`'s `Index` is the unchecked `nabi.buf_get` primitive.
             if let HirTy::GcBuf(elem) = arr_h.ty.clone() {
@@ -409,10 +408,6 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
                         span,
                         format!("cannot index into a value of type `{}`", ctx.ty_name(other)),
                     );
-                    if *other == HirTy::Prim(PrimTy::Str) {
-                        str_index_help(ctx, arr, idx);
-                    }
-                    tuple_index_help(ctx, other, arr, idx);
                     return e;
                 }
             };
@@ -568,47 +563,4 @@ pub(crate) fn hir_binop(
         ty,
         span,
     }
-}
-
-/// `t[0]` on a tuple: its parts are fields, `t.0`.
-fn tuple_index_help(ctx: &LowerCtx<'_>, ty: &HirTy, arr: &Expr, idx: &Expr) {
-    if let (HirTy::Tuple(_), ExprKind::Literal(AstLit::Int(n))) = (ty, &idx.kind) {
-        let t = ctx.src(arr.span).unwrap_or("t");
-        ctx.help_last(Some(format!("a tuple's parts are fields: write `{t}.{n}`")));
-    }
-}
-
-/// `s.split(",")[0]` (Python, JS): an iterator has no positions.
-fn iter_index(
-    ctx: &LowerCtx<'_>,
-    arr_h: &HirExpr,
-    arr: &Expr,
-    idx: &Expr,
-    span: nabic_diagnostic::Span,
-) -> Option<HirExpr> {
-    let has =
-        |ctx: &LowerCtx<'_>, m: &str| matches!(pick_method(ctx, &arr_h.ty, m, None), Ok(Some(_)));
-    if has(ctx, "index") || !has(ctx, "next") || !has(ctx, "nth") {
-        return None;
-    }
-    let shown = ctx.ty_name(&arr_h.ty);
-    let e = ctx.error_expr(
-        Code::INVALID_INDEX,
-        span,
-        format!("cannot index into a value of type `{shown}`"),
-    );
-    let (a, i) = (ctx.src(arr.span), ctx.src(idx.span));
-    let help = match (a, i) {
-        (Some(a), Some(i)) => {
-            let fix = format!("{a}.nth({i})");
-            ctx.fix_last(span, fix.clone(), "take the item with `nth`");
-            format!(
-                "`{shown}` is an iterator, which has no positions: take one item with `{fix}`, \
-                 or keep them all in a list: `let xs = {a}.collect();`"
-            )
-        }
-        _ => format!("`{shown}` is an iterator: take one item with `.nth(i)`"),
-    };
-    ctx.help_last(Some(help));
-    Some(e)
 }

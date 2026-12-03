@@ -1516,8 +1516,8 @@ mod tests {
         let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
         let dir = nabic_core::tmp::test_dir("lint-suggest");
         std::fs::create_dir_all(dir.join("src/geo")).unwrap();
-        // A parent's private item, a parent's item and type from below,
-        // and Rust `super::` in a path and in a `use`.
+        // A parent's private item, and a parent's item and type from
+        // below.
         let mut files = vec![
             (
                 dir.join("src/main.nabi"),
@@ -1533,13 +1533,13 @@ mod tests {
             ),
             (
                 dir.join("src/geo/inner.nabi"),
-                "pub fn g() -> i32 { sides() + super::sides() + h(Point { x: 1 }) }\n\n\
+                "pub fn g() -> i32 { sides() + h(Point { x: 1 }) }\n\n\
                  fn h(p: Point) -> i32 { p.x }\n"
                     .to_owned(),
             ),
             (
                 dir.join("src/geo/edge.nabi"),
-                "use super::sides;\n\npub fn e() -> i32 { sides() }\n".to_owned(),
+                "pub fn e() -> i32 { sides() }\n".to_owned(),
             ),
         ];
         let run = |files: &[(std::path::PathBuf, String)]| {
@@ -1573,30 +1573,14 @@ mod tests {
                         *t = t.replace(&format!("\nfn {name}("), &format!("\npub(pkg) fn {name}("));
                     }
                 }
-                if let Some(p) = help.strip_prefix("write the path from the package root: ") {
-                    let p = p.trim_matches('`');
-                    let (_, text) = a.source_map.file(span.file).unwrap();
-                    if p.starts_with("use ") {
-                        let line = text[..span.start as usize].rfind('\n').map_or(0, |n| n + 1);
-                        let line = text[line..].lines().next().unwrap();
-                        files[i].1 = files[i].1.replacen(line, p, 1);
-                        continue;
-                    }
-                    // The span is the call; the path is up to its `(`.
-                    let written = &text[span.start as usize..span.end as usize];
-                    let path = written.split('(').next().unwrap_or(written);
-                    files[i].1 = files[i].1.replacen(path, p, 1);
-                }
             }
         }
         assert_eq!(
             helps,
             [
-                "write the path from the package root: `use pkg::geo::sides;`",
                 "add `use pkg::geo::Point;` inside `mod inner`",
                 "add `use pkg::geo::sides;`",
                 "add `use pkg::geo::sides;`",
-                "write the path from the package root: `pkg::geo::sides`",
                 "add `use pkg::geo::Point;`",
                 "`helper` has that name, but it is private to module `<root>`: write `pub(pkg)` \
                  before it, so its whole package sees it, and add `use pkg::helper;`",
