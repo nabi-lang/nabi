@@ -176,6 +176,20 @@ pub(crate) fn index_call(
     rest: &[CallArg],
     span: nabic_diagnostic::Span,
 ) -> HirExpr {
+    ctx.index_sugar = true;
+    let h = index_call_inner(ctx, recv_h, method, idx, rest, span);
+    ctx.index_sugar = false;
+    h
+}
+
+fn index_call_inner(
+    ctx: &mut LowerCtx<'_>,
+    recv_h: HirExpr,
+    method: &str,
+    idx: &Expr,
+    rest: &[CallArg],
+    span: nabic_diagnostic::Span,
+) -> HirExpr {
     let mut args = rest.to_vec();
     if !takes_position(ctx, &recv_h.ty, method) {
         args.insert(0, CallArg::Positional(idx.clone()));

@@ -1,7 +1,7 @@
 // expect-error: 18:36: mismatched types: argument 2 of `map` expects `fn(usize) -> f32 + Send + Sync`, found `closure(usize) -> f32`
 // expect-error: 20:32: mismatched types: argument 2 of `for_each` expects `fn(usize) -> () + Send + Sync`
 // expect-error: 22:30: mismatched types: argument 2 of `for_each` expects `fn(usize) -> () + Send + Sync`
-// expect-error: 24:34: mismatched types: argument 2 of `spawn` expects `fn() -> usize + Send`
+// expect-error: 24:34: mismatched types: argument 1 of `spawn` expects `fn() -> usize + Send`
 // expect-error: 26:30: mismatched types: argument 2 of `for_each` expects `fn(usize) -> () + Send + Sync`
 // expect-error: note: the closure captures `table` (type `List<f32>`), which is not `Sync` (collections are not `Sync`: share one read-only with `.freeze()`, or through a `Mutex` to change it)
 // expect-error: help: share `table` read-only, with no copy: `let table = table.freeze();` before the closure; to write parts of it in parallel, give each worker its own part as an item: `par::for_each(table.chunks_mut(n), |part| ..)`
