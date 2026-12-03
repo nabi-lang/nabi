@@ -114,14 +114,34 @@ struct Dot {}
 impl RichDisplay for Dot { fn mime_bundle(self) -> Dict<str, str> { let b: Dict<str, str> = Dict::new(); b[\"text/plain\"] = \"dot\"; b } }
 display(Dot {})
 Dot {}
+xs.map(|x| x * 2)
+1..3
+let n = 1
+n++
+n--
+2
+let ys = []
 ";
     let out = piped(NABI, &["repl", "--nabir", &nabir], input);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
+    // An iterator whose `Debug` is only its name says how to see its
+    // items; a range keeps its `Debug`.
+    let iter = "Map<ListIter<i64>, i64> (an iterator: `.collect()` gives its items)";
     assert_eq!(
         text(&out.stdout),
-        "hello\nQ=3\nQ=3\nD { v: 4 }\nD { v: 4 }\n42\n[1, 2, 3]\n\"hello\"\nD { v: 4 }\ndot\nDot\n",
+        format!(
+            "hello\nQ=3\nQ=3\nD {{ v: 4 }}\nD {{ v: 4 }}\n42\n[1, 2, 3]\n\"hello\"\nD {{ v: 4 }}\ndot\nDot\n\
+             {iter}\n1..3\n2\n"
+        ),
         "stderr: {stderr}"
+    );
+    // `n--` ends its cell (no `n - -2`).
+    assert!(stderr.contains("Nabi has no `++` operator"), "{stderr}");
+    assert!(stderr.contains("Nabi has no `--` operator"), "{stderr}");
+    assert!(
+        stderr.contains("from its cell (a later cell cannot fix it)"),
+        "{stderr}"
     );
 }
 

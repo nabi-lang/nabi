@@ -702,6 +702,10 @@ mod tests {
         assert!(incomplete("let s = \"a\n"));
         assert!(!incomplete("let x =\n42i32;\n"));
         assert!(!incomplete("f(\"(\")\n"));
+        // C's `i++` / `i--` is the compiler's to explain, not an operator
+        // waiting for its operand.
+        assert!(!incomplete("i++\n") && !incomplete("xs[0]--\n"));
+        assert!(incomplete("a -\n") && incomplete("a - -\n"));
     }
 
     #[test]
@@ -1267,8 +1271,11 @@ a;
             .with_tag(tag)
         };
         let one = |tag: Tag, fmt: Fmt| unformattable(&[err(tag, show + 4)], &src, 7, fmt);
-        assert_eq!(one(Tag::NoDisplayHasDebug, Fmt::Display), Some(Fmt::Debug));
-        assert_eq!(one(Tag::NoDisplay, Fmt::Display), Some(Fmt::Type));
+        let iter = |debug| Fmt::Iter { debug };
+        assert_eq!(one(Tag::NoDisplayHasDebug, Fmt::Display), Some(iter(true)));
+        assert_eq!(one(Tag::NoDisplay, Fmt::Display), Some(iter(false)));
+        assert_eq!(one(Tag::None, iter(true)), Some(Fmt::Debug));
+        assert_eq!(one(Tag::None, iter(false)), Some(Fmt::Type));
         assert_eq!(one(Tag::NoDebug, Fmt::Debug), Some(Fmt::Type));
         assert_eq!(one(Tag::NoDebug, Fmt::Type), None);
         assert_eq!(one(Tag::None, Fmt::Display), None);

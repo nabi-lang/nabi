@@ -18,6 +18,7 @@ pub(crate) const METHOD_SYNONYMS: &[(&str, &[&str])] = &[
     ("iter", &["items", "entries"]),
     ("remove", &["delete", "del"]),
     ("join", &["implode"]),
+    ("for_each", &["foreach", "forEach", "each"]),
 ];
 
 /// Iterator methods a collection reaches through `.iter()`.
@@ -219,9 +220,17 @@ pub(crate) fn no_method_help(
     if let Some(h) = callable_field_help(ctx, recv, method, recv_src, span) {
         return h;
     }
-    // `xs.map(..)` on a List: an iterator method.
-    if ITER_METHODS.contains(&method) && has("iter") {
+    // `xs.map(..)` on a List: an iterator method; `xs.forEach(..)` too,
+    // by its Nabi name.
+    let iter_method = ITER_METHODS
+        .iter()
+        .copied()
+        .find(|m| !has(method) && (*m == method || (!has(m) && is_synonym(method, m))));
+    if let Some(m) = iter_method.filter(|_| has("iter")) {
         let r = recv_src.unwrap_or("xs");
+        if m != method {
+            return format!("`{shown}` is not an iterator: write `{r}.iter().{m}(..)`");
+        }
         if let Some(src) = recv_src {
             ctx.fix_last(recv.span, format!("{src}.iter()"), "iterate first");
         }

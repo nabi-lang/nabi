@@ -480,7 +480,17 @@ pub fn incomplete(src: &str) -> bool {
     if depth > 0 {
         return true;
     }
-    tokens.last().is_some_and(|t| continues(&t.kind)) || item_header(&tokens[start..])
+    tokens.last().is_some_and(|t| continues(&t.kind)) && !incr_decr(tokens)
+        || item_header(&tokens[start..])
+}
+
+/// `i++` / `i--` at the end: no operator waiting for its operand, but
+/// C's increment, which the compiler explains.
+fn incr_decr(tokens: &[nabic_lexer::Token]) -> bool {
+    let [.., a, b] = tokens else {
+        return false;
+    };
+    a.kind == b.kind && matches!(a.kind, T::Plus | T::Minus) && a.span.end == b.span.start
 }
 
 /// The brackets still open at the end of `src`.

@@ -1,0 +1,16 @@
+// The length as a field (`.length`, `.size`) in parentheses and on a
+// `str`; JS's `forEach` on a list, which iterates first.
+// expect-error: 13:9: struct `List<i64>` has no field `length`
+// expect-error: help: the length is a method: `xs.len()`
+// expect-error: 14:9: no field `size` on type `str`
+// expect-error: help: the length is a method: `"ab".len()`
+// expect-error: 15:1: no method `forEach` found for type `List<i64>`
+// expect-error: help: `List<i64>` is not an iterator: write `xs.iter().for_each(..)`
+// expect-error: 16:1: no method `foreach` found for type `ListIter<i64>`
+// expect-error: help: did you mean `for_each`?
+let xs = [1, 2];
+let n = 0;
+let k = (xs.length);
+let s = "ab".size;
+xs.forEach(|x| println(x));
+xs.iter().foreach(|x| println(x));
