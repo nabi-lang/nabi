@@ -1175,7 +1175,7 @@ nope(); S { a: 1 }
     let stderr = text(&out.stderr);
     assert_eq!(
         text(&out.stdout),
-        "[1, 2, 3]\n(1, \"a\", [true])\nE\nB(3)\nS\nS\nD { a: 1 }\nT=2\nT\n",
+        "[1, 2, 3]\n(1, \"a\", [true])\nE (no `Debug`: `#[derive(Debug)]` on it shows the value)\nB(3)\nS (no `Debug`: `#[derive(Debug)]` on it shows the value)\nS (no `Debug`: `#[derive(Debug)]` on it shows the value)\nD { a: 1 }\nT=2\nT (no `Debug`: `#[derive(Debug)]` on it shows the value)\n",
         "stderr: {stderr}"
     );
     // A trailing `?` keeps the error's location; a value that cannot show

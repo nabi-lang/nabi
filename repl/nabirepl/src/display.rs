@@ -124,7 +124,8 @@ pub(crate) enum Fmt {
     Iter {
         debug: bool,
     },
-    /// Its type name (an `any` or sum value's: the held type's).
+    /// Its type name (an `any` or sum value's: the held type's), and
+    /// that it has no `Debug` unless it is a function.
     Type,
 }
 
@@ -153,7 +154,16 @@ impl Fmt {
                      {shown} }}"
                 )
             }
-            Self::Type => format!("{n}.type_name_of_val()"),
+            // A bare `P` would read as the value. The note is for a type
+            // of its own with no `Debug`, not a function or an `any` /
+            // sum value (whose held type may have one).
+            Self::Type => format!(
+                "{{ fn __nabi_repl_ty<T>(_: T) -> str {{ T::type_name() }} \
+                 let t = {n}.type_name_of_val(); \
+                 if t.starts_with(\"fn(\") || t.starts_with(\"fn \") \
+                 || t != __nabi_repl_ty({n}) {{ t }} \
+                 else {{ t + \" (no `Debug`: `#[derive(Debug)]` on it shows the value)\" }} }}"
+            ),
         }
     }
 }

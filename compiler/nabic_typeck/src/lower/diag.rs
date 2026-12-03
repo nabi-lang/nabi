@@ -273,6 +273,7 @@ impl<'a> LowerCtx<'a> {
         );
         let help = self
             .len_help(&HirTy::Struct(sid), name, span)
+            .or_else(|| self.dict_key_help(sid, name, span))
             .or_else(|| {
                 nabic_diagnostic::suggest(name, fields.iter().copied())
                     .map(|s| format!("did you mean `{s}`?"))
@@ -285,6 +286,30 @@ impl<'a> LowerCtx<'a> {
             });
         self.help_last(help);
         e
+    }
+
+    /// `d.a` on a `Dict<str, V>` (JS objects, Lua tables): a lookup.
+    fn dict_key_help(
+        &self,
+        sid: StructId,
+        name: &str,
+        span: nabic_diagnostic::Span,
+    ) -> Option<String> {
+        let def = self.struct_def(sid);
+        if leaf_name(expr::enum_base_name(&def.name)) != "Dict"
+            || def.generic_args.first() != Some(&HirTy::Prim(PrimTy::Str))
+        {
+            return None;
+        }
+        let t = self.src(span)?.trim();
+        let d = t
+            .strip_suffix(name)?
+            .trim_end()
+            .strip_suffix('.')?
+            .trim_end();
+        let fix = format!("{d}[\"{name}\"]");
+        self.fix_last(span, fix.clone(), "look the key up");
+        Some(format!("a `Dict` has keys, not fields: write `{fix}`"))
     }
 
     /// `xs.length` / `.size` / `.count` (JS, Java, C#) on a `ty` with a

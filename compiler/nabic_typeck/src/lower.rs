@@ -562,6 +562,9 @@ pub struct LowerCtx<'a> {
     /// Set by a path call whose first argument fills `self`: whether it was
     /// `ref`. Taken by that call's argument lowering.
     explicit_recv: Option<bool>,
+    /// Set by `a[i]`'s desugaring: the next method call's arguments are
+    /// named "the index" / "the value", not `index`'s argument numbers.
+    pub(crate) index_sugar: bool,
     /// The slice expression being lowered fills a generic `SliceMut<T>`
     /// parameter: a list's range is a writable view.
     want_view: bool,
@@ -849,6 +852,7 @@ impl<'a> LowerCtx<'a> {
             discardable_calls: std::cell::RefCell::new(Vec::new()),
             addr_place: false,
             explicit_recv: None,
+            index_sugar: false,
             want_view: false,
             dot_types_only: false,
             dropped_ref_recv: Vec::new(),

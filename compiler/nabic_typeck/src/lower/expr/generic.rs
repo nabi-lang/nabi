@@ -542,6 +542,7 @@ pub(crate) fn call_generic_positional(
     let mut places: Vec<Option<HirExpr>> = vec![None; def.params.len()];
     let has_receiver = receiver.is_some();
     let explicit_recv = ctx.explicit_recv.take();
+    let sugar = take_index_sugar(ctx, callee);
     if let Some(r) = receiver {
         let by_ref = def.params.first().is_some_and(|p| p.by_ref);
         check_path_receiver(ctx, explicit_recv, by_ref, &r, "self", callee);
@@ -747,9 +748,12 @@ pub(crate) fn call_generic_positional(
             Some(t) => {
                 let marks = ctx.env.sink.diagnostics.borrow().len();
                 let (slot, have) = (t.clone(), a.ty.clone());
-                let a = coerce(ctx, t, a, &|| format!("argument {} of `{shown}`", i + 1));
+                let a = coerce(ctx, t, a, &|| arg_label(i, has_receiver, sugar, &shown));
                 if ctx.env.sink.diagnostics.borrow().len() > marks {
                     elem_arg_help(ctx, &slot, &have, &ret_ty, &a);
+                    if has_receiver && i == 1 && !sugar {
+                        push_help(ctx, &shown, &slot, &have, span);
+                    }
                 }
                 a
             }
@@ -1353,4 +1357,66 @@ fn elem_arg_help(ctx: &LowerCtx<'_>, slot: &HirTy, have: &HirTy, ret: &HirTy, a:
             .retain(|n| !n.starts_with("help: convert it with `as`"));
         d.notes.push(format!("help: {help}"));
     });
+}
+
+/// `xs.add(2)` (Java, C#): `add` joins two lists; one item is `push`.
+fn push_help(
+    ctx: &LowerCtx<'_>,
+    shown: &str,
+    slot: &HirTy,
+    have: &HirTy,
+    span: nabic_diagnostic::Span,
+) {
+    if !matches!(
+        shown.rsplit("::").next(),
+        Some("add" | "append" | "push_back")
+    ) {
+        return;
+    }
+    let HirTy::Struct(id) = crate::lower::infer::zonk(ctx, slot) else {
+        return;
+    };
+    let d = ctx.struct_def(id);
+    let have = crate::lower::infer::zonk(ctx, have);
+    let have = crate::lower::infer::literal_default(ctx, &have).unwrap_or(have);
+    let fits = d
+        .generic_args
+        .first()
+        .is_some_and(|e| crate::lower::compat::ty_compatible(e, &have));
+    if leaf_name(enum_base_name(&d.name)) != "List" || !fits {
+        return;
+    }
+    let Some(call) = ctx.src(span) else {
+        return;
+    };
+    let Some((recv, rest)) = call.rsplit_once('.') else {
+        return;
+    };
+    let Some(arg) = rest.split_once('(').and_then(|(_, a)| a.strip_suffix(')')) else {
+        return;
+    };
+    let fix = format!("{recv}.push({arg})");
+    ctx.fix_last(span, fix.clone(), "call `push`");
+    ctx.help_last(Some(format!("to add one item, write `{fix}`")));
+}
+
+/// Whether this call is `a[i]`'s own `index` / `index_set`, not a call
+/// inside the index.
+fn take_index_sugar(ctx: &mut LowerCtx<'_>, callee: &str) -> bool {
+    std::mem::take(&mut ctx.index_sugar) && {
+        let m = ctx.display_path(callee);
+        matches!(m.rsplit("::").next(), Some("index" | "index_set"))
+    }
+}
+
+/// How a mismatch names argument `i` (the receiver counts) of `shown`.
+fn arg_label(i: usize, has_receiver: bool, sugar: bool, shown: &str) -> String {
+    match (has_receiver, i) {
+        (true, 0) if sugar => "the indexed value".to_owned(),
+        (true, 1) if sugar => "the index".to_owned(),
+        (true, 2) if sugar => "`a[i] = ..`".to_owned(),
+        (true, 0) => format!("the receiver of `{shown}`"),
+        (true, _) => format!("argument {i} of `{shown}`"),
+        (false, _) => format!("argument {} of `{shown}`", i + 1),
+    }
 }

@@ -561,6 +561,34 @@ pub(crate) fn mismatch_help(ctx: &LowerCtx<'_>, slot: &HirTy, v: &HirExpr) {
                 Ok(Some(_))
             )
     };
+    // `let r: Result<i64, E> = 1;` / `-> Result<..> { 3 }`: the value
+    // goes in a variant.
+    if let HirTy::Enum(id) = slot {
+        let d = ctx.enum_def(*id);
+        let have = infer::zonk(ctx, &v.ty);
+        let have = infer::literal_default(ctx, &have).unwrap_or(have);
+        let fits = |t: &HirTy| ty_compatible(t, &have) || ty_compatible(t, &v.ty);
+        if leaf_name(expr::enum_base_name(&d.name)) == "Result" && d.generic_args.len() == 2 {
+            let variant = if fits(&d.generic_args[0]) {
+                Some("Ok")
+            } else if fits(&d.generic_args[1]) {
+                Some("Err")
+            } else {
+                None
+            };
+            if let Some(var) = variant {
+                let s = src.unwrap_or("v");
+                let fix = format!("{var}({s})");
+                if src.is_some() {
+                    ctx.fix_last(v.span, fix.clone(), format!("wrap in `{var}`"));
+                }
+                ctx.help_last(Some(format!(
+                    "a `Result` holds the value in a variant: write `{fix}`"
+                )));
+                return;
+            }
+        }
+    }
     if future(&v.ty) && !future(slot) {
         let s = src.unwrap_or("f()");
         ctx.help_last(Some(format!(

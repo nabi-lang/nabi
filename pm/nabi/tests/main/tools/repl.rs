@@ -131,7 +131,7 @@ let ys = []
     assert_eq!(
         text(&out.stdout),
         format!(
-            "hello\nQ=3\nQ=3\nD {{ v: 4 }}\nD {{ v: 4 }}\n42\n[1, 2, 3]\n\"hello\"\nD {{ v: 4 }}\ndot\nDot\n\
+            "hello\nQ=3\nQ=3\nD {{ v: 4 }}\nD {{ v: 4 }}\n42\n[1, 2, 3]\n\"hello\"\nD {{ v: 4 }}\ndot\nDot (no `Debug`: `#[derive(Debug)]` on it shows the value)\n\
              {iter}\n1..3\n2\n"
         ),
         "stderr: {stderr}"

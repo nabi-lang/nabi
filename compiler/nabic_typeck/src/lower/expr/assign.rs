@@ -423,7 +423,25 @@ pub(crate) fn assign_local(
         }
     }
     let slot_ty = ctx.var_ty(local);
+    let marks = ctx.env.sink.diagnostics.borrow().len();
     let value = coerce(ctx, &slot_ty, v, &|| format!("assignment to `{name}`"));
+    // `x = "a"` on an `i64` (Python, JS): a variable keeps its type.
+    if ctx.env.sink.diagnostics.borrow().len() > marks {
+        let bare = ctx
+            .env
+            .sink
+            .diagnostics
+            .borrow()
+            .last()
+            .is_some_and(|d| d.notes.is_empty());
+        if let Some(s) = crate::lower::suggest::short_src(ctx, value.span).filter(|_| bare) {
+            ctx.help_last(Some(format!(
+                "`{name}` keeps the type `{}` it was made with; for a new `{name}`, write \
+                 `let {name} = {s};`",
+                ctx.ty_name(&slot_ty)
+            )));
+        }
+    }
     ctx.store_local(local, value)
 }
 
