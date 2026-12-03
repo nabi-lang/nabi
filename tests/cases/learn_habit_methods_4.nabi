@@ -1,0 +1,29 @@
+// Habits from JS, Java, Python and NumPy: `console.log`, `Math.max`,
+// `string`, an iterator indexed or measured, `join` on numbers,
+// arithmetic on a whole list.
+// expect-error: 21:8: cannot find type `string` in this scope
+// expect-error: help: Nabi has no `string`: write `str`, its one string type
+// expect-error: 22:1: cannot find value `console` in this scope
+// expect-error: help: print a line with `println(x)`, or `print(x)` without one
+// expect-error: 23:5: cannot find value `Math` in this scope
+// expect-error: help: the math functions are methods of the number: `x.abs()`, `a.max(b)`, `x.sqrt()`, `x.pow(2)`; the constants are `f64::PI` and `f64::E`
+// expect-error: 25:5: cannot index into a value of type `Split`
+// expect-error: help: `Split` is an iterator, which has no positions: take one item with `s.split(",").nth(0)`, or keep them all in a list: `let xs = s.split(",").collect();`
+// expect-error: 26:5: no method `len` found for type `Split`
+// expect-error: help: `Split` is an iterator: `s.split(",").count()` counts its items (and uses them up); to keep them, collect them first: `let xs = s.split(",").collect();`
+// expect-error: 27:5: no method `join` found for type `List<i64>`
+// expect-error: help: `join` joins text: make each item text first: `xs.map(|x| f"{x}").collect::<List<str>>().join(..)`
+// expect-error: 28:5: operator `*` cannot be applied to `List<i64>`: it needs `impl ops::Mul for List<i64>` (`mul` from any other trait or an inherent `fn mul` is not enough)
+// expect-error: help: a `List` has no arithmetic; to apply it to each item, write `xs.map(|x| x * 2).collect::<List<i64>>()`
+// expect-error: 29:5: operator `+` cannot be applied to `List<i64>` and `i64`: there is no `impl ops::Add<i64> for List<i64>`
+// expect-error: help: a `List` has no arithmetic; to apply it to each item, write `xs.map(|x| x + 1).collect::<List<i64>>()`
+let xs = [1];
+let t: string = "a";
+console.log(1);
+_ = Math.max(1, 2);
+let s = "a,b";
+_ = s.split(",")[0];
+_ = s.split(",").len();
+_ = xs.join(",");
+_ = xs * 2;
+_ = xs + 1;

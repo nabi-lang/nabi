@@ -1462,7 +1462,10 @@ pub(crate) fn dispatch_user_op_lit(
                      no `impl {shown}<{rn}> for {ty_name}`"
                 ),
             );
-            ctx.help_last(rhs_mismatch_help(ctx, &lhs, r, &rt, (&ty_name, &rn)));
+            ctx.help_last(
+                crate::lower::suggest::list_scalar_help(ctx, sym, &lhs, r)
+                    .or_else(|| rhs_mismatch_help(ctx, &lhs, r, &rt, (&ty_name, &rn))),
+            );
             return e;
         }
         let e = ctx.error_expr(

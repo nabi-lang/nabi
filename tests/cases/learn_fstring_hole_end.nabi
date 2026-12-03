@@ -1,0 +1,3 @@
+// A hole that ends too early names the `}`.
+// expect-error: 3:14: expected expression, found `}` (the end of the f-string hole)
+let s = f"{1+}";
