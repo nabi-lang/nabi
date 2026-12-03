@@ -1378,7 +1378,7 @@ const fn remove_session() {}
 
 /// # Safety
 /// Once, on the main thread.
-pub(crate) unsafe fn main() -> i32 {
+pub(crate) unsafe fn host_main() -> i32 {
     // SAFETY: start-up, before any other thread.
     unsafe {
         *CTL.get() = win::GetStdHandle(win::STD_INPUT_HANDLE);

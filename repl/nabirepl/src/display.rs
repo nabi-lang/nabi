@@ -237,16 +237,18 @@ fn crash(c: &str) -> String {
     m
 }
 
-/// A session symbol as the user knows it: its item path when it is a
-/// mangled Nabi item, without a later cell's `.r<cell>` rename.
+/// A session symbol as the user knows it: its source name when it is a
+/// Nabi item (`Ptr::read`, as backtraces show it), without a later cell's
+/// `.r<cell>` rename.
 fn symbol_name(sym: &str) -> String {
-    let base = sym
-        .rsplit_once(".r")
-        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    let sym = base.map_or(sym, |(b, _)| b);
-    let mangled = sym
+    let sym = sym
         .strip_prefix('_')
         .filter(|s| s.starts_with("_Y"))
         .unwrap_or(sym);
-    nabic_codegen::demangle(mangled).map_or_else(|| sym.to_owned(), |d| d.qualified_name())
+    nabild::trace::demangle(sym).unwrap_or_else(|| {
+        sym.rsplit_once(".r")
+            .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(sym, |(b, _)| b)
+            .to_owned()
+    })
 }

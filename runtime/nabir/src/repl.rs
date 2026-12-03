@@ -77,12 +77,12 @@ const SYM_PREFIX: usize = 0;
 pub unsafe extern "C" fn nabi_repl_host_main(argc: i32, argv: *const *const u8) -> i32 {
     // SAFETY: caller contract.
     #[cfg(unix)]
-    return unsafe { unix::main(argc, argv) };
+    return unsafe { unix::host_main(argc, argv) };
     #[cfg(windows)]
     {
         let _ = (argc, argv);
         // SAFETY: once, on the main thread.
-        unsafe { windows::main() }
+        unsafe { windows::host_main() }
     }
 }
 
