@@ -702,16 +702,6 @@ pub(crate) fn lower_field(
         )));
         return r;
     }
-    if !has_field && name == "await" {
-        let recv = nabic_ast::print::print_expr(target);
-        let r = ctx.error_expr(
-            Code::FOREIGN_SYNTAX,
-            span,
-            "`await` goes before the expression, not after it".to_owned(),
-        );
-        ctx.help_last(Some(format!("write `await {recv}`")));
-        return r;
-    }
     field_access(ctx, target_h, name, span)
 }
 
@@ -733,7 +723,6 @@ pub(crate) fn field_access(
                 span,
                 format!("no field `{name}` on type `{}`", ctx.ty_name(other)),
             );
-            ctx.help_last(ctx.len_help(other, name, span));
             return e;
         }
     };

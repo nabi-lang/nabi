@@ -22,7 +22,6 @@ mod desugar;
 mod diag;
 mod env;
 mod fstring;
-mod habits;
 mod half;
 mod hot;
 mod lookup;
@@ -50,7 +49,7 @@ pub use coro::FN_BLOCK_LABEL;
 pub use incr::{Bodies, BodyCache, Unit};
 pub use resolve::{
     DepScope, SHADOW, hidden_module, hidden_module_msg, implicit_use, is_dependency,
-    module_visibility, root_path, set_packages, set_scopes, set_shadows, unshadowed, up_path,
+    module_visibility, root_path, set_packages, set_scopes, set_shadows, unshadowed,
     visibility_rank, visible_from, visible_paths,
 };
 

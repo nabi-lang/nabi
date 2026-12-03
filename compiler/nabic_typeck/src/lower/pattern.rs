@@ -14,7 +14,6 @@ pub(crate) fn lower_match(
     arms: &[AstMatchArm],
     span: nabic_diagnostic::Span,
 ) -> HirExpr {
-    let since_match = ctx.env.sink.diagnostics.borrow().len();
     let scrut_h = lower_expected(ctx, scrutinee, HirTy::Unknown);
     let scrut_ty = scrut_h.ty.clone();
     if scrut_ty == HirTy::Unknown {
@@ -80,9 +79,6 @@ pub(crate) fn lower_match(
         arm_h.push(HirMatchArm { pat, guard, body });
     }
     crate::lower::expr::rejoin_unnarrowings(ctx, ended);
-    if bad_pattern {
-        crate::lower::habits::result_match(ctx, scrutinee, arms, &scrut_ty, since_match, span);
-    }
     // `let x: T = v else { ... };` is parsed as a two-arm match whose
     // second arm is the else block (parser desugar).
     let is_let_else = matches!(
@@ -1385,20 +1381,6 @@ fn tuple_struct_pattern(
             format!("cannot find enum variant `{}`", segs.join("::")),
         );
         ctx.help_last(ctx.value_help(segs));
-        // Rust's `Some(x)` on a `T | none`: a type-test pattern.
-        if let (["Some"], [arg], HirTy::Sum(vs)) = (segs, args, scrut_ty) {
-            let inner: Vec<String> = vs
-                .iter()
-                .filter(|v| **v != HirTy::None)
-                .map(|v| ctx.ty_name(v))
-                .collect();
-            if let (Some(x), true) = (ctx.src(arg.span), vs.contains(&HirTy::None)) {
-                ctx.help_last(Some(format!(
-                    "Nabi has no `Some`: match on the type; write `{x}: {} => ..` and `none => ..`",
-                    inner.join(" | ")
-                )));
-            }
-        }
         return HirPattern::Wildcard;
     };
     let def = ctx.struct_def(*sid);

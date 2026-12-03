@@ -7,11 +7,10 @@ impl Parser<'_> {
     /// At `name!( .. )` for a registered macro: an item at module level (it
     /// may expand to items).
     pub(crate) fn at_item_macro_call(&self) -> bool {
-        self.at_macro_rules()
-            || !self.meta.is_empty()
-                && self
-                    .macro_head()
-                    .is_some_and(|(q, n, _)| !q.is_empty() || self.meta.find_macro(&n).is_some())
+        !self.meta.is_empty()
+            && self
+                .macro_head()
+                .is_some_and(|(q, n, _)| !q.is_empty() || self.meta.find_macro(&n).is_some())
     }
 
     /// An item rather than a top-level statement? `unsafe` / `async` /
@@ -91,10 +90,6 @@ impl Parser<'_> {
     pub(crate) fn parse_item_lifting(&mut self) -> Option<Item> {
         let span = self.peek_span();
         let from = self.pos;
-        if self.rust_macro_rules() {
-            self.vanished = true;
-            return None;
-        }
         // A `name!(..)` macro at item position expands to items.
         if let Some(items) = self.macro_call_items() {
             let mut it = items.into_iter();

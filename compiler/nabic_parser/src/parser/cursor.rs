@@ -132,10 +132,7 @@ impl Parser<'_> {
         self.diagnostics.push(
             NabiDiagnostic::error(Code::RESERVED_NAME, span, msg)
                 .with_file(self.file.clone())
-                .with_help(format!(
-                    "write `r#{name}` to keep this name, or rename it{}",
-                    reserved_for(name)
-                ))
+                .with_help(format!("write `r#{name}` to keep this name, or rename it"))
                 .with_fix(span, format!("r#{name}"), format!("write `r#{name}`")),
         );
     }
@@ -171,38 +168,6 @@ impl Parser<'_> {
         )
         .with_file(self.file.clone());
         let prev = self.prev_span();
-        if let Some(help) = self.bang_help() {
-            return d
-                .with_span(here, "")
-                .with_help(help)
-                .with_fix(here, "", "delete `!`");
-        }
-        if let Some(py) = self.python_expected(kind) {
-            let d = d.with_span(py.span, "").with_help(py.help);
-            return match py.fix {
-                Some((at, text, title)) => d.with_fix(at, text, title),
-                None => d,
-            };
-        }
-        // `"a" "b"` (C, Python): literals are not joined by being adjacent.
-        let string = |t: &TokenKind| matches!(t, TokenKind::StrLit(_) | TokenKind::RawStrLit(_));
-        if (string(found) || matches!(found, TokenKind::FStrStart(_)))
-            && self
-                .prev_kind()
-                .is_some_and(|t| string(t) || matches!(t, TokenKind::FStrEnd(_)))
-        {
-            let at = Span {
-                end: here.start,
-                ..here
-            };
-            return d
-                .with_span(here, "")
-                .with_help(
-                    "adjacent string literals are not joined: write one literal (`\"ab\"`), or \
-                     join them with `+` (`\"a\" + \"b\"`)",
-                )
-                .with_fix(at, "+ ", "join them with `+`");
-        }
         // `->` where no return type can start: between two values it is
         // an operator only where a trait binds it, so say whether one does.
         if matches!(found, TokenKind::Arrow) && !matches!(kind, TokenKind::FatArrow) {
@@ -281,18 +246,8 @@ impl Parser<'_> {
         // `fucn main`, `retrun x`: an identifier that reads as a
         // misspelled keyword, followed by another word.
         if let Some(TokenKind::Ident(word)) = self.prev_kind() {
-            if matches!(found, TokenKind::Ident(_)) || keyword_alias(word).is_some() {
-                let import = match found {
-                    TokenKind::Ident(name)
-                        if matches!(word.as_str(), "import" | "include" | "require") =>
-                    {
-                        import_help(&self.file, self.tokens, name)
-                    }
-                    _ => None,
-                };
-                if let Some(k) =
-                    import.or_else(|| keyword_hint(word).map(|k| format!("did you mean `{k}`?")))
-                {
+            if matches!(found, TokenKind::Ident(_)) {
+                if let Some(k) = keyword_hint(word).map(|k| format!("did you mean `{k}`?")) {
                     let at = self.prev_span().unwrap_or(here);
                     return d
                         .with_span(here, "")
@@ -312,28 +267,6 @@ impl Parser<'_> {
             .map(|t| &t.kind)
             .take_while(|k| !matches!(k, TokenKind::Semi | TokenKind::LBrace | TokenKind::RBrace))
             .any(|k| matches!(k, TokenKind::If | TokenKind::While))
-    }
-
-    /// `v!` (Swift, TypeScript): a postfix `!` to unwrap, which Nabi does
-    /// not have.
-    pub(crate) fn bang_help(&self) -> Option<String> {
-        if !matches!(self.peek(), TokenKind::Bang)
-            || matches!(
-                self.tokens.get(self.pos + 1).map(|t| &t.kind),
-                Some(TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace)
-            )
-        {
-            return None;
-        }
-        let v = match self.prev_kind()? {
-            TokenKind::Ident(v) => v.as_str(),
-            TokenKind::RParen | TokenKind::RBracket => "v",
-            _ => return None,
-        };
-        Some(format!(
-            "Nabi has no `!` to unwrap; for a value that may be none, write `{v} ?? default`, \
-             `if let x = {v} {{ .. }}`, or `match {v} {{ x: T => .., none => .. }}`"
-        ))
     }
 
     pub(crate) fn prev_span(&self) -> Option<Span> {
@@ -468,18 +401,6 @@ impl Parser<'_> {
 
     pub(crate) fn peek_next(&self) -> Option<TokenKind> {
         self.tokens.get(self.pos + 1).map(|t| t.kind.clone())
-    }
-}
-
-/// What Nabi writes today for the form a reserved keyword would start.
-fn reserved_for(name: &str) -> &'static str {
-    match name {
-        "macro" => "; a macro is a meta block's `@macro`",
-        "defer" => "; code run when a scope ends is `using` or `finally`",
-        "gen" => "; a generator is `yield fn`, `yield { .. }` or `yield || ..`",
-        "do" => "; a loop that tests after the body is `loop { ..; if !cond { break } }`",
-        "dyn" => "; a trait object is `any Trait`",
-        _ => "",
     }
 }
 

@@ -1,0 +1,17 @@
+// Method arguments count from the first one after the receiver; `xs[i]`
+// names the index and the stored value; a bare value where a `Result`
+// is expected goes in a variant.
+// expect-error: 13:9: mismatched types: argument 1 of `push` expects `i64`, found `str`
+// expect-error: 14:8: mismatched types: the index expects `usize`, found `f64`
+// expect-error: help: convert it with `as`: `1.0 as usize`
+// expect-error: 15:9: mismatched types: `a[i] = ..` expects `i64`, found `str`
+// expect-error: 16:27: mismatched types: `let r` expects `Result<i64, str>`, found `i64`
+// expect-error: help: a `Result` holds the value in a variant: write `Ok(1)`
+// expect-error: 17:27: mismatched types: `let e` expects `Result<i64, str>`, found `str`
+// expect-error: help: a `Result` holds the value in a variant: write `Err("no")`
+let xs = [1, 2];
+xs.push("a");
+_ = xs[1.0];
+xs[0] = "b";
+let r: Result<i64, str> = 1;
+let e: Result<i64, str> = "no";

@@ -525,39 +525,3 @@ pub(crate) fn collect_field_visibility(
     }
     out
 }
-
-/// What Nabi writes for another language's type, such as `Option<T>`,
-/// with `T` as written at `span`.
-pub(crate) fn habit_type_help(
-    cur: &str,
-    name: &str,
-    span: nabic_diagnostic::Span,
-    sources: &nabic_diagnostic::SourceMap,
-) -> Option<String> {
-    if let Some(h) = crate::lower::wide_int_help(name) {
-        return Some(h);
-    }
-    let (_, text) = sources.file(span.file)?;
-    let rest = text.get(span.start as usize..)?.strip_prefix(name)?;
-    let args = rest.strip_prefix('<').and_then(|r| {
-        let mut depth = 1;
-        let end = r.find(|c| {
-            depth += match c {
-                '<' => 1,
-                '>' => -1,
-                _ => 0,
-            };
-            depth == 0
-        })?;
-        Some(r[..end].trim())
-    });
-    if let Some(h) = crate::lower::habits::type_help(cur, name, args) {
-        return Some(h);
-    }
-    (name == "Option").then(|| {
-        format!(
-            "Nabi has no `Option`: an optional is `T | none`; write `{} | none`",
-            args.map_or_else(|| "T".to_owned(), crate::lower::habits::nabi_type)
-        )
-    })
-}

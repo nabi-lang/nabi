@@ -751,9 +751,6 @@ pub(crate) fn call_generic_positional(
                 let a = coerce(ctx, t, a, &|| arg_label(i, has_receiver, sugar, &shown));
                 if ctx.env.sink.diagnostics.borrow().len() > marks {
                     elem_arg_help(ctx, &slot, &have, &ret_ty, &a);
-                    if has_receiver && i == 1 && !sugar {
-                        push_help(ctx, &shown, &slot, &have, span);
-                    }
                 }
                 a
             }
@@ -1111,11 +1108,6 @@ pub(crate) fn turbofish_ty(ctx: &LowerCtx<'_>, t: &Ty) -> HirTy {
         at,
         format!("cannot find type `{name}` in this scope"),
     );
-    ctx.help_last(crate::lower::habits::type_help(
-        &ctx.current_module,
-        &name,
-        None,
-    ));
     HirTy::Unknown
 }
 
@@ -1357,47 +1349,6 @@ fn elem_arg_help(ctx: &LowerCtx<'_>, slot: &HirTy, have: &HirTy, ret: &HirTy, a:
             .retain(|n| !n.starts_with("help: convert it with `as`"));
         d.notes.push(format!("help: {help}"));
     });
-}
-
-/// `xs.add(2)` (Java, C#): `add` joins two lists; one item is `push`.
-fn push_help(
-    ctx: &LowerCtx<'_>,
-    shown: &str,
-    slot: &HirTy,
-    have: &HirTy,
-    span: nabic_diagnostic::Span,
-) {
-    if !matches!(
-        shown.rsplit("::").next(),
-        Some("add" | "append" | "push_back")
-    ) {
-        return;
-    }
-    let HirTy::Struct(id) = crate::lower::infer::zonk(ctx, slot) else {
-        return;
-    };
-    let d = ctx.struct_def(id);
-    let have = crate::lower::infer::zonk(ctx, have);
-    let have = crate::lower::infer::literal_default(ctx, &have).unwrap_or(have);
-    let fits = d
-        .generic_args
-        .first()
-        .is_some_and(|e| crate::lower::compat::ty_compatible(e, &have));
-    if leaf_name(enum_base_name(&d.name)) != "List" || !fits {
-        return;
-    }
-    let Some(call) = ctx.src(span) else {
-        return;
-    };
-    let Some((recv, rest)) = call.rsplit_once('.') else {
-        return;
-    };
-    let Some(arg) = rest.split_once('(').and_then(|(_, a)| a.strip_suffix(')')) else {
-        return;
-    };
-    let fix = format!("{recv}.push({arg})");
-    ctx.fix_last(span, fix.clone(), "call `push`");
-    ctx.help_last(Some(format!("to add one item, write `{fix}`")));
 }
 
 /// Whether this call is `a[i]`'s own `index` / `index_set`, not a call

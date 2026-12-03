@@ -271,13 +271,8 @@ impl<'a> LowerCtx<'a> {
                 self.ty_name(&HirTy::Struct(sid))
             ),
         );
-        let help = self
-            .len_help(&HirTy::Struct(sid), name, span)
-            .or_else(|| self.dict_key_help(sid, name, span))
-            .or_else(|| {
-                nabic_diagnostic::suggest(name, fields.iter().copied())
-                    .map(|s| format!("did you mean `{s}`?"))
-            })
+        let help = nabic_diagnostic::suggest(name, fields.iter().copied())
+            .map(|s| format!("did you mean `{s}`?"))
             .or_else(|| {
                 (!fields.is_empty() && fields.len() <= 8).then(|| {
                     let list: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
@@ -288,61 +283,10 @@ impl<'a> LowerCtx<'a> {
         e
     }
 
-    /// `d.a` on a `Dict<str, V>` (JS objects, Lua tables): a lookup.
-    fn dict_key_help(
-        &self,
-        sid: StructId,
-        name: &str,
-        span: nabic_diagnostic::Span,
-    ) -> Option<String> {
-        let def = self.struct_def(sid);
-        if leaf_name(expr::enum_base_name(&def.name)) != "Dict"
-            || def.generic_args.first() != Some(&HirTy::Prim(PrimTy::Str))
-        {
-            return None;
-        }
-        let t = self.src(span)?.trim();
-        let d = t
-            .strip_suffix(name)?
-            .trim_end()
-            .strip_suffix('.')?
-            .trim_end();
-        let fix = format!("{d}[\"{name}\"]");
-        self.fix_last(span, fix.clone(), "look the key up");
-        Some(format!("a `Dict` has keys, not fields: write `{fix}`"))
-    }
-
-    /// `xs.length` / `.size` / `.count` (JS, Java, C#) on a `ty` with a
-    /// `len` method: the method call, offered as a fix.
-    pub(crate) fn len_help(
-        &self,
-        ty: &HirTy,
-        name: &str,
-        span: nabic_diagnostic::Span,
-    ) -> Option<String> {
-        if !suggest::is_synonym(name, "len")
-            || !matches!(expr::pick_method(self, ty, "len", None), Ok(Some(_)))
-        {
-            return None;
-        }
-        // `(xs.length)`: the span holds the parentheses too.
-        let mut t = self.src(span)?.trim();
-        while let Some(inner) = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
-            t = inner.trim();
-        }
-        let r = t
-            .strip_suffix(name)?
-            .trim_end()
-            .strip_suffix('.')?
-            .trim_end();
-        self.fix_last(span, format!("{r}.len()"), "call `len`");
-        Some(format!("the length is a method: `{r}.len()`"))
-    }
-
     /// "did you mean" for an unknown type path: types of the current
     /// module and the primitives.
     pub(crate) fn type_help(&self, segs: &[&str]) -> Option<String> {
-        if let Some(h) = habits::path_help(&self.current_module, segs) {
+        if let Some(h) = leading_colons_help(segs) {
             return Some(h);
         }
         if let Some(h) = self.tier_help(segs, false) {
@@ -378,7 +322,7 @@ impl<'a> LowerCtx<'a> {
     /// scope, then functions / constants / statics of the current module.
     pub(crate) fn value_help(&self, segs: &[&str]) -> Option<String> {
         let [name] = segs else {
-            if let Some(h) = habits::path_help(&self.current_module, segs) {
+            if let Some(h) = leading_colons_help(segs) {
                 return Some(h);
             }
             if let Some(h) = self.tier_help(segs, true) {
@@ -407,36 +351,6 @@ impl<'a> LowerCtx<'a> {
             });
         };
         let name = *name;
-        if let Some(k) = match name {
-            "null" | "nil" | "None" | "NULL" => Some("none"),
-            "True" => Some("true"),
-            "False" => Some("false"),
-            _ => None,
-        } {
-            return Some(format!("use `{k}`"));
-        }
-        // JS's `console.log`, Java's `System.out.println`, JS / Java / C#'s
-        // `Math.abs`.
-        match name {
-            "console" | "System" | "Console" => {
-                return Some(
-                    "print a line with `println(x)`, or `print(x)` without one".to_owned(),
-                );
-            }
-            "Math" => {
-                return Some(
-                    "the math functions are methods of the number: `x.abs()`, `a.max(b)`, \
-                     `x.sqrt()`, `x.pow(2)`; the constants are `f64::PI` and `f64::E`"
-                        .to_owned(),
-                );
-            }
-            _ => {}
-        }
-        if name == "pass" {
-            return Some(
-                "Nabi needs no `pass`: an empty block `{}` is complete; delete it".to_owned(),
-            );
-        }
         let module = self.current_module.as_str();
         let in_module = |k: &'a String| {
             let (m, n) = k.rsplit_once("::").unwrap_or(("", k.as_str()));
@@ -481,13 +395,6 @@ impl<'a> LowerCtx<'a> {
     /// type to pick it: the error and its help, naming the
     /// variant by its shortest path here.
     pub(crate) fn variant_not_in_scope(&self, name: &str) -> Option<(String, String)> {
-        // Another language's spelling has its own help (`none`).
-        if matches!(
-            name,
-            "null" | "nil" | "None" | "NULL" | "True" | "False" | "Some"
-        ) {
-            return None;
-        }
         let names = &self.env.names;
         let cur = self.current_module.as_str();
         let write = |e: &String| {
@@ -845,4 +752,18 @@ pub(crate) fn wide_int_help(name: &str) -> Option<String> {
     Some(format!(
         "Nabi has no `{name}`; use `int` for integers of any size, or `{narrow}`"
     ))
+}
+
+/// `::A` written for an item of this package: a leading `::` starts at
+/// the packages.
+fn leading_colons_help(segs: &[&str]) -> Option<String> {
+    let ("", rest) = segs.split_first().map(|(f, r)| (*f, r.join("::")))? else {
+        return None;
+    };
+    (!rest.is_empty()).then(|| {
+        format!(
+            "a leading `::` names the standard library or a dependency (`::std::fs`): write \
+             `pkg::{rest}` for an item of this package"
+        )
+    })
 }

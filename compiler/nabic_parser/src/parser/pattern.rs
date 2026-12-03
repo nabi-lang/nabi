@@ -374,9 +374,6 @@ impl Parser<'_> {
         if let Some(pat) = self.macro_call_pattern() {
             return Some(pat);
         }
-        if let Some(pat) = self.rust_pattern() {
-            return pat;
-        }
         let span = self.peek_span();
         let num = match self.peek() {
             TokenKind::Minus => self.tokens.get(self.pos + 1).map(|t| &t.kind),

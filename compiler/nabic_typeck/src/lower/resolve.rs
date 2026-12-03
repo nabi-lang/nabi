@@ -619,25 +619,6 @@ pub(crate) fn pkg_path(full: &str) -> String {
     }
 }
 
-/// What a Rust `super::..` path (or a `sup::..` one) written in `cur`
-/// names, from the package root: `pkg::a::b`.
-pub fn up_path(cur: &str, segs: &[&str]) -> String {
-    let ups = segs
-        .iter()
-        .take_while(|s| matches!(**s, "super" | "sup"))
-        .count();
-    let package = package_of(cur);
-    let rel = cur.strip_prefix(package).unwrap_or(cur);
-    let mut parts: Vec<&str> = rel.split("::").filter(|s| !s.is_empty()).collect();
-    parts.truncate(parts.len().saturating_sub(ups));
-    let full: Vec<&str> = std::iter::once(package)
-        .chain(parts)
-        .chain(segs[ups..].iter().copied())
-        .filter(|s| !s.is_empty())
-        .collect();
-    pkg_path(&full.join("::"))
-}
-
 pub(crate) const fn module_display(m: &str) -> &str {
     if m.is_empty() { "<root>" } else { m }
 }

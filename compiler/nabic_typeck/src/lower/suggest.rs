@@ -1,48 +1,7 @@
-//! Help for an unknown method: the names a type answers to, and the
-//! names other languages use for them.
+//! Help for an unknown method: the names a type answers to.
 
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
-use nabic_diagnostic::Code;
-
-/// `(nabi method, names other languages use for it)`.
-pub(crate) const METHOD_SYNONYMS: &[(&str, &[&str])] = &[
-    ("len", &["length", "size", "count", "lenght"]),
-    ("push", &["append", "add", "push_back"]),
-    ("to_uppercase", &["upper", "toUpperCase", "toupper"]),
-    ("to_lowercase", &["lower", "toLowerCase", "tolower"]),
-    ("trim", &["strip"]),
-    ("starts_with", &["startswith", "startsWith"]),
-    ("ends_with", &["endswith", "endsWith"]),
-    ("contains", &["includes", "has"]),
-    ("iter", &["items", "entries"]),
-    ("remove", &["delete", "del"]),
-    ("join", &["implode"]),
-    ("for_each", &["foreach", "forEach", "each"]),
-];
-
-/// Iterator methods a collection reaches through `.iter()`.
-const ITER_METHODS: &[&str] = &[
-    "map",
-    "filter",
-    "filter_map",
-    "flat_map",
-    "fold",
-    "any",
-    "all",
-    "sum",
-    "product",
-    "for_each",
-    "enumerate",
-    "zip",
-    "find",
-    "position",
-    "skip",
-    "take",
-    "rev",
-    "chain",
-    "collect",
-];
 
 /// Names of the methods (taking `self`) a user calls on `ty`, sorted:
 /// visible, and neither they nor their trait's declaration marked
@@ -220,22 +179,6 @@ pub(crate) fn no_method_help(
     if let Some(h) = callable_field_help(ctx, recv, method, recv_src, span) {
         return h;
     }
-    // `xs.map(..)` on a List: an iterator method; `xs.forEach(..)` too,
-    // by its Nabi name.
-    let iter_method = ITER_METHODS
-        .iter()
-        .copied()
-        .find(|m| !has(method) && (*m == method || (!has(m) && is_synonym(method, m))));
-    if let Some(m) = iter_method.filter(|_| has("iter")) {
-        let r = recv_src.unwrap_or("xs");
-        if m != method {
-            return format!("`{shown}` is not an iterator: write `{r}.iter().{m}(..)`");
-        }
-        if let Some(src) = recv_src {
-            ctx.fix_last(recv.span, format!("{src}.iter()"), "iterate first");
-        }
-        return format!("`{shown}` is not an iterator: write `{r}.iter().{method}(..)`");
-    }
     let r = recv_src.unwrap_or("x");
     // A frozen collection never changes: what to change is a copy.
     if let Some(base) = ["FrozenList", "FrozenDict", "FrozenSet"]
@@ -254,24 +197,11 @@ pub(crate) fn no_method_help(
             );
         }
     }
-    // `xs.set(i, v)`: the write is the index operator.
-    if method == "set" && ["List<", "Deque<"].iter().any(|b| shown.starts_with(b)) {
-        return format!(
-            "write `{r}[i] = v`, which panics past the end; check `i < {r}.len()` first to \
-             skip it"
-        );
-    }
     if let Some((plain, help)) = twin_help(ctx, ty, method, &format!("{r}.")) {
         if let Some(at) = method_span(ctx, recv.span, span, method) {
             ctx.fix_last(at, plain, format!("use `{plain}`"));
         }
         return help;
-    }
-    // Python's `Counter(xs).most_common(n)`: the counts are a `Dict`.
-    if method == "most_common" && !shown.starts_with("Dict<") && (has("iter") || has("counts")) {
-        return format!(
-            "`most_common` is a method of the counts: write `{r}.counts().most_common(..)`"
-        );
     }
     // `n.to_f64()`: a number converts with `as` (only floats have `to_f64`).
     if let (HirTy::Prim(p), Some(to)) = (ty, method.strip_prefix("to_")) {
@@ -284,34 +214,7 @@ pub(crate) fn no_method_help(
             };
         }
     }
-    // Python's `",".join(map(str, xs))`: a `List<str>` joins.
-    if method == "join" && !has(method) {
-        if has("next") {
-            let r = recv_src.unwrap_or("it");
-            return format!(
-                "`join` is a method of `List<str>`: write `{r}.collect::<List<str>>().join(..)`"
-            );
-        }
-        if shown.starts_with("List<") || shown.starts_with("Slice<") {
-            return format!(
-                "`join` joins text: make each item text first: \
-                 `{r}.map(|x| f\"{{x}}\").collect::<List<str>>().join(..)`"
-            );
-        }
-    }
-    // `s.split(",").len()`: an iterator counts by walking.
-    if !has(method) && has("next") && has("count") && (method == "len" || is_synonym(method, "len"))
-    {
-        return format!(
-            "`{shown}` is an iterator: `{r}.count()` counts its items (and uses them up); to \
-             keep them, collect them first: `let xs = {r}.collect();`"
-        );
-    }
-    let pick = nabic_diagnostic::suggest_or_synonym(
-        method,
-        names.iter().map(String::as_str),
-        METHOD_SYNONYMS,
-    );
+    let pick = nabic_diagnostic::suggest(method, names.iter().map(String::as_str));
     if let Some(s) = pick {
         if let Some(at) = method_span(ctx, recv.span, span, method) {
             ctx.fix_last(at, s, format!("use `{s}`"));
@@ -452,13 +355,6 @@ fn read_only_view_help(
     ))
 }
 
-/// `name` is another language's word for `target` (`length` for `len`).
-pub(crate) fn is_synonym(name: &str, target: &str) -> bool {
-    METHOD_SYNONYMS
-        .iter()
-        .any(|(t, names)| *t == target && names.contains(&name))
-}
-
 /// `T` of `T | none` (a sum of the rest when there are more).
 pub(crate) fn some_part(ty: &HirTy) -> Option<HirTy> {
     let HirTy::Sum(cases) = ty else {
@@ -522,204 +418,4 @@ pub(crate) fn optional_forms(ctx: &LowerCtx<'_>, v: &str, some: &HirTy) -> Strin
         "write `{v} ?? {d}`, `if let {x} = {v} {{ .. }}`, or \
          `match {v} {{ {x}: {t} => .., none => .. }}`"
     )
-}
-
-/// `v.unwrap()` and kin on `v: T | none`: Nabi has no such methods, so
-/// show the forms that get the value out.
-pub(crate) fn optional_method(
-    ctx: &LowerCtx<'_>,
-    recv: &HirExpr,
-    method: &str,
-    args: &[CallArg],
-    span: Span,
-) -> Option<HirExpr> {
-    const NAMES: &[&str] = &[
-        "unwrap",
-        "expect",
-        "unwrap_or",
-        "unwrap_or_default",
-        "unwrap_or_else",
-        "is_some",
-        "is_none",
-        "ok_or",
-        "get",
-        "value",
-    ];
-    if !NAMES.contains(&method) {
-        return None;
-    }
-    let some = some_part(&recv.ty)?;
-    let v = short_src(ctx, recv.span).filter(|_| recv.span.file == span.file);
-    let what = v.map_or("this value".to_owned(), |v| format!("`{v}`"));
-    let e = ctx.error_expr(
-        Code::NO_METHOD,
-        span,
-        format!(
-            "{what} is `{}` and may be none; Nabi has no `{method}`",
-            ctx.ty_name(&recv.ty)
-        ),
-    );
-    let v = v.unwrap_or("v");
-    let arg = match args {
-        [CallArg::Positional(a)] => short_src(ctx, a.span),
-        _ => None,
-    };
-    let help = match (method, arg) {
-        ("unwrap_or", Some(d)) => {
-            let fix = format!("{v} ?? {d}");
-            ctx.fix_last(span, fix.clone(), format!("use `{fix}`"));
-            format!("write `{fix}`")
-        }
-        ("is_none" | "is_some", _) => {
-            let fix = if method == "is_none" {
-                format!("{v} == none")
-            } else {
-                format!("{v} != none")
-            };
-            ctx.fix_last(span, fix.clone(), format!("use `{fix}`"));
-            format!("write `{fix}`")
-        }
-        _ => optional_forms(ctx, v, &some),
-    };
-    ctx.help_last(Some(help));
-    Some(e)
-}
-
-/// `src` as the receiver of a method call: parenthesised unless it is a
-/// name, call, index or string literal.
-fn receiver(src: &str) -> String {
-    let plain = src
-        .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '(' | ')' | '[' | ']'));
-    let string = src.len() >= 2 && src.starts_with('"') && src.ends_with('"');
-    if plain || string {
-        src.to_owned()
-    } else {
-        format!("({src})")
-    }
-}
-
-fn has_method(ctx: &LowerCtx<'_>, ty: &HirTy, name: &str) -> bool {
-    method_names(ctx, ty).iter().any(|n| n == name)
-}
-
-/// Nabi has no truthiness: the test Python's `if x:` means for `c`.
-pub(crate) fn truthy_help(ctx: &LowerCtx<'_>, c: &HirExpr) -> Option<String> {
-    let x = ctx.src(c.span).unwrap_or("x");
-    // `try? f() is T` has its own help.
-    if crate::lower::compat::try_is_split(x).is_some() {
-        return None;
-    }
-    // An open literal (`let n = 1;`) holds a number.
-    let ty = crate::lower::infer::zonk(ctx, &c.ty);
-    let test = match &ty {
-        HirTy::Sum(ms) if ms.contains(&HirTy::None) => format!("{x} != none"),
-        HirTy::Prim(p) if p.is_int() => format!("{x} != 0"),
-        HirTy::Prim(p) if p.is_float() => format!("{x} != 0.0"),
-        ty if has_method(ctx, ty, "is_empty") => format!("!{}.is_empty()", receiver(x)),
-        _ => return None,
-    };
-    Some(format!("Nabi has no truthiness: write `{test}`"))
-}
-
-/// Help for operator `sym` on `lhs` (and `rhs`) that Python reads
-/// another way: `not xs` for emptiness, `s * 3`.
-pub(crate) fn op_habit_help(
-    ctx: &LowerCtx<'_>,
-    sym: &str,
-    lhs: &HirExpr,
-    rhs: Option<&HirExpr>,
-) -> Option<String> {
-    if let Some(h) = rhs.and_then(|r| list_scalar_help(ctx, sym, lhs, r)) {
-        return Some(h);
-    }
-    let x = receiver(ctx.src(lhs.span).unwrap_or("x"));
-    match rhs {
-        None if sym == "!" && has_method(ctx, &lhs.ty, "is_empty") => Some(format!(
-            "Nabi has no truthiness: an emptiness test is `{x}.is_empty()`"
-        )),
-        Some(r)
-            if sym == "*"
-                && lhs.ty == HirTy::Prim(PrimTy::Str)
-                && matches!(crate::lower::infer::zonk(ctx, &r.ty), HirTy::Prim(p) if p.is_int()) =>
-        {
-            Some(format!(
-                "write `{x}.repeat({})`",
-                ctx.src(r.span).unwrap_or("n")
-            ))
-        }
-        _ => None,
-    }
-}
-
-/// `xs * 2` / `xs + 1` on a list of numbers (`NumPy`, R): item by item
-/// is a `map`.
-pub(crate) fn list_scalar_help(
-    ctx: &LowerCtx<'_>,
-    sym: &str,
-    lhs: &HirExpr,
-    rhs: &HirExpr,
-) -> Option<String> {
-    let num = |t: &HirTy| matches!(t, HirTy::Prim(p) if p.is_int() || p.is_float());
-    let HirTy::Struct(id) = crate::lower::infer::zonk(ctx, &lhs.ty) else {
-        return None;
-    };
-    let d = ctx.struct_def(id);
-    let elem = d.generic_args.first()?;
-    let rt = crate::lower::infer::zonk(ctx, &rhs.ty);
-    if leaf_name(crate::lower::expr::enum_base_name(&d.name)) != "List"
-        || !num(elem)
-        || !(num(&rt) || crate::lower::infer::literal_default(ctx, &rt).is_some_and(|t| num(&t)))
-        || !matches!(sym, "+" | "-" | "*" | "/" | "%")
-    {
-        return None;
-    }
-    let xs = receiver(ctx.src(lhs.span).unwrap_or("xs"));
-    let n = ctx.src(rhs.span).unwrap_or("n");
-    Some(format!(
-        "a `List` has no arithmetic; to apply it to each item, write \
-         `{xs}.map(|x| x {sym} {n}).collect::<{}>()`",
-        ctx.ty_name(&lhs.ty)
-    ))
-}
-
-/// `", ".join(xs)`: Nabi joins from the list.
-pub(crate) fn join_help(ctx: &LowerCtx<'_>, sep: &HirExpr, args: &[CallArg]) -> String {
-    let sep = ctx.src(sep.span).unwrap_or("\", \"");
-    let xs = match args {
-        [CallArg::Positional(e)] => receiver(ctx.src(e.span).unwrap_or("xs")),
-        _ => "xs".to_owned(),
-    };
-    format!("Nabi joins from the list: `{xs}.join({sep})`")
-}
-
-/// The Nabi form of a Python builtin call `name(args)`.
-pub(crate) fn python_builtin_help(name: &str, args: &[&str]) -> Option<String> {
-    let r = |i: usize| receiver(args[i]);
-    let method = |m: &str| format!("write `{}.{m}()`", r(0));
-    Some(match (name, args.len()) {
-        ("len" | "abs" | "round" | "sorted" | "sum" | "enumerate" | "min" | "max", 1) => {
-            method(name)
-        }
-        ("min" | "max", 2) => format!("write `{}.{name}({})`", r(0), args[1]),
-        ("reversed", 1) => method("rev"),
-        ("str", 1) => format!("write `{}.to_str()` or `f\"{{{}}}\"`", r(0), args[0]),
-        ("repr", 1) => format!("write `f\"{{{}:?}}\"`", args[0]),
-        ("list", 1) => method("to_list"),
-        ("set", 1) => method("to_set"),
-        ("Counter", 1) => method("counts"),
-        ("zip", 2) => format!("write `{}.zip({}.iter())`", r(0), r(1)),
-        ("any" | "all", 1) => format!("write `{}.{name}(|x| x)`", r(0)),
-        ("map" | "filter", 2) => format!("write `{}.{name}({})`", r(1), args[0]),
-        ("isinstance", 2) => format!("write `{} is {}`", args[0], args[1]),
-        ("input", 0 | 1) => format!(
-            "write `try io::input({})`",
-            args.first().copied().unwrap_or_default()
-        ),
-        ("open", 1..) => format!(
-            "write `try File::open({})` after `use std::fs::File;`",
-            args.join(", ")
-        ),
-        _ => return None,
-    })
 }

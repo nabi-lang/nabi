@@ -417,49 +417,6 @@ pub(crate) fn operand_text(e: &Expr) -> String {
     }
 }
 
-/// Python's `s[0]` on a `str`: its characters.
-pub(crate) fn str_index_help(ctx: &LowerCtx<'_>, s: &Expr, i: &Expr) {
-    if let (Some(s), Some(i)) = (ctx.src(s.span), ctx.src(i.span)) {
-        ctx.help_last(Some(format!(
-            "a `str` is UTF-8 text, not an array of characters; take one with \
-             `{s}.chars().nth({i})`"
-        )));
-    }
-}
-
-/// Python's `"a {} b".format(x)` as an f-string, `f"a {x} b"`.
-pub(crate) fn format_help(
-    ctx: &LowerCtx<'_>,
-    args: &[CallArg],
-    span: nabic_diagnostic::Span,
-) -> String {
-    let lit = ctx
-        .src(span)
-        .and_then(|t| t.rsplit_once(".format(").map(|(r, _)| r.trim()))
-        .filter(|r| r.len() >= 2 && r.starts_with('"') && r.ends_with('"'));
-    let vals: Vec<&str> = args
-        .iter()
-        .filter_map(|a| match a {
-            CallArg::Positional(e) => ctx.src(e.span),
-            _ => None,
-        })
-        .collect();
-    let filled = lit.and_then(|l| {
-        let parts: Vec<&str> = l[1..l.len() - 1].split("{}").collect();
-        (parts.len() == vals.len() + 1).then(|| {
-            let mut out = parts[0].to_owned();
-            for (v, p) in vals.iter().zip(&parts[1..]) {
-                out.push_str(&format!("{{{v}}}{p}"));
-            }
-            out
-        })
-    });
-    match filled {
-        Some(f) => format!("use an f-string: `f\"{f}\"`"),
-        None => "use an f-string: `f\"..{x}..\"` puts `x` in the text".to_owned(),
-    }
-}
-
 /// A method call on a receiver over open literals: the one choice of
 /// number types that has the method (`9.once()`, `(1, 2).foo()`), else
 /// their defaults, fixed here.
@@ -643,13 +600,7 @@ pub(crate) fn method_call_on(
         if let HirTy::Param(p) = recv_h.ty {
             return crate::lower::bounds::no_method(ctx, p, method, span);
         }
-        if let Some(e) = crate::lower::suggest::optional_method(ctx, &recv_h, method, args, span) {
-            return e;
-        }
         if let Some(e) = sum_no_method(ctx, &recv_h, method, args.is_empty(), span) {
-            return e;
-        }
-        if let Some(e) = crate::lower::habits::throwing_receiver(ctx, &recv_h, method, args, span) {
             return e;
         }
         // No method, so no parameter types for its closures: drop the
@@ -674,13 +625,7 @@ pub(crate) fn method_call_on(
             span,
             format!("no method `{method}` found for type `{ty}`"),
         );
-        let format = (method == "format" && recv_h.ty == HirTy::Prim(PrimTy::Str))
-            .then(|| format_help(ctx, args, span));
-        let join = (method == "join" && recv_h.ty == HirTy::Prim(PrimTy::Str))
-            .then(|| crate::lower::suggest::join_help(ctx, &recv_h, args));
-        let help = format
-            .or(join)
-            .or_else(|| crate::lower::reflect::inspect_help(ctx, &recv_h.ty, method))
+        let help = crate::lower::reflect::inspect_help(ctx, &recv_h.ty, method)
             .unwrap_or_else(|| crate::lower::suggest::no_method_help(ctx, &recv_h, method, span));
         ctx.help_last(Some(help));
         return e;

@@ -1520,29 +1520,7 @@ pub(crate) fn call_item_value(
         let callee_h = lower_path(ctx, p, p.span);
         return call_value(ctx, callee_h, args, span);
     }
-    let since = ctx.env.sink.diagnostics.borrow().len();
-    // Python's `isinstance(x, T)`: `T` is a type, not an unknown value.
-    let typed = usize::from(segs == ["isinstance"] && args.len() == 2);
-    discard_args(ctx, &args[..args.len() - typed]);
-    // `Rc::new(RefCell::new(x))`: the outer call's one error has the whole
-    // Nabi form.
-    let nested = crate::lower::habits::nested_ctors(ctx, segs, args);
-    if !nested.is_empty() {
-        let mut diags = ctx.env.sink.diagnostics.borrow_mut();
-        let mut i = since.min(diags.len());
-        while i < diags.len() {
-            let d = &diags[i];
-            if d.code == Code::UNRESOLVED_NAME
-                && d.primary
-                    .as_ref()
-                    .is_some_and(|l| nested.contains(&l.span.start))
-            {
-                diags.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-    }
+    discard_args(ctx, args);
     if let Some(help) = (segs.len() > 1).then(|| ctx.import_help(segs)).flatten() {
         return ctx.unknown_name(
             Code::UNRESOLVED_NAME,
@@ -1559,14 +1537,9 @@ pub(crate) fn call_item_value(
         .filter(|_| segs.len() == 1)
         .and_then(|n| ctx.variant_not_in_scope(n))
     {
-        let arg = match args {
-            [CallArg::Positional(e)] => ctx.src(e.span),
-            _ => None,
-        };
-        let help = crate::lower::habits::result_help(segs[0], arg, ctx.fn_throws.is_some(), help);
         return ctx.unknown_name(Code::UNRESOLVED_VARIANT, span, msg, Some(help));
     }
-    let help = habit_call_help(ctx, segs, args).or_else(|| ctx.value_help(segs));
+    let help = ctx.value_help(segs);
     ctx.unknown_name(
         Code::UNRESOLVED_NAME,
         span,
@@ -1593,17 +1566,14 @@ pub(crate) fn not_tuple_struct(
         },
         str::to_owned,
     );
-    let msg = match written.as_str() {
-        "int" | "float" => format!("`{written}` is a type, not a conversion function"),
-        _ => format!("`{display}` is not a tuple struct - use `{display} {{ field: ... }}`"),
-    };
+    let msg = format!("`{display}` is not a tuple struct - use `{display} {{ field: ... }}`");
     let e = ctx.error_expr(Code::WRONG_ITEM_FORM, span, msg);
     ctx.help_last(class_call_help(ctx, &written, fields, args));
     e
 }
 
-/// Help for `Name(args)` on a struct with named fields: Python's class
-/// call, or `int(s)` / `float(s)` meaning a parse.
+/// Help for `Name(args)` on a struct with named fields: the struct
+/// literal with those values.
 pub(crate) fn class_call_help(
     ctx: &LowerCtx<'_>,
     written: &str,
@@ -1617,20 +1587,6 @@ pub(crate) fn class_call_help(
             _ => None,
         })
         .collect();
-    let arg = texts.first().copied().unwrap_or("s");
-    match written {
-        "int" => {
-            return Some(format!(
-                "parse text with `try {arg}.parse::<int>()`; a number converts with `x as i64`"
-            ));
-        }
-        "float" => {
-            return Some(format!(
-                "parse text with `try {arg}.parse::<f64>()`; a number converts with `x as f64`"
-            ));
-        }
-        _ => {}
-    }
     if fields.is_empty() || texts.len() != args.len() || texts.len() != fields.len() {
         return None;
     }
@@ -1642,8 +1598,8 @@ pub(crate) fn class_call_help(
     Some(format!("write `{written} {{ {} }}`", inits.join(", ")))
 }
 
-/// `x.f()` on an associated function `f` of a user type: Python's method
-/// without `self`.
+/// `x.f()` on an associated function `f` of a user type: a method takes
+/// `self`.
 pub(crate) fn not_a_method_help(ctx: &LowerCtx<'_>, ty: &HirTy, method: &str) -> Option<String> {
     let user = match ty {
         HirTy::Struct(id) => !nabic_core::in_toolchain(&ctx.struct_def(*id).name),
@@ -1651,32 +1607,6 @@ pub(crate) fn not_a_method_help(ctx: &LowerCtx<'_>, ty: &HirTy, method: &str) ->
         _ => false,
     };
     user.then(|| format!("or, to call it on a value, take `self` first: `fn {method}(self, ..)`"))
-}
-
-/// What Nabi writes for a call another language has: `Some(x)`, `range(n)`.
-pub(crate) fn habit_call_help(
-    ctx: &LowerCtx<'_>,
-    segs: &[&str],
-    args: &[CallArg],
-) -> Option<String> {
-    let texts: Vec<&str> = args
-        .iter()
-        .filter_map(|a| match a {
-            CallArg::Positional(e) => ctx.src(e.span),
-            _ => None,
-        })
-        .collect();
-    match (segs, texts.as_slice()) {
-        (["Some"], [x]) => Some(format!(
-            "Nabi has no `Some`: a `T | none` holds the value itself; write `{x}`"
-        )),
-        (["range"], [n]) => Some(format!("use a range: `0..{n}`")),
-        (["range"], [a, b]) => Some(format!("use a range: `{a}..{b}`")),
-        ([name], _) if texts.len() == args.len() => {
-            crate::lower::suggest::python_builtin_help(name, &texts)
-        }
-        _ => crate::lower::habits::call_help(ctx, segs, args),
-    }
 }
 
 /// `Box::<f64>::f()` on a generic impl, or `Reflect`'s `type_name()` /

@@ -13,7 +13,6 @@ mod expand;
 mod expr;
 mod fns;
 mod fstring;
-mod habits;
 mod impls;
 mod imports;
 mod item;
@@ -847,10 +846,6 @@ impl Parser<'_> {
                 }
                 continue;
             }
-            // Not a statement: it would also be one beside `fn main`.
-            if self.skip_python_def() {
-                continue;
-            }
             let attrs = self.cfg_only_attrs("a statement");
             let marks = (self.pending_stmts.len(), self.lifted.len());
             if let Some(stmt) = self.parse_top_stmt() {
@@ -1025,85 +1020,20 @@ const fn compound_assign_op(tok: &nabic_lexer::TokenKind) -> Option<&'static str
     })
 }
 
-/// Keywords of other languages and their Nabi spelling.
-fn keyword_alias(word: &str) -> Option<&'static str> {
-    Some(match word {
-        "func" | "fun" | "function" | "def" | "fucn" | "fnc" => "fn",
-        "elif" | "elsif" | "elseif" => "else if",
-        "switch" => "match",
-        "var" | "val" => "let",
-        "null" | "nil" | "None" | "NULL" => "none",
-        "class" => "struct",
-        "interface" | "protocol" => "trait",
-        "import" | "include" | "require" => "use",
-        "module" | "namespace" | "package" => "mod",
-        "raise" => "throw",
-        "except" => "catch",
-        _ => return None,
-    })
-}
-
-/// Help for `import name` (or `include` / `require`): `mod` for a sibling
-/// `name.nabi`; `None` (the `use` hint) for a name the file knows; else
-/// `nabi add`.
-fn import_help(file: &str, tokens: &[Token], name: &str) -> Option<String> {
-    let path = std::path::Path::new(file);
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    if dir.join(format!("{name}.nabi")).is_file() {
-        return Some(format!(
-            "to load {name}.nabi, write `mod {name};` then call `{name}::f()` or `use {name}::f;`"
-        ));
-    }
-    if let Some(help) = habits::python::python_module(name) {
-        return Some(help.to_owned());
-    }
-    let declared = tokens.windows(2).any(|w| {
-        w[0].kind == TokenKind::Mod && matches!(&w[1].kind, TokenKind::Ident(n) if n == name)
-    });
-    if declared
-        || matches!(
-            name,
-            "std" | "core" | "bare" | "crate" | "self" | "super" | "pkg" | "sup"
-        )
-    {
-        return None;
-    }
-    // A package's file (under its `src/`) adds to `nabi.nabion`.
-    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let package = abs
-        .ancestors()
-        .skip(1)
-        .find(|d| d.join("src/main.nabi").is_file() || d.join("src/lib.nabi").is_file())
-        .is_some_and(|d| abs.starts_with(d.join("src")));
-    let add = if package {
-        format!("nabi add {name}")
-    } else {
-        format!("nabi add {name} {file}")
-    };
-    Some(format!(
-        "to use library `{name}`, run `{add}`, then write `use {name}::f;`"
-    ))
-}
-
-/// The keyword `word` most likely meant: a known alias, else the
-/// closest reserved or contextual keyword.
+/// The keyword `word` most likely meant: the closest reserved or
+/// contextual keyword.
 pub(crate) fn keyword_hint(word: &str) -> Option<&'static str> {
     const CONTEXTUAL: &[&str] = &[
         "type", "any", "in", "where", "throws", "rethrows", "catch", "finally", "const", "static",
         "extern", "mut", "union", "some",
     ];
-    keyword_alias(word).or_else(|| {
-        nabic_diagnostic::suggest(
-            word,
-            nabic_lexer::token::RESERVED
-                .iter()
-                .chain(CONTEXTUAL)
-                .copied(),
-        )
-    })
+    nabic_diagnostic::suggest(
+        word,
+        nabic_lexer::token::RESERVED
+            .iter()
+            .chain(CONTEXTUAL)
+            .copied(),
+    )
 }
 
 /// The marker statement's fn of a nested fn `f` lifted as `lifted`.

@@ -67,36 +67,6 @@ impl Parser<'_> {
     /// arrays, `any`, `none`, `Self`, and their `T?`.
     pub(crate) fn parse_type_atom(&mut self) -> Option<Ty> {
         let mut t = self.nested(Self::parse_type_atom_inner)?;
-        // `i64[]` (Java, TypeScript, C#): a list type.
-        while matches!(self.peek(), TokenKind::LBracket)
-            && matches!(self.peek_next(), Some(TokenKind::RBracket))
-        {
-            let fix = format!("List<{}>", crate::derive::ty_text(&t));
-            self.bump();
-            let at = Span {
-                end: self.peek_span().end,
-                ..t.span
-            };
-            self.bump();
-            self.error_help(
-                Code::FOREIGN_SYNTAX,
-                at,
-                "Nabi has no `T[]` type",
-                format!("a list is `{fix}`"),
-            );
-            let span = t.span;
-            t = Ty {
-                kind: TyKind::Path(Path {
-                    segments: vec![PathSegment {
-                        name: "List".to_owned(),
-                        generics: vec![t],
-                    }],
-                    span,
-                    origin: None,
-                }),
-                span,
-            };
-        }
         // `T?` binds tighter than `|`. After `x as T` / `x is
         // T` a `?` is the type's (write `(x as T)?`), but `??` coalesces.
         loop {
@@ -131,9 +101,6 @@ impl Parser<'_> {
     pub(crate) fn parse_type_atom_inner(&mut self) -> Option<Ty> {
         if let Some(ty) = self.macro_call_type() {
             return Some(ty);
-        }
-        if let Some(ty) = self.rust_type() {
-            return ty;
         }
         let start = self.peek_span();
         if self.at_some_type() {
@@ -327,9 +294,6 @@ impl Parser<'_> {
                     TokenKind::Eof | TokenKind::Shr | TokenKind::GtEq | TokenKind::ShrEq
                 )
             {
-                if p.rust_lifetime(true) {
-                    continue;
-                }
                 // Const argument: a literal, `-lit`, or
                 // `{ expr }`.
                 if matches!(
