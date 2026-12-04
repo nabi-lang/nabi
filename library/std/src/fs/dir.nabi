@@ -417,17 +417,18 @@ impl Dir {
 
     /// `fsync` the directory itself, so that a file created, renamed or
     /// removed in it stays so after a crash: after `rename(tmp, name)`,
-    /// `sync` the directory holding `name`. Windows has nothing to do, nor
-    /// has `Dir::root()`, which is no directory. Some filesystems refuse
-    /// it with an error.
-    #[cfg(not(target_os = "windows"))]
+    /// `sync` the directory holding `name`. Windows and WASI have nothing
+    /// to do (a WASI host opens directories read-only), nor has
+    /// `Dir::root()`, which is no directory. Some filesystems refuse it
+    /// with an error.
+    #[cfg(not(any(target_os = "windows", target_os = "wasi")))]
     pub fn sync(self) throws (IoError) {
         if self.fd() < 0 { return; }
         try check(unsafe { nabi_os_fsync(self.fd(), 0) } as i64, self.path);
     }
 
-    /// `fsync` the directory itself; Windows has nothing to do.
-    #[cfg(target_os = "windows")]
+    /// `fsync` the directory itself; Windows and WASI have nothing to do.
+    #[cfg(any(target_os = "windows", target_os = "wasi"))]
     pub fn sync(self) throws (IoError) {}
 
     /// The entries of this directory.
