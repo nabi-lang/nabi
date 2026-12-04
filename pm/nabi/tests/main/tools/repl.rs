@@ -120,19 +120,25 @@ let n = 1
 n++
 n--
 2
+print(\"a\")
+1 + 1
+print(\"b\")
+println(\"c\")
+print(\"d\"); 3
 let ys = []
 ";
     let out = piped(NABI, &["repl", "--nabir", &nabir], input);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     // An iterator whose `Debug` is only its name says how to see its
-    // items; a range keeps its `Debug`.
+    // items; a range keeps its `Debug`. A value starts its own line after
+    // output that did not end one; output alone runs on, as in a script.
     let iter = "Map<ListIter<i64>, i64> (an iterator: `.collect()` gives its items)";
     assert_eq!(
         text(&out.stdout),
         format!(
             "hello\nQ=3\nQ=3\nD {{ v: 4 }}\nD {{ v: 4 }}\n42\n[1, 2, 3]\n\"hello\"\nD {{ v: 4 }}\ndot\nDot (no `Debug`: `#[derive(Debug)]` on it shows the value)\n\
-             {iter}\n1..3\n2\n"
+             {iter}\n1..3\n2\na\n2\nbc\nd\n3\n"
         ),
         "stderr: {stderr}"
     );
