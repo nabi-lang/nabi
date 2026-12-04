@@ -1482,8 +1482,11 @@ pub(crate) unsafe fn host_main() -> i32 {
                 continue;
             }
         }
-        crate::stdio::nabi_stdio_flush();
         let out = shown();
+        if !out.is_empty() {
+            crate::stdio::end_line();
+        }
+        crate::stdio::nabi_stdio_flush();
         ctl_print(format_args!("ok {}\n", out.len()));
         ctl_write(out);
     }

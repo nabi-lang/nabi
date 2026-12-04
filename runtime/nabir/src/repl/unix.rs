@@ -464,6 +464,9 @@ pub(crate) unsafe fn host_main(argc: i32, argv: *const *const u8) -> i32 {
             cell();
             libc::signal(libc::SIGINT, libc::SIG_IGN);
             VERDICT_FD.store(-1, Ordering::SeqCst);
+            if !shown().is_empty() {
+                crate::stdio::end_line();
+            }
             crate::stdio::nabi_stdio_flush();
             libc::write(verdict[1], c"".as_ptr().cast(), 1);
             libc::close(verdict[1]);

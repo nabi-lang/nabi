@@ -92,6 +92,9 @@ static IN: Buf = Buf::new();
 static AT_EXIT: AtomicBool = AtomicBool::new(false);
 /// `isatty(1)`: -1 unknown, then 0 / 1.
 static TTY: AtomicI32 = AtomicI32::new(-1);
+/// The last byte written to stdout was not `\n` (and no stdin read
+/// came after it).
+static MID_LINE: AtomicBool = AtomicBool::new(false);
 
 fn tty() -> bool {
     let t = TTY.load(Ordering::Relaxed);
@@ -147,10 +150,22 @@ fn out(parts: &[&[u8]]) -> i32 {
             newline |= p.contains(&b'\n');
         }
     }
+    if let Some(last) = parts.iter().rev().find_map(|p| p.last()) {
+        MID_LINE.store(*last != b'\n', Ordering::Relaxed);
+    }
     if newline && tty() {
         r = r.min(drain(data, len, true));
     }
     r
+}
+
+/// End stdout's line if the last write left it open: a REPL cell's
+/// value does not follow its `print("a")` on the same line.
+#[allow(dead_code)] // only the REPL host calls it
+pub fn end_line() {
+    if MID_LINE.load(Ordering::Relaxed) {
+        out(&[b"\n"]);
+    }
 }
 
 /// `parts` to fd 1 or 2.
@@ -257,8 +272,10 @@ pub extern "C" fn nabi_set_stdin_hook(hook: Option<extern "C" fn(*mut u8, usize)
     );
 }
 
-/// One read of stdin, parked.
+/// One read of stdin, parked. A prompt before it counts as ended: the
+/// terminal echoes the line typed after it.
 pub fn read0(dst: *mut u8, len: usize) -> isize {
+    MID_LINE.store(false, Ordering::Relaxed);
     let h = IN_HOOK.load(Ordering::Acquire);
     if h.is_null() {
         // SAFETY: caller passes a writable region of `len` bytes.
