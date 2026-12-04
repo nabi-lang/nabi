@@ -120,14 +120,15 @@ mirror=${NABI_MIRROR:-https://nabi-lang-artifacts.s3.us-east-1.amazonaws.com/mir
 sha256() { (shasum -a 256 "$1" 2> /dev/null || sha256sum "$1") | cut -d' ' -f1; }
 
 # $1 downloaded into the cache, checked against SHA-256 $3: from the
-# mirror, else from $2.
+# mirror, else from $2, retried on any error (a dropped HTTP/2 stream
+# is curl error 92, which --retry alone does not retry).
 fetch() {
   file=$cache/$1
   if [ ! -f "$file" ]; then
     mkdir -p "$(dirname "$file")"
     if ! curl -fsSL --retry 3 -o "$file.part" "$mirror/$3" 2> /dev/null ||
       [ "$(sha256 "$file.part")" != "$3" ]; then
-      curl -fsSL --retry 3 -o "$file.part" "$2"
+      curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o "$file.part" "$2"
     fi
     mv "$file.part" "$file"
   fi

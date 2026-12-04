@@ -61,7 +61,7 @@ echo "$sources" | while read -r sum url; do
     echo "have $sum ${url##*/}"
     continue
   fi
-  curl -fsSL --retry 3 -o "$tmp/file" "$url"
+  curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o "$tmp/file" "$url"
   got=$( (shasum -a 256 "$tmp/file" 2> /dev/null || sha256sum "$tmp/file") | cut -d' ' -f1)
   if [ "$got" != "$sum" ]; then
     echo "checksum mismatch for $url: $got" >&2
