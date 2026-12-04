@@ -564,7 +564,7 @@ pub fn write_atomic<P: AsPath, D: AsBytes>(path: P, data: D) throws (IoError) {
 }
 
 /// `fsync` the directory `path`, so a file created, renamed or removed
-/// in it stays so after a crash (`Dir::sync`; Windows: nothing to do).
+/// in it stays so after a crash (`Dir::sync`; Windows and WASI: nothing to do).
 pub fn sync_dir<P: AsPath>(path: P) throws (IoError) {
     let d = try Dir::root().open_dir(path);
     try d.sync() catch e { try d.close() catch _ {}; throw e; };
