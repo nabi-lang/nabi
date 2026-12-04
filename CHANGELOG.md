@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.1.13 (2026-12-04)
+
+<!-- begin summary -->
+Summary: A REPL that keeps values by their public types and says why a cell crashed, and errors that state only Nabi's own rules.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- The REPL keeps values whose types come from a package's private modules, runs package functions taking `any Trait`, and names the function a crashed cell died in (#135, #136, #137, #138)
+- Errors no longer special-case other languages' forms (`let mut`, `++`, `null`, `Vec`, ...); they are ordinary errors, and E0012 is no longer reported (#142)
+<!-- end highlights -->
+
+### Added
+
+- Hints for `Map`, `ArrayList`, `Dictionary`, `++i`, `.length` in more places, `forEach`, and out of range integer literals (#139)
+- Hints for `list.add(x)`, `dict.key`, a bare value in a `Result` slot, and assigning a value of another type (#140)
+- Hints for `console.log`, `Math.*`, `string`, `T[]`, indexing or measuring an iterator, `join` on non-text items, and arithmetic on a whole list (#141)
+
+### Fixed
+
+- The REPL keeps a value whose type comes from a private module by its public path, so cells after `10g + 10.2kg` no longer fail with E0034 (#135)
+- In the REPL, a package function taking `any Trait` (like `sparse::cg`) no longer crashes the cell (#136)
+- In the REPL, a comment after a statement's `;` no longer turns it into a parse error (#136)
+- In the REPL, a cell that crashes says how (signal or exception, address) and in which function, instead of "the cell failed" (#137)
+- In the REPL, a method chain split over lines starting with `.` is one cell in piped input, `:load` and Jupyter (#137)
+- A debugger's `b main` on a macOS program built with `-g` could also find the runtime's REPL entry (#138)
+- In the REPL, a crash in a method names it `Type::method` (#138)
+- The REPL says when a value is an iterator and how to see its items, and no longer joins `n--` with the next line (#139)
+- Method-call errors number arguments from the first one after the receiver, and indexing errors say "the index" instead of naming `index` (#140)
+- The REPL says when a value has no `Debug` instead of printing a bare type name (#140)
+- Parse errors in an f-string hole name the token they found (#141)
+
+### Removed
+
+- Errors and helps that named forms from other languages (`let mut`, `++`, `? :`, `def`, `null`, `Vec`, `.length`, `unwrap`, ...); those are ordinary errors now, and E0012 is no longer reported (#142)
+
+<!-- silent: #133 -->
+
 ## 0.1.12 (2026-12-01)
 
 <!-- begin summary -->
