@@ -99,8 +99,10 @@ fn links(p: &Path) -> u64 {
     std::fs::metadata(p).map_or(0, |m| m.nlink())
 }
 
+// Link counts are not in stable std on windows: hard links out of the
+// root are not checked there.
 #[cfg(not(unix))]
-fn links(_: &Path) -> u64 {
+const fn links(_: &Path) -> u64 {
     1
 }
 
