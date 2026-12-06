@@ -1,0 +1,29 @@
+// expect-exit: 0
+// expect-lint: 14:5 this f-string copies a `str` into a new one: write `s` to use it as is
+// expect-lint: 20:13 this f-string copies a `str` into a new one: write `(a + b)` to use it as is
+// expect-stdout:
+// hi
+// ab 3 [hi] 3.50 hi
+// hi
+
+// `needless_format`: `f"{s}"` of a `str` copies it. A hole of another
+// type, a hole with a spec, and text around the hole are formatting,
+// and are left alone.
+
+fn name(s: str) -> str {
+    f"{s}"
+}
+
+fn main() {
+    let a = "a";
+    let b = "b";
+    let t = f"{a + b}";
+    let n = 3;
+    let shown = f"{n}";
+    let x = 3.5;
+    let fixed = f"{x:.2}";
+    let wrapped = f"[{name("hi")}]";
+    println(name("hi"));
+    println(f"{t} {shown} {wrapped} {fixed} hi");
+    println("hi");
+}

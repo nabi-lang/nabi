@@ -3,163 +3,296 @@
 #[allow(clippy::wildcard_imports)]
 use crate::lint::*;
 
+/// What kind of code a lint finds. Every lint is in exactly one, and
+/// the group sets its default level.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Group {
+    /// Code that is wrong (deny).
+    Correctness,
+    /// Code that is most likely a mistake (warn).
+    Suspicious,
+    /// Code that does nothing, or something simple in a roundabout way
+    /// (warn).
+    Complexity,
+    /// Code that does needless work at run time (warn).
+    Perf,
+    /// Code not written the usual way (warn).
+    Style,
+    /// Stricter checks some code wants and most does not (allow).
+    Pedantic,
+}
+
+impl Group {
+    pub const ALL: [Self; 6] = [
+        Self::Correctness,
+        Self::Suspicious,
+        Self::Complexity,
+        Self::Perf,
+        Self::Style,
+        Self::Pedantic,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Correctness => "correctness",
+            Self::Suspicious => "suspicious",
+            Self::Complexity => "complexity",
+            Self::Perf => "perf",
+            Self::Style => "style",
+            Self::Pedantic => "pedantic",
+        }
+    }
+
+    /// The default level of the group's lints.
+    #[must_use]
+    pub const fn level(self) -> Level {
+        match self {
+            Self::Correctness => Level::Deny,
+            Self::Pedantic => Level::Allow,
+            _ => Level::Warn,
+        }
+    }
+
+    #[must_use]
+    pub const fn desc(self) -> &'static str {
+        match self {
+            Self::Correctness => "code that is wrong",
+            Self::Suspicious => "code that is most likely a mistake",
+            Self::Complexity => "code that does nothing, or something simple in a roundabout way",
+            Self::Perf => "code that does needless work at run time",
+            Self::Style => "code not written the usual way",
+            Self::Pedantic => "stricter checks most code does not want",
+        }
+    }
+}
+
 pub struct Lint {
     pub name: &'static str,
+    pub group: Group,
+    /// The group's level.
     pub default: Level,
     pub desc: &'static str,
     /// The release that added it (`lint --list` shows it).
     pub since: &'static str,
 }
 
-pub(crate) const fn warn(name: &'static str, desc: &'static str) -> Lint {
+impl Lint {
+    /// The same lint, added in release `v`.
+    pub(crate) const fn since(self, v: &'static str) -> Self {
+        Self { since: v, ..self }
+    }
+}
+
+/// A lint of the first release in `group`, at the group's level.
+pub(crate) const fn lint(group: Group, name: &'static str, desc: &'static str) -> Lint {
     Lint {
         name,
-        default: Level::Warn,
+        group,
+        default: group.level(),
         desc,
         since: "0.1.0",
     }
 }
 
-/// Every lint, with its default level.
+/// Every lint, by group.
 pub const LINTS: &[Lint] = &[
-    warn(
-        "unused_variables",
-        "a local or parameter that is never read",
+    lint(
+        Group::Correctness,
+        "nan_comparison",
+        "comparing with NaN is always false (`!=`: true)",
     ),
-    warn(
-        "unused_imports",
-        "a `use` whose name the module never mentions",
-    ),
-    warn("dead_code", "a non-`pub` function nothing calls"),
-    Lint {
-        name: "unused_fields",
-        default: Level::Warn,
-        desc: "a private struct field that is set but never read",
-        since: "0.1.9",
-    },
-    warn(
+    lint(Group::Correctness, "self_assignment", "`x = x;`"),
+    lint(
+        Group::Suspicious,
         "unreachable_code",
         "statements after `return` / `break` / `continue` / `throw` / `panic`",
     ),
-    warn(
+    lint(
+        Group::Suspicious,
         "unused_must_use",
         "the result of a `#[must_use]` function is discarded",
     ),
-    warn(
-        "ignored_error",
-        "a `try? f();` statement silently drops the error",
-    ),
-    Lint {
-        name: "nan_comparison",
-        default: Level::Deny,
-        desc: "comparing with NaN is always false (`!=`: true)",
-        since: "0.1.0",
-    },
-    warn(
-        "bool_comparison",
-        "comparing a `bool` with `true` / `false`",
-    ),
-    Lint {
-        name: "self_assignment",
-        default: Level::Deny,
-        desc: "`x = x;`",
-        since: "0.1.0",
-    },
-    warn("while_true", "`while true` instead of `loop`"),
-    warn(
-        "closed_type_switch",
-        "an `if T is ..` chain whose fallback panics: a trait fits a closed set of types",
-    ),
-    warn("redundant_cast", "`x as T` where `x` already has type `T`"),
-    warn("redundant_clone", "`.clone()` of a primitive value"),
-    warn(
-        "non_snake_case",
-        "functions, locals, parameters and modules are snake_case",
-    ),
-    warn(
-        "non_camel_case_types",
-        "types, traits and variants are UpperCamelCase",
-    ),
-    warn(
-        "non_upper_case_globals",
-        "`const` / `static` names are UPPER_SNAKE_CASE",
-    ),
-    warn(
-        "sup_path",
-        "a `sup::` path or `pub(sub)` outside an inline `mod x { }`: write `pkg::..` or `pub(pkg)`",
-    ),
-    warn(
-        "local_use",
-        "a `use` inside a function body: move it to the top of the file",
-    ),
-    warn("confusable_idents", "identifiers that look alike"),
-    warn(
-        "hidden_chars",
-        "an invisible or unassigned character written directly in a string or comment",
-    ),
-    warn(
-        "deprecated",
-        "use of a `#[deprecated]` function, method, field, type, constant or static",
-    ),
-    warn(
-        "unused_doc_comments",
-        "a doc comment on what is not documented (a statement, an expression, a match arm)",
-    ),
-    warn(
-        "missing_f_prefix",
-        "a plain string holds `{name}` of a local in scope: it needs `f\"..\"`",
-    ),
-    warn(
-        "literal_spread_mismatch",
-        "`f(..[a, b, c])` or `f(..{\"k\": v})` whose literal cannot fill the parameters: the call panics",
-    ),
-    warn(
-        "deprecated_safe",
-        "a call of a `#[deprecated_safe]` function outside `unsafe`",
-    ),
-    warn(
-        "assoc_type_shadowing",
-        "an associated type named like an outer type, which it hides inside its trait or impl",
-    ),
-    warn(
+    lint(
+        Group::Suspicious,
         "unused_result",
         "a statement drops a value other than `()` or `none`: use it, or write `_ = expr;`",
     ),
-    Lint {
-        name: "borrowed_ref_call",
-        default: Level::Warn,
-        desc: "a `ref self` method called on a `Drop` parameter the function only borrows: the change is lost",
-        since: "0.1.9",
-    },
-    warn(
+    lint(
+        Group::Suspicious,
+        "ignored_error",
+        "a `try? f();` statement silently drops the error",
+    ),
+    lint(
+        Group::Suspicious,
+        "closed_type_switch",
+        "an `if T is ..` chain whose fallback panics: a trait fits a closed set of types",
+    ),
+    lint(
+        Group::Suspicious,
+        "deprecated",
+        "use of a `#[deprecated]` function, method, field, type, constant or static",
+    ),
+    lint(
+        Group::Suspicious,
+        "deprecated_safe",
+        "a call of a `#[deprecated_safe]` function outside `unsafe`",
+    ),
+    lint(
+        Group::Suspicious,
+        "confusable_idents",
+        "identifiers that look alike",
+    ),
+    lint(
+        Group::Suspicious,
+        "hidden_chars",
+        "an invisible or unassigned character written directly in a string or comment",
+    ),
+    lint(
+        Group::Suspicious,
+        "missing_f_prefix",
+        "a plain string holds `{name}` of a local in scope: it needs `f\"..\"`",
+    ),
+    lint(
+        Group::Suspicious,
+        "literal_spread_mismatch",
+        "`f(..[a, b, c])` or `f(..{\"k\": v})` whose literal cannot fill the parameters: the call panics",
+    ),
+    lint(
+        Group::Suspicious,
+        "assoc_type_shadowing",
+        "an associated type named like an outer type, which it hides inside its trait or impl",
+    ),
+    lint(
+        Group::Suspicious,
+        "borrowed_ref_call",
+        "a `ref self` method called on a `Drop` parameter the function only borrows: the change is lost",
+    )
+    .since("0.1.9"),
+    lint(
+        Group::Suspicious,
         "resize_while_iterating",
         "`for x in xs` whose body pushes to or removes from `xs`: the loop sees the new length",
     ),
-    warn(
+    lint(
+        Group::Complexity,
+        "unused_variables",
+        "a local or parameter that is never read",
+    ),
+    lint(
+        Group::Complexity,
+        "unused_imports",
+        "a `use` whose name the module never mentions",
+    ),
+    lint(
+        Group::Complexity,
+        "dead_code",
+        "a non-`pub` function nothing calls",
+    ),
+    lint(
+        Group::Complexity,
+        "unused_fields",
+        "a private struct field that is set but never read",
+    )
+    .since("0.1.9"),
+    lint(
+        Group::Complexity,
+        "bool_comparison",
+        "comparing a `bool` with `true` / `false`",
+    ),
+    lint(
+        Group::Complexity,
+        "redundant_cast",
+        "`x as T` where `x` already has type `T`",
+    ),
+    lint(
+        Group::Complexity,
+        "needless_bool",
+        "`if c { true } else { false }`: write `c`",
+    )
+    .since("0.1.14"),
+    lint(
+        Group::Complexity,
+        "identity_op",
+        "`x + 0`, `x - 0`, `x * 1` or `x / 1` on an integer: write `x`",
+    )
+    .since("0.1.14"),
+    lint(
+        Group::Perf,
+        "redundant_clone",
+        "`.clone()` of a primitive value",
+    ),
+    lint(
+        Group::Perf,
+        "needless_format",
+        "`f\"{s}\"` of a `str` `s` copies it: write `s`",
+    )
+    .since("0.1.14"),
+    lint(
+        Group::Style,
+        "while_true",
+        "`while true` instead of `loop`",
+    ),
+    lint(
+        Group::Style,
+        "non_snake_case",
+        "functions, locals, parameters and modules are snake_case",
+    ),
+    lint(
+        Group::Style,
+        "non_camel_case_types",
+        "types, traits and variants are UpperCamelCase",
+    ),
+    lint(
+        Group::Style,
+        "non_upper_case_globals",
+        "`const` / `static` names are UPPER_SNAKE_CASE",
+    ),
+    lint(
+        Group::Style,
+        "sup_path",
+        "a `sup::` path or `pub(sub)` outside an inline `mod x { }`: write `pkg::..` or `pub(pkg)`",
+    ),
+    lint(
+        Group::Style,
+        "local_use",
+        "a `use` inside a function body: move it to the top of the file",
+    ),
+    lint(
+        Group::Style,
+        "unused_doc_comments",
+        "a doc comment on what is not documented (a statement, an expression, a match arm)",
+    ),
+    lint(
+        Group::Style,
         "plain_module_doc",
         "a library's root or `pub` module file that starts with `//` lines but has no `//!` doc",
     ),
-    Lint {
-        name: "missing_docs",
-        default: Level::Allow,
-        desc: "a `pub` item, method or module without a `///` doc comment",
-        since: "0.1.0",
-    },
+    lint(
+        Group::Pedantic,
+        "needless_return",
+        "`return x;` as a function's last statement: end the body with `x`",
+    )
+    .since("0.1.14"),
+    lint(
+        Group::Pedantic,
+        "missing_docs",
+        "a `pub` item, method or module without a `///` doc comment",
+    ),
+    lint(
+        Group::Pedantic,
+        "too_many_params",
+        "a function with more than 7 parameters: group them in a struct",
+    )
+    .since("0.1.14"),
 ];
 
-/// A warning lint of a later release, for test tables with a newer lint.
-#[cfg(test)]
-pub(crate) const fn warn_since(name: &'static str, desc: &'static str) -> Lint {
-    Lint {
-        name,
-        default: Level::Warn,
-        desc,
-        since: "0.2.0",
-    }
-}
+/// The most parameters `too_many_params` lets a function take.
+pub(crate) const MAX_PARAMS: usize = 7;
 
-/// Lint groups usable wherever a lint name is (`all`: every lint;
-/// `warnings`: every warning-level lint, later ones included).
+/// Lint groups usable wherever a lint name is, besides the `Group`s
+/// (`all`: every lint; `warnings`: every warning-level lint, later ones
+/// included). A lint is in one `Group` and in any of these.
 pub(crate) const GROUPS: &[(&str, &[&str])] = &[
     (
         "unused",
@@ -186,7 +319,8 @@ pub(crate) const GROUPS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The lints `name` stands for (a lint, a group, `all`, `warnings`), or
+/// The lints `name` stands for (a lint, a `Group`, a group, `all`,
+/// `warnings`), or
 /// `None` for an unknown name.
 #[must_use]
 pub fn expand(name: &str) -> Option<Vec<&'static str>> {
@@ -210,6 +344,15 @@ pub(crate) fn expand_in(lints: &'static [Lint], name: &str) -> Option<Vec<&'stat
     if let Some(l) = lints.iter().find(|l| l.name == name) {
         return Some(vec![l.name]);
     }
+    if let Some(g) = Group::ALL.iter().find(|g| g.name() == name) {
+        return Some(
+            lints
+                .iter()
+                .filter(|l| l.group == *g)
+                .map(|l| l.name)
+                .collect(),
+        );
+    }
     GROUPS
         .iter()
         .find(|(g, _)| *g == name)
@@ -221,6 +364,7 @@ pub(crate) fn unknown(name: &str, at: &str) -> String {
     let names = LINTS
         .iter()
         .map(|l| l.name)
+        .chain(Group::ALL.iter().map(|g| g.name()))
         .chain(GROUPS.iter().map(|(g, _)| *g))
         .chain(["all", "warnings"]);
     format!(
@@ -256,17 +400,25 @@ pub(crate) const LIBRARY_LEVELS: &[(Level, &str)] = &[(Level::Deny, "missing_doc
 /// `nabi lint --list` text.
 #[must_use]
 pub fn list() -> String {
-    let mut s = String::from("lints (default level, release that added it):\n");
-    for l in LINTS {
+    let mut s = String::from("lints by group (default level, release that added it):\n");
+    for g in Group::ALL {
         s.push_str(&format!(
-            "  {:<24} {:<5} {:<6} {}\n",
-            l.name,
-            l.default.name(),
-            l.since,
-            l.desc
+            "{} ({}): {}\n",
+            g.name(),
+            g.level().name(),
+            g.desc()
         ));
+        for l in LINTS.iter().filter(|l| l.group == g) {
+            s.push_str(&format!(
+                "  {:<24} {:<5} {:<6} {}\n",
+                l.name,
+                l.default.name(),
+                l.since,
+                l.desc
+            ));
+        }
     }
-    s.push_str("groups: all (every lint), warnings (every warning-level lint)");
+    s.push_str("other groups: all (every lint), warnings (every warning-level lint)");
     for (g, ls) in GROUPS {
         s.push_str(&format!(", {g} ({})", ls.join(", ")));
     }

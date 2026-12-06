@@ -642,10 +642,10 @@ standard input is empty. Debug builds only.",
         examples: &[
             ("{tool} lint", "lint the package here"),
             ("{tool} lint -D unused", "make the `unused` lints errors"),
-            ("{tool} lint --list", "every lint and its level"),
+            ("{tool} lint --list", "every lint and its level, by group"),
         ],
         flags: &[
-            ("--list", "every lint and its level"),
+            ("--list", "every lint and its level, by group"),
             (
                 "--check-library",
                 "check every library body, reached or not",

@@ -158,3 +158,66 @@ fn fix_applies_sure_error_fixes() {
     fails(&out, "to fix by hand first; nothing was changed");
     assert_eq!(read(&main), both);
 }
+
+const NEEDLESS: &str = "\
+fn pos(x: i32) -> bool {
+    if x > 0 { true } else { false }
+}
+
+fn out(x: i32) -> bool {
+    if x > 0 || x < -5 { false } else { true }
+}
+
+fn twice(x: i32) -> i32 {
+    return x * 2;
+}
+
+fn name(s: str) -> str {
+    f\"{s}\"
+}
+
+fn main() {
+    let n = 3 + 0;
+    let m = 1 * (n - 1);
+    println(f\"{pos(n)} {out(m)} {twice(m)} {name(\"a\")}\");
+}
+";
+
+const NEEDLESS_FIXED: &str = "\
+fn pos(x: i32) -> bool {
+    x > 0
+}
+
+fn out(x: i32) -> bool {
+    !(x > 0 || x < -5)
+}
+
+fn twice(x: i32) -> i32 {
+    x * 2
+}
+
+fn name(s: str) -> str {
+    s
+}
+
+fn main() {
+    let n = 3;
+    let m = (n - 1);
+    println(f\"{pos(n)} {out(m)} {twice(m)} {name(\"a\")}\");
+}
+";
+
+/// The fixes of `needless_bool`, `needless_return`, `needless_format`
+/// and `identity_op`, applied.
+#[test]
+fn fix_applies_needless_lint_fixes() {
+    let root = scratch("fix-needless");
+    let (home, dir) = (root.join("home"), root.join("app"));
+    write(&dir.join("nabi.nabion"), "Package { name: \"app\" }\n");
+    let main = dir.join("src/main.nabi");
+    write(&main, NEEDLESS);
+    let fix = ["fix", "--allow-dirty", "-W", "needless_return"];
+    ok(&nabi(&home, &dir, &fix));
+    assert_eq!(read(&main), NEEDLESS_FIXED);
+    ok(&nabi(&home, &dir, &["check"]));
+}
