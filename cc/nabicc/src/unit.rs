@@ -32,7 +32,8 @@ pub fn target_info(spec: &TargetSpec, triple: &str) -> Result<Target, String> {
 }
 
 /// The macros `nabi cc` defines past the target's: the standard, and no
-/// vector extensions (it has no intrinsics), no `__int128`.
+/// vector extensions (it has no intrinsics); `__int128` only where it
+/// crosses calls (x86-64, `AArch64`).
 fn defines(f: &Flags, t: &Target) -> String {
     let mut s = String::new();
     s.push_str("#define __nabicc__ 1\n");
@@ -43,8 +44,13 @@ fn defines(f: &Flags, t: &Target) -> String {
     if !f.std.gnu {
         s.push_str("#define __STRICT_ANSI__ 1\n");
     }
+    if !matches!(
+        t.arch,
+        crate::target::Arch::X86_64 | crate::target::Arch::Aarch64
+    ) {
+        s.push_str("#undef __SIZEOF_INT128__\n");
+    }
     for m in [
-        "__SIZEOF_INT128__",
         "__MMX__",
         "__SSE__",
         "__SSE2__",
@@ -90,7 +96,6 @@ fn defines(f: &Flags, t: &Target) -> String {
     ] {
         let _ = writeln!(s, "#undef {m}");
     }
-    let _ = t;
     s
 }
 

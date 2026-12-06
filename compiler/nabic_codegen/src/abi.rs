@@ -227,6 +227,12 @@ fn leaves(ty: &MirTy, at: u32, target: &Target, out: &mut Vec<(u32, u32, Leaf)>)
     }
 }
 
+/// `nabi cc`'s `__int128` (`CKind::Int128`).
+#[must_use]
+pub fn is_int128(ty: &MirTy, target: &Target) -> bool {
+    matches!(ty, MirTy::Struct(id, _) if target.repr(*id).c_kind == CKind::Int128)
+}
+
 /// `f16` / `bf16`.
 fn half(ty: &MirTy, target: &Target) -> bool {
     matches!(ty, MirTy::Struct(id, _) if matches!(target.repr(*id).c_kind, CKind::F16 | CKind::BF16))
@@ -265,7 +271,7 @@ pub fn c_refusal(target: &Target, params: &[MirTy], ret: &MirTy) -> Option<(Stri
             CKind::F16 => ("f16", "_Float16"),
             CKind::BF16 => ("bf16", "__bf16"),
             CKind::Simd => ("Simd", ""),
-            CKind::Plain | CKind::Mask => continue,
+            CKind::Plain | CKind::Mask | CKind::Int128 => continue,
         };
         let arg = i < params.len();
         if k == CKind::Simd {
@@ -385,6 +391,11 @@ pub fn classify(target: &Target, params: &[MirTy], ret: &MirTy, variadic: bool) 
                 .iter()
                 .map(|p| {
                     let size = target.size_align(p).0;
+                    // `__int128`: an even register pair (Apple: any
+                    // two), or 16 aligned bytes of the stack.
+                    if is_int128(p, target) {
+                        return ArgAbi::Coerce(CType::int(128));
+                    }
                     match aapcs_arg(p, target) {
                         ArgAbi::Coerce(CType::Array(2, CScalar::Int(64)))
                             if size == 16 && pair_align(p) == 16 =>
@@ -410,8 +421,11 @@ pub fn classify(target: &Target, params: &[MirTy], ret: &MirTy, variadic: bool) 
                 s @ (1 | 2 | 4 | 8) => Some(CType::int(s * 8)),
                 _ => None,
             };
+            // `__int128` comes back in `xmm0` too, as clang returns it.
             let ret = if let Some(v) = vector(ret, target) {
                 RetAbi::Coerce(v)
+            } else if is_int128(ret, target) {
+                RetAbi::Coerce(CType::Scalar(CScalar::V128))
             } else if is_aggregate(ret) {
                 small(ret).map_or(RetAbi::Sret, RetAbi::Coerce)
             } else {

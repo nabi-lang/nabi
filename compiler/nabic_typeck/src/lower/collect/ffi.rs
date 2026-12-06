@@ -150,7 +150,7 @@ fn c_refusal(
                          (`mask.select(Simd::splat(1), Simd::splat(0))`)",
                     );
                 }
-                crate::CKind::Plain => {}
+                crate::CKind::Plain | crate::CKind::Int128 => {}
             }
             let fields: Vec<HirTy> = match &def.union_kind {
                 Some(u) => u.aliases.iter().map(|(_, t)| t.clone()).collect(),

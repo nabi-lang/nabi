@@ -107,10 +107,11 @@ pub fn write_listed(o: &Obj) -> (Vec<u8>, Option<String>) {
         }
         let bytes = o.sects[&p.sect].data[p.start as usize..p.end as usize].to_vec();
         let first = &o.syms[p.syms[0] as usize].name;
-        let tls = p.syms.iter().any(|s| w.tls.contains(s));
+        let tls = p.sect == Sect::Tls || p.syms.iter().any(|s| w.tls.contains(s));
         let zero = bytes.iter().all(|b| *b == 0) && p.relocs.is_empty();
         let prefix = match p.sect {
-            _ if tls => ".tbss.",
+            _ if tls && zero => ".tbss.",
+            _ if tls => ".tdata.",
             Sect::Data if zero => ".bss.",
             Sect::Data => ".data.",
             _ => ".rodata.",

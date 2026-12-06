@@ -62,7 +62,8 @@ codec_enum!(CKind {
     F16,
     BF16,
     Simd,
-    Mask
+    Mask,
+    Int128
 });
 codec_enum!(NicheVal {
     Int(x0),

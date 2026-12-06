@@ -14,6 +14,10 @@ impl Cx<'_> {
                 let mut out = Vec::new();
                 for (l, init) in items {
                     match self.slots.get(*l as usize).copied() {
+                        Some(Slot::Local(id)) if self.vla_sizes.contains_key(l) => {
+                            let sizes = self.vla_sizes[l].clone();
+                            out.extend(self.vla_decl(id, &sizes, loc)?);
+                        }
                         Some(Slot::Local(id)) => {
                             let ty = self.locals[id as usize].ty;
                             if self.size_of(ty).is_none() && init.is_none() {
@@ -53,7 +57,7 @@ impl Cx<'_> {
                 if out.len() == 1 {
                     return Ok(out.pop().expect("one"));
                 }
-                TS::Block(out)
+                TS::Seq(out)
             }
             StmtKind::Block(ss) => TS::Block(self.stmts(ss)?),
             StmtKind::If(c, a, b) => {
@@ -170,7 +174,7 @@ impl Cx<'_> {
                         let v = self.value(e)?;
                         if self.is_void(ret) {
                             // `return f();` of a void `f` is fine.
-                            TS::Block(vec![
+                            TS::Seq(vec![
                                 TStmt::new(TS::Expr(v), loc),
                                 TStmt::new(TS::Return(None), loc),
                             ])

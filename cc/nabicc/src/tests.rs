@@ -603,15 +603,39 @@ fn refusals_say_what_to_write() {
         ..crate::flags::Flags::default()
     };
     for (i, (src, want)) in [
-        ("void f(int n) { int a[n]; a[0] = 1; }", "malloc"),
+        ("void f(int n) { typedef int t[n]; }", "malloc"),
+        ("unsigned long f(int n) { return sizeof(int[n]); }", "block-scope objects"),
+        ("void f(int n) { int a[n] = {0}; }", "fill it in a loop"),
+        ("void f(int n) { int (*p)[n]; }", "a[i * m + j]"),
+        ("void f(int n, int m, int a[n][m]) {}", "a[i * m + j]"),
+        ("void f(int n) { _Alignas(32) char a[n]; }", "aligned_alloc"),
+        ("void f(int n) { goto l; { int a[n]; l: a[0] = 1; } }", "move the label"),
+        ("void f(int n) { goto l; int a[n]; l: ; }", "move the label"),
+        (
+            "void *f(void) { return __builtin_alloca_with_align(8, 256); }",
+            "from 8 to 128",
+        ),
         (
             "void f(void) { __asm__(\"cpuid\"); }",
             "write the code in C",
         ),
         ("void f(void) { void *p = &&l; l: ; }", "switch"),
         ("int f(void) { return g(); }", "prototype"),
-        ("_Thread_local int x;", "thread"),
-        ("void f(void) { __builtin_alloca(4); }", "malloc"),
+        ("int f(void) { _Thread_local int x; return x; }", "static _Thread_local"),
+        ("int x; _Thread_local int x;", "the same `_Thread_local`"),
+        ("_Thread_local int x; int *p = &x;", "at run time"),
+        (
+            "int g(int, ...); void f(__int128 a) { g(0, a); }",
+            "two `unsigned long long` halves",
+        ),
+        (
+            "int f(__int128 a) { switch (a) { case 1: return 1; } return 0; }",
+            "`if` .. `else",
+        ),
+        (
+            "int f(__int128 a) { return __builtin_popcountll(0) + __builtin_add_overflow(a, a, &a); }",
+            "the operators",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -620,6 +644,82 @@ fn refusals_say_what_to_write() {
         put(&p, src);
         let e = crate::unit::compile(&p, &f, &t).err().unwrap_or_default();
         assert!(e.contains(want), "{src}: {e}");
+    }
+}
+
+/// `__int128`, thread-locals, variable length arrays and `alloca` for
+/// every target: `__int128` crosses calls only where clang's ABI was
+/// checked, and exists only where the target's C has it.
+#[test]
+fn wide_thread_local_vla_for_every_target() {
+    let d = scratch("wide");
+    let src = d.join("w.c");
+    put(
+        &src,
+        "_Thread_local long tl = 3;\n\
+         __thread char buf[16];\n\
+         long sum(int n, int m) {\n\
+         \x20   static _Thread_local int calls;\n\
+         \x20   long a[n][m];\n\
+         \x20   char *p = __builtin_alloca(n);\n\
+         \x20   p[0] = buf[0];\n\
+         \x20   for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) a[i][j] = i + j + tl;\n\
+         \x20   return a[n - 1][m - 1] + sizeof a + ++calls + p[0];\n\
+         }\n\
+         #ifdef __SIZEOF_INT128__\n\
+         static unsigned __int128 mul(unsigned __int128 a, unsigned long b) { return a * b / 3; }\n\
+         long wide(long a) { __int128 x = a; return (long)(mul(x, 7) >> 64) + (x < 0); }\n\
+         #endif\n",
+    );
+    let boundary = d.join("b.c");
+    put(&boundary, "__int128 id(__int128 a) { return a; }\n");
+    let plain = d.join("p.c");
+    put(&plain, "long f(void) { __int128 x = 1; return (long)x; }\n");
+    for name in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "i686-unknown-linux-gnu",
+        "i686-pc-windows-msvc",
+        "armv7-unknown-linux-gnueabihf",
+        "riscv64gc-unknown-linux-gnu",
+        "powerpc64le-unknown-linux-gnu",
+        "s390x-unknown-linux-gnu",
+        "wasm32-wasip2",
+        "wasm32-wasip1-threads",
+        "wasm32-unknown-unknown",
+    ] {
+        let t = nabic_target::TargetSpec::resolve_any(Some(name)).unwrap();
+        for opt in ["0", "2"] {
+            let f = crate::flags::Flags {
+                mode: crate::flags::Mode::Compile,
+                pp: vec!["-nostdlibinc".to_owned()],
+                opt: opt.to_owned(),
+                ..crate::flags::Flags::default()
+            };
+            let o = crate::unit::compile(&src, &f, &t)
+                .unwrap_or_else(|e| panic!("{name} -O{opt}: {e}"));
+            assert!(!o.bytes.is_empty(), "{name}");
+            let b = crate::unit::compile(&boundary, &f, &t);
+            let p = crate::unit::compile(&plain, &f, &t);
+            match t.arch.as_str() {
+                "x86_64" | "aarch64" => {
+                    b.unwrap_or_else(|e| panic!("{name}: {e}"));
+                }
+                // The type where the target's C has it, but not across
+                // calls.
+                _ if p.is_ok() => {
+                    let e = b.err().unwrap_or_default();
+                    assert!(e.contains("pass a pointer to it"), "{name}: {e}");
+                }
+                _ => {
+                    let e = p.err().unwrap_or_default();
+                    assert!(e.contains("not available on"), "{name}: {e}");
+                }
+            }
+        }
     }
 }
 

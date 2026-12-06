@@ -66,6 +66,8 @@ impl Parser<'_, '_> {
             ty,
             kind,
             align: 0,
+            tls: false,
+            vla: Vec::new(),
             loc,
         });
         if let Some(s) = sym {
@@ -190,7 +192,13 @@ impl Parser<'_, '_> {
             if !first {
                 self.attributes(&mut pre)?;
             }
-            let mut d = self.declarator()?;
+            self.vla_ok = matches!(specs.storage, Storage::Auto | Storage::None)
+                && !specs.tls
+                && !specs.attrs.tls;
+            let d = self.declarator();
+            self.vla_ok = false;
+            let mut d = d?;
+            let vla = self.vla_sizes(&mut d.chunks)?;
             d.attrs.merge(&pre);
             self.attributes(&mut d.attrs)?;
             let Some((name, sym, loc)) = d.name.clone() else {
@@ -254,11 +262,14 @@ impl Parser<'_, '_> {
                     }
                 }
             } else {
-                if specs.tls || attrs.tls {
+                let tls = specs.tls || attrs.tls;
+                if tls && specs.storage != Storage::Static {
                     return Err(self.err(
                         loc,
-                        "thread-local variables are not supported by `nabi cc` yet; pass the \
-                         state through a parameter",
+                        &format!(
+                            "a thread-local variable in a block needs `static`: write `static \
+                             _Thread_local` (or `static __thread`) before `{name}`"
+                        ),
                     ));
                 }
                 let kind = match specs.storage {
@@ -269,7 +280,16 @@ impl Parser<'_, '_> {
                 // The name is in scope in its own initializer.
                 let id = self.local(&name, Some(sym), ty, kind, loc);
                 self.locals[id as usize].align = attrs.aligned;
-                let init = if self.eat("=")? {
+                self.locals[id as usize].tls = tls;
+                let init = if !vla.is_empty() && self.at("=")? {
+                    return Err(self.err(
+                        loc,
+                        &format!(
+                            "a variable length array cannot be initialized; declare `{name}` \
+                             without `= ..` and fill it in a loop, or with `memset`"
+                        ),
+                    ));
+                } else if self.eat("=")? {
                     let i = self.initializer()?;
                     let q = self.complete(self.locals[id as usize].ty, &i);
                     self.locals[id as usize].ty = q;
@@ -277,6 +297,7 @@ impl Parser<'_, '_> {
                 } else {
                     None
                 };
+                self.locals[id as usize].vla = vla;
                 items.push((id, init));
                 first = false;
                 if self.eat(",")? {

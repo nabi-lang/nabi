@@ -697,14 +697,16 @@ pub fn assign(
             out.push(parts);
             continue;
         }
-        // AAPCS64 but Apple's: an `i128` takes an even register pair, or
-        // 16 aligned bytes of the stack.
-        if matches!(conv, Conv::WinArm64 | Conv::Aapcs64)
+        // AAPCS64: an `i128` takes an even register pair (Apple: any two
+        // registers), or 16 aligned bytes of the stack, never one of each.
+        if matches!(conv, Conv::WinArm64 | Conv::Aapcs64 | Conv::Darwin64)
             && p.align == 16
             && !p.aggregate
             && p.leaves.len() == 2
         {
-            ngrn += ngrn % 2;
+            if !darwin {
+                ngrn += ngrn % 2;
+            }
             if ngrn + 2 > gpr {
                 ngrn = gpr;
                 stack = stack.next_multiple_of(16);

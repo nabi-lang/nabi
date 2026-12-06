@@ -88,6 +88,10 @@ impl Fb<'_, '_> {
 
     /// `e` for its effects only.
     pub(crate) fn effect(&mut self, e: &TExpr) -> R<()> {
+        if self.is_wide(e.ty) {
+            self.wide(e)?;
+            return Ok(());
+        }
         match &e.kind {
             TK::Conv(x) if self.lx.u.types.is_void(e.ty) => self.effect(x),
             TK::Comma(a, b) => {
@@ -112,6 +116,9 @@ impl Fb<'_, '_> {
     /// A function result or argument: a scalar's value, an aggregate's
     /// value in a local of its MIR type.
     pub(crate) fn value(&mut self, e: &TExpr) -> R<Operand> {
+        if self.is_wide(e.ty) {
+            return self.wide(e);
+        }
         let ty = self.ty(e)?;
         if matches!(ty, MirTy::Prim(_) | MirTy::Unit) {
             return self.val(e);
@@ -275,7 +282,7 @@ impl Fb<'_, '_> {
         }
     }
 
-    fn bin(&mut self, op: PrimOp, p: PrimTy, a: Operand, b: Operand) -> Operand {
+    pub(crate) fn bin(&mut self, op: PrimOp, p: PrimTy, a: Operand, b: Operand) -> Operand {
         let rt = if matches!(
             op,
             PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Le | PrimOp::Gt | PrimOp::Ge
@@ -470,12 +477,18 @@ impl Fb<'_, '_> {
         if let TK::Cmp(c, a, b) = &e.kind {
             return self.compare(*c, a, b);
         }
+        if self.is_wide(e.ty) {
+            return self.truth_wide(e);
+        }
         let ty = self.ty(e)?;
         let v = self.val(e)?;
         Ok(self.cast(v, &ty, &MirTy::Prim(PrimTy::Bool)))
     }
 
     fn compare(&mut self, c: Cmp, a: &TExpr, b: &TExpr) -> R<Operand> {
+        if self.is_wide(a.ty) {
+            return self.compare_wide(c, a, b);
+        }
         let ty = self.ty(a)?;
         let x = self.val(a)?;
         let y = self.val(b)?;
@@ -498,6 +511,9 @@ impl Fb<'_, '_> {
     /// The value of scalar expression `e` (an aggregate: in a local of
     /// its type).
     pub(crate) fn val(&mut self, e: &TExpr) -> R<Operand> {
+        if self.is_wide(e.ty) {
+            return self.wide(e);
+        }
         let ty = self.ty(e)?;
         Ok(match &e.kind {
             TK::Int(v) => match ty {
@@ -542,6 +558,9 @@ impl Fb<'_, '_> {
                 if ty == MirTy::Unit {
                     self.effect(x)?;
                     return Ok(Operand::Const(ConstVal::Unit));
+                }
+                if self.is_wide(x.ty) {
+                    return self.narrow_expr(x, e.ty, e.loc);
                 }
                 let from = self.ty(x)?;
                 let v = self.val(x)?;
@@ -588,11 +607,15 @@ impl Fb<'_, '_> {
             }
             TK::Bin(op, a, b) => {
                 let x = self.val(a)?;
-                let mut y = self.val(b)?;
-                if matches!(op, Arith::Shl | Arith::Shr) {
+                let y = if self.is_wide(b.ty) {
+                    self.wide_count(b, &ty)?
+                } else if matches!(op, Arith::Shl | Arith::Shr) {
                     let bt = self.ty(b)?;
-                    y = self.cast(y, &bt, &ty);
-                }
+                    let y = self.val(b)?;
+                    self.cast(y, &bt, &ty)
+                } else {
+                    self.val(b)?
+                };
                 self.bin(arith_op(*op), prim(&ty), x, y)
             }
             TK::Cmp(c, a, b) => {
@@ -682,16 +705,23 @@ impl Fb<'_, '_> {
                 self.store(&pl, x.clone(), &ty);
                 x
             }
+            TK::OpAssign(op, p, v, op_ty) if self.is_wide(*op_ty) => {
+                self.op_assign_wide(*op, p, v, *op_ty)?
+            }
             TK::OpAssign(op, p, v, op_ty) => {
                 let ot = self.lx.mir_ty(*op_ty, e.loc)?;
                 let pl = self.place(p)?;
                 let old = self.load(&pl, &ty);
                 let old = self.cast(old, &ty, &ot);
-                let mut y = self.val(v)?;
-                if matches!(op, Arith::Shl | Arith::Shr) {
+                let y = if self.is_wide(v.ty) {
+                    self.wide_count(v, &ot)?
+                } else if matches!(op, Arith::Shl | Arith::Shr) {
                     let vt = self.ty(v)?;
-                    y = self.cast(y, &vt, &ot);
-                }
+                    let y = self.val(v)?;
+                    self.cast(y, &vt, &ot)
+                } else {
+                    self.val(v)?
+                };
                 let r = self.bin(arith_op(*op), prim(&ot), old, y);
                 let r = self.cast(r, &ot, &ty);
                 self.store(&pl, r.clone(), &ty);
@@ -821,7 +851,7 @@ impl Fb<'_, '_> {
         )
     }
 
-    fn call(
+    pub(crate) fn call(
         &mut self,
         f: &TExpr,
         args: &[TExpr],
@@ -834,7 +864,17 @@ impl Fb<'_, '_> {
         };
         let mut ops = Vec::new();
         let mut tys = Vec::new();
-        for a in args {
+        for (i, a) in args.iter().enumerate() {
+            if self.is_wide(a.ty) {
+                if i >= ft.params.len() {
+                    return Err(self.lx.err(
+                        a.loc,
+                        "`nabi cc` does not pass `__int128` through `...`; pass a pointer to \
+                         it, or its two `unsigned long long` halves",
+                    ));
+                }
+                self.lx.wide_abi(a.loc)?;
+            }
             tys.push(self.ty(a)?);
             ops.push(self.value(a)?);
         }
@@ -888,6 +928,13 @@ impl Fb<'_, '_> {
         ty: &MirTy,
         loc: nabicc_lex::Loc,
     ) -> R<Operand> {
+        if args.iter().any(|a| self.is_wide(a.ty)) || *ty == self.lx.wide_ty() {
+            return Err(self.lx.err(
+                loc,
+                "`nabi cc` does not take `__int128` in this builtin; use the operators (`a + b`, \
+                 `a == b`), or the builtin on `long long` halves",
+            ));
+        }
         let un = |fb: &mut Self, op: PrimOp, a: &TExpr| -> R<Operand> {
             let at = fb.ty(a)?;
             let v = fb.val(a)?;
@@ -1082,7 +1129,11 @@ impl Fb<'_, '_> {
                     cur
                 }
             }
-            Builtin::Alloca | Builtin::FrameAddress => {
+            Builtin::Alloca => {
+                let n = self.val(&args[0])?;
+                self.alloca(n)
+            }
+            Builtin::FrameAddress => {
                 return Err(self
                     .lx
                     .err(loc, "this builtin is not supported by `nabi cc`"));

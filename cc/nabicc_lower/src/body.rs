@@ -27,6 +27,17 @@ pub(crate) struct Fb<'a, 'b> {
     pub labels: Vec<BlockId>,
     pub brk: Vec<BlockId>,
     pub cont: Vec<BlockId>,
+    /// How many blocks were open at each `break` / `continue` target.
+    pub brk_depth: Vec<usize>,
+    pub cont_depth: Vec<usize>,
+    /// Open blocks: each its key and the variable length arrays it has
+    /// allocated so far.
+    pub vscopes: Vec<(usize, Vec<u32>)>,
+    pub label_paths: std::collections::HashMap<nabicc_sema::LabelId, crate::scope::Path>,
+    /// The `alloca` chain, once used.
+    pub alloca_head: Option<LocalId>,
+    /// Blocks ending in a return.
+    pub returns: Vec<usize>,
     pub body: &'a Body,
 }
 
@@ -40,6 +51,12 @@ pub(crate) fn lower(lx: &mut Lx<'_>, m: &mut MirFunction, b: &Body, _ft: &Func) 
         labels: Vec::new(),
         brk: Vec::new(),
         cont: Vec::new(),
+        brk_depth: Vec::new(),
+        cont_depth: Vec::new(),
+        vscopes: vec![(crate::scope::key(&b.stmts), Vec::new())],
+        label_paths: crate::scope::label_paths(&b.stmts),
+        alloca_head: None,
+        returns: Vec::new(),
         body: b,
     };
     let param_tys = fb.f.param_tys.clone();
@@ -72,8 +89,11 @@ pub(crate) fn lower(lx: &mut Lx<'_>, m: &mut MirFunction, b: &Body, _ft: &Func) 
         // Off the end: `main` returns 0, others an unspecified value.
         let ret = fb.f.ret_ty.clone();
         let v = fb.zero(&ret);
+        fb.free_vlas(0, 0);
+        fb.returns.extend(fb.cur);
         fb.term(Terminator::Return(v));
     }
+    fb.finish_alloca(entry);
     // Entry first.
     let e =
         fb.f.blocks
@@ -235,7 +255,7 @@ impl Fb<'_, '_> {
     }
 
     pub(crate) fn stmt(&mut self, s: &TStmt) -> R<()> {
-        if !matches!(s.kind, TS::Block(_) | TS::Label(..)) {
+        if !matches!(s.kind, TS::Block(_) | TS::Seq(_) | TS::Label(..)) {
             self.at(s);
         }
         match &s.kind {
@@ -269,9 +289,23 @@ impl Fb<'_, '_> {
                 }
             }
             TS::Block(ss) => {
+                self.vscopes.push((crate::scope::key(ss), Vec::new()));
                 for s in ss {
                     self.stmt(s)?;
                 }
+                if self.cur.is_some() {
+                    self.free_vlas(self.vscopes.len() - 1, 0);
+                }
+                self.vscopes.pop();
+            }
+            TS::Seq(ss) => {
+                for s in ss {
+                    self.stmt(s)?;
+                }
+            }
+            TS::VlaAlloc(l, size) => {
+                let n = self.val(size)?;
+                self.vla_alloc(*l, n);
             }
             TS::If(c, a, b) => {
                 let (t, e, end) = (self.block(), self.block(), self.block());
@@ -291,22 +325,18 @@ impl Fb<'_, '_> {
                 self.enter(head);
                 self.cond_branch(c, body, end)?;
                 self.cur = Some(self.index(body));
-                self.brk.push(end);
-                self.cont.push(head);
+                self.loop_in(end, head);
                 self.stmt(b)?;
-                self.brk.pop();
-                self.cont.pop();
+                self.loop_out();
                 self.goto(head);
                 self.cur = Some(self.index(end));
             }
             TS::Do(b, c) => {
                 let (body, test, end) = (self.block(), self.block(), self.block());
                 self.enter(body);
-                self.brk.push(end);
-                self.cont.push(test);
+                self.loop_in(end, test);
                 self.stmt(b)?;
-                self.brk.pop();
-                self.cont.pop();
+                self.loop_out();
                 self.enter(test);
                 self.cond_branch(c, body, end)?;
                 self.cur = Some(self.index(end));
@@ -323,11 +353,9 @@ impl Fb<'_, '_> {
                     None => self.goto(body),
                 }
                 self.cur = Some(self.index(body));
-                self.brk.push(end);
-                self.cont.push(next);
+                self.loop_in(end, next);
                 self.stmt(b)?;
-                self.brk.pop();
-                self.cont.pop();
+                self.loop_out();
                 self.enter(next);
                 if let Some(e) = step {
                     self.effect(e)?;
@@ -339,7 +367,11 @@ impl Fb<'_, '_> {
                 let x = self.val(v)?;
                 let ty = self.lx.mir_ty(v.ty, v.loc)?;
                 let MirTy::Prim(p) = ty else {
-                    return Err(self.lx.err(v.loc, "a `switch` on a non-integer"));
+                    return Err(self.lx.err(
+                        v.loc,
+                        "`nabi cc` does not `switch` on `__int128`; compare with `if` .. `else \
+                         if`, or switch on a narrower value",
+                    ));
                 };
                 let end = self.block();
                 let other = default.map_or(end, |d| self.labels[d as usize]);
@@ -355,16 +387,22 @@ impl Fb<'_, '_> {
                 };
                 self.dispatch(&xl, p, &cs, other);
                 self.brk.push(end);
+                self.brk_depth.push(self.vscopes.len());
                 self.stmt(b)?;
                 self.brk.pop();
+                self.brk_depth.pop();
                 self.enter(end);
             }
             TS::Break => {
                 let b = *self.brk.last().expect("checked");
+                let d = *self.brk_depth.last().expect("checked");
+                self.free_vlas(d, 0);
                 self.goto(b);
             }
             TS::Continue => {
                 let b = *self.cont.last().expect("checked");
+                let d = *self.cont_depth.last().expect("checked");
+                self.free_vlas(d, 0);
                 self.goto(b);
             }
             TS::Return(e) => {
@@ -379,9 +417,12 @@ impl Fb<'_, '_> {
                         self.zero(&ret)
                     }
                 };
+                self.free_vlas(0, 0);
+                self.returns.extend(self.cur);
                 self.term(Terminator::Return(v));
             }
             TS::Goto(l) => {
+                self.goto_vlas(*l, s.loc)?;
                 let b = self.labels[*l as usize];
                 self.goto(b);
             }
@@ -400,6 +441,20 @@ impl Fb<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    fn loop_in(&mut self, brk: BlockId, cont: BlockId) {
+        self.brk.push(brk);
+        self.cont.push(cont);
+        self.brk_depth.push(self.vscopes.len());
+        self.cont_depth.push(self.vscopes.len());
+    }
+
+    fn loop_out(&mut self) {
+        self.brk.pop();
+        self.cont.pop();
+        self.brk_depth.pop();
+        self.cont_depth.pop();
     }
 
     /// Jump to the block of the case holding `x` (sorted `cs`), else to
@@ -516,7 +571,7 @@ impl Fb<'_, '_> {
                 }
                 nabicc_sema::InitKind::Expr(e) => {
                     let ty = self.lx.mir_ty(e.ty, e.loc)?;
-                    if matches!(ty, MirTy::Prim(_)) {
+                    if matches!(ty, MirTy::Prim(_)) || self.is_wide(e.ty) {
                         let v = self.val(e)?;
                         self.push(Statement::RawStore {
                             addr: at,

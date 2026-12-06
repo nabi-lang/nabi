@@ -227,7 +227,9 @@ pub fn write(obj: &Obj, cv: Option<&Cv>) -> Vec<u8> {
                 Sect::Text => (".text", SCN_CNT_CODE | SCN_MEM_EXECUTE | SCN_MEM_READ),
                 Sect::Const | Sect::DataConst => (".rdata", data_flags),
                 Sect::Data => (".data", data_flags | SCN_MEM_WRITE),
-                Sect::Objc(_) => unreachable!("Objective-C metadata is Mach-O only"),
+                // Between the startup object's `.tls` and `.tls$ZZZ`.
+                Sect::Tls => (".tls$", data_flags | SCN_MEM_WRITE),
+                Sect::TlsVars | Sect::Objc(_) => unreachable!("Mach-O sections in COFF"),
             };
             Out {
                 name,

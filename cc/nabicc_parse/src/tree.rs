@@ -25,6 +25,11 @@ pub struct Local {
     pub kind: LocalKind,
     /// `_Alignas` / `aligned`, bytes (0: none).
     pub align: u64,
+    /// `static _Thread_local`: one object per thread.
+    pub tls: bool,
+    /// A variable length array: the sizes of its `T[]` levels, outermost
+    /// first.
+    pub vla: Vec<Expr>,
     pub loc: Loc,
 }
 
