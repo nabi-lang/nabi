@@ -18,7 +18,7 @@ use nabic_mir::{
 pub struct Compiled {
     pub obj: Obj,
     pub gc_types: Vec<Vec<u32>>,
-    pub errors: Vec<(nabic_diagnostic::Span, String)>,
+    pub errors: Vec<nabic_diagnostic::NabiDiagnostic>,
     /// `defs`: the cell's top-level definitions (`crate::repl`).
     pub defs: Vec<crate::repl::CellDef>,
     /// The functions that never reach a safepoint
@@ -586,7 +586,7 @@ fn glue_code(
     fns: &HashMap<FunctionId, Sig>,
     ctx: &mut Ctx<'_>,
     funcs: &mut Vec<(Func, bool, bool)>,
-    errors: &mut Vec<(nabic_diagnostic::Span, String)>,
+    errors: &mut Vec<nabic_diagnostic::NabiDiagnostic>,
     pre_tables: usize,
     values: &[(FunctionId, SymId)],
 ) {
@@ -634,7 +634,7 @@ fn glue_code(
             let name = if t.reactor() { "main" } else { "__main_void" };
             let s = ctx.sym(name);
             let mut func = wrap::generated(ctx, name, s, m.span, |l| {
-                l.main_wrapper(user, &m.ret_ty, register)
+                l.main_wrapper(user, (&m.ret_ty, m.span), register)
             });
             if let Some(d) = func.debug.as_mut().filter(|_| t.reactor()) {
                 "nabi_main".clone_into(&mut d.name);
@@ -657,7 +657,7 @@ fn glue_code(
             let name = if ctx.obj.coff { "nabi_main" } else { "main" };
             let s = ctx.sym(name);
             let mut func = wrap::generated(ctx, name, s, m.span, |l| {
-                l.main_wrapper(user, &m.ret_ty, register)
+                l.main_wrapper(user, (&m.ret_ty, m.span), register)
             });
             if let Some(d) = func.debug.as_mut() {
                 "nabi_main".clone_into(&mut d.name);
@@ -767,8 +767,8 @@ fn glue_code(
                 ctx.obj.define_data(sym, sect, &bytes, align, global);
                 ctx.obj.syms[sym as usize].weak = shared;
             }
-            None => errors.push((
-                nabic_diagnostic::Span::DUMMY,
+            None => errors.push(nabic_codegen::unsupported(
+                s.span,
                 format!("unsupported in codegen: initializer of static `{}`", s.name),
             )),
         }

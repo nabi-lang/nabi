@@ -1,0 +1,18 @@
+// expect-error: 11:5: a `Simd` of 12 bytes cannot cross the C ABI
+// expect-error: 12:5: a `Simd` of 20 bytes cannot cross the C ABI
+// expect-error: help: pass a pointer to its lanes
+
+// Each codegen error is its own diagnostic at its own span, with its
+// help attached: both refused signatures are reported, not only the
+// first.
+use core::simd::Simd;
+
+extern "C" {
+    fn s3(x: Simd<f32, 3>);
+    fn s5(x: Simd<i32, 5>) -> i32;
+}
+
+fn main() {
+    let _f = s3;
+    let _g = s5;
+}
