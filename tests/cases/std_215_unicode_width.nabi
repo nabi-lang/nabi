@@ -1,0 +1,48 @@
+// expect-exit: 0
+// expect-stdout:
+// char 1 0 0 0 1 0 0 2 2 2 2 1 2 1 1
+// cjk 2 2 0 1 2
+// str 0 3 6 5 1 2 2 2 2 2 2 1 2 0 4
+// cjk 4 2 2 11
+// table |name  |값  |
+// table |한국어|1.5 |
+// table |café  |🇰🇷  |
+// const 4 2
+
+// Display width (UAX #11 East_Asian_Width with the wcwidth
+// conventions): wide and full-width characters and emoji take two
+// columns; marks, format characters, controls and conjoining jamo none;
+// an emoji sequence is the one glyph it draws; ambiguous characters
+// take two only in the CJK variant.
+
+const W: usize = "한글".display_width();
+const C: usize = 'ａ'.display_width_cjk();
+
+fn pad(s: str, n: usize) -> str { s + " ".repeat(n - s.display_width()) }
+
+fn main() {
+    let chars = ['a', '\n', '\u{7F}', '\u{301}', '\u{AD}', '\u{200B}', '\u{1160}', '한', '中', 'Ａ', '😀', '❤', '\u{1F1F0}', '±', 'α'];
+    let out = "char";
+    for c in chars { out += f" {c.display_width()}"; }
+    println(out);
+    out = "cjk";
+    for c in ['±', 'α', '\u{301}', 'a', '中'] { out += f" {c.display_width_cjk()}"; }
+    println(out);
+
+    let strs = [
+        "", "abc", "한국어", "Hello", "e\u{301}", "\u{1100}\u{1161}\u{11A8}",
+        "👩\u{200D}💻", "👋🏽", "🇰🇷", "❤\u{FE0F}", "1\u{FE0F}\u{20E3}", "😀\u{FE0E}",
+        "\u{915}\u{94D}\u{937}", "\r\n\t", "ｶﾀｶﾅ",
+    ];
+    out = "str";
+    for s in strs { out += f" {s.display_width()}"; }
+    println(out);
+    let amb = "±α";
+    let ri = "\u{1F1F0}";
+    let mixed = "한국 ±±±";
+    println(f"cjk {amb.display_width_cjk()} {amb.display_width()} {ri.display_width_cjk()} {mixed.display_width_cjk()}");
+
+    let rows = [["name", "값"], ["한국어", "1.5"], ["café", "🇰🇷"]];
+    for r in rows { println(f"table |{pad(r[0], 6)}|{pad(r[1], 4)}|"); }
+    println(f"const {W} {C}");
+}

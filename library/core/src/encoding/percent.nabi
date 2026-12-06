@@ -1,0 +1,168 @@
+//! core::encoding::percent - percent encoding (RFC 3986 section 2.1)
+//! for the parts of a URI, and the `application/x-www-form-urlencoded`
+//! form encoding (WHATWG URL), which writes a space as `+`. An
+//! `EncodeSet` says which characters a part keeps as they are;
+//! `Unreserved`, which keeps only `A-Z a-z 0-9 - . _ ~`, is the default
+//! and safe anywhere. Escapes are written in upper case (`%2F`) and read
+//! in either. Decoding rejects a `%` without two hex digits after it and
+//! passes every other byte through; `decode_str` and `decode_form` also
+//! require the result to be UTF-8.
+
+use core::encoding::{DecodeError, DecodeErrorKind, ascii, shown_byte, zeroed};
+
+const DIGITS: str = "0123456789ABCDEF";
+
+/// The characters an encoder keeps as they are; it escapes all others,
+/// and always `%` itself.
+#[non_exhaustive]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum EncodeSet {
+    /// The unreserved characters `A-Z a-z 0-9 - . _ ~` (RFC 3986
+    /// section 2.3): safe in any part, and the set for one query key or
+    /// value, or anything that must come back as it went in.
+    Unreserved,
+    /// A path (RFC 3986 `path`): the unreserved characters, the
+    /// sub-delims `! $ & ' ( ) * + , ; =`, `:`, `@` and `/`.
+    Path,
+    /// One path segment (`segment`): `Path` but `/`, which is escaped.
+    PathSegment,
+    /// A whole query (`query`): `Path` and `?`. `&`, `=` and `+` stay,
+    /// so build each key and value with `Unreserved` or `Form`.
+    Query,
+    /// A fragment (`fragment`): the same characters as `Query`.
+    Fragment,
+    /// The user information before `@` (`userinfo`): the unreserved
+    /// characters, the sub-delims and `:`.
+    UserInfo,
+    /// A form key or value (`application/x-www-form-urlencoded`):
+    /// `A-Z a-z 0-9 * - . _`, and a space as `+`.
+    Form,
+}
+
+const fn is_unreserved(c: u8) -> bool {
+    (c >= 0x41u8 && c <= 0x5au8) || (c >= 0x61u8 && c <= 0x7au8) || (c >= 0x30u8 && c <= 0x39u8)
+        || c == 0x2du8 || c == 0x2eu8 || c == 0x5fu8 || c == 0x7eu8
+}
+
+// ! $ & ' ( ) * + , ; =
+const fn is_sub_delim(c: u8) -> bool {
+    c == 0x21u8 || c == 0x24u8 || (c >= 0x26u8 && c <= 0x2cu8) || c == 0x3bu8 || c == 0x3du8
+}
+
+/// `c` stays as it is under `set`.
+const fn keeps(c: u8, set: EncodeSet) -> bool {
+    match set {
+        EncodeSet::Unreserved => is_unreserved(c),
+        EncodeSet::Form => (is_unreserved(c) && c != 0x7eu8) || c == 0x2au8,
+        EncodeSet::UserInfo => is_unreserved(c) || is_sub_delim(c) || c == 0x3au8,
+        EncodeSet::PathSegment => is_unreserved(c) || is_sub_delim(c) || c == 0x3au8 || c == 0x40u8,
+        EncodeSet::Path => is_unreserved(c) || is_sub_delim(c) || c == 0x3au8 || c == 0x40u8 || c == 0x2fu8,
+        _ => is_unreserved(c) || is_sub_delim(c) || c == 0x3au8 || c == 0x40u8 || c == 0x2fu8 || c == 0x3fu8,
+    }
+}
+
+/// The length of the text `encode` makes of `data`.
+pub fn encoded_len<B: AsBytes>(data: B, set: EncodeSet = EncodeSet::Unreserved) -> usize {
+    let n = 0usize;
+    for c in data.byte_slice() {
+        n += if keeps(c, set) || (c == 0x20u8 && set == EncodeSet::Form) { 1 } else { 3 };
+    }
+    n
+}
+
+/// `data` percent-encoded under `set`: each byte `set` does not keep
+/// as `%XX`. Text is encoded as its UTF-8 bytes, so `"é"` is `%C3%A9`.
+pub fn encode<B: AsBytes>(data: B, set: EncodeSet = EncodeSet::Unreserved) -> str {
+    let b = data.byte_slice();
+    let out = zeroed(encoded_len(b, set));
+    let j = 0usize;
+    for c in b {
+        if keeps(c, set) {
+            out[j] = c;
+            j += 1;
+        } else if c == 0x20u8 && set == EncodeSet::Form {
+            out[j] = 0x2bu8;
+            j += 1;
+        } else {
+            out[j] = 0x25u8;
+            out[j + 1] = DIGITS.byte((c >> 4) as usize);
+            out[j + 2] = DIGITS.byte((c & 0x0fu8) as usize);
+            j += 3;
+        }
+    }
+    ascii(out, j)
+}
+
+/// The bytes `text` spells: each `%XX` (either case) as its byte, every
+/// other byte as it is, `+` too.
+pub fn decode<B: AsBytes>(text: B) throws (DecodeError) -> List<u8> {
+    try unescape(text.byte_slice(), false)
+}
+
+/// The text `text` spells, as `decode`; throws if the bytes are not
+/// UTF-8.
+pub fn decode_str<B: AsBytes>(text: B) throws (DecodeError) -> str {
+    let t = text.byte_slice();
+    try utf8(t, try unescape(t, false), false)
+}
+
+/// The text a form key or value spells (`application/x-www-form-urlencoded`):
+/// `decode_str` with `+` as a space.
+pub fn decode_form<B: AsBytes>(text: B) throws (DecodeError) -> str {
+    let t = text.byte_slice();
+    try utf8(t, try unescape(t, true), true)
+}
+
+fn unescape(t: Slice<u8>, form: bool) throws (DecodeError) -> List<u8> {
+    let n = t.len();
+    let out = zeroed(n);
+    let i = 0usize;
+    let j = 0usize;
+    while i < n {
+        let c = t[i];
+        if c == 0x25u8 {
+            if i + 3 > n {
+                throw DecodeError::new(DecodeErrorKind::InvalidLength, i, f"percent: '%' at byte {i} is cut short; an escape is '%' and two hex digits, and a '%' itself is written %25");
+            }
+            let hi = digit(t[i + 1]);
+            if hi < 0 { throw bad_escape(t[i + 1], i, i + 1); }
+            let lo = digit(t[i + 2]);
+            if lo < 0 { throw bad_escape(t[i + 2], i, i + 2); }
+            out[j] = ((hi << 4) | lo) as u8;
+            i += 3;
+        } else {
+            out[j] = if form && c == 0x2bu8 { 0x20u8 } else { c };
+            i += 1;
+        }
+        j += 1;
+    }
+    out.truncate(j);
+    out
+}
+
+/// `b`, decoded from `t`, as a `str`; the error names the offset in
+/// `t` of the escape or byte the bad UTF-8 starts at.
+fn utf8(t: Slice<u8>, b: List<u8>, form: bool) throws (DecodeError) -> str {
+    let s = try str::from_utf8(b) catch e {
+        let k = e.valid_up_to();
+        let at = 0usize;
+        while k > 0 {
+            at += if t[at] == 0x25u8 { 3 } else { 1 };
+            k -= 1;
+        }
+        let what = if form { "a form value" } else { "the text" };
+        throw DecodeError::new(DecodeErrorKind::InvalidUtf8, at, f"percent: {what} decodes to bytes that are not UTF-8, from byte {at}; escape each UTF-8 byte of the text, as %C3%A9 for U+00E9, or decode to bytes with percent::decode");
+    };
+    s
+}
+
+const fn digit(c: u8) -> i32 {
+    if c >= 0x30u8 && c <= 0x39u8 { return (c - 0x30u8) as i32; }
+    if c >= 0x61u8 && c <= 0x66u8 { return (c - 0x61u8) as i32 + 10; }
+    if c >= 0x41u8 && c <= 0x46u8 { return (c - 0x41u8) as i32 + 10; }
+    -1
+}
+
+const fn bad_escape(c: u8, pct: usize, at: usize) -> DecodeError {
+    DecodeError::new(DecodeErrorKind::InvalidByte, at, f"percent: '%' at byte {pct} is followed by {shown_byte(c)}, not two hex digits; write a '%' itself as %25")
+}

@@ -230,6 +230,7 @@ extern "nabi" {
     fn nabi_str_eq_at_parked(s: str, at: usize, pat: str) -> i32;
     fn nabi_str_char_count_parked(s: str) -> usize;
     fn nabi_str_grapheme_count_parked(s: str) -> usize;
+    fn nabi_str_width_parked(s: str, cjk: i32) -> usize;
     fn nabi_buf_utf8_error_parked(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
     fn nabi_buf_copy_parked(dst: GcBuf<u8>, doff: usize, src: GcBuf<u8>, soff: usize, len: usize);
     fn nabi_buf_put_str_parked(buf: GcBuf<u8>, off: usize, s: str);
@@ -297,6 +298,7 @@ extern "nabi" {
     fn nabi_str_grapheme_start(s: str, end: usize) -> usize;
     fn nabi_str_grapheme_count(s: str) -> usize;
     fn nabi_str_word_end(s: str, pos: usize) -> usize;
+    fn nabi_str_width(s: str, cjk: i32) -> usize;
     fn nabi_hash_keys(out: GcBuf<u64>);
     fn nabi_str_byte(s: str, i: usize) -> u8;
     fn nabi_str_bytes_buf(s: str) -> GcBuf<u8>;
@@ -304,6 +306,7 @@ extern "nabi" {
     fn nabi_gc_secret_wipe(obj: GcBuf<u32>);
     fn nabi_char_props(c: u32) -> u32;
     fn nabi_char_to_case(c: u32, mode: i32) -> u32;
+    fn nabi_char_width(c: u32, cjk: i32) -> u32;
     fn nabi_fmt_len(t: str) -> usize;
     fn nabi_f64_floor(x: f64) -> f64;
     fn nabi_f64_ceil(x: f64) -> f64;

@@ -54,6 +54,8 @@ pub(crate) const EVALUABLE: &[&str] = &[
     "nabi_str_grapheme_count",
     "nabi_str_grapheme_count_parked",
     "nabi_str_word_end",
+    "nabi_str_width",
+    "nabi_str_width_parked",
     "nabi_str_trim",
     "nabi_str_parse_int",
     "nabi_str_parse_float",
@@ -68,6 +70,7 @@ pub(crate) const EVALUABLE: &[&str] = &[
     "nabi_buf_slice_str",
     "nabi_char_props",
     "nabi_char_to_case",
+    "nabi_char_width",
     "nabi_fmt_new",
     "nabi_fmt_finish",
     "nabi_fmt_len",
@@ -410,6 +413,9 @@ pub(crate) fn run_extern(name: &str, args: &[Value]) -> Result<Value, Ext> {
         ("nabi_str_grapheme_count" | "nabi_str_grapheme_count_parked", [s]) => {
             usize_value(segment::grapheme_count(str_of(s)?.as_bytes()))
         }
+        ("nabi_str_width" | "nabi_str_width_parked", [s, cjk]) => {
+            usize_value(width::str_width(str_of(s)?.as_bytes(), int_of(cjk)? != 0))
+        }
         ("nabi_str_trim", [s, which]) => {
             let t = unicode::trim(str_of(s)?.as_bytes(), i32::try_from(int_of(which)?)?);
             text_value(t.to_vec())?
@@ -474,6 +480,13 @@ pub(crate) fn run_extern(name: &str, args: &[Value]) -> Result<Value, Ext> {
         }
         ("nabi_char_props", [c]) => Value::Int(
             i128::from(unicode::props(u32::try_from(int_of(c)?)?)),
+            PrimTy::U32,
+        ),
+        ("nabi_char_width", [c, cjk]) => Value::Int(
+            i128::from(width::char_width(
+                u32::try_from(int_of(c)?)?,
+                int_of(cjk)? != 0,
+            )),
             PrimTy::U32,
         ),
         ("nabi_char_to_case", [c, mode]) => {

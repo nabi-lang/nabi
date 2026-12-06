@@ -1,7 +1,7 @@
 //! core::str::unicode - Unicode text on `str`: normalization
-//! forms, full case folding, and segmentation into grapheme clusters
-//! (user-perceived characters) and words. The tables are UCD 18.0.0,
-//! in the runtime.
+//! forms, full case folding, segmentation into grapheme clusters
+//! (user-perceived characters) and words, and display width (terminal
+//! columns, UAX #11). The tables are UCD 18.0.0, in the runtime.
 
 use core::rt::PARKED;
 
@@ -88,6 +88,36 @@ impl str {
     /// digit (`"can't"`, `"3.14"`, each ideograph).
     #[must_use]
     pub const fn words(self) -> Words { Words { bounds: self.split_word_bounds() } }
+
+    /// The terminal columns `self` takes, for aligning text in a
+    /// monospace font: the sum over its grapheme clusters. Wide and
+    /// full-width characters (`"한"`, `"中"`, `"Ａ"`) and emoji take 2,
+    /// combining marks, format characters and controls 0, an emoji
+    /// sequence (`"👩\u{200D}💻"`, `"🇰🇷"`, `"❤\u{FE0F}"`) the 2 of
+    /// its one glyph. Ambiguous characters (`"±"`, `"α"`) take 1.
+    #[must_use]
+    pub const fn display_width(self) -> usize { str_width(self, 0) }
+    /// `display_width`, with the ambiguous characters taking 2, as East
+    /// Asian terminals and fonts draw them.
+    #[must_use]
+    pub const fn display_width_cjk(self) -> usize { str_width(self, 1) }
+}
+
+impl char {
+    /// The terminal columns `self` takes alone: 2 for wide and
+    /// full-width characters and emoji presentation, 0 for combining
+    /// marks, format characters, conjoining Hangul vowels and finals and
+    /// controls, else 1 (ambiguous characters too). Measure text with
+    /// `str::display_width`, which sees emoji sequences.
+    #[must_use]
+    pub const fn display_width(self) -> usize { unsafe { nabi_char_width(self as u32, 0) } as usize }
+    /// `display_width`, with the ambiguous characters taking 2.
+    #[must_use]
+    pub const fn display_width_cjk(self) -> usize { unsafe { nabi_char_width(self as u32, 1) } as usize }
+}
+
+const fn str_width(s: str, cjk: i32) -> usize {
+    if s.len() < PARKED { unsafe { nabi_str_width(s, cjk) } } else { str_width_parked(s, cjk) }
 }
 
 const fn caseless(s: str) -> str {
@@ -174,3 +204,6 @@ impl Iterator for Words {
 
 #[cold]
 const fn grapheme_count_parked(s: str) -> usize { unsafe { nabi_str_grapheme_count_parked(s) } }
+
+#[cold]
+const fn str_width_parked(s: str, cjk: i32) -> usize { unsafe { nabi_str_width_parked(s, cjk) } }

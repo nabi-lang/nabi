@@ -1,6 +1,6 @@
 //! Unicode `char` properties, case mapping and folding, normalization
-//! (`norm`) and segmentation (`segment`) over the tables `unicode.py`
-//! generates from the UCD.
+//! (`norm`), segmentation (`segment`) and display width (`width`) over
+//! the tables `unicode.py` generates from the UCD.
 //!
 //! The one implementation: the runtime's `nabi_char_*` / `nabi_str_case` /
 //! `nabi_str_trim` and the compiler's constant evaluator (`nabic_consteval`)
@@ -11,6 +11,7 @@
 pub mod norm;
 pub mod segment;
 pub mod tables;
+pub mod width;
 
 use crate::unicode::tables as t;
 use core::cmp::Ordering;

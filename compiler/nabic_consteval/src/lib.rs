@@ -32,7 +32,7 @@ use nabir_abi::fmt::text as fmt_text;
 use nabir_abi::half;
 use nabir_abi::str as str_ops;
 use nabir_abi::unicode;
-use nabir_abi::unicode::{norm, segment};
+use nabir_abi::unicode::{norm, segment, width};
 use std::cell::RefCell;
 use std::rc::Rc;
 
