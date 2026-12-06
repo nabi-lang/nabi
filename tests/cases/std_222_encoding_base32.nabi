@@ -32,7 +32,8 @@
 // not; decoding takes either case, rejects non-canonical trailing bits,
 // lengths no encoder writes and stray padding, and every error names
 // the byte and what to write instead.
-use core::encoding::base32::{Alphabet, Codec, Padding};
+use core::encoding::base32::{Alphabet, Codec};
+use core::encoding::base64::Padding;
 use core::encoding::{DecodeError, base32};
 
 fn utf8(b: List<u8>) -> str { try! str::from_utf8(b) }

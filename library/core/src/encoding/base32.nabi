@@ -4,9 +4,9 @@
 //! takes either case, as the RFC asks, but is otherwise strict: no
 //! whitespace, a last group of 2, 4, 5 or 7 characters, and the unused
 //! bits of the last character 0, so each byte string has one spelling.
+//! The padding policy is `base64::Padding`, shared by both codecs.
 
-pub use core::encoding::base64::Padding;
-
+use core::encoding::base64::Padding;
 use core::encoding::{DecodeError, DecodeErrorKind, ascii, shown_byte, zeroed};
 
 const ABC_STANDARD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
