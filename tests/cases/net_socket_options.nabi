@@ -1,0 +1,38 @@
+// needs: net
+// only-os: linux macos windows freebsd
+// expect-exit: 0
+// expect-stdout:
+// keepalive 30 s, every 5 s, 4 probes
+// keepalive off: true
+// v4 tos 32
+// v6 tclass 32
+
+// TCP keepalive tuning and the type of service, set and read back. A
+// host without IPv6 prints the expected line.
+use std::net::{Domain, SocketAddr, Socket, SocketType, UdpSocket};
+use core::time::Duration;
+
+let t = try! Socket::new(Domain::Ipv4, SocketType::Stream);
+try! t.set_keepalive(Duration::secs(30));
+try! t.set_keepalive_interval(Duration::secs(5));
+try! t.set_keepalive_retries(4);
+let idle = match try! t.keepalive() {
+    d: Duration => d.as_secs(),
+    none => -1i64,
+};
+println(f"keepalive {idle} s, every {(try! t.keepalive_interval()).as_secs()} s, {try! t.keepalive_retries()} probes");
+try! t.set_keepalive(none);
+println(f"keepalive off: {(try! t.keepalive()) == none}");
+try! t.close();
+
+let a = try! UdpSocket::bind(try! "127.0.0.1:0".parse::<SocketAddr>());
+try! a.set_tos(32);
+println(f"v4 tos {try! a.tos()}");
+try! a.close();
+let b = try UdpSocket::bind(try! "[::1]:0".parse::<SocketAddr>()) catch _ {
+    println("v6 tclass 32");
+    return;
+};
+try! b.set_tos(32);
+println(f"v6 tclass {try! b.tos()}");
+try! b.close();

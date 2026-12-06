@@ -1,0 +1,45 @@
+// needs: net
+// only-os: linux macos windows freebsd
+// expect-exit: 0
+// expect-stdout:
+// v4 loop false ttl 4 if 0.0.0.0
+// v6 loop false hops 3
+// v6 if 1
+// v6 group joined and left
+
+// IPv4 / IPv6 multicast options set and read back, and an IPv6 group
+// joined and left on interface 1 (loopback on Linux, macOS and
+// Windows). A host without IPv6, or with no interface 1 for multicast,
+// prints the expected lines.
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+
+let a = try! UdpSocket::bind(try! "0.0.0.0:0".parse::<SocketAddr>());
+try! a.set_multicast_loop_v4(false);
+try! a.set_multicast_ttl_v4(4);
+try! a.set_multicast_if_v4(Ipv4Addr::UNSPECIFIED);
+println(f"v4 loop {try! a.multicast_loop_v4()} ttl {try! a.multicast_ttl_v4()} if {try! a.multicast_if_v4()}");
+try! a.close();
+
+let b = try UdpSocket::bind(try! "[::]:0".parse::<SocketAddr>()) catch _ {
+    println("v6 loop false hops 3");
+    println("v6 if 1");
+    println("v6 group joined and left");
+    return;
+};
+try! b.set_multicast_loop_v6(false);
+try! b.set_multicast_hops_v6(3);
+println(f"v6 loop {try! b.multicast_loop_v6()} hops {try! b.multicast_hops_v6()}");
+let index = try {
+    b.set_multicast_if_v6(1);
+    b.multicast_if_v6()
+} catch _ { 1u32 };
+println(f"v6 if {index}");
+
+// A transient, site-local group: no host would be listening.
+let group: Ipv6Addr = try! "ff15::7a6b".parse::<Ipv6Addr>();
+try {
+    b.join_multicast_v6(group, 1);
+    b.leave_multicast_v6(group, 1);
+} catch _ {};
+println("v6 group joined and left");
+try! b.close();

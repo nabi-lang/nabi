@@ -182,6 +182,8 @@ mod p1 {
         nabi_net_setopt(i32, i32, i64) -> i32;
         nabi_net_getopt(i32, i32, *mut u8) -> i32;
         nabi_net_multicast_v4(i32, u32, u32, i32) -> i32;
+        nabi_net_multicast_v6(i32, *mut u8, i32) -> i32;
+        nabi_net_peek(i32, *mut u8, usize, usize, *mut u8) -> isize;
         nabi_net_resolve(NabiStr, u16, *mut u8, usize) -> i32;
     }
 }
