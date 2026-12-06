@@ -1,0 +1,67 @@
+// needs: fs
+// expect-exit: 0
+// expect-stdout:
+// fresh names: true
+// read back: hello
+// gone after close: true
+// kept: true
+// persisted: moved
+// dir gone after drop: true
+// dir kept: true
+// in dir: true
+
+// `TempFile` / `TempDir` are made under fresh random names and removed
+// when closed or dropped; `keep` and `persist` leave them.
+use std::fs;
+use std::fs::{TempDir, TempFile};
+use std::path::Path;
+use core::io::{IoError, Read, Seek, SeekFrom, Write};
+
+fn main() throws (IoError) {
+    let a = try TempFile::new();
+    let b = try TempFile::new(prefix: "nabi-");
+    let name = b.path().file_name() ?? "";
+    println(f"fresh names: {a.path().as_str() != b.path().as_str() && name.starts_with("nabi-") && name.len() == 21}");
+    try a.close();
+    try b.close();
+
+    let p = Path::empty();
+    using t = try TempFile::new() {
+        p = t.path();
+        try t.write_all("hello");
+        _ = try t.seek(SeekFrom::Start(0u64));
+        println(f"read back: {try t.read_to_str()}");
+    }
+    println(f"gone after close: {!fs::exists(p)}");
+
+    let k = try TempFile::new();
+    let kept = try k.keep();
+    println(f"kept: {fs::exists(kept)}");
+    try fs::remove_file(kept);
+
+    let d = try TempDir::new();
+    let q = try TempFile::new_in(d.path());
+    try q.write_all("moved");
+    let to = try q.persist(d.join("final.txt"));
+    println(f"persisted: {try fs::read_to_str(to)}");
+
+    let dp = Path::empty();
+    {
+        let e = try TempDir::new();
+        dp = e.path();
+        try fs::create_dir(e.join("sub"));
+        try fs::write(e.join("sub/f"), "x");
+    }
+    println(f"dir gone after drop: {!fs::exists(dp)}");
+
+    let kd = d.keep();
+    println(f"dir kept: {fs::exists(kd / "final.txt")}");
+    try fs::remove_dir_all(kd);
+
+    let inner = try TempDir::new();
+    let f = try TempFile::new_in(inner.path());
+    let parent = f.path().parent() ?? Path::empty();
+    println(f"in dir: {parent == inner.path()}");
+    try f.close();
+    try inner.close();
+}

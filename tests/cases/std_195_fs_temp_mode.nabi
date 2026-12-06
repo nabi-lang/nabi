@@ -1,0 +1,22 @@
+// needs: posix-fs
+// only-os: macos linux
+// expect-exit: 0
+// expect-stdout:
+// file mode: 600
+// dir mode: 700
+
+// On Unix a `TempFile` is created mode 0o600 and a `TempDir` 0o700,
+// whatever the umask allows beyond that.
+use std::fs;
+use std::fs::{TempDir, TempFile};
+use std::os::unix::fs::PermissionsExt;
+use core::io::IoError;
+
+fn main() throws (IoError) {
+    let f = try TempFile::new();
+    println(f"file mode: {(try fs::metadata(f.path())).permissions().mode() & 0o777u32:o}");
+    try f.close();
+    let d = try TempDir::new();
+    println(f"dir mode: {(try fs::metadata(d.path())).permissions().mode() & 0o777u32:o}");
+    try d.close();
+}

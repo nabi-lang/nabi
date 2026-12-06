@@ -1,0 +1,37 @@
+// needs: posix-fs
+// expect-exit: 0
+// expect-stdout:
+// second shared: true
+// exclusive while shared: false
+// exclusive after unlock: true
+// shared while exclusive: false
+// shared after unlock: true
+
+// Shared (reader) locks coexist; an exclusive one waits for them all,
+// and they for it. Each open handle holds its own lock.
+use std::fs;
+use std::fs::{File, TempDir};
+use core::io::IoError;
+
+fn main() throws (IoError) {
+    let dir = try TempDir::new();
+    let p = dir.join("lock");
+    try fs::write(p, "x");
+    let a = try File::open(p);
+    let b = try File::open(p);
+    let c = try File::open(p);
+    try a.lock_shared();
+    println(f"second shared: {try b.try_lock_shared()}");
+    println(f"exclusive while shared: {try c.try_lock_exclusive()}");
+    try a.unlock();
+    try b.unlock();
+    println(f"exclusive after unlock: {try c.try_lock_exclusive()}");
+    println(f"shared while exclusive: {try a.try_lock_shared()}");
+    try c.unlock();
+    println(f"shared after unlock: {try a.try_lock_shared()}");
+    try a.unlock();
+    try a.close();
+    try b.close();
+    try c.close();
+    try dir.close();
+}

@@ -140,6 +140,9 @@ extern "nabi" {
     fn nabi_os_mmap(fd: i32, len: usize, offset: u64) -> i64;
     fn nabi_os_munmap(addr: usize, len: usize) -> i32;
     fn nabi_os_mmap_copy(addr: usize, at: usize, buf: GcBuf<u8>, off: usize, len: usize);
+    fn nabi_os_mmap_mut(fd: i32, len: usize, offset: u64) -> i64;
+    fn nabi_os_mmap_store(addr: usize, at: usize, buf: GcBuf<u8>, off: usize, len: usize);
+    fn nabi_os_msync(addr: usize, len: usize, fd: i32) -> i32;
     fn nabi_os_copy_fd(src: i32, dst: i32) -> i64;
     fn nabi_os_stat(dir: i32, path: str, follow: i32, fd: i32, out: GcBuf<i64>) -> i32;
     fn nabi_os_clone(dir: i32, from: str, to: str) -> i32;
@@ -151,6 +154,17 @@ extern "nabi" {
     fn nabi_os_readdir(d: isize, buf: GcBuf<u8>, off: usize, len: usize) -> isize;
     fn nabi_os_closedir(d: isize);
     fn nabi_os_realpath(path: str, buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    fn nabi_os_readlink(dir: i32, path: str, buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    // `times`: `[atime_s, atime_ns, mtime_s, mtime_ns]`, a negative ns
+    // leaves that time.
+    fn nabi_os_utimes(dir: i32, path: str, follow: i32, fd: i32, times: GcBuf<i64>) -> i32;
+    // File system watchers (`fs::Watcher`): a handle, its pollable fd
+    // (not on Windows), its events as records.
+    fn nabi_os_watch_open(path: str, recursive: i32) -> i64;
+    fn nabi_os_watch_fd(w: isize) -> i32;
+    fn nabi_os_watch_read(w: isize, buf: GcBuf<u8>, off: usize, len: usize, timeout_ms: i32) -> isize;
+    fn nabi_os_watch_wake(w: isize);
+    fn nabi_os_watch_close(w: isize);
 
     // Environment and process state.
     fn nabi_exit(code: i32) -> !;

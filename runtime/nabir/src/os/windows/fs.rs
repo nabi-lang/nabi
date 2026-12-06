@@ -274,6 +274,150 @@ pub extern "C" fn nabi_os_link(dir: i32, target: NabiStr, link: NabiStr, hard: i
     if ok == 0 { -e } else { 0 }
 }
 
+/// The target of the symbolic link (or junction) `path` under `dir`
+/// into `buf[off..off + len]`, as it was written (its print name; else
+/// its substitute name without `\??\`): its full length or `-error`.
+/// Not a link: `ERROR_NOT_A_REPARSE_POINT`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_readlink(
+    dir: i32,
+    path: NabiStr,
+    buf: *mut u8,
+    off: usize,
+    len: usize,
+) -> isize {
+    let mut p = match path_w(dir, path) {
+        Ok(p) => p,
+        Err(e) => return e as isize,
+    };
+    let mut data = [0u64; win::MAXIMUM_REPARSE_DATA_BUFFER_SIZE / 8];
+    let size = size_of_val(&data);
+    let r = native(|| {
+        let o = open_meta(&mut p, false)?;
+        let mut n = 0;
+        // SAFETY: `data` is writable for its size; no input.
+        let ok = unsafe {
+            win::DeviceIoControl(
+                o.0,
+                win::FSCTL_GET_REPARSE_POINT,
+                ptr::null(),
+                0,
+                data.as_mut_ptr().cast(),
+                size as DWORD,
+                &mut n,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 { Err(fail()) } else { Ok(()) }
+    })
+    .0;
+    if let Err(e) = r {
+        return e as isize;
+    }
+    // SAFETY: `data` is `size` initialized bytes.
+    let b: &[u8] = unsafe { core::slice::from_raw_parts(data.as_ptr().cast(), size) };
+    let u16_at = |i: usize| usize::from(u16::from_le_bytes([b[i], b[i + 1]]));
+    // REPARSE_DATA_BUFFER: tag, length, reserved, then the substitute
+    // and print names' offsets and lengths, (symlinks: flags,) the names.
+    let names = match u32::from_le_bytes([b[0], b[1], b[2], b[3]]) {
+        win::IO_REPARSE_TAG_SYMLINK => 20,
+        win::IO_REPARSE_TAG_MOUNT_POINT => 16,
+        _ => return -(win::ERROR_NOT_A_REPARSE_POINT as isize),
+    };
+    let units = |at: usize, n: usize| {
+        let mut w: MBuf<u16> = MBuf::new();
+        for i in (names + at..names + at + n).step_by(2) {
+            if i + 1 < b.len() {
+                w.push(u16::from_le_bytes([b[i], b[i + 1]]));
+            }
+        }
+        w
+    };
+    let mut t = units(u16_at(12), u16_at(14));
+    if t.is_empty() {
+        t = units(u16_at(8), u16_at(10));
+        if t.as_slice().starts_with(&ascii_w(br"\??\")) {
+            t = units(u16_at(8) + 8, u16_at(10).saturating_sub(8));
+        }
+    }
+    put_wide(buf, off, len, t.as_slice())
+}
+
+/// Unix `(seconds, nanoseconds)` as a `FILETIME`.
+const fn file_time(s: i64, ns: i64) -> win::FILETIME {
+    let t = s
+        .saturating_mul(10_000_000)
+        .saturating_add(ns / 100)
+        .saturating_add(sys::FILETIME_UNIX);
+    win::FILETIME {
+        lo: t as u32,
+        hi: (t >> 32) as u32,
+    }
+}
+
+/// Set the access and modification times of `fd` (`>= 0`) or of `path`
+/// under `dir` (`follow == 0`: a final symlink itself), to 100 ns.
+/// `t`: a `GcBuf<i64>` of `[atime_s, atime_ns, mtime_s, mtime_ns]`; a
+/// negative `ns` leaves that time as it is. 0 or `-error`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_utimes(
+    dir: i32,
+    path: NabiStr,
+    follow: i32,
+    fd: i32,
+    times: *const u8,
+) -> i32 {
+    // SAFETY: the library passes a live `GcBuf<i64>` of 4 elements;
+    // GC payloads are 8-aligned.
+    #[allow(clippy::cast_ptr_alignment)]
+    let vals = unsafe { core::slice::from_raw_parts(times.add(HEADER_SIZE).cast::<i64>(), 4) };
+    let atime = file_time(vals[0], vals[1]);
+    let mtime = file_time(vals[2], vals[3]);
+    let share = win::FILE_SHARE_READ | win::FILE_SHARE_WRITE | win::FILE_SHARE_DELETE;
+    let hd = if fd >= 0 {
+        // SAFETY: a fresh handle to the same file, closed by `Owned`.
+        unsafe { win::ReOpenFile(h(fd), win::FILE_WRITE_ATTRIBUTES, share, 0) }
+    } else {
+        let mut p = match path_w(dir, path) {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let mut flags = win::FILE_FLAG_BACKUP_SEMANTICS;
+        if follow == 0 {
+            flags |= win::FILE_FLAG_OPEN_REPARSE_POINT;
+        }
+        // SAFETY: a NUL-terminated path.
+        unsafe {
+            win::CreateFileW(
+                p.ptr(),
+                win::FILE_WRITE_ATTRIBUTES,
+                share,
+                ptr::null_mut(),
+                win::OPEN_EXISTING,
+                flags,
+                0,
+            )
+        }
+    };
+    if hd == win::INVALID_HANDLE_VALUE {
+        return fail();
+    }
+    let hd = Owned(hd);
+    let at = if vals[1] < 0 {
+        ptr::null()
+    } else {
+        &raw const atime
+    };
+    let mt = if vals[3] < 0 {
+        ptr::null()
+    } else {
+        &raw const mtime
+    };
+    // SAFETY: null or valid FILETIMEs.
+    let (ok, e) = native(|| unsafe { win::SetFileTime(hd.0, ptr::null(), at, mt) });
+    if ok == 0 { -e } else { 0 }
+}
+
 /// A directory listing in progress (`nabi_os_opendir`'s handle).
 pub(crate) struct Listing {
     find: HANDLE,

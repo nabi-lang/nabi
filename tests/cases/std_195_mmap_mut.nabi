@@ -1,0 +1,41 @@
+// needs: posix-fs
+// expect-exit: 0
+// expect-stdout:
+// len 16, byte 0: 0
+// mapped: hello!
+// file: hello! world
+// past the end: none
+// read-only file: error
+
+// `unsafe fn File::mmap_mut` maps a file for writing; `flush` writes
+// the changes back, which a read of the file then sees.
+use std::fs;
+use std::fs::{Access, File, TempDir};
+use core::io::{IoError, Read};
+
+fn main() throws (IoError | str::Utf8Error) {
+    let dir = try TempDir::new();
+    let p = dir.join("m.bin");
+    try fs::write(p, "");
+    let f = try File::open(p, access: Access::ReadWrite);
+    try f.set_len(16u64);
+    let m = try unsafe { f.mmap_mut(0u64, 16usize) };
+    println(f"len {m.len()}, byte 0: {m.get(0) ?? 9u8}");
+    m.write_at(0, "hello");
+    m.set(5, 33u8);
+    m.write_at(6, " world");
+    println(f"mapped: {try str::from_utf8(m.to_list()[0:6])}");
+    try m.flush();
+    let bytes = try fs::read(p);
+    println(f"file: {try str::from_utf8(bytes[0:12])}");
+    let past = if m.get(16) is none { "none" } else { "some" };
+    println(f"past the end: {past}");
+    m.unmap();
+    try f.close();
+
+    let r = try File::open(p);
+    let bad = try? unsafe { r.mmap_mut(0u64, 16usize) };
+    println(if bad is none { "read-only file: error" } else { "read-only file: mapped" });
+    try r.close();
+    try dir.close();
+}

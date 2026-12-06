@@ -138,6 +138,44 @@ impl Metadata {
     }
 }
 
+/// Timestamps for `set_times`: a field left `none` keeps that time.
+/// Nanoseconds are kept where the file system keeps them (Windows: 100 ns
+/// steps).
+#[non_exhaustive]
+pub struct FileTimes {
+    /// Last access.
+    pub accessed: SystemTime | none = none;
+    /// Last modification.
+    pub modified: SystemTime | none = none;
+}
+
+impl Debug for FileTimes {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        let a = if let t: SystemTime = self.accessed { f"{t.unix_secs()}.{t.subsec_nanos():09}" } else { "none" };
+        let m = if let t: SystemTime = self.modified { f"{t.unix_secs()}.{t.subsec_nanos():09}" } else { "none" };
+        try f.write_str(f"FileTimes {{ accessed: {a}, modified: {m} }}")
+    }
+}
+
+/// `t` for the runtime's `nabi_os_utimes`: `[atime_s, atime_ns, mtime_s,
+/// mtime_ns]`, a negative ns for a time to keep.
+pub(pkg) fn times_of(t: FileTimes) -> GcBuf<i64> {
+    unsafe {
+        let out: GcBuf<i64> = buf_new(4);
+        out[1] = 0 - 1;
+        out[3] = 0 - 1;
+        if let a: SystemTime = t.accessed {
+            out[0] = a.unix_secs();
+            out[1] = a.subsec_nanos() as i64;
+        }
+        if let m: SystemTime = t.modified {
+            out[2] = m.unix_secs();
+            out[3] = m.subsec_nanos() as i64;
+        }
+        out
+    }
+}
+
 /// `fd`'s size as a read size hint (0: unknown, as a pipe's).
 pub(pkg) fn size_hint(fd: i32, path: str) -> usize {
     (try stat_at(-1, path, true, fd) catch _ { return 0; }).len as usize

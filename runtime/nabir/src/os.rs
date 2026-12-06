@@ -1,6 +1,8 @@
 //! The OS helpers behind `std` and `core::io`: one module
 //! per platform family, its items re-exported here.
 
+#[cfg(any(unix, windows))]
+mod events;
 #[cfg(target_os = "none")]
 mod none;
 #[cfg(not(target_os = "none"))]

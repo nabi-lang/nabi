@@ -21,6 +21,7 @@ mod env;
 mod file;
 mod fs;
 mod process;
+mod watch;
 
 pub(crate) use crate::os::posix::copy::*;
 pub use crate::os::posix::crypto::*;

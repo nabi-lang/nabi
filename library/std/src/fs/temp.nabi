@@ -1,0 +1,204 @@
+// std::fs::temp: `TempFile` and `TempDir`, made under a fresh random
+// name and removed when their owner is done with them.
+//
+// A name is the prefix and 16 random hex digits (64 bits from the OS
+// source); the file is created exclusively (`O_EXCL` / `CREATE_NEW`), so
+// an existing file or symbolic link of that name is never opened, and
+// another name is tried.
+
+use bare::mem::{GcBuf, buf_new};
+use core::convert::AsBytes;
+use core::io::{Close, IoError, IoErrorKind, Read, Seek, SeekFrom, Write};
+use std::env;
+use std::fs::options::CreateFlags;
+use std::fs::stat::{Metadata, Permissions};
+use std::fs::{Dir, File, remove_dir_all, remove_file, rename};
+use std::path::{AsPath, Path};
+use std::sys::take_handle;
+
+/// Names tried before giving up with `AlreadyExists`.
+const TRIES: i32 = 64;
+
+/// `prefix` and 16 random hex digits.
+fn fresh(prefix: str) -> str {
+    let s = prefix;
+    for b in std::random::bytes(8) { s = f"{s}{b:02x}"; }
+    s
+}
+
+/// A new file with a random name, open for reading and writing, that
+/// only its owner may read or write (Unix: mode `0o600`). Closing it
+/// (`close`, or `using`) or dropping it removes it; `keep` and `persist`
+/// leave it.
+pub struct TempFile {
+    file: File;
+    path: Path;
+    /// `[1]` once the file is no longer ours to remove.
+    done: GcBuf<i32>;
+}
+
+impl Debug for TempFile {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(f"TempFile {{ path: {self.path:?} }}") }
+}
+
+impl TempFile {
+    /// A temp file in `env::temp_dir()`.
+    pub fn new(prefix: str = ".tmp") throws (IoError) -> TempFile {
+        try TempFile::new_in(env::temp_dir(), prefix)
+    }
+
+    /// A temp file in the directory `dir`.
+    pub fn new_in<P: AsPath>(dir: P, prefix: str = ".tmp") throws (IoError) -> TempFile {
+        let d = dir.as_path();
+        let flags = CreateFlags { read: true, permissions: Permissions { mode: 0o600u32 }, follow_symlinks: false };
+        let tries = 0;
+        loop {
+            let p = d.join(Path::new(fresh(prefix)));
+            let f = try File::create_new(p, flags) catch e {
+                tries += 1;
+                if e.kind() == IoErrorKind::AlreadyExists && tries < TRIES { continue; }
+                throw e;
+            };
+            let done: GcBuf<i32> = unsafe { buf_new(1) };
+            unsafe { done[0] = 0; }
+            return TempFile { file: f, path: p, done: done };
+        }
+    }
+
+    /// Where the file is.
+    pub const fn path(self) -> Path { self.path }
+
+    /// The file's metadata.
+    pub fn metadata(self) throws (IoError) -> Metadata { try self.file.metadata() }
+
+    /// Flush data and metadata to the device (`File::sync_all`).
+    pub fn sync_all(self) throws (IoError) { try self.file.sync_all(); }
+
+    /// Truncate or zero-extend the file to `size` bytes.
+    pub fn set_len(self, size: u64) throws (IoError) { try self.file.set_len(size); }
+
+    /// Close the file and leave it where it is: its path.
+    pub fn keep(self) throws (IoError) -> Path {
+        _ = take_handle(self.done, 0, 1);
+        try self.file.close();
+        self.path
+    }
+
+    /// Close the file and rename it to `to` (on the same file system),
+    /// replacing a file there: the new path.
+    pub fn persist<P: AsPath>(self, to: P) throws (IoError) -> Path {
+        let target = to.as_path();
+        let from = self.path;
+        // On failure the file is removed, as a drop would.
+        let ours = take_handle(self.done, 0, 1) == 0;
+        try self.file.close() catch e {
+            if ours { try remove_file(from) catch _ {}; }
+            throw e;
+        };
+        try rename(from, target) catch e {
+            if ours { try remove_file(from) catch _ {}; }
+            throw e;
+        };
+        target
+    }
+
+    /// Remove the file if it is still ours; errors are dropped.
+    fn discard(ref self) {
+        if take_handle(self.done, 0, 1) == 0 {
+            try self.file.close() catch _ {};
+            try remove_file(self.path) catch _ {};
+        }
+    }
+}
+
+/// Close the file, then remove it.
+impl Close for TempFile {
+    fn close(self) throws (IoError) {
+        // Closing the file twice is a no-op; removing it is done once.
+        let ours = take_handle(self.done, 0, 1) == 0;
+        try self.file.close() catch e {
+            if ours { try remove_file(self.path) catch _ {}; }
+            throw e;
+        };
+        if ours { try remove_file(self.path); }
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(ref self) { self.discard(); }
+}
+
+impl Read for TempFile {
+    fn read(ref self, buf: SliceMut<u8>) throws (IoError) -> usize { try self.file.read(buf) }
+}
+
+impl Write for TempFile {
+    fn write<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize { try self.file.write(buf) }
+    fn flush(ref self) throws (IoError) { try self.file.flush(); }
+}
+
+impl Seek for TempFile {
+    fn seek(ref self, pos: SeekFrom) throws (IoError) -> u64 { try self.file.seek(pos) }
+}
+
+/// A new directory with a random name that only its owner may enter
+/// (Unix: mode `0o700`). Dropping it removes it and everything in it;
+/// `close` does so and reports errors, `keep` leaves it.
+pub struct TempDir {
+    path: Path;
+    /// `[1]` once the directory is no longer ours to remove.
+    done: GcBuf<i32>;
+}
+
+impl Debug for TempDir {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(f"TempDir {{ path: {self.path:?} }}") }
+}
+
+impl TempDir {
+    /// A temp directory in `env::temp_dir()`.
+    pub fn new(prefix: str = ".tmp") throws (IoError) -> TempDir {
+        try TempDir::new_in(env::temp_dir(), prefix)
+    }
+
+    /// A temp directory in the directory `dir`.
+    pub fn new_in<P: AsPath>(dir: P, prefix: str = ".tmp") throws (IoError) -> TempDir {
+        let d = dir.as_path();
+        let tries = 0;
+        loop {
+            let p = d.join(Path::new(fresh(prefix)));
+            try Dir::root().create_dir_mode(p, 0o700u32) catch e {
+                tries += 1;
+                if e.kind() == IoErrorKind::AlreadyExists && tries < TRIES { continue; }
+                throw e;
+            };
+            let done: GcBuf<i32> = unsafe { buf_new(1) };
+            unsafe { done[0] = 0; }
+            return TempDir { path: p, done: done };
+        }
+    }
+
+    /// Where the directory is.
+    pub const fn path(self) -> Path { self.path }
+
+    /// `path / name`.
+    pub const fn join<P: AsPath>(self, name: P) -> Path { self.path.join(name.as_path()) }
+
+    /// Leave the directory where it is: its path.
+    pub fn keep(self) -> Path {
+        _ = take_handle(self.done, 0, 1);
+        self.path
+    }
+
+    /// Remove the directory and everything in it now. Closing twice is a
+    /// no-op.
+    pub fn close(self) throws (IoError) {
+        if take_handle(self.done, 0, 1) != 0 { return; }
+        try remove_dir_all(self.path);
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(ref self) {
+        if take_handle(self.done, 0, 1) == 0 { try remove_dir_all(self.path) catch _ {}; }
+    }
+}

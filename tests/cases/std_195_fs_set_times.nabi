@@ -1,0 +1,44 @@
+// needs: fs
+// only-os: macos linux windows
+// expect-exit: 0
+// expect-stdout:
+// modified: 1000000000.123456700
+// accessed: 1100000000
+// kept accessed: 1100000000
+// file modified: 1200000000.000000100
+// link: 1300000000 target: 1200000000
+// missing: NotFound
+
+// `fs::set_times` sets the access and modification times to the
+// nanosecond the file system keeps (Windows: 100 ns); a `none` field
+// keeps that time. `set_symlink_times` sets a link's own.
+use std::fs;
+use std::fs::{File, FileTimes, TempDir};
+use std::time::SystemTime;
+use core::io::IoError;
+
+fn main() throws (IoError) {
+    let dir = try TempDir::new();
+    let p = dir.join("f.txt");
+    try fs::write(p, "x");
+    let t = SystemTime::from_unix(1000000000, 123456700u32);
+    try fs::set_times(p, FileTimes { accessed: SystemTime::from_unix(1100000000, 0u32), modified: t });
+    let m = try fs::metadata(p);
+    println(f"modified: {(try m.modified()).unix_secs()}.{(try m.modified()).subsec_nanos():09}");
+    println(f"accessed: {(try m.accessed()).unix_secs()}");
+
+    let f = try File::open(p, access: fs::Access::ReadWrite);
+    try f.set_modified(SystemTime::from_unix(1200000000, 100u32));
+    let m2 = try f.metadata();
+    try f.close();
+    println(f"kept accessed: {(try m2.accessed()).unix_secs()}");
+    println(f"file modified: {(try m2.modified()).unix_secs()}.{(try m2.modified()).subsec_nanos():09}");
+
+    try fs::symlink("f.txt", dir.join("ln"));
+    try fs::set_symlink_times(dir.join("ln"), FileTimes { modified: SystemTime::from_unix(1300000000, 0u32) });
+    let lm = try fs::symlink_metadata(dir.join("ln"));
+    println(f"link: {(try lm.modified()).unix_secs()} target: {(try (try fs::metadata(p)).modified()).unix_secs()}");
+
+    try fs::set_times(dir.join("missing"), FileTimes {}) catch e: IoError { println(f"missing: {e.kind():?}"); };
+    try dir.close();
+}

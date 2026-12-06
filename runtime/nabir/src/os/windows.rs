@@ -19,6 +19,7 @@ mod env;
 mod file;
 mod fs;
 mod process;
+mod watch;
 
 pub use crate::os::windows::crypto::*;
 pub(crate) use crate::os::windows::process::flush_on_kill;
@@ -237,9 +238,11 @@ pub const extern "C" fn nabi_os_errno_kind(code: i32) -> i32 {
         win::ERROR_DIRECTORY => kind::NOT_A_DIRECTORY,
         win::ERROR_DIRECTORY_NOT_SUPPORTED => kind::IS_A_DIRECTORY,
         win::ERROR_DIR_NOT_EMPTY => kind::DIRECTORY_NOT_EMPTY,
-        win::ERROR_INVALID_PARAMETER | win::ERROR_INVALID_NAME | win::WSAEINVAL => {
-            kind::INVALID_INPUT
-        }
+        // Not a link (`read_link`): EINVAL on POSIX.
+        win::ERROR_INVALID_PARAMETER
+        | win::ERROR_INVALID_NAME
+        | win::ERROR_NOT_A_REPARSE_POINT
+        | win::WSAEINVAL => kind::INVALID_INPUT,
         win::ERROR_BROKEN_PIPE | win::ERROR_NO_DATA | win::WSAESHUTDOWN => kind::BROKEN_PIPE,
         win::WSAEINTR => kind::INTERRUPTED,
         // A byte range another handle locked: what EAGAIN is for a lock.

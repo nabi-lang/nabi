@@ -1,0 +1,253 @@
+// std::fs::watch: `Watcher`, a file or directory watched for changes,
+// the changes debounced into one event per path.
+//
+// The runtime's watcher (inotify on Linux and Android, kqueue on macOS,
+// iOS and FreeBSD, `ReadDirectoryChangesW` on Windows) hands out
+// records: a kind byte, a 4-byte little-endian length, the path
+// relative to the root. POSIX waits on the watcher's fd through the I/O
+// driver; Windows, whose driver waits on sockets only, looks every
+// `WINDOWS_POLL`. WASI has no watch API: `Unsupported`.
+
+use bare::mem::{GcBuf, buf_new};
+use core::io::{IoError, IoErrorKind};
+use core::time::Duration;
+use std::path::{AsPath, Path};
+use std::sys::{byte_buf, check, check_handle, region, take_handle, use_begin, use_close, use_end, word_at};
+
+/// Bytes read per runtime call.
+const CHUNK: usize = 65536;
+
+/// How often a Windows watcher looks for changes while it waits.
+#[cfg(target_os = "windows")]
+const WINDOWS_POLL: Duration = Duration::ms(20);
+
+/// What happened to a path, after debouncing.
+#[non_exhaustive]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WatchKind {
+    /// It appeared: created, or renamed or moved to here.
+    Created,
+    /// Its contents or metadata changed, or it was replaced.
+    Modified,
+    /// It went away: removed, or renamed or moved away.
+    Removed,
+    /// The OS dropped changes (its queue filled); `path` is the watched
+    /// root: look at the tree again.
+    Overflow,
+}
+
+impl WatchKind {
+    const fn of(b: u8) -> WatchKind | none {
+        if b == 1u8 { return WatchKind::Created; }
+        if b == 2u8 { return WatchKind::Modified; }
+        if b == 3u8 { return WatchKind::Removed; }
+        if b == 4u8 { return WatchKind::Overflow; }
+        none
+    }
+
+    /// `self` followed by `next` on one path within a debounce window;
+    /// `none`: nothing happened (created, then removed).
+    const fn then(self, next: WatchKind) -> WatchKind | none {
+        match self {
+            WatchKind::Created => {
+                if next == WatchKind::Removed { return none; }
+                WatchKind::Created
+            },
+            WatchKind::Modified => {
+                if next == WatchKind::Removed { return WatchKind::Removed; }
+                WatchKind::Modified
+            },
+            WatchKind::Removed => {
+                if next == WatchKind::Removed { return WatchKind::Removed; }
+                WatchKind::Modified
+            },
+            WatchKind::Overflow => WatchKind::Overflow,
+        }
+    }
+}
+
+/// One change: what happened to which path (the watched path joined with
+/// the entry's path under it).
+#[derive(Debug)]
+pub struct WatchEvent {
+    pub kind: WatchKind;
+    pub path: Path;
+}
+
+/// A file or directory watched for changes: `try await w.next()` waits
+/// for the next ones. Close it with `close` or let it leave scope.
+///
+/// Changes within `debounce` of the first one come out together, one
+/// event per path: created then modified is `Created`, created then
+/// removed is nothing, removed then created is `Modified`, modified then
+/// removed is `Removed`. A rename is `Removed` for the old path and
+/// `Created` for the new one.
+///
+/// macOS, iOS and FreeBSD hold an fd for every watched file and
+/// directory, so a large recursive watch can reach the fd limit; entries
+/// past it are seen to come and go, not to change. Windows reports a
+/// directory as `Modified` when an entry in it changes.
+pub struct Watcher {
+    /// `[runtime watcher]`, 0 once released.
+    h: GcBuf<isize>;
+    /// `[calls in flight]` (`use_begin`).
+    uses: GcBuf<i32>;
+    root: Path;
+    debounce: Duration;
+    /// Changes read and not yet returned (a `next` cancelled meanwhile).
+    pending: List<WatchEvent>;
+}
+
+impl Debug for Watcher {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(f"Watcher {{ path: {self.root:?} }}") }
+}
+
+impl Watcher {
+    /// Watch `path`: a file, or a directory's entries (with `recursive`,
+    /// every entry under it, new directories included). `NotFound` when
+    /// nothing is there; `Unsupported` on WASI.
+    pub fn new<P: AsPath>(path: P, recursive: bool = false, debounce: Duration = Duration::ms(50)) throws (IoError) -> Watcher {
+        let root = path.as_path();
+        let w = try check_handle(unsafe { nabi_os_watch_open(root.as_str(), if recursive { 1 } else { 0 }) }, root.as_str());
+        unsafe {
+            let h: GcBuf<isize> = buf_new(1);
+            h[0] = w as isize;
+            let uses: GcBuf<i32> = buf_new(1);
+            uses[0] = 0;
+            Watcher { h: h, uses: uses, root: root, debounce: debounce, pending: List::new() }
+        }
+    }
+
+    /// The watched path, as given.
+    pub const fn path(self) -> Path { self.root }
+
+    /// The next changes, at least one: waits for a change, then
+    /// `debounce` longer, and returns every change seen, one event per
+    /// path, in the order they first happened. `InvalidInput` once the
+    /// watcher is closed (a `next` waiting meanwhile ends with it too).
+    /// Cancelling it loses nothing: changes not returned stay for the
+    /// next call.
+    pub async fn next(ref self) throws (IoError) -> List<WatchEvent> {
+        if !use_begin(self.uses, 0) { throw self.closed_error(); }
+        let out = {
+            try await self.collect()
+        } finally {
+            if use_end(self.uses, 0) { self.release(); }
+        };
+        out
+    }
+
+    /// Stop watching. Closing twice is a no-op; a `next` waiting meanwhile
+    /// throws `InvalidInput`.
+    pub fn close(self) {
+        let before = use_close(self.uses, 0);
+        if (before & 1) != 0 { return; }
+        if before == 0 {
+            self.release();
+        } else {
+            // A `next` is in flight: wake it, and it releases.
+            unsafe { nabi_os_watch_wake(self.h[0]) };
+        }
+    }
+
+    fn release(self) {
+        let h = take_handle(self.h, 0, 0isize);
+        if h != 0isize { unsafe { nabi_os_watch_close(h) }; }
+    }
+
+    const fn is_closed(self) -> bool { (word_at(self.uses, 0) & 1) != 0 }
+
+    fn closed_error(self) -> IoError {
+        IoError::new(IoErrorKind::InvalidInput, f"{self.root}: watcher is closed")
+    }
+
+    /// Changes gather in `pending` until they are returned, so a cancel
+    /// at an `await` loses none.
+    async fn collect(self) throws (IoError) -> List<WatchEvent> {
+        let p = self.pending;
+        loop {
+            if p.len() == 0 { try await self.wait(p); }
+            if self.is_closed() { throw self.closed_error(); }
+            if self.debounce > Duration::ZERO { await task::sleep(self.debounce); }
+            try self.read_now(p);
+            if p.len() > 0 {
+                let out: List<WatchEvent> = List::with_capacity(p.len());
+                for e in p { out.push(e); }
+                p.clear();
+                return out;
+            }
+        }
+    }
+
+    /// Until something was read into `out`, or the watcher was closed.
+    #[cfg(not(target_os = "windows"))]
+    async fn wait(self, out: List<WatchEvent>) throws (IoError) {
+        let fd = try check(unsafe { nabi_os_watch_fd(self.h[0]) } as i64, self.root.as_str());
+        loop {
+            if try self.read_now(out) { return; }
+            if self.is_closed() { return; }
+            await task::readable(fd as i32);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    async fn wait(self, out: List<WatchEvent>) throws (IoError) {
+        loop {
+            if try self.read_now(out) { return; }
+            if self.is_closed() { return; }
+            await task::sleep(WINDOWS_POLL);
+        }
+    }
+
+    /// The runtime's events now, merged into `out`; whether there were any.
+    fn read_now(self, out: List<WatchEvent>) throws (IoError) -> bool {
+        let buf = byte_buf(CHUNK);
+        let any = false;
+        loop {
+            let (b, at, n) = region(buf);
+            let r = try check(unsafe { nabi_os_watch_read(self.h[0], b, at, n, 0) } as i64, self.root.as_str());
+            if r == 0 { return any; }
+            any = true;
+            self.merge(out, buf, r as usize);
+        }
+    }
+
+    /// The records in `buf[0..n]` into `out`, one event per path.
+    fn merge(self, out: List<WatchEvent>, buf: List<u8>, n: usize) {
+        let i = 0usize;
+        while i + 5 <= n {
+            let len = (buf[i + 1] as usize) | ((buf[i + 2] as usize) << 8) | ((buf[i + 3] as usize) << 16) | ((buf[i + 4] as usize) << 24);
+            let rel = str::from_utf8_lossy(buf[i + 5:i + 5 + len]);
+            let k = WatchKind::of(buf[i]);
+            i += 5 + len;
+            if let kind: WatchKind = k {
+                let path = if rel == "" { self.root } else { self.root.join(Path::new(rel)) };
+                add(out, kind, path);
+            }
+        }
+    }
+}
+
+/// `kind` on `path` after what `out` has for it.
+fn add(out: List<WatchEvent>, kind: WatchKind, path: Path) {
+    for j in 0..out.len() {
+        let e = out[j];
+        if e.path.as_str() == path.as_str() {
+            match e.kind.then(kind) {
+                k: WatchKind => { out[j] = WatchEvent { kind: k, path: path }; },
+                none => { _ = out.remove(j); },
+            }
+            return;
+        }
+    }
+    out.push(WatchEvent { kind: kind, path: path });
+}
+
+impl Drop for Watcher {
+    fn drop(ref self) { self.close(); }
+}
+
+/// `Watcher::new(path, recursive)` with the default debounce (50 ms).
+pub fn watch<P: AsPath>(path: P, recursive: bool = false) throws (IoError) -> Watcher {
+    try Watcher::new(path, recursive)
+}
