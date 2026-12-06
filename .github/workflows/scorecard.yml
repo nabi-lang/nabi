@@ -2,9 +2,8 @@ name: Check / OpenSSF Scorecard
 
 # The repository's supply-chain checks (branch protection, pinned
 # dependencies, token permissions, ...) by OpenSSF Scorecard, weekly and
-# on a push to main. Results go to code scanning and the public
-# Scorecard API. publish_results allows no top-level env, defaults or
-# write permissions and only a few actions in this workflow.
+# on a push to main. Results go to this repository's code scanning only;
+# they are not published to the public Scorecard API.
 on:
   push:
     branches: [main]
@@ -23,7 +22,6 @@ jobs:
       contents: read
       actions: read
       security-events: write # upload the SARIF
-      id-token: write # publish_results
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,7 +32,7 @@ jobs:
         with:
           results_file: scorecard.sarif
           results_format: sarif
-          publish_results: true
+          publish_results: false
       - name: Upload the results to code scanning
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
