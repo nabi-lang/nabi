@@ -311,10 +311,19 @@ packages are not copied. After `nabi update` or `nabi add`, run it again.",
     CmdHelp {
         name: "search",
         summary: "search the index for packages",
-        usage: &["search [--native] <query>"],
-        about: "The packages (or native packages) whose name contains <query>.",
-        examples: &[("nabi search json", "")],
-        flags: &[("--native", "native packages")],
+        usage: &["search [--native] [--registry <url>] <query>.."],
+        about: "\
+The packages (or native packages) whose name, description or keywords
+contain every word of <query>, any case; name matches first. Descriptions
+and keywords come from the registry API (not with --offline).",
+        examples: &[
+            ("nabi search json", ""),
+            ("nabi search parse csv", "every word must match"),
+        ],
+        flags: &[
+            ("--native", "native packages"),
+            ("--registry <url>", "another index than the default"),
+        ],
         ..CmdHelp::EMPTY
     },
     CmdHelp {
@@ -403,8 +412,10 @@ Remove each from the active environment, or else from $NABI_HOME/bin.",
         ],
         about: "\
 Make the index entry for this package: its git remote `origin` (an
-https:// URL), HEAD commit and tree, dependencies, features, `toolchain`
-(the pin, else this nabi's series) and `links`; sources are not uploaded.
+https:// URL), HEAD commit, the package's directory in the repository
+(`path`, when below its root) and its tree, dependencies, features,
+`toolchain` (the pin, else this nabi's series) and `links`; sources are not
+uploaded. Only the package's own files must be committed.
 It is committed to the index checkout <dir>, or without --index-dir sent
 to the registry API of packages.nabi-lang.org or of --registry <url>,
 with the manifest's descriptive fields, the README and the packed size (log

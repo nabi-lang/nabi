@@ -16,18 +16,16 @@
 //! descriptive fields go to the registry API with the publish (`meta`).
 //! Feature fields are written only where not the default, as in
 //! `nabi.nabion`. Sources are not uploaded: `source` is a git commit and
-//! `tree` its tree hash, checked after checkout. The registry keeps an
-//! archive of that commit and writes its SHA-256 as `archive`; `nabi`
-//! downloads it from the registry API, checks it, and fetches the git
-//! source only when there is none. A dependency without `registry` is on
-//! the same index.
+//! `tree` the tree hash of the package's directory in it, checked after
+//! checkout. That directory is `path` in the repository (`"pkgs/geom"`),
+//! else its root. The registry keeps an archive of that directory and
+//! writes its SHA-256 as `archive`; `nabi` downloads it from the registry
+//! API, checks it, and fetches the git source only when there is none. A
+//! dependency without `registry` is on the same index.
 //!
 //! A bare requirement means [`DEFAULT`]. `$NABI_HOME/sources.nabion`
 //! fetches an index from a mirror instead (`Sources { replace: {
 //! "<index>": "<mirror>" } }`); the lock still names the index.
-
-// `HEAD^{tree}` is git revision syntax, not a format argument.
-#![allow(clippy::literal_string_with_formatting_args)]
 
 use crate::git::{self, Cache};
 use crate::manifest::{self, Dep, Features, GitRef, Manifest, Source};
@@ -131,7 +129,10 @@ pub struct Entry {
     /// `source: Dep::git(url, rev: commit)`.
     pub url: String,
     pub rev: String,
-    /// The commit's git tree hash.
+    /// `path`: the package's directory in the repository, `/`-separated
+    /// (`None`: the root).
+    pub path: Option<String>,
+    /// The git tree hash of that directory at `rev`.
     pub tree: String,
     /// SHA-256 of the source archive the registry keeps (`None`: only the
     /// git source).
@@ -250,6 +251,14 @@ fn entry(d: Decoder<'_>) -> Result<Entry, String> {
             src.error("a registry package's source is `Dep::git(\"url\", rev: \"<commit>\")`")
         );
     };
+    let path = match r.opt("path") {
+        Some(p) => {
+            let s = p.string()?;
+            check_path(&s).map_err(|e| p.error(&e))?;
+            Some(s)
+        }
+        None => None,
+    };
     // Not a SHA-256 (a newer form): as if absent, the git source serves.
     let archive = r
         .opt("archive")
@@ -262,6 +271,7 @@ fn entry(d: Decoder<'_>) -> Result<Entry, String> {
         features,
         url,
         rev,
+        path,
         tree: string("tree")?,
         archive,
         yanked: r
@@ -277,6 +287,22 @@ fn entry(d: Decoder<'_>) -> Result<Entry, String> {
             .transpose()?
             .unwrap_or(false),
     })
+}
+
+/// A package's `path` in its repository: relative, `/`-separated, each
+/// name a plain one (no `.`, `..` or empty name).
+pub fn check_path(p: &str) -> Result<(), String> {
+    let bad = p.is_empty()
+        || p.contains('\\')
+        || p.split('/')
+            .any(|n| n.is_empty() || n == "." || n == ".." || n.contains(':'));
+    if bad {
+        return Err(format!(
+            "`path` \"{p}\" is not a directory in the repository: write it relative to the \
+             root, `/`-separated, without `.` or `..` (`\"pkgs/geom\"`)"
+        ));
+    }
+    Ok(())
 }
 
 /// Entries of one index file; blank lines skipped.
@@ -357,10 +383,9 @@ impl Entry {
             ]
             .into_iter()
             .chain(features)
-            .chain([
-                ("source", source.to_value()),
-                ("tree", Value::str(&self.tree)),
-            ])
+            .chain([("source", source.to_value())])
+            .chain(self.path.iter().map(|p| ("path", Value::str(p))))
+            .chain([("tree", Value::str(&self.tree))])
             .chain(self.archive.iter().map(|a| ("archive", Value::str(a))))
             .chain([("yanked", Value::new(Kind::Bool(self.yanked)))])
             .chain((self.nabi_version.iter()).map(|t| ("nabi_version", Value::str(t))))
@@ -516,8 +541,9 @@ pub fn open(home: &Path, url: &str, offline: bool, quiet: bool) -> Result<Cache,
     Ok(cache)
 }
 
-/// The index entry for the package at `dir`: `origin`, HEAD commit and
-/// tree. The tree must be clean, the package at the repository root.
+/// The index entry for the package at `dir`: `origin`, HEAD commit, the
+/// package's directory in the repository and its tree. The package's
+/// files must be committed.
 pub fn entry_for(dir: &Path, m: &Manifest) -> Result<Entry, String> {
     m.check_publish()?;
     let name = m.name.clone().ok_or("nabi.nabion has no `name`")?;
@@ -604,15 +630,21 @@ pub fn entry_for(dir: &Path, m: &Manifest) -> Result<Entry, String> {
             }
         }
     }
-    let top = git::run(dir, &["rev-parse", "--show-toplevel"])?;
-    let same = nabic_core::real_path(&top).ok() == nabic_core::real_path(dir).ok();
-    if !same {
-        return Err(format!(
-            "the package must be at the root of its git repository ({top})"
-        ));
+    // `pkgs/geom/` below the root, empty at it.
+    let prefix = git::run(dir, &["rev-parse", "--show-prefix"])?;
+    let path = prefix.trim_end_matches('/');
+    let path = (!path.is_empty()).then(|| path.to_owned());
+    if let Some(p) = &path {
+        check_path(p)?;
     }
-    if !git::run(dir, &["status", "--porcelain"])?.is_empty() {
-        return Err("the work tree has uncommitted changes; commit them first".into());
+    // Only the package's own files: others in the repository are not in it.
+    if !git::run(dir, &["status", "--porcelain", "--", "."])?.is_empty() {
+        let what = if path.is_some() {
+            "the package's directory"
+        } else {
+            "the work tree"
+        };
+        return Err(format!("{what} has uncommitted changes; commit them first"));
     }
     // The url as configured: `remote get-url` applies the publisher's own
     // `insteadOf` rewrites, which other users do not have.
@@ -649,7 +681,14 @@ pub fn entry_for(dir: &Path, m: &Manifest) -> Result<Entry, String> {
         features: m.features.clone(),
         url,
         rev: git::run(dir, &["rev-parse", "HEAD"])?,
-        tree: git::run(dir, &["rev-parse", "HEAD^{tree}"])?,
+        tree: git::run(
+            dir,
+            &[
+                "rev-parse",
+                &format!("HEAD:{}", path.as_deref().unwrap_or("")),
+            ],
+        )?,
+        path,
         archive: None,
         yanked: false,
         nabi_version: Some(nabi_version),
@@ -1546,6 +1585,27 @@ mod tests {
         }
     }
 
+    /// A package below its repository's root: `path` after `source`.
+    #[test]
+    fn index_path() {
+        let line = "Package { name: \"geom\", version: \"0.3.1\", deps: [], source: \
+                    Dep::git(\"https://github.com/o/geom\", rev: \"c\"), path: \"pkgs/geom\", \
+                    tree: \"t\", yanked: false }";
+        let e = parse_file(line, "f").unwrap().remove(0);
+        assert_eq!(e.path.as_deref(), Some("pkgs/geom"));
+        assert_eq!(e.to_line(), line);
+        let up = line.replace("pkgs/geom", "../geom");
+        let err = parse_file(&up, "f").unwrap_err();
+        assert!(
+            err.contains("is not a directory in the repository"),
+            "{err}"
+        );
+        for p in ["", "/abs", "a/../b", "a//b", "./a", "a\\b", "c:/x", "a/"] {
+            assert!(check_path(p).is_err(), "{p}");
+        }
+        assert!(check_path("pkgs/geom").is_ok());
+    }
+
     #[test]
     fn index_new_names() {
         assert_eq!(path("a"), "1/a");
@@ -1570,6 +1630,7 @@ mod tests {
             features: Vec::new(),
             url: "https://github.com/o/geom".into(),
             rev: "c".repeat(40),
+            path: None,
             tree: "t".repeat(40),
             archive: None,
             yanked: false,

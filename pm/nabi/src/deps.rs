@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use std::collections::BTreeMap;
 
 pub(crate) fn cmd_update(g: &Global, names: &[String]) -> Result<i32, String> {
     let in_package = g.env.is_none() && package_dir(Path::new(".")).is_some();
@@ -237,31 +238,90 @@ pub(crate) fn deps_json(g: &Global, graph: &resolve::Graph) -> Result<i32, Strin
     Ok(0)
 }
 
-/// `nabi search [--native] <query>`: `name newest - description` for each
-/// name containing the query (any case).
-pub(crate) fn cmd_search(g: &Global, args: &[String]) -> Result<i32, String> {
-    let (q, native) = match args {
-        [q] if !q.starts_with('-') => (q, false),
-        [f, q] if f == "--native" => (q, true),
-        _ => return Err("usage: nabi search [--native] <query>".into()),
+/// The registry's package list for search: per name (`-` for `_`,
+/// lowercase), its description and keywords. The site's
+/// `/search-index.json` (`[{"t": name, "p": description, "k":
+/// [keyword, ..]}, ..]`, native packages apart); `None` when the API does
+/// not serve it.
+fn listing(api: &str) -> Option<BTreeMap<String, (String, Vec<String>)>> {
+    let text = registry::get(api, "/search-index.json").ok()?;
+    let Json::Arr(rows) = Json::parse(&text).ok()? else {
+        return None;
     };
-    let url = registry::DEFAULT.to_owned();
+    let mut out = BTreeMap::new();
+    for r in &rows {
+        let Some(name) = r.get("t").as_str() else {
+            continue;
+        };
+        let keywords = match r.get("k") {
+            Json::Arr(k) => k
+                .iter()
+                .filter_map(|k| k.as_str())
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let desc = r.get("p").as_str().unwrap_or("").to_owned();
+        out.insert(
+            name.to_ascii_lowercase().replace('_', "-"),
+            (desc, keywords),
+        );
+    }
+    Some(out)
+}
+
+/// `nabi search [--native] [--registry <url>] <query>..`: `name newest -
+/// description` for each package whose name, description or a keyword
+/// contains every word of the query (any case); name matches first.
+pub(crate) fn cmd_search(g: &Global, args: &[String]) -> Result<i32, String> {
+    let (vals, sw, words) = flags(args, &["--registry"], &["--native"])?;
+    if words.is_empty() {
+        return Err("usage: nabi search [--native] [--registry <url>] <query>..".into());
+    }
+    let native = sw.iter().any(|s| s == "--native");
+    let url = index_url(val(&vals, "--registry"));
     let index = registry::open(&home(), &url, g.offline, g.quiet)?;
     // `-` and `_` are one; file names are lowercase.
-    let q = q.to_ascii_lowercase().replace('_', "-");
-    let mut names: Vec<String> = registry::names(&index, &url, native)?
-        .into_iter()
-        .filter(|n| n.replace('_', "-").contains(&q))
+    let terms: Vec<String> = words
+        .iter()
+        .flat_map(|w| w.split_whitespace())
+        .map(|w| w.to_lowercase().replace('_', "-"))
         .collect();
-    names.sort();
-    let star = semver::Req::parse("*")?;
-    // Descriptions live in the registry API, not the index.
+    // Descriptions and keywords live in the registry API, not the index.
     let api = if g.offline {
         None
     } else {
         registry::api(&home(), &url, true).ok()
     };
-    for n in names {
+    let list = match &api {
+        Some(a) if !native => listing(a),
+        _ => None,
+    };
+    let (mut by_name, mut by_meta) = (Vec::new(), Vec::new());
+    for n in registry::names(&index, &url, native)? {
+        let key = n.replace('_', "-");
+        let meta = list.as_ref().and_then(|l| l.get(&key));
+        let in_name = |t: &String| key.contains(t.as_str());
+        if terms.iter().all(in_name) {
+            by_name.push((n, meta));
+        } else if let Some((d, k)) = meta {
+            let d = d.to_lowercase();
+            let k: Vec<String> = k
+                .iter()
+                .map(|k| k.to_lowercase().replace('_', "-"))
+                .collect();
+            let fits = |t: &String| {
+                in_name(t) || d.contains(t.as_str()) || k.iter().any(|k| k.contains(t.as_str()))
+            };
+            if terms.iter().all(fits) {
+                by_meta.push((n, meta));
+            }
+        }
+    }
+    by_name.sort();
+    by_meta.sort();
+    let star = semver::Req::parse("*")?;
+    for (n, meta) in by_name.into_iter().chain(by_meta) {
         let newest = if native {
             native::best(&native::entries(&index, &url, &n)?, &star)
                 .map(|e| (e.name.clone(), e.version.clone()))
@@ -271,10 +331,13 @@ pub(crate) fn cmd_search(g: &Global, args: &[String]) -> Result<i32, String> {
         };
         if let Some((name, version)) = newest {
             let v = version.to_string();
-            match api
-                .as_deref()
-                .and_then(|a| registry::description(a, &name, &v, native))
-            {
+            let desc = match meta {
+                Some((d, _)) => Some(d.clone()).filter(|d| !d.is_empty()),
+                None => api
+                    .as_deref()
+                    .and_then(|a| registry::description(a, &name, &v, native)),
+            };
+            match desc {
                 Some(d) => println!("{name} {v} - {d}"),
                 None => println!("{name} {v}"),
             }

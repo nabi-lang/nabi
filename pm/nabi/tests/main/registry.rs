@@ -454,6 +454,14 @@ pub(crate) fn fake_api(log: Arc<Mutex<Vec<String>>>) -> u16 {
                      meta: Meta { description: \"Numbers\" }, downloads: 3 }] }"
                         .to_owned(),
                 ),
+                // The site's list that search reads descriptions and
+                // keywords from; `zzz` is not in the index.
+                ("", "/search-index.json") => (
+                    200,
+                    "[{\"t\":\"num\",\"u\":\"/packages/num\",\"v\":\"1.0.0\",\"p\":\"Numbers \
+                     and Arithmetic\",\"k\":[\"math\",\"big_int\"]},\n{\"t\":\"zzz\",\"p\":\"math\"}]\n"
+                        .to_owned(),
+                ),
                 // An `org` or `org/team` is added, an account invited.
                 ("Bearer rks_ok", "/api/v1/owners") => {
                     let (p, l) = (field("package"), field("login"));
@@ -594,10 +602,12 @@ fn login_publish_yank_api() {
         &format!("{api}: num 1.0.0 is already in the index"),
     );
 
-    // `search` reads descriptions from the API.
+    // `search` reads descriptions from the registry's list (`search_by_meta`).
     commit(&index, &[("3/n/num", &line)]);
-    assert_eq!(ok(&run(&["search", "nu"])), "num 1.0.0 - Numbers\n");
-    assert_eq!(last(), "GET /api/v1/packages/num [] ");
+    assert_eq!(
+        ok(&run(&["search", "nu"])),
+        "num 1.0.0 - Numbers and Arithmetic\n"
+    );
 
     // Yank with the environment's token (the default index), no file; a
     // bad one is refused.
@@ -836,6 +846,170 @@ fn add_several_packages() {
         &nabi(&home, &app, &["add", "a", "b", "--path", "../x"]),
         "`--path <dir>` is one package's source, and 2 packages are named: give it one, as \
          `nabi add a --path <dir>`, and the others in a command of their own",
+    );
+}
+
+/// `search` matches names, descriptions and keywords (any case, every
+/// word); the latter two come from the registry's list (`fake_api`).
+#[test]
+fn search_by_meta() {
+    let root = scratch("search");
+    let home = root.join("home");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let api = format!("http://127.0.0.1:{}", fake_api(log.clone()));
+    let last = || log.lock().unwrap().last().cloned().unwrap_or_default();
+    let index = root.join("index");
+    commit(
+        &index,
+        &[("config.nabion", &format!("Config {{ api: \"{api}\" }}\n"))],
+    );
+    let reg = index.display().to_string();
+    mirror(&home, &reg);
+    let num = root.join("num");
+    package(&num, "num", "1.0.0", "", &[("src/lib.nabi", ONE)]);
+    let line = ok(&nabi(&home, &num, &["publish", "--dry-run"]));
+    commit(&index, &[("3/n/num", &line)]);
+    let run = |args: &[&str]| nabi(&home, &root, args);
+    // One request each, for the list.
+    let n = log.lock().unwrap().len();
+    let num = "num 1.0.0 - Numbers and Arithmetic\n";
+    for q in [
+        &["nu"][..],
+        &["ARITH"],
+        &["math"],
+        &["big-int"],
+        &["numbers", "math"],
+        &["num bers"],
+    ] {
+        let mut args = vec!["search"];
+        args.extend(q);
+        assert_eq!(ok(&run(&args)), num, "{q:?}");
+    }
+    assert_eq!(last(), "GET /search-index.json [] ");
+    assert_eq!(log.lock().unwrap().len(), n + 6);
+    for q in [&["numbers", "geometry"][..], &["zzz"]] {
+        let mut args = vec!["search"];
+        args.extend(q);
+        assert_eq!(ok(&run(&args)), "", "{q:?}");
+    }
+    // --registry names another index: its own packages.
+    let other = root.join("other");
+    commit(
+        &other,
+        &[
+            ("config.nabion", &format!("Config {{ api: \"{api}\" }}\n")),
+            ("nu/mx/numx", &line.replace("\"num\"", "\"numx\"")),
+        ],
+    );
+    let other = other.display().to_string();
+    assert_eq!(
+        ok(&run(&["search", "--registry", &other, "nu"])),
+        "numx 1.0.0\n"
+    );
+    assert_eq!(ok(&run(&["search", "nu"])), num);
+    // Offline, only names match.
+    assert_eq!(ok(&run(&["--offline", "search", "arith"])), "");
+    assert_eq!(ok(&run(&["--offline", "search", "nu"])), "num 1.0.0\n");
+    fails(&run(&["search"]), "usage: nabi search");
+    fails(
+        &run(&["search", "--registry"]),
+        "`--registry` needs a value",
+    );
+}
+
+/// A package below its repository's root is published with its `path`
+/// and that directory's tree; builds take it from there.
+#[test]
+fn publish_subdirectory() {
+    let root = scratch("subdir");
+    let home = root.join("home");
+    let index = root.join("index");
+    commit(
+        &index,
+        &[("config.nabion", "Config { api: \"http://127.0.0.1:1\" }\n")],
+    );
+    for kv in [
+        ["user.name", "t"],
+        ["user.email", "t@t"],
+        ["commit.gpgsign", "false"],
+    ] {
+        git(&index, &["config", kv[0], kv[1]]);
+    }
+    let reg = index.display().to_string();
+    mirror(&home, &reg);
+    let mono = root.join("mono");
+    let manifest = format!(
+        "Package {{ name: \"sub\", version: \"0.1.0\", nabi_version: \"{}\", deps: {{}} }}\n",
+        nabi_version()
+    );
+    let c = commit(
+        &mono,
+        &[
+            ("README.md", "the repository\n"),
+            ("pkgs/sub/nabi.nabion", &manifest),
+            ("pkgs/sub/src/lib.nabi", ONE),
+        ],
+    );
+    git(&mono, &["remote", "add", "origin", &origin(&mono)]);
+    let sub = mono.join("pkgs").join("sub");
+    let tree = git(&mono, &["rev-parse", "HEAD:pkgs/sub"]);
+    assert_ne!(tree, git(&mono, &["rev-parse", "HEAD^{tree}"]));
+    let line = format!(
+        "Package {{ name: \"sub\", version: \"0.1.0\", deps: [], source: Dep::git({}, rev: \
+         \"{c}\"), path: \"pkgs/sub\", tree: \"{tree}\", yanked: false, nabi_version: \"{}\" }}\n",
+        q(origin(&mono)),
+        nabi_version()
+    );
+    assert_eq!(ok(&nabi(&home, &sub, &["publish", "--dry-run"])), line);
+    // Changes outside the package's directory are not in it; inside, they
+    // must be committed.
+    write(&mono.join("notes.txt"), "elsewhere\n");
+    assert_eq!(ok(&nabi(&home, &sub, &["publish", "--dry-run"])), line);
+    write(&sub.join("src/more.nabi"), ONE);
+    fails(
+        &nabi(&home, &sub, &["publish", "--dry-run"]),
+        "the package's directory has uncommitted changes; commit them first",
+    );
+    fs::remove_file(sub.join("src/more.nabi")).unwrap();
+    ok(&nabi(&home, &sub, &["publish", "--index-dir", &reg]));
+    assert_eq!(read(&index.join("3/s/sub")), line);
+
+    // A user builds it from its directory in the checkout.
+    let app = root.join("app");
+    write(
+        &app.join("src/main.nabi"),
+        "use sub::one;\nprintln(f\"{one()}\");\n",
+    );
+    write(&app.join("nabi.nabion"), APP0);
+    ok(&nabi(&home, &app, &["add", "sub"]));
+    assert_eq!(ok(&nabi(&home, &app, &["-q", "run"])), "1\n");
+    let (_, dir) = deps(&home, &app, &[])
+        .into_iter()
+        .find(|(n, _)| n == "sub")
+        .unwrap();
+    let want: PathBuf = ["pkgs", "sub", "src", "lib.nabi"].iter().collect();
+    assert!(Path::new(&dir).ends_with(want), "{dir}");
+
+    // The tree is that of the package's directory, checked.
+    let at = "\"sub\", version: \"0.1.0\"";
+    let forged = line
+        .replace(&tree, &"0".repeat(40))
+        .replace(at, "\"sub\", version: \"0.1.1\"");
+    write(&index.join("3/s/sub"), &(line.clone() + &forged));
+    git(&index, &["commit", "-qam", "forged"]);
+    fails(
+        &nabi(&home, &app, &["add", "sub@=0.1.1"]),
+        "at pkgs/sub has tree",
+    );
+    // A `path` out of the repository is refused.
+    let out = line
+        .replace("pkgs/sub", "../sub")
+        .replace(at, "\"sub\", version: \"0.1.2\"");
+    write(&index.join("3/s/sub"), &(line + &out));
+    git(&index, &["commit", "-qam", "outside"]);
+    fails(
+        &nabi(&home, &app, &["add", "sub@=0.1.2"]),
+        "is not a directory in the repository",
     );
 }
 
