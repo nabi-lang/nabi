@@ -30,10 +30,10 @@ pub fn check(
 ) -> (CompileResult, Vec<NabiDiagnostic>) {
     session.set_keep_ast(true);
     session.set_library_items(true);
-    let result = match source {
+    let result = nabic_diagnostic::time("front end", || match source {
         Some(s) => session.compile_source(s, path, nabic_interface::SourceMap::new()),
         None => session.compile_file(path),
-    };
+    });
     if result.has_errors() {
         let diags = result
             .warnings

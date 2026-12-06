@@ -534,7 +534,7 @@ pub(crate) fn hand_off_for(
     });
     let pin = pin.or_else(|| script.and_then(toolchain::script_pin));
     if let Some(h) = toolchain::handoff(g.toolchain.as_deref(), pin, true)? {
-        std::process::exit(toolchain::run_handoff(&h, &g.argv, g.start.as_deref()));
+        nabic_core::timing::exit(toolchain::run_handoff(&h, &g.argv, g.start.as_deref()));
     }
     Ok(())
 }

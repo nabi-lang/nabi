@@ -105,11 +105,14 @@ pub(crate) fn on_cores<T: Send>(
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let results: Vec<std::sync::Mutex<Option<T>>> =
         (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    // Workers' passes nest under the caller's.
+    let passes = nabic_core::timing::passes();
     std::thread::scope(|s| {
         for _ in 0..cores.min(n) {
             std::thread::Builder::new()
                 .stack_size(stack)
                 .spawn_scoped(s, || {
+                    nabic_core::timing::adopt(passes.clone());
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if i >= n {

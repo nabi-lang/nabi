@@ -95,7 +95,8 @@ the CPU and the C compiler. Outside a git checkout the commit is
 `nabic`, so its cache is empty: `compile/hello-cold-O<n>` is that first
 build (the standard library code it reaches compiled too), and
 `compile/hello-O<n>` the build after an edit, which takes that code from
-the function cache.
+the function cache. `nabic build -Z time-passes` (or
+`NABI_TIME_PASSES=1`) splits such a build's time by compiler pass.
 `--scaling` runs `threads.nabi`, one amount of work split over 1, 2, 4
 and 8 threads, arithmetic only (`threads/cpu-<n>`) and boxing
 (`threads/alloc-<n>`), and prints each kind's speedup (wall time on one

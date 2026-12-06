@@ -284,15 +284,29 @@ pub fn link_executable(
     // A Mach-O debug map names the objects (the .dSYM is made from them
     // before they go): the same names in every build.
     let tmp = TempDir::beside(out, opts.keep_temps)?;
-    let mut paths = Vec::new();
-    for (i, o) in objects.iter().enumerate() {
-        let p = tmp.path().join(format!("module{i}.o"));
-        std::fs::write(&p, o)
-            .map_err(|e| err(Code::IO, format!("cannot write {}: {e}", p.display())))?;
-        paths.push(p);
-    }
+    let paths = write_objects(&objects, tmp.path(), "module")?;
     link_object(module, &paths, opts, out, tmp.path())?;
     Ok(counts)
+}
+
+/// `objects` written into `dir` as `<stem><i>.o`.
+fn write_objects(
+    objects: &[Vec<u8>],
+    dir: &Path,
+    stem: &str,
+) -> Result<Vec<PathBuf>, NabiDiagnostic> {
+    nabic_diagnostic::time("write objects", || {
+        objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                let p = dir.join(format!("{stem}{i}.o"));
+                std::fs::write(&p, o)
+                    .map_err(|e| err(Code::IO, format!("cannot write {}: {e}", p.display())))?;
+                Ok(p)
+            })
+            .collect()
+    })
 }
 
 /// Library build: `libfoo.a`.
@@ -324,18 +338,15 @@ pub fn build_archive(
         (vec![o.object], o.gc_types, facts)
     };
     let tmp = TempDir::new(opts.keep_temps)?;
-    let mut paths = Vec::new();
-    for (i, o) in objects.iter().enumerate() {
-        let p = tmp.path().join(format!("part{i}.o"));
-        std::fs::write(&p, o)
-            .map_err(|e| err(Code::IO, format!("cannot write {}: {e}", p.display())))?;
-        paths.push(p);
-    }
+    let paths = write_objects(&objects, tmp.path(), "part")?;
     // A fresh archive, not members appended to an old one.
     let _ = std::fs::remove_file(archive_out);
     let t = &module.mir.target.spec;
     let members: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    nabild::write_archive(t, archive_out, &members).map_err(|e| {
+    nabic_diagnostic::time("archive", || {
+        nabild::write_archive(t, archive_out, &members)
+    })
+    .map_err(|e| {
         err(
             Code::IO,
             format!("cannot write {}: {e}", archive_out.display()),

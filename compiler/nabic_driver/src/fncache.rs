@@ -116,6 +116,10 @@ impl FnCache {
     /// The entry of `kind` at `key`.
     #[must_use]
     pub fn get(&self, kind: Kind, key: &str) -> Option<Vec<u8>> {
+        nabic_diagnostic::time("fn cache read", || self.read(kind, key))
+    }
+
+    fn read(&self, kind: Kind, key: &str) -> Option<Vec<u8>> {
         let path = self.path(kind, key);
         let mut f = std::fs::File::open(&path).ok()?;
         let mut data = Vec::new();
@@ -143,6 +147,10 @@ impl FnCache {
     /// Keep `bytes` as the entry of `kind` at `key` (a no-op when it is
     /// there or the cache is read-only).
     pub fn put(&self, kind: Kind, key: &str, bytes: &[u8]) {
+        nabic_diagnostic::time("fn cache write", || self.store(kind, key, bytes));
+    }
+
+    fn store(&self, kind: Kind, key: &str, bytes: &[u8]) {
         if !self.write {
             return;
         }

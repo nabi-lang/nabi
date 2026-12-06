@@ -585,7 +585,7 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
                 lib.name,
                 counts(errors.len(), 0),
             );
-            process::exit(1);
+            nabic_core::timing::exit(1);
         }
         for &i in bad.iter().rev() {
             let text: String = errors

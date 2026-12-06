@@ -184,7 +184,7 @@ pub fn in_compiler(f: impl FnOnce() + Send + 'static) {
             "{}",
             nabic_core::ice_report(tool, what, VERSION, env!("NABI_HOST"))
         );
-        process::exit(nabic_core::ICE_EXIT);
+        nabic_core::timing::exit(nabic_core::ICE_EXIT);
     }));
     std::thread::Builder::new()
         .name("main".into())

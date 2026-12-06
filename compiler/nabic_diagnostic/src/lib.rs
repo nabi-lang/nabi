@@ -52,23 +52,9 @@ impl Span {
     }
 }
 
-/// `NABI_TIME_PASSES=1`: each compiler pass's wall time on stderr.
-#[must_use]
-pub fn time_passes() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| nabic_core::env_flag("NABI_TIME_PASSES"))
-}
-
-/// Run `f` as pass `what`, timed under `NABI_TIME_PASSES`.
+/// Run `f` as pass `what`, timed under `-Z time-passes`.
 pub fn time<T>(what: &str, f: impl FnOnce() -> T) -> T {
-    let _pass = nabic_core::Pass::enter(what);
-    if !time_passes() {
-        return f();
-    }
-    let t = std::time::Instant::now();
-    let r = f();
-    eprintln!("time: {:>9.1}ms  {what}", t.elapsed().as_secs_f64() * 1e3);
-    r
+    nabic_core::timing::time(what, f)
 }
 
 /// One compile's source files by id (`Span::file` - 1), for locations and

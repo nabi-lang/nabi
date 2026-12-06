@@ -523,7 +523,7 @@ pub(crate) fn compile_unit_in(
         config.test,
         config.bench
     );
-    let parse_libs = nabic_diagnostic::time_passes().then(std::time::Instant::now);
+    let parse_libs = nabic_core::timing::start("parse library");
     // A kept library stage holds what HIR collected of the library's
     // items: they are not needed again.
     let mut library = stage_key;
@@ -583,12 +583,7 @@ pub(crate) fn compile_unit_in(
     if !kept && files.len() != files_before {
         library = None;
     }
-    if let Some(t) = parse_libs {
-        eprintln!(
-            "time: {:>9.1}ms  parse library",
-            t.elapsed().as_secs_f64() * 1e3
-        );
-    }
+    drop(parse_libs);
     // Parses not taken (cached library, cfg'd-out modules), dropped on
     // another thread.
     let rest = PARSED.with(std::cell::RefCell::take);
