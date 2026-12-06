@@ -47,6 +47,10 @@ impl Store {
     /// The store at `path` (empty when missing, of another compiler or
     /// unreadable). `magic` names the format.
     pub fn open(path: PathBuf, magic: &str) -> Self {
+        nabic_diagnostic::time("incr load", || Self::read(path, magic))
+    }
+
+    fn read(path: PathBuf, magic: &str) -> Self {
         let mut s = Self::new(path);
         let head = header(magic);
         let Ok(data) = std::fs::read(&s.path) else {
@@ -135,6 +139,10 @@ impl Store {
     /// the old file or the new one); not when they are the file's. The
     /// bytes written, if any.
     pub fn save(&self, magic: &str) -> u64 {
+        nabic_diagnostic::time("incr store", || self.write(magic))
+    }
+
+    fn write(&self, magic: &str) -> u64 {
         let kept = std::mem::take(&mut *self.lock());
         let old: nabic_core::HashSet<u64> = kept
             .iter()

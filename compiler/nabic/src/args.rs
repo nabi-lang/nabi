@@ -302,6 +302,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
                 a.opt_set = true;
             }
             "-C" | "--codegen" => codegen_option(&mut a, &value(&name, inline, &mut it)),
+            "-Z" => developer_option(&value(&name, inline, &mut it)),
             "--keep" => a.opts.keep_temps = true,
             "-g" => a.opts.debug = true,
             "--remap-path-prefix" => {
@@ -479,6 +480,23 @@ pub fn codegen_option(a: &mut Args, v: &str) {
         },
     }
 }
+
+/// `-Z <option>`: a developer option.
+pub fn developer_option(v: &str) {
+    match v {
+        "time-passes" => nabic_core::timing::enable(),
+        _ => option_error(
+            format!(
+                "unknown developer option `{v}`{}",
+                cli::did_you_mean(v, DEVELOPER, &[])
+            ),
+            "`-Z` takes `time-passes`",
+        ),
+    }
+}
+
+/// The `-Z` options, for "did you mean".
+const DEVELOPER: [&str; 1] = ["time-passes"];
 
 /// The `-C` keys, for "did you mean".
 const CODEGEN: [&str; 5] = [

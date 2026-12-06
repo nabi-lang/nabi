@@ -147,6 +147,51 @@ fn build_progress_and_knobs() {
     );
 }
 
+/// `-Z time-passes`: the pass table on stderr at exit, nested passes
+/// indented; an unknown `-Z` option is a usage error.
+#[test]
+fn time_passes_table() {
+    let env = setup();
+    let dir = scratch("time-passes");
+    let app = new_package(&dir, "app", false);
+    let out = Command::new(NABIC)
+        .current_dir(&app)
+        .env("NABI_HOME", workspace())
+        .env_remove("NABI_TIME_PASSES")
+        .args(["build", "-q", "-Z", "time-passes", "--nabir"])
+        .arg(&env.nabir)
+        .output()
+        .unwrap();
+    assert_exit(&out, 0);
+    let err = text(&out.stderr);
+    let rows: Vec<&str> = err.lines().filter(|l| l.starts_with("time: ")).collect();
+    assert!(rows[0].ends_with("  pass"), "{err}");
+    for pass in [
+        "  front end",
+        "    parse",
+        "    hir",
+        "      hir bodies",
+        "    mir",
+        "  backend",
+        "codegen",
+        "object",
+        "    write objects",
+        "    link",
+        "  total",
+    ] {
+        assert!(rows.iter().any(|l| l.ends_with(pass)), "{pass:?}: {err}");
+    }
+
+    let out = nabic(None, &app, &["build", "-Z", "time-pass"]);
+    assert_exit(&out, 2);
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("unknown developer option `time-pass`"),
+        "{err}"
+    );
+    assert!(!err.contains("time: "), "{err}");
+}
+
 /// A compiler knob set to a value outside its accepted
 /// ones warns once on stderr and keeps its default.
 #[test]

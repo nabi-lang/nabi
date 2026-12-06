@@ -373,11 +373,13 @@ pub(crate) fn repl_collects_the_library_once() {
     );
     let stderr = text(&out.stderr);
     assert_eq!(text(&out.stdout), "2\n3\n", "stderr: {stderr}");
-    // Looked up in the store by the first cell only.
-    let reads = stderr
+    // Looked up in the store by the first cell only: the calls column of
+    // the pass table.
+    let reads: u64 = stderr
         .lines()
         .filter(|l| l.ends_with("hir library read"))
-        .count();
+        .filter_map(|l| l.split_whitespace().nth(3)?.parse::<u64>().ok())
+        .sum();
     assert_eq!(reads, 1, "{stderr}");
 }
 

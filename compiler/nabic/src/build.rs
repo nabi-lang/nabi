@@ -174,7 +174,7 @@ pub fn compile(a: &Args, pkg: &Package, mode: Mode) -> (CompileResult, String, I
     let library_files = a.emit.contains(&EmitKind::Expanded) || a.emit.contains(&EmitKind::Ast);
     session.set_keep_ast(true);
     session.set_library_items(lints && !library_files);
-    let result = session.compile_file(&pkg.root);
+    let result = nabic_core::timing::time("front end", || session.compile_file(&pkg.root));
     if result.has_errors() {
         print_rendered(
             &result
@@ -602,7 +602,9 @@ pub fn build_fresh(
     let (result, warnings, started) = compile(a, pkg, Mode::Build);
     let t = Instant::now();
     // Codegen and link warnings are replayed too.
-    let ((), more) = nabic_interface::capture_warnings(|| link(a, &result));
+    let ((), more) = nabic_interface::capture_warnings(|| {
+        nabic_core::timing::time("backend", || link(a, &result));
+    });
     fp.save(&result.files, &(warnings + &more));
     stage(a, "codegen + link", t);
     finished(a, started);

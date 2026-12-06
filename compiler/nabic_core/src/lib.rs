@@ -10,6 +10,7 @@ pub mod lint;
 pub mod local;
 pub mod suggest;
 pub mod term;
+pub mod timing;
 pub mod tmp;
 
 pub use def::{DefId, DefInfo, DefKind, DefTable, Visibility};
