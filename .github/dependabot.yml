@@ -2,7 +2,8 @@ version: 2
 
 # Group minor/patch bumps into one PR per ecosystem; a major bump gets its own
 # PR for review. github-actions keeps the SHA pins of the workflows and the
-# composite actions current, cargo the workspace.
+# composite actions current, cargo the workspace. A release waits a week
+# before it is proposed, so a compromised one has time to be pulled.
 updates:
   - package-ecosystem: github-actions
     directories:
@@ -10,6 +11,8 @@ updates:
       - /.github/actions/*
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10
     commit-message:
       prefix: ci
@@ -26,6 +29,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10
     commit-message:
       prefix: build

@@ -1,0 +1,17 @@
+# zizmor (just audit-actions, the CI lint job). Each ignore says why.
+rules:
+  # release-ready.yml and release/ready.sh run `git ls-remote origin`,
+  # which needs the checkout's credentials on a private copy. Its jobs
+  # only read: no step pushes.
+  artipacked:
+    ignore:
+      - release-ready.yml
+  # The mirror job's R2 secrets live in its `mirror` environment;
+  # release.yml's approval flow is out of scope here.
+  secrets-inherit:
+    ignore:
+      - release.yml
+  # The `$/` self-repository syntax is new; `./` is what every other
+  # workflow in the org uses.
+  self-repository:
+    disable: true

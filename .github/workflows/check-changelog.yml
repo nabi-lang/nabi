@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the release branch cancels the older lint.
+concurrency:
+  group: changelog-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   changelog:
     name: Lint the release changelog
@@ -20,6 +25,7 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Lint the changelog section with lint.sh
         env:

@@ -63,6 +63,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -116,6 +118,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install qemu-user and the target's loader
         env:
           APT: ${{ matrix.entry.apt }}
@@ -158,6 +162,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -193,6 +199,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install qemu and enable KVM
         run: |
           sudo apt-get update -q
@@ -236,6 +244,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install qemu and enable KVM
         run: |
           sudo apt-get update -q
@@ -272,6 +282,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -318,6 +330,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -355,6 +369,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -389,6 +405,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -431,6 +449,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml

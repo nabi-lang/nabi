@@ -1,5 +1,5 @@
 # Development tasks. Run `just` to list them.
-# Needs: shfmt, shellcheck, actionlint, pwsh + PSScriptAnalyzer (shell/PowerShell),
+# Needs: shfmt, shellcheck, actionlint, zizmor, pwsh + PSScriptAnalyzer (shell/PowerShell),
 # and the Rust toolchain (rustfmt, clippy).
 
 _default:
@@ -28,11 +28,15 @@ fmt-nabi:
     "${CARGO_TARGET_DIR:-target}/debug/nabi" fmt library
 
 # Lint everything.
-lint: lint-sh lint-ps lint-actions clippy
+lint: lint-sh lint-ps lint-actions audit-actions clippy
 
 # The workflows: a YAML error stops GitHub from loading the whole file.
 lint-actions:
     actionlint -shellcheck="shellcheck -e SC2015"
+
+# Security audit of the workflows and actions (.github/zizmor.yml).
+audit-actions:
+    zizmor --offline --no-progress .github
 
 lint-sh:
     find . -name '*.sh' -not -path './target/*' -exec shellcheck --severity=warning {} +
