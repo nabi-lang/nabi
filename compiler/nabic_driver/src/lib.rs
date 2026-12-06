@@ -423,6 +423,7 @@ mod tests {
     /// Added on unix targets, then on Linux: the OS Ext traits.
     const PRELUDE_UNIX: &[&str] = &["PermissionsExt", "CommandExt", "ExitStatusExt"];
     const PRELUDE_LINUX: &[&str] = &["ChildExt", "TcpStreamExt"];
+    const PRELUDE_WINDOWS: &[&str] = &["ChildExt", "CommandExt"];
     const PRELUDE_FNS: &[&str] = &[
         "channel",
         "channel_bounded",
@@ -530,6 +531,9 @@ mod tests {
                 .any(|l| l == "target_os=\"linux\"" || l == "target_os=\"android\"")
             {
                 want.extend(PRELUDE_LINUX);
+            }
+            if cfg.iter().any(|l| l == "target_os=\"windows\"") {
+                want.extend(PRELUDE_WINDOWS);
             }
             assert_eq!(types, sorted(&want), "{triple}: modules, types, traits");
             assert_eq!(fns, sorted(PRELUDE_FNS), "{triple}: functions");
