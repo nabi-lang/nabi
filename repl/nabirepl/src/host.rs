@@ -233,13 +233,56 @@ pub(crate) fn channel() -> std::io::Result<(Ctl, Stdio)> {
     Ok((ours, Stdio::from(theirs)))
 }
 
+/// Ends the cell being built or run: from another thread, or from a
+/// signal handler (it only touches atomics and calls `kill`).
+#[derive(Clone, Default)]
+pub struct Stop {
+    /// Asked since the cell began: its build is given up
+    /// (`isolate_or_stop`).
+    asked: Arc<AtomicBool>,
+    /// The host process running the cell (0: none).
+    pub(crate) running: Arc<AtomicU32>,
+}
+
+impl Stop {
+    /// End the cell: a build stops within milliseconds, a run gets
+    /// `interrupt`. The session goes on as before the cell.
+    pub fn interrupt(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        let pid = self.running.load(Ordering::SeqCst);
+        if pid != 0 {
+            interrupt(pid);
+        }
+    }
+
+    /// Whether `interrupt` was called since `clear`.
+    pub fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn flag(&self) -> &AtomicBool {
+        &self.asked
+    }
+
+    /// Forget an interrupt from before the cell that starts now.
+    pub fn clear(&self) {
+        self.asked.store(false, Ordering::SeqCst);
+    }
+}
+
 /// End the cell running in host process `pid`: `SIGINT`, or on Windows
 /// Ctrl-Break to the host's own process group (`CREATE_NEW_PROCESS_GROUP`).
+/// Async-signal-safe on Unix.
 pub fn interrupt(pid: u32) {
     #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-INT", &pid.to_string()])
-        .status();
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGINT: i32 = 2;
+        // SAFETY: plain call; a gone process is an error return.
+        unsafe { kill(pid as i32, SIGINT) };
+    }
     #[cfg(windows)]
     {
         unsafe extern "system" {
@@ -251,19 +294,22 @@ pub fn interrupt(pid: u32) {
     }
 }
 
-/// Windows: the console sends Ctrl-C to the REPL process only (the
-/// host's group ignores it); forward it to a running cell.
+/// The `Stop` Ctrl-C interrupts, once `ctrl_c_interrupts` set it.
+static CTRL_C: std::sync::OnceLock<Stop> = std::sync::OnceLock::new();
+
+/// Ctrl-C interrupts the cell of `stop` instead of ending the process.
+///
+/// The console sends it to this process only (the host's group ignores
+/// it).
 #[cfg(windows)]
-pub(crate) fn forward_ctrl_c(running: Arc<AtomicU32>) {
-    static RUNNING: std::sync::OnceLock<Arc<AtomicU32>> = std::sync::OnceLock::new();
+pub fn ctrl_c_interrupts(stop: &Stop) {
     unsafe extern "system" fn handler(event: u32) -> i32 {
         const CTRL_C_EVENT: u32 = 0;
         if event != CTRL_C_EVENT {
             return 0;
         }
-        let pid = RUNNING.get().map_or(0, |r| r.load(Ordering::Relaxed));
-        if pid != 0 {
-            interrupt(pid);
+        if let Some(s) = CTRL_C.get() {
+            s.interrupt();
         }
         1
     }
@@ -273,25 +319,33 @@ pub(crate) fn forward_ctrl_c(running: Arc<AtomicU32>) {
             add: i32,
         ) -> i32;
     }
-    if RUNNING.set(running).is_ok() {
+    if CTRL_C.set(stop.clone()).is_ok() {
         // SAFETY: a handler for the process's lifetime.
         unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
     }
 }
 
-/// Unix: Ctrl-C reaches the REPL process and the host alike; the host ends
-/// the cell.
-/// A handler, unlike `SIG_IGN`, is reset by `exec`, so the host doesn't
-/// inherit it.
+/// `SIGINT`, however sent, interrupts the cell of `stop` instead of
+/// ending the process.
+///
+/// A terminal's Ctrl-C reaches the host as well; a second `SIGINT` to it
+/// changes nothing. A handler, unlike `SIG_IGN`, is reset by `exec`, so
+/// the host doesn't inherit it.
 #[cfg(unix)]
-pub(crate) fn survive_ctrl_c() {
-    const extern "C" fn ignore(_: i32) {}
+pub fn ctrl_c_interrupts(stop: &Stop) {
+    extern "C" fn on_sigint(_: i32) {
+        if let Some(s) = CTRL_C.get() {
+            s.interrupt();
+        }
+    }
     unsafe extern "C" {
         fn signal(sig: i32, handler: usize) -> usize;
     }
     const SIGINT: i32 = 2;
-    // SAFETY: installs a handler that does nothing.
-    unsafe { signal(SIGINT, ignore as extern "C" fn(i32) as usize) };
+    if CTRL_C.set(stop.clone()).is_ok() {
+        // SAFETY: the handler only touches atomics and calls `kill`.
+        unsafe { signal(SIGINT, on_sigint as extern "C" fn(i32) as usize) };
+    }
 }
 
 impl Repl {
@@ -379,6 +433,9 @@ impl Repl {
     /// Send the host (started on first use) `cell <len>` and the
     /// cell's object; its shown value.
     pub(crate) fn load(&mut self, ir: &[u8]) -> Loaded {
+        if self.interrupted() {
+            return None;
+        }
         self.host()?;
         let host = self.host.as_mut()?;
         let _ = std::io::stdout().flush();
@@ -403,7 +460,11 @@ impl Repl {
             let pid = line
                 .strip_prefix("pid ")
                 .and_then(|p| p.trim().parse().ok());
-            self.running.store(pid.unwrap_or(0), Ordering::Relaxed);
+            self.stop.running.store(pid.unwrap_or(0), Ordering::SeqCst);
+            // Interrupted before the pid was known.
+            if let Some(pid) = pid.filter(|_| self.stop.asked()) {
+                interrupt(pid);
+            }
             loop {
                 line.clear();
                 rd.read_line(&mut line)?;
@@ -418,7 +479,7 @@ impl Repl {
                 let mut ctl = *rd.get_ref();
                 write!(ctl, "in {}\n{got}", got.len())?;
             }
-            self.running.store(0, Ordering::Relaxed);
+            self.stop.running.store(0, Ordering::SeqCst);
             // `ok <n>` and the shown value, or `err <n>` and why it failed.
             let (ok, n) = match line.trim_end().split_once(' ') {
                 Some(("ok", n)) => (true, n),

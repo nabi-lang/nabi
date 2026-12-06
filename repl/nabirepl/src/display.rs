@@ -244,6 +244,7 @@ pub(crate) fn failure(why: &str) -> String {
     }
     match why {
         "interrupted" => format!("interrupted (Ctrl-C); {SAME}"),
+        "compiling" => format!("interrupted (Ctrl-C) while compiling; {SAME}"),
         "panic" => format!("the cell panicked; {SAME}"),
         "link" => format!("the cell could not be linked (see the error above); {SAME}"),
         _ => format!("the cell's process died without saying why; {SAME}"),

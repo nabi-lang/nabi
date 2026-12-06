@@ -4,12 +4,18 @@
 //! mechanism): shell, control and stdin as ROUTER, iopub as PUB, heartbeat
 //! as REP, HMAC-SHA256 signed.
 //!
-//! Not supported: CURVE / ipc, iopub topic filtering, display updates
-//! (`update_display_data`), the debugger. `complete` / `inspect` are the
-//! language server's; `history` is this kernel's cells. What a cell writes
-//! while it runs is streamed; the rest is sent when the cell ends. A value
-//! with `RichDisplay` (a cell's last, or `display(x)`) goes out as
-//! `display_data`.
+//! Not supported: CURVE / ipc, iopub topic filtering, the debugger, comm
+//! targets in the kernel (a comm the front end opens is closed at once).
+//! `complete` / `inspect` are the language server's; `history` is this
+//! kernel's cells. What a cell writes while it runs is streamed; the rest
+//! is sent when the cell ends. A value with `RichDisplay` (a cell's last,
+//! or `display(x)`) goes out as `display_data`; `std::notebook` adds
+//! display ids (`update_display_data`) and comms the session opens, whose
+//! messages from the front end are queued for `recv` as they arrive, a
+//! cell running or not.
+//!
+//! `interrupt_request` (the kernel spec's `interrupt_mode` is `message`)
+//! and, off Windows, `SIGINT` end the cell, compiling or running.
 
 pub mod spec;
 
@@ -17,6 +23,7 @@ use nabic_core::hash::{hex, hmac_sha256};
 use nabic_diagnostic::Json;
 use nabic_interface::BuildOptions;
 use nabirepl::{CellNo, CellStdin, Repl, Start, incomplete, open_brackets, split_cells};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
@@ -25,7 +32,7 @@ use std::os::fd::AsRawFd;
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -41,6 +48,9 @@ const DONE: &[u8] = b"\x00@@nabi-kernel-done@@\x00";
 /// Opens what `display` writes (`core::print`): the length of a
 /// JSON object of MIME data in 8 hex digits, then the object.
 const SHOW: &[u8] = b"\x00@@nabi-kernel-show@@\x00";
+/// Opens what `std::notebook` writes, framed as `SHOW`: a JSON object
+/// whose `op` says what to do (`Tap::call`).
+const CALL: &[u8] = b"\x00@@nabi-kernel-call@@\x00";
 /// `help_links` of `kernel_info_reply`.
 const HELP: [(&str, &str); 2] = [
     ("Nabi documentation", "https://docs.nabi-lang.org/latest/"),
@@ -287,6 +297,22 @@ struct Wire {
     askers: Mutex<Vec<(Vec<u8>, TcpStream)>>,
     /// The request whose cell's output is streamed (none: kept).
     streaming: Mutex<Option<Json>>,
+    /// The `execute_request` being answered, silent ones too.
+    current: Mutex<Option<Json>>,
+    /// The comms the session opened.
+    comms: Mutex<Vec<Comm>>,
+    /// What the cell reads next for its last `std::notebook` call (`None`
+    /// inside: the end of input).
+    #[allow(clippy::option_option)] // no call / end of input / a line
+    answer: Mutex<Option<Option<String>>>,
+}
+
+/// A comm the session opened (`std::notebook::open`).
+struct Comm {
+    id: String,
+    target: String,
+    /// The `data` of the front end's messages no `recv` took yet.
+    inbox: VecDeque<Json>,
 }
 
 impl Wire {
@@ -354,6 +380,142 @@ impl Wire {
             peers.remove(at);
         }
     }
+
+    /// A `comm_open` / `comm_msg` / `comm_close` from the front end,
+    /// taken as it arrives: a running cell may `recv` it. `busy` / `idle`
+    /// go out only between cells (a cell's own hold meanwhile).
+    fn comm_request(&self, m: &Msg) {
+        let running = self.current.lock().unwrap();
+        if running.is_none() {
+            self.status(&m.header, "busy");
+        }
+        let c = &m.content;
+        let id = c.get("comm_id").as_str().unwrap_or("");
+        let mut comms = self.comms.lock().unwrap();
+        match m.kind() {
+            // The kernel has no targets: closed at once, as the protocol
+            // asks for one it does not know.
+            "comm_open" => self.publish(
+                &m.header,
+                "comm_close",
+                &Json::obj([("comm_id", Json::str(id)), ("data", Json::obj([]))]),
+            ),
+            "comm_msg" => {
+                if let Some(comm) = comms.iter_mut().find(|x| x.id == id) {
+                    comm.inbox.push_back(c.get("data").clone());
+                }
+            }
+            _ => comms.retain(|x| x.id != id),
+        }
+        drop(comms);
+        if running.is_none() {
+            self.status(&m.header, "idle");
+        }
+    }
+
+    /// `comm_info_reply`'s comms: those of target `want` (all: `None`).
+    fn comm_info(&self, want: Option<&str>) -> Json {
+        let comms = self.comms.lock().unwrap();
+        let of: Vec<(String, Json)> = comms
+            .iter()
+            .filter(|x| want.is_none_or(|t| t == x.target))
+            .map(|x| {
+                let info = Json::obj([("target_name", Json::str(&x.target))]);
+                (x.id.clone(), info)
+            })
+            .collect();
+        drop(comms);
+        Json::Obj(of)
+    }
+
+    /// Do a `std::notebook` call `p` of the running cell. `open` and
+    /// `recv` leave the cell's answer in `answer`.
+    fn call(&self, p: &Json) {
+        let parent = self.current.lock().unwrap().clone().unwrap_or(Json::Null);
+        let text = |key: &str| p.get(key).as_str().unwrap_or("").to_owned();
+        let op = p.get("op").as_str().unwrap_or("");
+        // The comm's data: a JSON object as text.
+        let data = || {
+            let d = Json::parse(&text("data"))
+                .ok()
+                .filter(|d| matches!(d, Json::Obj(_)));
+            if d.is_none() {
+                let why = format!(
+                    "error: std::notebook: the data of `{op}` is not a JSON object: {}\n",
+                    text("data")
+                );
+                self.stream(&parent, "stderr", why);
+            }
+            d
+        };
+        let id = text("comm");
+        let open = self.comms.lock().unwrap().iter().any(|x| x.id == id);
+        match op {
+            "open" => {
+                let answer = data().map(|data| {
+                    let id = comm_id(&self.session);
+                    let target = text("target");
+                    self.publish(
+                        &parent,
+                        "comm_open",
+                        &Json::obj([
+                            ("comm_id", Json::str(&id)),
+                            ("target_name", Json::str(&target)),
+                            ("data", data),
+                            ("metadata", Json::obj([])),
+                        ]),
+                    );
+                    self.comms.lock().unwrap().push(Comm {
+                        id: id.clone(),
+                        target,
+                        inbox: VecDeque::new(),
+                    });
+                    id
+                });
+                *self.answer.lock().unwrap() = Some(answer);
+            }
+            "send" | "close" if open => {
+                if let Some(data) = data() {
+                    let kind = if op == "send" {
+                        "comm_msg"
+                    } else {
+                        self.comms.lock().unwrap().retain(|x| x.id != id);
+                        "comm_close"
+                    };
+                    let content = Json::obj([("comm_id", Json::Str(id)), ("data", data)]);
+                    self.publish(&parent, kind, &content);
+                }
+            }
+            "recv" => {
+                let mut comms = self.comms.lock().unwrap();
+                let got = comms.iter_mut().find(|x| x.id == id);
+                let got = got.and_then(|x| x.inbox.pop_front());
+                drop(comms);
+                *self.answer.lock().unwrap() = Some(got.map(|d| d.to_string()));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A new comm id, shaped as a UUID.
+fn comm_id(session: &str) -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed).to_le_bytes();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .to_le_bytes();
+    let x = hex(&hmac_sha256(session.as_bytes(), &[&n, &now]));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &x[..8],
+        &x[8..12],
+        &x[12..16],
+        &x[16..20],
+        &x[20..32]
+    )
 }
 
 /// Accept connections on `l` and run `f` on each, in its own thread.
@@ -394,14 +556,19 @@ fn capture(fd: i32, name: &'static str, wire: Arc<Wire>) -> io::Result<mpsc::Rec
                 if at.is_none() || acc.len() < LIVE.len() {
                     break;
                 }
-                if acc.starts_with(SHOW) {
+                if acc.starts_with(SHOW) || acc.starts_with(CALL) {
                     let len = acc
                         .get(SHOW.len()..SHOW.len() + 8)
                         .and_then(|h| usize::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
                     match len {
                         Some(n) if acc.len() >= SHOW.len() + 8 + n => {
                             let body: Vec<u8> = acc.drain(..SHOW.len() + 8 + n).collect();
-                            tap.show(&body[SHOW.len() + 8..]);
+                            let payload = &body[SHOW.len() + 8..];
+                            if body.starts_with(SHOW) {
+                                tap.show(payload);
+                            } else {
+                                tap.call(payload);
+                            }
                             continue;
                         }
                         // The rest of the frame is still to come.
@@ -475,26 +642,52 @@ impl Tap {
     /// A `display` frame's MIME data, out as `display_data` for the
     /// request whose cell runs (what came before it first).
     fn show(&mut self, data: &[u8]) {
-        let parent = self.wire.streaming.lock().unwrap().clone();
         let data = std::str::from_utf8(data)
             .ok()
             .and_then(|t| Json::parse(t).ok());
-        let (Some(parent), Some(data)) = (parent, data) else {
+        if let Some(data) = data {
+            self.display("display_data", data, None);
+        }
+    }
+
+    /// `kind` (`display_data`, `update_display_data`) of MIME `data` with
+    /// display id `id`, for the request whose cell runs (what came before
+    /// it first).
+    fn display(&mut self, kind: &str, data: Json, id: Option<&str>) {
+        let Some(parent) = self.wire.streaming.lock().unwrap().clone() else {
             return;
         };
         if !self.live {
             self.go_live(true);
             self.live = false;
         }
+        let transient = id.map_or_else(
+            || Json::obj([]),
+            |id| Json::obj([("display_id", Json::str(id))]),
+        );
         self.wire.publish(
             &parent,
-            "display_data",
+            kind,
             &Json::obj([
                 ("data", data),
                 ("metadata", Json::obj([])),
-                ("transient", Json::obj([])),
+                ("transient", transient),
             ]),
         );
+    }
+
+    /// A `std::notebook` frame: `{"op": .., ..}`.
+    fn call(&mut self, payload: &[u8]) {
+        let p = std::str::from_utf8(payload)
+            .ok()
+            .and_then(|t| Json::parse(t).ok());
+        let Some(p) = p else { return };
+        let id = p.get("id").as_str();
+        match p.get("op").as_str() {
+            Some("show") => self.display("display_data", p.get("data").clone(), id),
+            Some("update") => self.display("update_display_data", p.get("data").clone(), id),
+            _ => self.wire.call(&p),
+        }
     }
 
     fn done(&mut self) -> String {
@@ -655,17 +848,26 @@ impl Kernel {
         (o + &out, e + &err, result)
     }
 
-    /// A cell's stdin for `req`: with `allow_stdin`, each read is an
-    /// `input_request`, else the end of input.
+    /// A cell's stdin for `req`: the answer to a `std::notebook` call;
+    /// else with `allow_stdin` (not `silent`) each read is an
+    /// `input_request`, without it the end of input.
     fn stdin(&self, req: &Msg) -> CellStdin {
-        if req.content.get("allow_stdin") != &Json::Bool(true) {
-            return CellStdin::Null;
-        }
+        let c = &req.content;
+        let allow =
+            c.get("allow_stdin") == &Json::Bool(true) && c.get("silent") != &Json::Bool(true);
         let (wire, taps, input) = (self.wire.clone(), self.taps.clone(), self.input.clone());
         let (ids, parent) = (req.ids.clone(), req.header.clone());
         CellStdin::Ask(Box::new(move || {
-            // The prompt the cell printed goes out first.
+            // The prompt the cell printed goes out first; a call it made
+            // is done.
             taps.take();
+            let answer = wire.answer.lock().unwrap().take();
+            if let Some(answer) = answer {
+                return answer;
+            }
+            if !allow {
+                return None;
+            }
             while input.try_recv().is_ok() {}
             if !wire.ask(&ids, &parent) {
                 return None;
@@ -675,6 +877,8 @@ impl Kernel {
     }
 
     fn execute(&mut self, conn: &Conn, req: &Msg) {
+        // An interrupt from before the request is not for it.
+        self.repl.clear_interrupt();
         let c = &req.content;
         let code = c.get("code").as_str().unwrap_or("");
         let silent = c.get("silent") == &Json::Bool(true);
@@ -695,12 +899,15 @@ impl Kernel {
             "execute_input",
             Json::obj([("code", Json::str(code)), ("execution_count", n.clone())]),
         );
+        self.repl.stdin = self.stdin(req);
+        *wire.answer.lock().unwrap() = None;
+        *wire.current.lock().unwrap() = Some(req.header.clone());
         if !silent {
-            self.repl.stdin = self.stdin(req);
             *wire.streaming.lock().unwrap() = Some(req.header.clone());
         }
         let (out, err, result) = self.run(code, counted);
         *wire.streaming.lock().unwrap() = None;
+        *wire.current.lock().unwrap() = None;
         self.repl.stdin = CellStdin::Null;
         let stream = |name: &str, text: String| {
             if !silent {
@@ -863,7 +1070,10 @@ impl Kernel {
                     Json::obj([ok, ("history", Json::Arr(entries.collect()))]),
                 )
             }
-            "comm_info_request" => ("comm_info_reply", Json::obj([ok, ("comms", Json::obj([]))])),
+            "comm_info_request" => {
+                let comms = self.wire.comm_info(c.get("target_name").as_str());
+                ("comm_info_reply", Json::obj([ok, ("comms", comms)]))
+            }
             "shutdown_request" => {
                 let restart = c.get("restart").clone();
                 self.wire.reply(
@@ -945,7 +1155,8 @@ fn start(
     repl.rich = true;
     repl.externs = externs;
     repl.deps_dir = deps_dir;
-    let running = repl.running.clone();
+    let stop = repl.stop.clone();
+    nabirepl::ctrl_c_interrupts(&stop);
     let key = cf.get("key").as_str().unwrap_or("").as_bytes().to_vec();
     let wire = Arc::new(Wire {
         key,
@@ -953,6 +1164,9 @@ fn start(
         subscribers: Mutex::new(Vec::new()),
         askers: Mutex::new(Vec::new()),
         streaming: Mutex::new(None),
+        current: Mutex::new(None),
+        comms: Mutex::new(Vec::new()),
+        answer: Mutex::new(None),
     });
     let (input_tx, input) = mpsc::channel::<Option<String>>();
 
@@ -995,7 +1209,7 @@ fn start(
     });
     let (tx, rx) = mpsc::channel::<(Conn, Msg)>();
     for (l, control) in [(shell, false), (control, true)] {
-        let (tx, wire, running) = (tx.clone(), wire.clone(), running.clone());
+        let (tx, wire, stop) = (tx.clone(), wire.clone(), stop.clone());
         let input_to = input_tx.clone();
         serve_each(l, move |mut s| {
             if handshake(&mut s, "ROUTER").is_err() {
@@ -1010,11 +1224,13 @@ fn start(
                 // A shutdown also ends a running cell (the kernel answers
                 // between cells).
                 if control && matches!(m.kind(), "interrupt_request" | "shutdown_request") {
-                    interrupt(&running);
+                    stop.interrupt();
                     // A cell waiting for input reads the end of it.
                     let _ = input_to.send(None);
                 }
-                if control && m.kind() == "interrupt_request" {
+                if !control && matches!(m.kind(), "comm_open" | "comm_msg" | "comm_close") {
+                    wire.comm_request(&m);
+                } else if control && m.kind() == "interrupt_request" {
                     wire.reply(
                         &conn,
                         &m,
@@ -1055,15 +1271,6 @@ fn start(
         }
     }
     Ok(())
-}
-
-/// End the running cell, if any (`interrupt_request`; `repl::interrupt`).
-// A cell still compiling is not interrupted.
-fn interrupt(running: &AtomicU32) {
-    let pid = running.load(Ordering::Relaxed);
-    if pid != 0 {
-        nabirepl::interrupt(pid);
-    }
 }
 
 #[cfg(test)]
@@ -1172,13 +1379,59 @@ mod tests {
     }
 
     #[test]
+    fn notebook_calls_answer_the_cell() {
+        let wire = Wire {
+            key: Vec::new(),
+            session: "s".to_owned(),
+            subscribers: Mutex::new(Vec::new()),
+            askers: Mutex::new(Vec::new()),
+            streaming: Mutex::new(None),
+            current: Mutex::new(None),
+            comms: Mutex::new(Vec::new()),
+            answer: Mutex::new(None),
+        };
+        let call = |p: &str| {
+            wire.call(&Json::parse(p).unwrap());
+            wire.answer.lock().unwrap().take()
+        };
+        let Some(Some(id)) = call(r#"{"op":"open","target":"t","data":"{\"a\":1}"}"#) else {
+            panic!("no comm id");
+        };
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.matches('-').count(), 4);
+        assert_eq!(
+            wire.comm_info(Some("t")).to_string(),
+            format!("{{\"{id}\":{{\"target_name\":\"t\"}}}}")
+        );
+        assert_eq!(wire.comm_info(Some("u")), Json::obj([]));
+        let recv = format!(r#"{{"op":"recv","comm":"{id}"}}"#);
+        assert_eq!(call(&recv), Some(None));
+        wire.comms.lock().unwrap()[0]
+            .inbox
+            .push_back(Json::obj([("x", Json::num(1))]));
+        assert_eq!(call(&recv), Some(Some("{\"x\":1}".to_owned())));
+        assert_eq!(call(&recv), Some(None));
+        // Not an object: no comm.
+        assert_eq!(
+            call(r#"{"op":"open","target":"t","data":"[1]"}"#),
+            Some(None)
+        );
+        assert_eq!(
+            call(&format!(r#"{{"op":"close","comm":"{id}","data":"{{}}"}}"#)),
+            None
+        );
+        assert_eq!(wire.comm_info(None), Json::obj([]));
+        assert_eq!(call(&recv), Some(None));
+    }
+
+    #[test]
     fn marks_split_across_reads_are_found() {
         assert_eq!(unmarked(b"hello"), 5);
         assert_eq!(unmarked(b"hello\x00@@nabi"), 5);
         assert_eq!(unmarked(b"hello\x00"), 5);
         assert_eq!(unmarked(b"a\x00b"), 3);
         assert!(
-            [LIVE, HOLD, DONE]
+            [LIVE, HOLD, DONE, SHOW, CALL]
                 .iter()
                 .all(|m| m.len() == LIVE.len() && m.starts_with(MARK))
         );

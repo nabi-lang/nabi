@@ -5,7 +5,8 @@ use crate::tools::*;
 
 /// `nabi jupyter` driven by a hand-written ZMTP client (no Jupyter
 /// needed): heartbeat, `kernel_info`, cells that bind, show, print and
-/// panic, completion, and `shutdown`. Every message must be signed.
+/// panic, comms, display updates, interrupts while compiling, completion,
+/// and `shutdown`. Every message must be signed.
 #[test]
 #[cfg_attr(
     not(all(
@@ -119,6 +120,15 @@ pub(crate) fn jupyter_kernel_speaks_the_wire_protocol() {
         .unwrap();
     let mut stdin = connect(ports[2], "DEALER");
     streams_and_asks(key, &mut shell, &mut iopub, &mut stdin);
+    let mut client = Client {
+        key,
+        shell: &mut shell,
+        control: &mut control,
+        iopub: &mut iopub,
+    };
+    comms_round_trip(&mut client);
+    displays_update(&mut client);
+    compiling_cells_interrupt(&mut client, kernel.id());
 
     // Send a request: its reply (type, content) and the iopub messages
     // it caused, up to its `idle`.
@@ -528,4 +538,304 @@ pub(crate) fn completion_inspect_history(
         Some("fn sum(self: P) -> i32\n\nSum of the coordinates."),
         "{reply}"
     );
+}
+
+/// A client of the kernel: its shell, control and iopub sockets.
+pub(crate) struct Client<'a> {
+    pub(crate) key: &'a [u8],
+    pub(crate) shell: &'a mut std::net::TcpStream,
+    pub(crate) control: &'a mut std::net::TcpStream,
+    pub(crate) iopub: &'a mut std::net::TcpStream,
+}
+
+impl Client<'_> {
+    /// Send `kind` on shell (or control); its `msg_id`.
+    pub(crate) fn send(&mut self, control: bool, kind: &str, content: Json) -> Json {
+        let frames = encode(self.key, "test", &[], kind, &Json::obj([]), &content);
+        let header = parse_msg(self.key, frames.clone()).unwrap().header;
+        let s = if control {
+            &mut *self.control
+        } else {
+            &mut *self.shell
+        };
+        write_msg(s, &frames).unwrap();
+        header.get("msg_id").clone()
+    }
+
+    /// Run `code`, kept out of the history; its `msg_id`.
+    pub(crate) fn execute(&mut self, code: &str) -> Json {
+        let content = Json::obj([
+            ("code", Json::str(code)),
+            ("silent", Json::Bool(false)),
+            ("store_history", Json::Bool(false)),
+            ("allow_stdin", Json::Bool(false)),
+        ]);
+        self.send(false, "execute_request", content)
+    }
+
+    /// The next reply on shell (or control), to `id`: (kind, content).
+    pub(crate) fn reply(&mut self, control: bool, id: &Json) -> (String, Json) {
+        let s = if control {
+            &mut *self.control
+        } else {
+            &mut *self.shell
+        };
+        let m = parse_msg(self.key, read_msg(s).unwrap()).expect("a signed reply");
+        assert_eq!(m.parent.get("msg_id"), id);
+        (m.kind().to_owned(), m.content)
+    }
+
+    /// What iopub says for `id` until `stop` holds of a message (kept).
+    pub(crate) fn until(
+        &mut self,
+        id: &Json,
+        stop: impl Fn(&str, &Json) -> bool,
+    ) -> Vec<(String, Json)> {
+        let mut got = Vec::new();
+        loop {
+            let m = parse_msg(self.key, read_msg(self.iopub).unwrap()).expect("signed iopub");
+            if m.parent.get("msg_id") != id {
+                continue;
+            }
+            let done = stop(m.kind(), &m.content);
+            got.push((m.kind().to_owned(), m.content));
+            if done {
+                return got;
+            }
+        }
+    }
+
+    /// What iopub says for `id` up to its `idle`, statuses left out.
+    pub(crate) fn published(&mut self, id: &Json) -> Vec<(String, Json)> {
+        let idle = |_: &str, c: &Json| c.get("execution_state").as_str() == Some("idle");
+        let mut got = self.until(id, idle);
+        got.retain(|(k, _)| k != "status");
+        got
+    }
+
+    /// Run `code`: the reply's content, and what iopub said for it.
+    pub(crate) fn run(&mut self, code: &str) -> (Json, Vec<(String, Json)>) {
+        let id = self.execute(code);
+        let (_, reply) = self.reply(false, &id);
+        (reply, self.published(&id))
+    }
+}
+
+/// The stdout a cell's messages streamed.
+pub(crate) fn stdout(published: &[(String, Json)]) -> String {
+    published
+        .iter()
+        .filter(|(k, c)| k == "stream" && c.get("name").as_str() == Some("stdout"))
+        .filter_map(|(_, c)| c.get("text").as_str())
+        .collect()
+}
+
+/// `comm_info_request`'s comms (of `target`).
+pub(crate) fn comms(c: &mut Client<'_>, target: Option<&str>) -> Json {
+    let content = target.map_or_else(
+        || Json::obj([]),
+        |t| Json::obj([("target_name", Json::str(t))]),
+    );
+    let id = c.send(false, "comm_info_request", content);
+    let (kind, reply) = c.reply(false, &id);
+    c.published(&id);
+    assert_eq!(kind, "comm_info_reply");
+    assert_eq!(reply.get("status").as_str(), Some("ok"), "{reply}");
+    reply.get("comms").clone()
+}
+
+/// The `comm_open` among a cell's messages.
+pub(crate) fn opened(published: &[(String, Json)]) -> Json {
+    let open = published.iter().find(|(k, _)| k == "comm_open");
+    open.expect("comm_open").1.clone()
+}
+
+/// `comm_msg` with `data` from the front end; its `msg_id`.
+pub(crate) fn to_session(c: &mut Client<'_>, comm: &Json, data: Json) -> Json {
+    let msg = Json::obj([("comm_id", comm.clone()), ("data", data)]);
+    c.send(false, "comm_msg", msg)
+}
+
+/// `std::notebook` comms: open, `comm_info`, messages both ways (one
+/// that arrives while a cell runs too), bad data, and closes from either
+/// side; a comm the front end opens is closed at once.
+pub(crate) fn comms_round_trip(c: &mut Client<'_>) {
+    let code = "use std::notebook;\nlet ch = notebook::open(\"echo\", data: \"{\\\"n\\\": 1}\");";
+    let (reply, published) = c.run(code);
+    assert_eq!(reply.get("status").as_str(), Some("ok"), "{reply}");
+    let open = opened(&published);
+    assert_eq!(open.get("target_name").as_str(), Some("echo"), "{open}");
+    assert_eq!(open.get("data").get("n"), &Json::num(1), "{open}");
+    let comm = open.get("comm_id").clone();
+    let echo = Json::Obj(vec![(
+        comm.as_str().unwrap().to_owned(),
+        Json::obj([("target_name", Json::str("echo"))]),
+    )]);
+    assert_eq!(comms(c, None), echo);
+    assert_eq!(comms(c, Some("echo")), echo);
+    assert_eq!(comms(c, Some("other")), Json::obj([]));
+
+    // Between cells: the kernel says busy / idle for it.
+    let msg = to_session(c, &comm, Json::obj([("x", Json::num(2))]));
+    c.published(&msg);
+    let (_, published) = c.run("println(ch.recv() ?? \"none\");\nprintln(ch.recv() ?? \"none\");");
+    assert_eq!(stdout(&published), "{\"x\":2}\nnone\n", "{published:?}");
+
+    // While a cell runs, `recv` has it at once.
+    let code = "use std::thread;\nprintln(\"waiting\");\nlet got = \"\";\n\
+                while got == \"\" {\n    got = ch.recv() ?? \"\";\n    \
+                thread::sleep(Duration::ms(10));\n}\nprintln(got);";
+    let run = c.execute(code);
+    c.until(&run, |k, m| {
+        k == "stream"
+            && m.get("text")
+                .as_str()
+                .is_some_and(|t| t.contains("waiting"))
+    });
+    to_session(c, &comm, Json::obj([("live", Json::Bool(true))]));
+    let (_, reply) = c.reply(false, &run);
+    assert_eq!(reply.get("status").as_str(), Some("ok"), "{reply}");
+    let published = c.published(&run);
+    assert!(
+        stdout(&published).contains("{\"live\":true}"),
+        "{published:?}"
+    );
+
+    // To the front end; a message after the close goes nowhere.
+    let code = "ch.send(\"{\\\"y\\\": 3}\");\nch.send(\"nope\");\n\
+                ch.close(data: \"{\\\"bye\\\": 1}\");\nch.send(\"{}\");";
+    let (reply, published) = c.run(code);
+    assert_eq!(reply.get("status").as_str(), Some("ok"), "{reply}");
+    let shown: Vec<String> = published
+        .iter()
+        .filter(|(k, _)| k.starts_with("comm_") || k == "stream")
+        .map(|(k, m)| {
+            if k == "stream" {
+                let name = m.get("name").as_str().unwrap_or("");
+                return format!("{name}: {}", m.get("text").as_str().unwrap_or(""));
+            }
+            assert_eq!(m.get("comm_id"), &comm, "{m}");
+            format!("{k} {}", m.get("data"))
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "comm_msg {\"y\":3}",
+            "stderr: error: std::notebook: the data of `send` is not a JSON object: nope\n",
+            "comm_close {\"bye\":1}",
+        ],
+        "{published:?}"
+    );
+    assert_eq!(comms(c, None), Json::obj([]));
+
+    // The kernel has no targets: a comm the front end opens is closed.
+    let open = Json::obj([
+        ("comm_id", Json::str("front-1")),
+        ("target_name", Json::str("widgets")),
+        ("data", Json::obj([])),
+    ]);
+    let msg = c.send(false, "comm_open", open);
+    let published = c.published(&msg);
+    assert!(
+        published
+            .iter()
+            .any(|(k, m)| k == "comm_close" && m.get("comm_id").as_str() == Some("front-1")),
+        "{published:?}"
+    );
+
+    // The front end closes one; it then has nothing to `recv`.
+    let (_, published) = c.run("let d = notebook::open(\"echo\");");
+    let comm = opened(&published).get("comm_id").clone();
+    let msg = to_session(c, &comm, Json::obj([("late", Json::Bool(true))]));
+    c.published(&msg);
+    let close = Json::obj([("comm_id", comm), ("data", Json::obj([]))]);
+    let msg = c.send(false, "comm_close", close);
+    c.published(&msg);
+    assert_eq!(comms(c, None), Json::obj([]));
+    let (_, published) = c.run("println(d.recv() ?? \"none\");");
+    assert_eq!(stdout(&published), "none\n", "{published:?}");
+}
+
+/// `notebook::show` names a display; `notebook::update` replaces it.
+pub(crate) fn displays_update(c: &mut Client<'_>) {
+    let code = "use std::notebook;\nnotebook::show(\"dot\", Dot {});\n\
+                notebook::update(\"dot\", Dot {});";
+    let (reply, published) = c.run(code);
+    assert_eq!(reply.get("status").as_str(), Some("ok"), "{reply}");
+    let shown: Vec<(&str, Option<&str>, Option<&str>)> = published
+        .iter()
+        .filter(|(k, _)| k.ends_with("display_data"))
+        .map(|(k, m)| {
+            (
+                k.as_str(),
+                m.get("transient").get("display_id").as_str(),
+                m.get("data").get("image/svg+xml").as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("display_data", Some("dot"), Some("<svg/>")),
+            ("update_display_data", Some("dot"), Some("<svg/>")),
+        ],
+        "{published:?}"
+    );
+}
+
+/// A cell still compiling ends at once on `interrupt_request` and (off
+/// Windows) on `SIGINT` to the kernel; the session goes on.
+pub(crate) fn compiling_cells_interrupt(c: &mut Client<'_>, kernel: u32) {
+    // About ten seconds to compile in a (tested) debug build.
+    let mut code = "{ let a0 = 1i64; ".to_owned();
+    for i in 1..20_000 {
+        code += &format!("let a{i} = a{} + 1i64; ", i - 1);
+    }
+    code += "a19999 }";
+    let how: &[&str] = if cfg!(unix) {
+        &["message", "signal"]
+    } else {
+        &["message"]
+    };
+    for &how in how {
+        let id = c.execute(&code);
+        c.until(&id, |k, _| k == "execute_input");
+        // Into the compile.
+        std::thread::sleep(Duration::from_secs(1));
+        let asked = Instant::now();
+        if how == "message" {
+            let msg = c.send(true, "interrupt_request", Json::obj([]));
+            let (kind, reply) = c.reply(true, &msg);
+            assert_eq!(kind, "interrupt_reply");
+            assert_eq!(reply.get("status").as_str(), Some("ok"), "{reply}");
+        } else {
+            let sent = Command::new("kill")
+                .args(["-INT", &kernel.to_string()])
+                .status()
+                .unwrap();
+            assert!(sent.success());
+        }
+        let (_, reply) = c.reply(false, &id);
+        let took = asked.elapsed();
+        assert_eq!(
+            reply.get("status").as_str(),
+            Some("error"),
+            "{how}: {reply}"
+        );
+        assert_eq!(
+            reply.get("evalue").as_str(),
+            Some("error: interrupted (Ctrl-C) while compiling; the session is unchanged"),
+            "{how}: {reply}"
+        );
+        assert!(took < Duration::from_secs(5), "{how}: took {took:?}");
+        c.published(&id);
+        let (reply, published) = c.run("40 + 2");
+        assert_eq!(reply.get("status").as_str(), Some("ok"), "{how}: {reply}");
+        assert!(
+            published.iter().any(|(k, m)| k == "execute_result"
+                && m.get("data").get("text/plain").as_str() == Some("42")),
+            "{how}: {published:?}"
+        );
+    }
 }

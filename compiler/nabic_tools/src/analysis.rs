@@ -13,7 +13,9 @@ use nabic_hir::{HirExpr, HirFunction, HirModule, HirTy};
 use nabic_interface::{BuildOptions, CompileResult, Session, SourceFile};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::time::Duration;
 
 /// Front end, lints at `levels`, then with `codegen` the backend's
 /// lowering (no code).
@@ -71,6 +73,21 @@ pub fn fatal_here() {
 /// of an abandoned compile may be blamed on the current one. A panic on
 /// the thread that called `isolate` stays fatal.
 pub fn isolate<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    isolate_or_stop(&AtomicBool::new(false), f)
+}
+
+/// What `isolate_or_stop` returns for a compile `stop` ended.
+pub const INTERRUPTED: &str = "interrupted";
+
+/// `isolate`, given up once `stop` is set: `Err(INTERRUPTED)`.
+///
+/// `stop` is checked every 20 ms. The compile runs on in the background,
+/// on the old thread, to its end; its result is dropped and the next
+/// compile gets a new thread.
+pub fn isolate_or_stop<T: Send + 'static>(
+    stop: &AtomicBool,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
     type Job = Box<dyn FnOnce() + Send>;
     type Fail = Box<dyn FnOnce(String) + Send>;
     static WORKER: Mutex<Option<Sender<Job>>> = Mutex::new(None);
@@ -101,6 +118,9 @@ pub fn isolate<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res
         }));
     });
     fatal_here();
+    if stop.load(Ordering::Relaxed) {
+        return Err(INTERRUPTED.to_owned());
+    }
     let (tx, rx) = channel::<Result<T, String>>();
     let failed = tx.clone();
     let job: Job = Box::new(move || drop(tx.send(Ok(f()))));
@@ -119,10 +139,19 @@ pub fn isolate<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res
         jobs
     });
     send.send(job).expect("the compile thread waits for jobs");
-    let r = rx.recv().expect("a compile replies or fails");
+    let r = loop {
+        if stop.load(Ordering::Relaxed) {
+            break Err(INTERRUPTED.to_owned());
+        }
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(r) => break r,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => panic!("a compile replies or fails"),
+        }
+    };
     lock(&FAIL).take();
     if r.is_err() {
-        // Parked, or waiting on a parked thread.
+        // Parked, waiting on a parked thread, or abandoned.
         *worker = None;
     }
     r

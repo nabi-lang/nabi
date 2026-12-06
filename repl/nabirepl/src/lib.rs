@@ -51,7 +51,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 const VALUE: &str = "__nabi_repl_v";
 /// The host's `__nabi_repl_out`: a cell's shown value.
@@ -315,9 +315,11 @@ pub struct Repl {
     /// The last compile failed only because an expression cell never
     /// yields a value (`panic(..)`).
     diverged: std::cell::Cell<bool>,
-    /// The host process running the current cell (0: none). `SIGINT`
-    /// to it ends the cell; the session goes on as before it.
-    pub running: Arc<AtomicU32>,
+    /// Interrupts the cell being built or run; the session goes on as
+    /// before it.
+    pub stop: Stop,
+    /// The cell's interrupt was reported.
+    stopped: std::cell::Cell<bool>,
     /// `:time`: the phases of the cell being built go to stderr.
     timing: bool,
     /// The last program loaded and whether it is a lone file (`:reload`).
@@ -444,7 +446,8 @@ impl Repl {
             next: None,
             defining: false,
             diverged: std::cell::Cell::new(false),
-            running: Arc::default(),
+            stop: Stop::default(),
+            stopped: std::cell::Cell::new(false),
             timing: false,
             loaded: None,
             history: Vec::new(),
@@ -506,10 +509,7 @@ impl Repl {
     /// Read cells from the terminal with line editing and history
     /// (`lineedit`) until `:quit` or end of input.
     pub fn run_tty(&mut self) {
-        #[cfg(windows)]
-        forward_ctrl_c(self.running.clone());
-        #[cfg(unix)]
-        survive_ctrl_c();
+        ctrl_c_interrupts(&self.stop);
         self.stdin = CellStdin::Tty;
         let mut ed = nabirepl_lineedit::Editor::new();
         let mut buf = String::new();
@@ -541,6 +541,7 @@ impl Repl {
     /// One input; `false` to stop.
     pub fn cell(&mut self, cell: &str) -> bool {
         cell.clone_into(&mut self.input);
+        self.clear_interrupt();
         match cell {
             _ if blank(cell) => {}
             // As in Python: the bare word ends the session.
@@ -569,6 +570,21 @@ impl Repl {
             }
         }
         true
+    }
+
+    /// A cell starts: an interrupt from before it is forgotten.
+    pub fn clear_interrupt(&self) {
+        self.stop.clear();
+        self.stopped.set(false);
+    }
+
+    /// Whether the cell was interrupted; said once, on stderr.
+    pub(crate) fn interrupted(&self) -> bool {
+        let asked = self.stop.asked();
+        if asked && !self.stopped.replace(true) {
+            eprintln!("error: {}", failure("compiling"));
+        }
+        asked
     }
 
     /// Number the cell about to be built.
@@ -1372,6 +1388,10 @@ a;
         assert_eq!(
             failure("interrupted"),
             format!("interrupted (Ctrl-C); {same}")
+        );
+        assert_eq!(
+            failure("compiling"),
+            format!("interrupted (Ctrl-C) while compiling; {same}")
         );
         assert_eq!(failure("panic"), format!("the cell panicked; {same}"));
         assert_eq!(

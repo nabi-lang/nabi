@@ -1,0 +1,144 @@
+//! std::notebook - under `nabi jupyter`: outputs a cell replaces later,
+//! and comms, messages between the session and the notebook front end
+//! (Jupyter's `comm_open` / `comm_msg` / `comm_close`). Data is a JSON
+//! object as text. Outside a notebook (the terminal REPL, a program)
+//! `show` is `display` and the rest does nothing.
+//!
+//! ```nabi
+//! use std::notebook;
+//!
+//! notebook::show("progress", Bar { done: 0 });
+//! for i in 1..=10 {
+//!     step(i);
+//!     notebook::update("progress", Bar { done: i });
+//! }
+//!
+//! // To the front end's handler for target `counter`.
+//! let c = notebook::open("counter", data: "{\"start\": 1}");
+//! c.send("{\"n\": 2}");
+//! let answer = c.recv();      // the next message it sent, or `none`
+//! c.close();
+//! ```
+
+use core::io;
+use std::env;
+
+/// Opens a frame on stdout the kernel takes out of the cell's text: the
+/// payload's length in 8 hex digits, then the payload.
+const CALL: str = "\x00@@nabi-kernel-call@@\x00";
+
+/// Shows `x` by its `RichDisplay` renderings, as `display` does, as the
+/// output `id`: `update(id, ..)` replaces it, wherever it is shown.
+pub fn show<T: RichDisplay>(id: str, x: T) {
+    if !in_kernel() {
+        display(x);
+        return;
+    }
+    call(f"{{\"op\":\"show\",\"id\":{quoted(id)},\"data\":{bundle(x)}}}");
+}
+
+/// Replaces every output `show(id, ..)` made with `x`'s renderings
+/// (`update_display_data`).
+pub fn update<T: RichDisplay>(id: str, x: T) {
+    if in_kernel() {
+        call(f"{{\"op\":\"update\",\"id\":{quoted(id)},\"data\":{bundle(x)}}}");
+    }
+}
+
+/// Opens a comm to the front end's handler for `target`, with `data`.
+/// A front end with no such handler closes it at once.
+pub fn open(target: str, data: str = "{}") -> Comm {
+    if !in_kernel() {
+        return Comm { id: "" };
+    }
+    call(f"{{\"op\":\"open\",\"target\":{quoted(target)},\"data\":{quoted(data)}}}");
+    Comm { id: answer() ?? "" }
+}
+
+/// A comm `open` made. It stays open across cells until either side
+/// closes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comm {
+    /// Its `comm_id`; empty outside a notebook or when `open` failed,
+    /// and then every method does nothing.
+    pub id: str;
+}
+
+impl Comm {
+    /// Sends `data` to the front end (`comm_msg`).
+    pub fn send(self, data: str) {
+        if self.id != "" {
+            call(f"{{\"op\":\"send\",\"comm\":{quoted(self.id)},\"data\":{quoted(data)}}}");
+        }
+    }
+
+    /// The `data` of the oldest message the front end sent and no `recv`
+    /// took yet, waiting for none; `none` when there is none, or the comm
+    /// is closed. Messages sent while a cell runs arrive at once.
+    pub fn recv(self) -> str | none {
+        if self.id == "" {
+            return none;
+        }
+        call(f"{{\"op\":\"recv\",\"comm\":{quoted(self.id)}}}");
+        answer()
+    }
+
+    /// Closes the comm, with `data` (`comm_close`).
+    pub fn close(self, data: str = "{}") {
+        if self.id != "" {
+            call(f"{{\"op\":\"close\",\"comm\":{quoted(self.id)},\"data\":{quoted(data)}}}");
+        }
+    }
+}
+
+/// Under `nabi jupyter`, which sets `NABI_JUPYTER` for the cells it runs.
+fn in_kernel() -> bool {
+    (try env::var("NABI_JUPYTER") catch _ { "" }) != ""
+}
+
+/// Hands `payload` to the kernel.
+fn call(payload: str) {
+    print(f"{CALL}{payload.len():08x}{payload}");
+    try io::stdout().flush() catch _ {};
+}
+
+/// The kernel's answer to the last `call`, on stdin: one line, or the
+/// end of input for `none`.
+fn answer() -> str | none {
+    try io::read_line() catch _ { none }
+}
+
+/// `x`'s renderings as a JSON object.
+fn bundle<T: RichDisplay>(x: T) -> str {
+    let out = StrBuf::new();
+    out.push('{');
+    let first = true;
+    for (k, v) in x.mime_bundle().iter() {
+        if !first { out.push(','); }
+        first = false;
+        out.push_str(quoted(k));
+        out.push(':');
+        out.push_str(quoted(v));
+    }
+    out.push('}');
+    out.to_str()
+}
+
+/// `s` as a JSON string.
+fn quoted(s: str) -> str {
+    let out = StrBuf::new();
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(f"\\u{c as u32:04x}"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out.to_str()
+}

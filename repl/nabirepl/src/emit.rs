@@ -103,7 +103,8 @@ impl Repl {
             repl: None,
             ..self.opts.clone()
         };
-        let out = nabic_tools::analysis::isolate(move || r.emit(kind, &opts).map_err(|d| (d, r)));
+        let emit = move || r.emit(kind, &opts).map_err(|d| (d, r));
+        let out = nabic_tools::analysis::isolate_or_stop(self.stop.flag(), emit);
         let text = match out {
             Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
             Ok(Err((d, r))) => {
@@ -111,7 +112,7 @@ impl Repl {
                 return;
             }
             Err(e) => {
-                SourceMap::new().report(&nabic_tools::analysis::ice(&e));
+                self.compile_failed(&e);
                 return;
             }
         };
