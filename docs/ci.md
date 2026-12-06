@@ -84,7 +84,8 @@ arm64, `windows-2022` x86_64, `windows-11-arm` aarch64 (nightly and manual runs 
 - `dco`: every commit of a pull request carries a `Signed-off-by` line (the org's `reusable-dco.yml`).
 - `lint` also runs `scripts/test/prep.sh`: `release/prep.sh`, `changelog/lint.sh` and `changelog/pr.sh`
   against a fake history and stubbed `gh` and `cargo`, and `release/ready.sh ci` against fake runs and their
-  `expected-jobs` artifacts.
+  `expected-jobs` artifacts, then `scripts/test/fanout.sh`: `release/fanout.sh`'s news drafts, site
+  versions and pull requests against fixtures and a stubbed `gh`.
 - `plan` uploads the artifact `expected-jobs` (`expected-jobs.json`, from `scripts/release/jobs.sh`): every
   job name the run must pass and whether it is a full run (every host and job, no filter). `release-ready`
   requires a full run that passed all of them.

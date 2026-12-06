@@ -76,9 +76,11 @@ test-release:
     scripts/test/release.sh
 
 # release/prep.sh, changelog/lint.sh, changelog/pr.sh and release/ready.sh's
-# expected-jobs check against a fake history and a stubbed gh.
+# expected-jobs check against a fake history and a stubbed gh; release/fanout.sh
+# against fixtures.
 test-release-prep:
     scripts/test/prep.sh
+    scripts/test/fanout.sh
 
 # Fail if nabi doc's copy of the web kit's styles, scripts and fonts
 # differs from ../web and ../nabi-lang.org (`scripts/check/kit.sh --update`).

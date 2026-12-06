@@ -1,0 +1,386 @@
+name: Release / Fan out
+
+# What follows a release that reached SMOKED (docs/releasing.md, After the
+# release): the vX.Y.Z branches of docs and spec, pull requests for the
+# Nix sources (here), the news post and roadmap entry (www) and the
+# site's version (nabi-lang.org); then, after the release approval, the
+# release branches that deploy nabi-lang.org, packages and playground;
+# then the record closes once all of it is on main. release.yml dispatches
+# it; every step skips what is done, so dispatch it again after a failure
+# or once the pull requests are merged. A repository the App cannot reach
+# becomes a step to do by hand, named in the summary.
+run-name: Fan out ${{ inputs.version }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The released version, X.Y.Z"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: nabi-fanout
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION: ${{ inputs.version }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  # The open record of a release that reached SMOKED; a closed one means
+  # the fan-out is over.
+  plan:
+    name: Read the release record
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      issue: ${{ steps.find.outputs.issue }}
+      state: ${{ steps.read.outputs.state }}
+    steps:
+      - name: Find the release record
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::run the fan-out from main, not $GITHUB_REF"
+            exit 1
+          fi
+          if ! echo "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::'$VERSION' is not a final release version; a candidate (X.Y.Z-rc.N) has no fan-out"
+            exit 1
+          fi
+          read -r draft pre < <(gh release view "v$VERSION" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"') || {
+            echo "::error::no release v$VERSION; dispatch release.yml first"
+            exit 1
+          }
+          if [ "$draft" != false ] || [ "$pre" != false ]; then
+            echo "::error::v$VERSION is a draft or a prerelease; the fan-out waits for the public release"
+            exit 1
+          fi
+          q=".[] | select(.title == \"Release $VERSION\") | .number"
+          issue=$(gh issue list --state open --label release --limit 200 --json number,title --jq "$q" | head -1)
+          if [ -z "$issue" ]; then
+            closed=$(gh issue list --state closed --label release --limit 200 --json number,title --jq "$q" | head -1)
+            if [ -z "$closed" ]; then
+              echo "::error::no issue \"Release $VERSION\""
+              exit 1
+            fi
+            echo "the record of $VERSION (#$closed) is closed; nothing to do"
+          fi
+          echo "issue=$issue" >> "$GITHUB_OUTPUT"
+      - name: Read the release record
+        id: read
+        if: steps.find.outputs.issue != ''
+        uses: nabi-lang/.github/actions/record-release@v1.0.3
+        with:
+          issue: ${{ steps.find.outputs.issue }}
+      - name: Check the state
+        if: steps.find.outputs.issue != ''
+        env:
+          STATE: ${{ steps.read.outputs.state }}
+        run: |
+          case $STATE in
+            SMOKED | FANNED_OUT | CONVERGED) echo "record at $STATE" ;;
+            *)
+              echo "::error::the record of $VERSION is at ${STATE:-no state}; the fan-out starts at SMOKED"
+              exit 1
+              ;;
+          esac
+
+  # Branches and pull requests, made with App tokens limited to each
+  # repository; nothing here deploys.
+  fanout:
+    name: Branch and open the pull requests
+    needs: plan
+    if: needs.plan.outputs.issue != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release-prep
+    permissions:
+      contents: read
+      issues: write
+    env:
+      RUN_TOKEN: ${{ github.token }}
+      BOT_ID: ${{ vars.NABI_RELEASE_BOT_ID }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Set the commit identity
+        run: |
+          [ -n "$BOT_ID" ] || {
+            echo "::error::set the repository variable NABI_RELEASE_BOT_ID to the nabi-lang-release[bot] user id (docs/releasing.md)"
+            exit 1
+          }
+          git config --global user.name "nabi-lang-release[bot]"
+          git config --global user.email "$BOT_ID+nabi-lang-release[bot]@users.noreply.github.com"
+          git config --global init.defaultBranch main
+
+      - name: Mint App token for docs and spec
+        id: t-branches
+        continue-on-error: true
+        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: docs, spec
+          permissions: contents:write
+      - name: Branch docs and spec
+        id: branches
+        env:
+          GH_TOKEN: ${{ steps.t-branches.outputs.token }}
+        run: |
+          if [ -n "$GH_TOKEN" ]; then
+            scripts/release/fanout.sh branch "$VERSION"
+          elif ! GH_TOKEN=$RUN_TOKEN scripts/release/fanout.sh has branches "$VERSION"; then
+            scripts/release/fanout.sh manual "docs and spec: \`git push origin origin/main:refs/heads/v$VERSION\` in each (the App cannot reach them)"
+            exit 0
+          fi
+          echo "done=v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Mint App token for nabi
+        id: t-nix
+        continue-on-error: true
+        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: nabi
+          permissions: contents:write, pull-requests:write
+      - name: Open the Nix pull request
+        id: nix
+        env:
+          GH_TOKEN: ${{ steps.t-nix.outputs.token }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            if GH_TOKEN=$RUN_TOKEN scripts/release/fanout.sh has nix "$VERSION"; then
+              echo "done=on main" >> "$GITHUB_OUTPUT"
+            else
+              scripts/release/fanout.sh manual "nix: \`scripts/nix.sh $VERSION\`, then a \`chore(nix): install $VERSION\` pull request (the App cannot open pull requests in nabi)"
+            fi
+            exit 0
+          fi
+          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$GH_REPO"
+          scripts/nix.sh "$VERSION"
+          url=$(scripts/release/fanout.sh pr nabi . "fanout/nix-$VERSION" "chore(nix): install $VERSION" \
+            "- nix/sources.json points at the v$VERSION archives" "silent: release fan-out")
+          echo "done=${url:-on main}" >> "$GITHUB_OUTPUT"
+
+      - name: Mint App token for www
+        id: t-www
+        continue-on-error: true
+        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: www
+          permissions: contents:write, pull-requests:write
+      # A draft: the post needs a title and prose, and ko, zh-hans and
+      # zh-hant a translation, before it is merged.
+      - name: Open the news and roadmap pull request
+        id: www
+        env:
+          GH_TOKEN: ${{ steps.t-www.outputs.token }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            if GH_TOKEN=$RUN_TOKEN scripts/release/fanout.sh has www "$VERSION"; then
+              echo "done=on main" >> "$GITHUB_OUTPUT"
+            else
+              scripts/release/fanout.sh manual "www: news/nabi-$VERSION.md in en, ko, zh-hans, zh-hant and \`scripts/roadmap-ship.sh $VERSION\` (the App cannot reach www)"
+            fi
+            exit 0
+          fi
+          dir=$RUNNER_TEMP/www
+          git clone -q --depth 1 "https://x-access-token:$GH_TOKEN@github.com/nabi-lang/www" "$dir"
+          "$dir/scripts/roadmap-ship.sh" --changelog CHANGELOG.md "$VERSION"
+          scripts/release/fanout.sh news "$VERSION" CHANGELOG.md "$dir"
+          body=$(printf '%s\n' "- $VERSION release note in four languages, a draft from the CHANGELOG to write and translate" \
+            "- roadmap entry for $VERSION")
+          url=$(scripts/release/fanout.sh pr www "$dir" "fanout/$VERSION" "docs(news): nabi $VERSION" \
+            "$body" "added: nabi $VERSION news post and roadmap entry" --draft)
+          echo "done=${url:-on main}" >> "$GITHUB_OUTPUT"
+
+      - name: Mint App token for nabi-lang.org
+        id: t-site
+        continue-on-error: true
+        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: nabi-lang.org
+          permissions: contents:write, pull-requests:write
+      - name: Open the site version pull request
+        id: site
+        env:
+          GH_TOKEN: ${{ steps.t-site.outputs.token }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            if GH_TOKEN=$RUN_TOKEN scripts/release/fanout.sh has site "$VERSION"; then
+              echo "done=on main" >> "$GITHUB_OUTPUT"
+            else
+              scripts/release/fanout.sh manual "nabi-lang.org: \`release: \"$VERSION\"\` in site.nabion and the ${VERSION%.*} entry of versions.nabion (the App cannot reach nabi-lang.org)"
+            fi
+            exit 0
+          fi
+          dir=$RUNNER_TEMP/nabi-lang.org
+          git clone -q --depth 1 "https://x-access-token:$GH_TOKEN@github.com/nabi-lang/nabi-lang.org" "$dir"
+          scripts/release/fanout.sh site "$VERSION" "$dir"
+          body=$(printf '%s\n' "- the ${VERSION%.*} docs are built from the v$VERSION branches of docs and spec" \
+            "- release: $VERSION")
+          url=$(scripts/release/fanout.sh pr nabi-lang.org "$dir" "fanout/$VERSION" "chore(site): docs and installers for $VERSION" \
+            "$body" "silent: release fan-out")
+          echo "done=${url:-on main}" >> "$GITHUB_OUTPUT"
+
+      - name: Write the fan-out patch
+        id: ev
+        env:
+          STATE: ${{ needs.plan.outputs.state }}
+          BRANCHES: ${{ steps.branches.outputs.done }}
+          NIX: ${{ steps.nix.outputs.done }}
+          WWW: ${{ steps.www.outputs.done }}
+          SITE: ${{ steps.site.outputs.done }}
+        run: |
+          # FANNED_OUT once every part is made, as a pull request or on main.
+          state=""
+          if [ -n "$BRANCHES" ] && [ -n "$NIX" ] && [ -n "$WWW" ] && [ -n "$SITE" ] && [ "$STATE" = SMOKED ]; then
+            state=FANNED_OUT
+          fi
+          patch=$(jq -nc --arg b "$BRANCHES" --arg n "$NIX" --arg w "$WWW" --arg s "$SITE" --arg st "$state" \
+            'def part: if . == "" then "by hand" else . end;
+             {fanout: {branches: ($b | part), nix: ($n | part), www: ($w | part), site: ($s | part)}}
+             + (if $st == "" then {} else {state: $st} end)')
+          echo "patch=$patch" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Fan-out of $VERSION"
+            echo
+            echo "| part | |"
+            echo "|---|---|"
+            echo "$patch" | jq -r '.fanout | to_entries[] | "| \(.key) | \(.value) |"'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the fan-out
+        uses: nabi-lang/.github/actions/record-release@v1.0.3
+        with:
+          issue: ${{ needs.plan.outputs.issue }}
+          patch: ${{ steps.ev.outputs.patch }}
+
+  # Production: the release branches of the three sites follow main (each
+  # deploys on that push). Behind the release approval; merge the site
+  # pull request first.
+  deploy:
+    name: Deploy the sites
+    needs: [plan, fanout]
+    if: ${{ !cancelled() && needs.fanout.result == 'success' && needs.plan.outputs.state != 'CONVERGED' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check the site names the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/release/fanout.sh has site "$VERSION" || {
+            echo "::error::site.nabion on nabi-lang.org main does not name $VERSION; merge the site pull request, then re-run this job"
+            exit 1
+          }
+      - name: Mint App token for the sites
+        id: token
+        continue-on-error: true
+        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: nabi-lang.org, packages.nabi-lang.org, playground.nabi-lang.org
+          permissions: contents:write
+      - name: Fast-forward the release branches
+        id: deploy
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          RUN_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$GH_TOKEN" ]; then
+            scripts/release/fanout.sh deploy
+          elif ! GH_TOKEN=$RUN_TOKEN scripts/release/fanout.sh has deployed "$VERSION"; then
+            scripts/release/fanout.sh manual "nabi-lang.org, packages.nabi-lang.org, playground.nabi-lang.org: \`git push origin origin/main:release\` in each (the App cannot reach them), then re-run this job"
+            exit 1
+          fi
+          echo "patch=$(jq -nc '{state: "CONVERGED", deploy: {at: (now | todate)}}')" >> "$GITHUB_OUTPUT"
+      - name: Record the deploy
+        uses: nabi-lang/.github/actions/record-release@v1.0.3
+        with:
+          issue: ${{ needs.plan.outputs.issue }}
+          patch: ${{ steps.deploy.outputs.patch }}
+
+  # CLOSED once every part is on main: the milestone and the issue close.
+  # Until then the issue stays open with what is left.
+  close:
+    name: Close the release record
+    needs: [plan, fanout, deploy]
+    if: ${{ !cancelled() && needs.fanout.result == 'success' && (needs.deploy.result == 'success' || needs.deploy.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ needs.plan.outputs.issue }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check every part is on main
+        id: check
+        run: |
+          url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          if left=$(scripts/release/fanout.sh has all "$VERSION"); then
+            echo "$left"
+            echo "done=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$left"
+          gh issue comment "$ISSUE" --body "Fan-out run [$GITHUB_RUN_ID]($url): the sites are deployed; still to land on main:
+
+          $(echo "$left" | grep -v ': done$' | sed 's/^/- /')
+
+          Merge the fan-out pull requests (or do it by hand), then dispatch \`release-fanout.yml\` with version $VERSION again to close this record."
+      - name: Close the milestone
+        if: steps.check.outputs.done == 'true'
+        run: |
+          n=$(gh api "repos/$GH_REPO/milestones?state=open&per_page=100" --jq ".[] | select(.title == \"$VERSION\") | .number")
+          if [ -n "$n" ]; then
+            gh api -X PATCH "repos/$GH_REPO/milestones/$n" -f state=closed > /dev/null
+            echo "closed milestone $VERSION"
+          fi
+      - name: Record the record closed
+        if: steps.check.outputs.done == 'true'
+        uses: nabi-lang/.github/actions/record-release@v1.0.3
+        with:
+          issue: ${{ needs.plan.outputs.issue }}
+          patch: '{"state": "CLOSED"}'
+      - name: Close the release issue
+        if: steps.check.outputs.done == 'true'
+        run: |
+          url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          gh issue comment "$ISSUE" --body "Fan-out run [$GITHUB_RUN_ID]($url): docs and spec are branched, Nix, the news post, the roadmap and the site name $VERSION on main, and the sites are deployed (**CLOSED**)."
+          gh issue close "$ISSUE" --reason completed

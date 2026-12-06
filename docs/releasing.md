@@ -64,6 +64,8 @@ a version that is already released is refused; the tag ruleset and
 
 `release.yml`, `release-prepare.yml` and nothing else share the concurrency
 group `nabi-release`: one runs at a time, the next waits.
+`release-fanout.yml` has its own group, `nabi-fanout`, so a fan-out
+waiting on pull requests or its approval holds up no release.
 
 A pushed tag is never moved or deleted, and a release is never re-cut. If
 something is wrong after the tag, the fix ships as the next patch version.
@@ -100,6 +102,7 @@ failure, `blocked` with the failed jobs.
 | `smoke` | SMOKED | installs `vX.Y.Z` with `install-nabi` on Linux, macOS and Windows; `latest/download/nabi-version` names it | installs the build run's archives |
 | `mirror` | | `release-mirror.yml`: the same assets on `dist.nabi-lang.org` (Download mirror, below); a failure leaves the release as it is | skipped |
 | `finish`, `cleanup` | | writes the furthest state, or `blocked`, and comments | closes the record, deletes `rehearse/X.Y.Z` |
+| `fanout` | | a final release that reached SMOKED dispatches `release-fanout.yml` (After the release) | skipped |
 
 `packages` `none` builds archives without the official packages
 (Bootstrap, below); `bundled` (the default) is every other release.
@@ -490,11 +493,46 @@ it (`jobs: dist`) before tagging.
 
 ## After the release
 
-Once `release.yml` reached SMOKED (its record says so):
+Once `release.yml` reached SMOKED for a final release, its `fanout` job
+dispatches `release-fanout.yml` (Release / Fan out) with the version. A
+candidate has no fan-out. Each step is `scripts/release/fanout.sh` and
+looks first, so dispatching it again with the same version is safe: after
+a failure, and once the pull requests are merged.
 
-- Nix: run `scripts/nix.sh <version>`, which rewrites
-  `nix/sources.json` from the release's `.sha256` assets, and land it as
-  `chore(nix): install <version>` through the merge queue. It cannot be in
+| Job | State | What it does |
+|---|---|---|
+| `plan` | | the open `Release X.Y.Z` record at SMOKED, FANNED_OUT or CONVERGED, and a public `vX.Y.Z`; a closed record means nothing is left |
+| `fanout` | FANNED_OUT | environment `release-prep`: branch `vX.Y.Z` at `main` in docs and spec; pull requests `chore(nix): install X.Y.Z` here (`scripts/nix.sh`), `docs(news): nabi X.Y.Z` in www (a draft: four news posts and `scripts/roadmap-ship.sh`) and `chore(site): docs and installers for X.Y.Z` in nabi-lang.org (`release:` in `site.nabion`, the series in `versions.nabion`) |
+| `deploy` | CONVERGED | environment `release` (a second approval): checks `site.nabion` on nabi-lang.org `main` names the version, then fast-forwards `release` to `main` in nabi-lang.org, packages.nabi-lang.org and playground.nabi-lang.org; each deploys on that push. Skipped once the record is CONVERGED |
+| `close` | CLOSED | when every part is on `main` (`fanout.sh has all`): closes the milestone `X.Y.Z` and the record issue; until then it comments what is left and the issue stays open |
+
+The record's `fanout` holds each part: the pull request, `on main`, or
+`by hand`. Each part runs with an App token limited to its repository;
+when the App cannot reach it (not installed there, or without Pull
+requests: write), the step names the command to run by hand in the
+summary instead, and a later run sees the result on `main`. The App
+needs, besides `nabi`: Contents: write on docs, spec, nabi-lang.org,
+packages.nabi-lang.org and playground.nabi-lang.org, Pull requests:
+write on nabi, www and nabi-lang.org, and a bypass of any ruleset on the
+sites' `release` branches.
+
+Left to people:
+
+- The news post: the draft PR has the Summary as its lead and the
+  Highlights as bullets in all four languages. Give it a title, write the
+  prose, translate ko, zh-hans and zh-hant, and run every ```nabi block on
+  the new toolchain (the www check runs them). The roadmap entry takes
+  the English Summary in every language: translate it there too.
+- Merging the three pull requests: the site one before approving
+  `deploy`. If `deploy` was approved first it fails; merge, then re-run
+  the job.
+- Dispatching `release-fanout.yml` again once the pull requests are
+  merged, which closes the milestone and the record.
+
+Background:
+
+- Nix: `scripts/nix.sh <version>` rewrites
+  `nix/sources.json` from the release's `.sha256` assets. It cannot be in
   the release commit: the checksums exist only once the archives are
   published. Until the first release the file is a template (`"template":
   true`, zero checksums): the flake refuses to evaluate a package and
@@ -504,9 +542,9 @@ Once `release.yml` reached SMOKED (its record says so):
   flake lock`), then `nix build .#nabi` and `nix run . -- --version` to check,
   and commit `flake.lock` with the sources. `nix flake update` moves the pin
   later; `ci-nix.yml` fails without a `flake.lock`.
-- Roadmap: close the version's milestone, and move what shipped in
-  `roadmap.md` in nabi-lang/www (the nabi-lang.org roadmap). That repository
-  deploys on its own; the toolchain release does not touch it.
+- www deploys on its own when the news pull request is merged; the
+  `vX.Y.Z` branches of docs and spec are what the docs server serves as
+  that release (nabi-lang.org README, Serve).
 
 ## Download mirror
 
