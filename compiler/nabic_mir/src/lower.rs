@@ -78,6 +78,7 @@ pub fn lower(module: &HirModule, target: &Target) -> MirModule {
             dll_import: s.dll_import,
             init_fn: s.init_fn,
             c: None,
+            span: s.span,
         })
         .collect();
     // A descriptor is an extern static to the code that takes its
@@ -94,6 +95,7 @@ pub fn lower(module: &HirModule, target: &Target) -> MirModule {
                 dll_import: false,
                 init_fn: None,
                 c: None,
+                span: nabic_diagnostic::Span::DUMMY,
             }),
     );
     let fnv = FnValues {

@@ -45,7 +45,8 @@ pub fn check(
     }
     let mut diags = lint::run(&result, levels);
     if let Some(opts) = codegen {
-        diags.extend(result.check_codegen(opts).err());
+        let codegen = result.check_codegen(opts).err();
+        diags.extend(codegen.into_iter().flat_map(NabiDiagnostic::into_all));
     }
     (result, diags)
 }

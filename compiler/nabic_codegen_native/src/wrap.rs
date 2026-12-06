@@ -306,7 +306,12 @@ impl FnLower<'_, '_> {
 
     /// The C `main`: runtime up, types registered, the user `main`, runtime
     /// down; its result as the exit code.
-    pub fn main_wrapper(mut self, user: SymId, ret: &MirTy, register: SymId) -> Func {
+    pub fn main_wrapper(
+        mut self,
+        user: SymId,
+        (ret, at): (&MirTy, nabic_diagnostic::Span),
+        register: SymId,
+    ) -> Func {
         if self.c.obj.wasm.is_some() {
             let once = self.c.sym("nabi_init_once");
             self.call_sym(once, &[], &MirTy::Unit, &[], None);
@@ -341,8 +346,8 @@ impl FnLower<'_, '_> {
             }
             (MirTy::Unit, _) => V::I(0),
             _ => {
-                self.c.errors.push((
-                    nabic_diagnostic::Span::DUMMY,
+                self.c.errors.push(nabic_codegen::unsupported(
+                    at,
                     format!("unsupported in codegen: `main` returning `{ret:?}`"),
                 ));
                 V::I(0)

@@ -476,13 +476,10 @@ impl FnLower<'_, '_> {
                 });
             }
             cc::Conv::WinArm64 => {
-                let msg = format!(
-                    "a variadic C function definition on {}: write a `va_list` version \
-                     (`int vf(const char *fmt, va_list ap)`) and call that from a non-variadic \
-                     wrapper",
-                    self.c.t.name
-                );
-                self.err(msg);
+                let msg = format!("a variadic C function definition on {}", self.c.t.name);
+                let help = "write a `va_list` version (`int vf(const char *fmt, va_list ap)`) \
+                            and call that from a non-variadic wrapper";
+                self.err_help(msg, Some(help.to_owned()));
             }
         }
     }

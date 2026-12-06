@@ -14,7 +14,7 @@ impl FnLower<'_, '_> {
     ) {
         let pw = self.pw();
         let MirTy::Prim(prim) = op_ty else {
-            self.err(format!("binary `{op:?}` on `{op_ty:?}`"));
+            self.ice(&format!("binary `{op:?}` on `{op_ty:?}`"));
             return;
         };
         let prim = *prim;
@@ -235,7 +235,7 @@ impl FnLower<'_, '_> {
                 a,
                 b,
             }),
-            _ => self.err(format!("binary `{op:?}` on `{prim:?}`")),
+            _ => self.ice(&format!("binary `{op:?}` on `{prim:?}`")),
         }
     }
 
@@ -314,7 +314,7 @@ impl FnLower<'_, '_> {
     pub(crate) fn un_op(&mut self, op: PrimOp, op_ty: &MirTy, operand: &Operand, dst: Mem) {
         let pw = self.pw();
         let MirTy::Prim(p) = op_ty else {
-            self.err(format!("unary `{op:?}` on `{op_ty:?}`"));
+            self.ice(&format!("unary `{op:?}` on `{op_ty:?}`"));
             return;
         };
         let p = *p;
@@ -345,7 +345,7 @@ impl FnLower<'_, '_> {
                 a,
                 b: V::I(1),
             }),
-            _ => self.err(format!("unary `{op:?}` on `{p:?}`")),
+            _ => self.ice(&format!("unary `{op:?}` on `{p:?}`")),
         }
     }
 }

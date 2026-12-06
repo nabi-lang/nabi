@@ -458,6 +458,11 @@ pub struct NabiDiagnostic {
     /// The lint this warning belongs to: `nabi lint` levels it like the
     /// lint's own findings (`-A name`, `#[allow(name)]`). Boxed as `primary`.
     pub lint: Option<Box<String>>,
+    /// Further diagnostics this one carries where one `Result` error
+    /// stands for several (codegen's): each reported on its own, after
+    /// it. Boxed as `primary`.
+    #[allow(clippy::box_collection)]
+    pub more: Option<Box<Vec<NabiDiagnostic>>>,
 }
 
 impl NabiDiagnostic {
@@ -480,6 +485,7 @@ impl NabiDiagnostic {
             tag: Tag::None,
             fixes: Fixes::default(),
             lint: None,
+            more: None,
         }
     }
 
@@ -569,6 +575,24 @@ impl NabiDiagnostic {
             sure: true,
         });
         self
+    }
+
+    /// `self` carrying `more`, reported after it.
+    #[must_use]
+    pub fn with_more(mut self, more: Vec<Self>) -> Self {
+        if !more.is_empty() {
+            self.more.get_or_insert_default().extend(more);
+        }
+        self
+    }
+
+    /// `self` and the diagnostics it carries (`more`), in report order.
+    #[must_use]
+    pub fn into_all(mut self) -> Vec<Self> {
+        let more = self.more.take().map_or_else(Vec::new, |m| *m);
+        std::iter::once(self)
+            .chain(more.into_iter().flat_map(Self::into_all))
+            .collect()
     }
 
     #[must_use]
@@ -900,6 +924,15 @@ impl SourceMap {
     /// ```
     #[must_use]
     pub fn render(&self, diag: &NabiDiagnostic) -> String {
+        let mut out = self.render_one(diag);
+        for d in diag.more.iter().flat_map(|m| m.iter()) {
+            out.push_str(&self.render(d));
+        }
+        out
+    }
+
+    /// `render` of `diag` alone, without what it carries.
+    fn render_one(&self, diag: &NabiDiagnostic) -> String {
         let style = report_style();
         if style == STYLE_JSON {
             return format!("{}\n", self.json(diag));
@@ -1204,6 +1237,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn carried_diagnostics_report_each() {
+        let at = |line| Span {
+            start: 0,
+            end: 1,
+            line,
+            col: 1,
+            file: 0,
+        };
+        let d = NabiDiagnostic::error(Code::UNSUPPORTED, at(1), "one").with_more(vec![
+            NabiDiagnostic::error(Code::UNSUPPORTED, at(2), "two").with_help("h"),
+            NabiDiagnostic::error(Code::INTERNAL, at(3), "three"),
+        ]);
+        let text = SourceMap::new().render(&d);
+        let heads: Vec<&str> = text.lines().filter(|l| l.starts_with("error[")).collect();
+        assert_eq!(
+            heads,
+            [
+                "error[E0129]: one",
+                "error[E0129]: two",
+                "error[E0130]: three"
+            ],
+            "{text}"
+        );
+        let mut e = Enc::new(true);
+        d.enc(&mut e);
+        assert_eq!(
+            NabiDiagnostic::dec(&mut Dec::new(&e.buf)).as_ref(),
+            Some(&d)
+        );
+        let all = d.into_all();
+        let lines: Vec<u32> = all
+            .iter()
+            .map(|d| d.primary.as_ref().unwrap().span.line)
+            .collect();
+        assert_eq!(lines, [1, 2, 3]);
+        assert!(all.iter().all(|d| d.more.is_none()));
+    }
 }
 
 impl nabic_core::codec::Codec for Fixes {
@@ -1290,4 +1362,5 @@ nabic_core::codec_struct!(NabiDiagnostic {
     tag,
     fixes,
     lint,
+    more,
 });

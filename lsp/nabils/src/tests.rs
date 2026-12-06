@@ -3,13 +3,17 @@
 //! generation).
 
 mod actions;
+mod calls;
 mod completion;
+mod hints;
 mod hover;
 mod lexical;
 mod navigate;
 mod packages;
+mod rename;
 mod signature;
 mod stale;
+mod symbols;
 mod tokens;
 
 pub(crate) use crate::tests::completion::*;
