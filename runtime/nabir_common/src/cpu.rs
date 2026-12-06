@@ -5,6 +5,8 @@
 //! Android). The executor's width and the GC's marker count both come
 //! from here.
 
+#[cfg(windows)]
+use crate::win;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// The count once found (0: not yet).
@@ -45,7 +47,6 @@ fn query() -> usize {
 
 #[cfg(windows)]
 fn query() -> usize {
-    use crate::win;
     // SAFETY: plain query; 0xFFFF = every processor group.
     let all = unsafe { win::GetActiveProcessorCount(0xFFFF) } as usize;
     // The process mask covers one group only: trust it with one group.
