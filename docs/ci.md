@@ -123,6 +123,42 @@ GitHub's.
   "Require approval for all outside collaborators" (Settings -> Actions -> General) and put the runners in a
   runner group limited to this repository.
 
+## Fuzzing
+
+`compiler/nabic/tests/main/fuzz.rs` and `fuzz/` hold seeded mutation fuzzers, one test per target
+(`cargo test -p nabic --test main -- fuzz::`, five seconds each; `just fuzz [secs]` runs them all, the ignored ones
+too, for longer):
+
+| target | what it feeds | the bug |
+| --- | --- | --- |
+| `parse` | mutated corpus cases and generated programs to the lexer, parser and formatter | a panic, a hang, a format that does not round-trip |
+| `check` | the same to `nabic check -` | an internal error, a signal, a hang |
+| `nabihir`, `nabion` | library interfaces and NABION text | a panic, an encode / print that does not read back |
+| `object` (ignored) | the linker's ELF, Mach-O, COFF, wasm and archive readers | a panic |
+| `archive` | downloaded package archives (`nabi_resolve::native::extract`, as `nabi` unpacks registry and native packages) | a panic, a file beside the unpack directory, a link resolving out of it, a hard link to a file outside |
+| `manifest` | `nabi.nabion` text: packages, workspaces, `target` predicates | a panic |
+| `lock` | `nabi.lock` and registry and native index lines | a panic, a written value that does not read back |
+| `semver` | versions, requirements, toolchain pins | a panic, a version that does not print back, an order that is not antisymmetric |
+| `jsonrpc` | bytes to the language server's `Content-Length` framing and JSON parser | a panic, a message that does not read back framed again |
+| `nabils` (ignored) | mutated sessions (a message a line) through `nabils::serve` | a panic, a hang |
+| `tls` (ignored) | the standard library's DER / PEM certificate and key parsers and its TLS handshake, both sides, through a driver program (`fuzz/tls.nabi`) built once | a panic, a signal, a hang |
+| `diff` (ignored) | random well-typed programs at `-O0` and `-O2` / `-Os` | different output |
+
+A crash is minimized and recorded as `tests/crashes/<target>_<hash>.nabi` (`.hex` for byte targets) with its
+signature; a recorded signature is a known open bug, a new one fails the run. `known_crashes` replays the
+recorded ones and names those that are fixed.
+
+The fuzzers are not coverage-guided: `cargo fuzz` / libFuzzer and the SanitizerCoverage flags
+(`-Z sanitizer-coverage-*`, `-Z sanitizer`) need nightly Rust, and the toolchain is pinned to stable in
+`rust-toolchain.toml`; stable's `-C instrument-coverage` writes its counters at exit, too late to steer a run.
+Feedback comes from the targets instead: a passing input notes what it did (`check` the diagnostic codes it got,
+the decoders and package readers the kind of their rejection, `jsonrpc` the shapes of the messages it framed,
+`tls` how the parser or handshake ended). An input that does what no earlier one did joins the inputs later
+ones are mutated from, and is kept in the target's corpus, one input per behaviour, the smallest seen:
+`NABI_FUZZ_CORPUS/<target>/` (default `target/fuzz-corpus/`), read back as seeds by the next run. Delete a
+target's directory to start it over. With a corpus the input sequence of a seed is no longer reproducible
+by itself; the recorded crash input is.
+
 ## Nightly schedule
 
 The cron schedule runs only where the repository variable `NABI_NIGHTLY` is `on`, so a private copy pays for nightly runs (macOS included) only when it opts in. nabi-lang/nabi has it on: `-O2` runs there, not in the merge queue.
@@ -150,6 +186,9 @@ and `filter`). Each job runs the `integration::` and `differential::` corpora un
 - `opts` (linux-x64, macos-arm64), per level and shard (2): `-O1`, `-O3`, `-Os` and `-O2 -g`.
 - `gc-stress` (linux-x64, linux-arm64), per shard (4): the `integration::` corpus at `-O2` with
   `NABIR_GC_STRESS=50 NABIR_GC_EVAC=always`.
+- `fuzz` (linux-x64, macos-arm64): every fuzz target for ten minutes, `NABI_FUZZ_SEED` the run number (see
+  Fuzzing below). A new crash fails the job and its minimized repro is the `fuzz-crashes-<host>` artifact; the
+  corpus carries over from night to night in the Actions cache (`fuzz-corpus-<host>-*`).
 - `report`: as ci.yml's `nightly-report`, with the issue "Nightly target matrix is failing".
 
 Not in CI: `riscv32imac-unknown-none-elf` (in progress; 29 of its cases are expected to fail: they need a C library;

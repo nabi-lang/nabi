@@ -8,6 +8,12 @@
 //! - `nabihir`, `nabion`, `object` (`bytes`): the library interface and
 //!   NABION decoders and the linker's object readers on mutated inputs
 //!   (`object` ignored: `just fuzz` runs it).
+//! - `archive`, `manifest`, `lock`, `semver` (`pm`): the package
+//!   manager's archives, manifests, locks, index lines and versions.
+//! - `jsonrpc`, `nabils` (`rpc`, `nabils` ignored): the language
+//!   server's framing, JSON and whole sessions.
+//! - `tls` (`tls`, ignored too): the standard library's X.509, DER, PEM
+//!   and TLS handshake readers, through a driver program.
 //! - `opt_differential` (`diff`, ignored too): random
 //!   well-typed programs agree at `-O0` and the optimizing levels.
 //!
@@ -15,10 +21,14 @@
 //! input sequence. A crash is minimized into
 //! `tests/crashes/<target>_<hash>.nabi` (`.hex` for bytes); one whose
 //! signature is already there is known, a new one fails. `known_crashes`
-//! lists fixed ones.
+//! lists fixed ones. Inputs that do something new are kept in a corpus
+//! that seeds the next run (`bytes::Corpus`).
 
 mod bytes;
 mod diff;
+mod pm;
+mod rpc;
+mod tls;
 
 use crate::common::{NABIC, Rng, par_map, setup, workspace};
 use std::collections::BTreeMap;
@@ -237,8 +247,12 @@ impl Pool {
 }
 
 fn mutate(rng: &mut Rng, pool: &Pool) -> String {
-    let src = rng.pick(&pool.corpus);
-    let mut out = src.clone();
+    let src = rng.pick(&pool.corpus).clone();
+    mutate_from(rng, pool, src)
+}
+
+fn mutate_from(rng: &mut Rng, pool: &Pool, src: String) -> String {
+    let mut out = src;
     for _ in 0..=rng.below(4) {
         out = if rng.chance(70) {
             mutate_lexemes(rng, pool, &out)
@@ -708,6 +722,22 @@ fn check_signature(src: &str) -> Option<String> {
     signature(&run_check(src))
 }
 
+/// The error and warning codes `stderr` reports, sorted, once each.
+fn codes(stderr: &str) -> String {
+    let mut out: Vec<&str> = stderr
+        .match_indices("[E")
+        .filter_map(|(at, _)| {
+            let rest = &stderr[at + 1..];
+            let end = rest.find(']')?;
+            let code = &rest[..end];
+            (code.len() > 1 && code[1..].bytes().all(|b| b.is_ascii_digit())).then_some(code)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out.join(",")
+}
+
 /// Shrink `src` while `same(candidate)` holds: chunks of lines, then
 /// chunks of lexemes, halving the chunk size; stops at `deadline`.
 fn minimize(src: &str, deadline: Instant, same: &dyn Fn(&str) -> bool) -> String {
@@ -903,6 +933,7 @@ fn front_end_watched(src: &str) -> Result<(), String> {
     thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
+            nabic_tools::analysis::fatal_here();
             let _ = tx.send(front_end(&text));
         })
         .unwrap();
@@ -911,9 +942,18 @@ fn front_end_watched(src: &str) -> Result<(), String> {
 }
 
 /// Inputs `0..` on all cores until the budget is spent; crashes by
-/// signature (first input wins).
+/// signature (first input wins). An input that [`bytes::note`]s what
+/// no earlier one did joins the target's corpus, which later inputs
+/// (and runs) are mutated from too.
 fn drive(target: &str, test: &(dyn Fn(&str) -> Result<(), String> + Sync)) -> Found {
     let pool = Pool::new();
+    let (corpus, kept) = bytes::Corpus::open(target, ".nabi");
+    let before = corpus.len();
+    let extra = std::sync::RwLock::new(
+        kept.iter()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .collect::<Vec<_>>(),
+    );
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let found: Found = Mutex::new(BTreeMap::new());
@@ -928,8 +968,23 @@ fn drive(target: &str, test: &(dyn Fn(&str) -> Result<(), String> + Sync)) -> Fo
                         break;
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let src = input(i, &pool);
-                    if let Err(sig) = test(&src) {
+                    let mut r = Rng(input_rng(i).next() ^ 0xc0_4b05);
+                    let from = {
+                        let ex = extra.read().unwrap();
+                        (!ex.is_empty() && r.chance(30)).then(|| r.pick(&ex).clone())
+                    };
+                    let src = match from {
+                        Some(f) => mutate_from(&mut r, &pool, f),
+                        None => input(i, &pool),
+                    };
+                    bytes::take_note();
+                    let r = test(&src);
+                    if let (Ok(()), Some(n)) = (&r, bytes::take_note()) {
+                        if corpus.offer(&n, src.as_bytes()) {
+                            extra.write().unwrap().push(src.clone());
+                        }
+                    }
+                    if let Err(sig) = r {
                         found
                             .lock()
                             .unwrap()
@@ -948,9 +1003,11 @@ fn drive(target: &str, test: &(dyn Fn(&str) -> Result<(), String> + Sync)) -> Fo
     let n = next.load(Ordering::Relaxed);
     let crashes = found.lock().unwrap().len();
     println!(
-        "{target}: {n} inputs in {:.1}s (seed {:#x}), {crashes} crash signature(s)",
+        "{target}: {n} inputs in {:.1}s (seed {:#x}), {crashes} crash signature(s), corpus {} (+{})",
         budget().as_secs_f64(),
-        seed()
+        seed(),
+        corpus.len(),
+        corpus.len() - before
     );
     found
 }
@@ -966,7 +1023,14 @@ fn front_end_in_process() {
 
 #[test]
 fn nabic_check() {
-    let found = drive("check", &|src| check_signature(src).map_or(Ok(()), Err));
+    let found = drive("check", &|src| {
+        let o = run_check(src);
+        if let Some(sig) = signature(&o) {
+            return Err(sig);
+        }
+        bytes::note(&codes(&o.stderr));
+        Ok(())
+    });
     report("check", found, &|src, sig| {
         check_signature(src).as_deref() == Some(sig)
     });
@@ -1002,6 +1066,47 @@ fn nabihir() {
 #[test]
 fn nabion() {
     fuzz_bytes("nabion");
+}
+
+#[test]
+fn archive() {
+    fuzz_bytes("archive");
+}
+
+#[test]
+fn manifest() {
+    fuzz_bytes("manifest");
+}
+
+#[test]
+fn lock() {
+    fuzz_bytes("lock");
+}
+
+#[test]
+fn semver() {
+    fuzz_bytes("semver");
+}
+
+#[test]
+fn jsonrpc() {
+    fuzz_bytes("jsonrpc");
+}
+
+/// A session checks its buffer several times, seconds each in a debug
+/// build: `just fuzz` runs it.
+#[test]
+#[ignore = "slow in a debug build; `just fuzz` runs it"]
+fn nabils() {
+    fuzz_bytes("nabils");
+}
+
+/// Builds a program against the standard library first: `just fuzz`
+/// runs it.
+#[test]
+#[ignore = "builds a standard library program; `just fuzz` runs it"]
+fn tls() {
+    fuzz_bytes("tls");
 }
 
 /// Its seeds build the standard library for five targets: `just fuzz`
@@ -1114,6 +1219,14 @@ fn generator_and_mutator_are_deterministic() {
     let src = "fn main() { let s = \"a b\"; // c\n}\n";
     assert_eq!(lexemes(src).concat(), src);
     assert_eq!(mask("index 12 out of 3"), "index # out of #");
+    assert_eq!(
+        bytes::shape("error[E0010]: unknown field `x1` in \"P\" at 3:4\nmore"),
+        "unknown field in at"
+    );
+    assert_eq!(
+        codes("error[E0010]: a\nwarning[E0042]: b\nerror[E0010]: c\n x[Ea]"),
+        "E0010,E0042"
+    );
     let run = |code, stderr: &str| Outcome {
         code,
         stderr: stderr.into(),

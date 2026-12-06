@@ -6,17 +6,26 @@
 //!   text that parses to the same value.
 //! - `object`: every object, archive, shared object and import library
 //!   reader of the linker (ELF, Mach-O, COFF, wasm) rejects or reads.
+//!
+//! The package manager's targets are in `pm.rs`, the language server's
+//! in `rpc.rs`, the standard library's TLS in `tls.rs`.
+//!
+//! A passing input [`note`]s what it did (the kind of its rejection,
+//! the parsers that took it). One that does what no earlier one did
+//! joins the inputs mutated from and the target's corpus
+//! ([`corpus_dir`]), which seeds the next run beside the target's own.
 
-use crate::common::{NABIC, Rng, scratch};
-use crate::fuzz::{PANIC_AT, budget, input_rng, mask, seed};
+use crate::common::{NABIC, Rng, scratch, scratch_root, workspace};
+use crate::fuzz::{PANIC_AT, budget, input_rng, mask, pm, rpc, seed, tls};
 use nabic_driver::nabihir::Nabihir;
 use nabild::archive::{self, Kind};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::thread;
 use std::time::Instant;
 
@@ -75,16 +84,73 @@ pub fn mutate(rng: &mut Rng, seeds: &[Vec<u8>]) -> Vec<u8> {
 /// An input slower than this is a hang.
 const HANG: std::time::Duration = std::time::Duration::from_secs(10);
 
+thread_local! {
+    static NOTE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// What a passing input did (how it was rejected, what took it), for
+/// the corpus: an input that does what none before it did is kept. A
+/// message goes through [`shape`] first.
+pub fn note(what: &str) {
+    NOTE.with(|n| *n.borrow_mut() = Some(what.to_owned()));
+}
+
+/// This thread's last [`note`], cleared.
+pub fn take_note() -> Option<String> {
+    NOTE.with(|n| n.borrow_mut().take())
+}
+
+/// The kind of message `msg` is, not the input it quotes: of its first
+/// line, outside backtick and double quotes, the first eight words that
+/// are only letters (`character(s)` and `can't` too).
+pub fn shape(msg: &str) -> String {
+    let line = msg.lines().next().unwrap_or("");
+    let mut plain = String::new();
+    let mut quote = None;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '`' || c == '"' => {
+                quote = Some(c);
+                plain.push(' ');
+            }
+            None => plain.push(c),
+        }
+    }
+    plain
+        .split_whitespace()
+        .map(|w| w.trim_end_matches([',', '.', ';', ':']))
+        .filter(|w| {
+            !w.is_empty()
+                && w.chars()
+                    .all(|c| c.is_ascii_alphabetic() || "()'-".contains(c))
+        })
+        .take(8)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// [`guarded`] on a thread of its own: `Err("timeout")` past [`HANG`]
 /// (the thread is left to spin; the run reports it).
 fn watched(test: Test, data: &[u8]) -> Result<(), String> {
+    noted(test, data).0
+}
+
+/// [`watched`], and the input's [`note`].
+fn noted(test: Test, data: &[u8]) -> (Result<(), String>, Option<String>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let data = data.to_vec();
     thread::spawn(move || {
-        let _ = tx.send(guarded(test, &data));
+        // Once `nabils` ran, the compile isolation's panic hook parks
+        // every thread that panics but those marked so.
+        nabic_tools::analysis::fatal_here();
+        take_note();
+        let r = guarded(test, &data);
+        let _ = tx.send((r, take_note()));
     });
     rx.recv_timeout(HANG)
-        .unwrap_or_else(|_| Err("timeout".into()))
+        .unwrap_or_else(|_| (Err("timeout".into()), None))
 }
 
 /// `test` on `data` with panics caught: `Err(signature)`.
@@ -108,8 +174,12 @@ fn guarded(test: Test, data: &[u8]) -> Result<(), String> {
 }
 
 pub fn nabihir(data: &[u8]) -> Result<(), String> {
-    let Ok(h) = Nabihir::decode(data) else {
-        return Ok(());
+    let h = match Nabihir::decode(data) {
+        Ok(h) => h,
+        Err(e) => {
+            note(&shape(&e));
+            return Ok(());
+        }
     };
     let again = Nabihir::decode(&h.encode()).map_err(|e| format!("re-decode: {}", mask(&e)))?;
     if again.encode() != h.encode() {
@@ -122,8 +192,12 @@ pub fn nabion(data: &[u8]) -> Result<(), String> {
     let Ok(text) = std::str::from_utf8(data) else {
         return Ok(());
     };
-    let Ok(v) = nabic_nabion::parse(text) else {
-        return Ok(());
+    let v = match nabic_nabion::parse(text) {
+        Ok(v) => v,
+        Err(e) => {
+            note(&shape(&e.message));
+            return Ok(());
+        }
     };
     let printed = nabic_nabion::to_string(&v);
     match nabic_nabion::parse(&printed) {
@@ -136,7 +210,9 @@ pub fn nabion(data: &[u8]) -> Result<(), String> {
 // A test's shape, as the others.
 #[allow(clippy::unnecessary_wraps)]
 pub fn object(data: &[u8]) -> Result<(), String> {
-    let _ = nabild::read_input(data);
+    if let Err(e) = nabild::read_input(data) {
+        note(&shape(&e));
+    }
     Ok(())
 }
 
@@ -150,6 +226,13 @@ pub fn target(name: &str) -> Option<(Test, Seeds)> {
         "nabihir" => (nabihir as Test, nabihir_seeds as Seeds),
         "nabion" => (nabion, nabion_seeds),
         "object" => (object, object_seeds),
+        "archive" => (pm::archive, pm::archive_seeds),
+        "manifest" => (pm::manifest, pm::manifest_seeds),
+        "lock" => (pm::lock, pm::lock_seeds),
+        "semver" => (pm::semver, pm::semver_seeds),
+        "jsonrpc" => (rpc::jsonrpc, rpc::jsonrpc_seeds),
+        "nabils" => (rpc::nabils, rpc::nabils_seeds),
+        "tls" => (tls::tls, tls::tls_seeds),
         _ => return None,
     })
 }
@@ -237,9 +320,103 @@ fn object_seeds() -> Vec<Vec<u8>> {
 /// Crashes found, by signature: `(input index, bytes)`.
 pub type Found = Mutex<BTreeMap<String, (usize, Vec<u8>)>>;
 
-/// Inputs `0..` on all cores until the budget is spent.
+/// Where target `name` keeps its corpus: `NABI_FUZZ_CORPUS` (default
+/// `fuzz-corpus` in the test scratch root), a directory per target.
+pub fn corpus_dir(name: &str) -> PathBuf {
+    std::env::var_os("NABI_FUZZ_CORPUS")
+        .map_or_else(
+            || scratch_root(&workspace()).join("fuzz-corpus"),
+            PathBuf::from,
+        )
+        .join(name)
+}
+
+/// Files of a corpus read back, at most.
+const CORPUS_MAX: usize = 4096;
+
+fn fnv64(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, x| {
+        (h ^ u64::from(*x)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// A target's corpus: one input per behaviour (its note's hash names
+/// the file), the smallest seen.
+pub struct Corpus {
+    dir: PathBuf,
+    ext: &'static str,
+    /// Note hash -> the kept input's length.
+    kept: Mutex<BTreeMap<u64, usize>>,
+}
+
+impl Corpus {
+    /// The corpus of `name` and its inputs.
+    pub fn open(name: &str, ext: &'static str) -> (Self, Vec<Vec<u8>>) {
+        let dir = corpus_dir(name);
+        let mut kept = BTreeMap::new();
+        let mut inputs = Vec::new();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .collect();
+        files.sort();
+        for p in files.into_iter().take(CORPUS_MAX) {
+            let Some(h) = p
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .and_then(|n| u64::from_str_radix(n, 16).ok())
+            else {
+                continue;
+            };
+            if let Ok(b) = std::fs::read(&p) {
+                kept.insert(h, b.len());
+                inputs.push(b);
+            }
+        }
+        let c = Self {
+            dir,
+            ext,
+            kept: Mutex::new(kept),
+        };
+        (c, inputs)
+    }
+
+    /// Keep `data`, which did `note`: true when no input before did.
+    pub fn offer(&self, note: &str, data: &[u8]) -> bool {
+        let h = fnv64(note.as_bytes());
+        let (new, smaller) = {
+            let mut kept = self.kept.lock().unwrap();
+            let new = !kept.contains_key(&h);
+            if new && kept.len() >= CORPUS_MAX {
+                return false;
+            }
+            let smaller = kept.get(&h).is_none_or(|&n| data.len() < n);
+            if smaller {
+                kept.insert(h, data.len());
+            }
+            drop(kept);
+            (new, smaller)
+        };
+        if smaller {
+            let _ = std::fs::create_dir_all(&self.dir);
+            let _ = std::fs::write(self.dir.join(format!("{h:016x}{}", self.ext)), data);
+        }
+        new
+    }
+
+    pub fn len(&self) -> usize {
+        self.kept.lock().unwrap().len()
+    }
+}
+
+/// Inputs `0..` on all cores until the budget is spent, mutated from the
+/// seeds and the corpus; an input that does something new joins both.
 pub fn drive(target: &str, test: Test, seeds: &[Vec<u8>]) -> Found {
     assert!(!seeds.is_empty(), "{target}: no seeds");
+    let (corpus, kept) = Corpus::open(target, "");
+    let before = corpus.len();
+    let pool = RwLock::new([seeds, &kept].concat());
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let found: Found = Mutex::new(BTreeMap::new());
@@ -254,40 +431,59 @@ pub fn drive(target: &str, test: Test, seeds: &[Vec<u8>]) -> Found {
                         break;
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let data = mutate(&mut input_rng(i), seeds);
-                    if let Err(sig) = watched(test, &data) {
-                        found
-                            .lock()
-                            .unwrap()
-                            .entry(sig)
-                            .and_modify(|e| {
-                                if i < e.0 {
-                                    *e = (i, data.clone());
-                                }
-                            })
-                            .or_insert((i, data));
+                    let data = mutate(&mut input_rng(i), &pool.read().unwrap());
+                    match noted(test, &data) {
+                        (Ok(()), Some(n)) => {
+                            if corpus.offer(&n, &data) {
+                                pool.write().unwrap().push(data);
+                            }
+                        }
+                        (Ok(()), None) => {}
+                        (Err(sig), _) => {
+                            found
+                                .lock()
+                                .unwrap()
+                                .entry(sig)
+                                .and_modify(|e| {
+                                    if i < e.0 {
+                                        *e = (i, data.clone());
+                                    }
+                                })
+                                .or_insert((i, data));
+                        }
                     }
                 }
             });
         }
     });
     println!(
-        "{target}: {} inputs in {:.1}s (seed {:#x}), {} crash signature(s)",
+        "{target}: {} inputs in {:.1}s (seed {:#x}), {} crash signature(s), corpus {} (+{})",
         next.load(Ordering::Relaxed),
         budget().as_secs_f64(),
         seed(),
-        found.lock().unwrap().len()
+        found.lock().unwrap().len(),
+        corpus.len(),
+        corpus.len() - before
     );
     found
 }
 
-/// Shrink `data` while it fails with `sig`: chunks removed, halving.
+/// Shrink `data` while it fails with `sig`: chunks removed, halving;
+/// stops after the budget (a minute at least, five at most).
 pub fn minimize(test: Test, data: &[u8], sig: &str) -> Vec<u8> {
+    let deadline = Instant::now()
+        + budget().clamp(
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(300),
+        );
     let mut cur = data.to_vec();
     let mut chunk = cur.len().div_ceil(2).max(1);
     loop {
         let mut i = 0;
         while i < cur.len() {
+            if Instant::now() > deadline {
+                return cur;
+            }
             let end = (i + chunk).min(cur.len());
             let mut cand = cur[..i].to_vec();
             cand.extend_from_slice(&cur[end..]);

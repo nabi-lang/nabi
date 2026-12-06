@@ -50,9 +50,11 @@ clippy:
     cargo clippy --all-targets -- -D warnings
 
 # Every fuzz target for `secs` seconds (the front end, the NABIHIR and
-# NABION decoders, the object readers, -O0 against -O2 and -Os builds);
+# NABION decoders, the object readers, package archives, manifests,
+# locks and versions, the language server's input, the standard
+# library's X.509 and TLS, -O0 against -O2 and -Os builds);
 # NABI_FUZZ_SEED picks other inputs. A new crash fails and is recorded
-# under tests/crashes/.
+# under tests/crashes/; the corpus is kept in target/fuzz-corpus.
 fuzz secs="60":
     NABI_FUZZ_SECS={{secs}} cargo test --release -p nabic --test main -- fuzz:: --include-ignored --test-threads=1
 

@@ -472,8 +472,10 @@ pub fn unpack(
     done.map(|()| (dir, a.clone()))
 }
 
-/// `tar -xf` into `to`, refusing absolute or `..` paths.
-pub(crate) fn extract(archive: &Path, to: &Path) -> Result<(), String> {
+/// `tar -xf` into `to`, refusing absolute or `..` paths, links that
+/// point outside `to`, and entries that are neither files, directories
+/// nor links (devices, FIFOs).
+pub fn extract(archive: &Path, to: &Path) -> Result<(), String> {
     let tar = |args: &[&std::ffi::OsStr]| {
         let out = Command::new("tar")
             .args(args)
@@ -503,8 +505,50 @@ pub(crate) fn extract(archive: &Path, to: &Path) -> Result<(), String> {
         archive.as_os_str(),
         "-C".as_ref(),
         to.as_os_str(),
-    ])
-    .map(drop)
+    ])?;
+    let real = std::fs::canonicalize(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    contained(to, 0, to, &real)
+}
+
+/// Every entry under `dir` (`depth` below `root`, which resolves to
+/// `real`) is a file, a directory or a link that stays inside `root`:
+/// spelled so, and where it resolves (a link through another link that
+/// climbs can leave a tree its spelling stays in).
+fn contained(dir: &Path, depth: usize, root: &Path, real: &Path) -> Result<(), String> {
+    for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let p = e.map_err(|e| e.to_string())?.path();
+        let meta = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+        let shown = || p.strip_prefix(root).unwrap_or(&p).display().to_string();
+        if meta.is_symlink() {
+            let to = std::fs::read_link(&p).map_err(|e| e.to_string())?;
+            let mut d = depth as isize;
+            for c in to.components() {
+                d += match c {
+                    Component::Normal(_) => 1,
+                    Component::CurDir => 0,
+                    Component::ParentDir => -1,
+                    _ => -1000,
+                };
+                if d < 0 {
+                    return Err(format!(
+                        "the archive's link `{}` points outside it",
+                        shown()
+                    ));
+                }
+            }
+            if std::fs::canonicalize(&p).is_ok_and(|r| !r.starts_with(real)) {
+                return Err(format!(
+                    "the archive's link `{}` points outside it",
+                    shown()
+                ));
+            }
+        } else if meta.is_dir() {
+            contained(&p, depth + 1, root, real)?;
+        } else if !meta.is_file() {
+            return Err(format!("the archive's `{}` is not a file", shown()));
+        }
+    }
+    Ok(())
 }
 
 /// The file a `stat` link needs on `t` (COFF links a DLL through its
@@ -517,39 +561,8 @@ fn lib_file(name: &str, stat: bool, t: &TargetSpec) -> String {
     }
 }
 
-/// An unpacked archive has what `a` names, and no link leaves it.
+/// An unpacked archive has what `a` names.
 fn check(files: &Path, a: &Artifact, t: &TargetSpec) -> Result<(), String> {
-    fn walk(dir: &Path, depth: usize, root: &Path) -> Result<(), String> {
-        for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
-            let p = e.map_err(|e| e.to_string())?.path();
-            let meta = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
-            let shown = || p.strip_prefix(root).unwrap_or(&p).display().to_string();
-            if meta.is_symlink() {
-                let to = std::fs::read_link(&p).map_err(|e| e.to_string())?;
-                let mut d = depth as isize;
-                for c in to.components() {
-                    d += match c {
-                        Component::Normal(_) => 1,
-                        Component::CurDir => 0,
-                        Component::ParentDir => -1,
-                        _ => -1000,
-                    };
-                    if d < 0 {
-                        return Err(format!(
-                            "the archive's link `{}` points outside it",
-                            shown()
-                        ));
-                    }
-                }
-            } else if meta.is_dir() {
-                walk(&p, depth + 1, root)?;
-            } else if !meta.is_file() {
-                return Err(format!("the archive's `{}` is not a file", shown()));
-            }
-        }
-        Ok(())
-    }
-    walk(files, 0, files)?;
     for (name, stat) in &a.links {
         let f = lib_file(name, *stat, t);
         if !files.join(&f).is_file() {
@@ -957,5 +970,48 @@ mod tests {
         let spec = TargetSpec::builtin(t).unwrap();
         let e = nabic_args(home, &[&n], &spec, true, true).unwrap_err();
         assert!(e.contains("links `zz` as a shared library"), "{e}");
+    }
+
+    /// Links that leave the unpacked tree are refused: spelled so, or
+    /// only once resolved (`x` goes up through `deep/d/up`, which
+    /// resolves to the root).
+    #[cfg(unix)]
+    #[test]
+    fn extract_refuses_links_out() {
+        let symlink = std::os::unix::fs::symlink::<&str, PathBuf>;
+        let dir = nabic_core::tmp::test_dir("native-extract-links");
+        let pack = |name: &str, make: &dyn Fn(&Path)| {
+            let src = dir.join(name).join("src");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("lib.nabi"), "pub fn f() {}\n").unwrap();
+            make(&src);
+            let tar = dir.join(name).join("a.tar");
+            let ok = Command::new("tar")
+                .arg("-cf")
+                .arg(&tar)
+                .arg("-C")
+                .arg(&src)
+                .arg(".")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+            extract(&tar, &dir.join(name).join("out"))
+        };
+        assert_eq!(pack("plain", &|_| {}), Ok(()));
+        assert_eq!(
+            pack("inside", &|s| symlink("lib.nabi", s.join("l")).unwrap()),
+            Ok(())
+        );
+        let e = pack("abs", &|s| symlink("/etc", s.join("l")).unwrap()).unwrap_err();
+        assert!(e.contains("link `l` points outside it"), "{e}");
+        let e = pack("chained", &|s| {
+            std::fs::create_dir_all(s.join("deep/d")).unwrap();
+            symlink("../..", s.join("deep/d/up")).unwrap();
+            symlink("deep/d/up/..", s.join("x")).unwrap();
+        })
+        .unwrap_err();
+        assert!(e.contains("link `x` points outside it"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

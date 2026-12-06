@@ -62,9 +62,10 @@ integration::`.
 Empty or unset runs every case; a filter that selects no case fails, so a
 typo never passes. CI runs the whole corpus.
 
-`just fuzz [secs]` runs every fuzz target (`compiler/nabic/tests/main/fuzz.rs`)
-for that long, including the slow differential one that compares random
-programs at `-O0` with `-O2` and `-Os`; `NABI_FUZZ_SEED` picks other inputs.
+`just fuzz [secs]` runs every fuzz target (`compiler/nabic/tests/main/fuzz.rs`;
+the list is in `docs/ci.md`) for that long, including the slow differential one
+that compares random programs at `-O0` with `-O2` and `-Os`; `NABI_FUZZ_SEED`
+picks other inputs.
 A new crash fails the run and leaves a minimized repro in
 `tests/crashes/`, a known open bug until the fix
 deletes it.

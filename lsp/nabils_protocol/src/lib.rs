@@ -3,7 +3,7 @@
 //! `file://` URIs.
 
 use nabic_diagnostic::Json;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// One framed message; `None` at end of input. Unparsable bodies are
@@ -26,8 +26,18 @@ pub fn read_message(input: &mut impl BufRead) -> Option<Json> {
                 }
             }
         }
-        let mut body = vec![0; len?];
-        input.read_exact(&mut body).ok()?;
+        // Read what comes, not what the header claims: a huge length
+        // must not allocate before the bytes arrive.
+        let len = len?;
+        let mut body = Vec::new();
+        input
+            .by_ref()
+            .take(len as u64)
+            .read_to_end(&mut body)
+            .ok()?;
+        if body.len() != len {
+            return None;
+        }
         if let Ok(msg) = Json::parse(&String::from_utf8_lossy(&body)) {
             return Some(msg);
         }
