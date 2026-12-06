@@ -38,7 +38,8 @@ impl Repl {
             nabic_tools::complete::complete(&src, key, at + end, compile, Some(good), &names);
         let mut found: Vec<Candidate> = found
             .into_iter()
-            .map(|(l, k, _)| {
+            .map(|c| {
+                let (l, k) = (c.label, c.kind);
                 // The session's names come as variables.
                 let own = if k == VARIABLE {
                     self.kind_of(&l)

@@ -258,6 +258,16 @@ pub(crate) fn std_session(
     text: &str,
     steps: impl FnOnce(&str) -> Vec<Json>,
 ) -> Vec<Json> {
+    client_session(name, Json::obj([]), text, steps)
+}
+
+/// `std_session` for a client of `capabilities`.
+pub(crate) fn client_session(
+    name: &str,
+    capabilities: Json,
+    text: &str,
+    steps: impl FnOnce(&str) -> Vec<Json>,
+) -> Vec<Json> {
     let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
     let bootstrap = nabic_interface::bootstrap_tiers(&[
         lib.join("core/src/lib.nabi"),
@@ -270,7 +280,7 @@ pub(crate) fn std_session(
         request(
             1000,
             "initialize",
-            Json::obj([("capabilities", Json::obj([]))]),
+            Json::obj([("capabilities", capabilities)]),
         ),
         notify(
             "textDocument/didOpen",
@@ -439,4 +449,216 @@ fn completion_use_path() {
     let fs = labels(&msgs, 2);
     assert!(fs.iter().any(|l| l == "read_to_str"), "{fs:?}");
     assert!(!fs.iter().any(|l| l == "stat_at"), "{fs:?}");
+}
+
+pub(crate) const TWICE: &str = "\
+/// Doubles `n`.
+fn twice(n: i32, m: i32) -> i32 { n * m }
+let total = 1;
+let xs: List<i32> = [1];
+";
+
+/// The completion item labelled `label` of reply `id`.
+fn item(msgs: &[Json], id: u32, label: &str) -> Json {
+    match reply(msgs, id) {
+        Json::Arr(items) => items
+            .into_iter()
+            .find(|i| i.get("label").as_str() == Some(label))
+            .unwrap_or_else(|| panic!("no {label} in {id}")),
+        r => panic!("completion {id}: {r}"),
+    }
+}
+
+fn client(snippets: bool) -> Json {
+    Json::obj([(
+        "textDocument",
+        Json::obj([(
+            "completion",
+            Json::obj([(
+                "completionItem",
+                Json::obj([("snippetSupport", Json::Bool(snippets))]),
+            )]),
+        )]),
+    )])
+}
+
+/// Items carry a `data` key; `completionItem/resolve` adds their doc:
+/// the buffer's own item, a prelude function, a method.
+#[test]
+fn completion_resolves_docs() {
+    let msgs = std_session("lsp-resolve", TWICE, |uri| {
+        vec![
+            request(1, "textDocument/hover", at(uri, 2, 4)),
+            change(uri, &format!("{TWICE}let a = tw\n")),
+            request(2, "textDocument/completion", at(uri, 4, 10)),
+            change(uri, &format!("{TWICE}printl\n")),
+            request(3, "textDocument/completion", at(uri, 4, 6)),
+            change(uri, &format!("{TWICE}xs.pu\n")),
+            request(4, "textDocument/completion", at(uri, 4, 5)),
+        ]
+    });
+    let caps = reply(&msgs, 1000);
+    let provider = caps.get("capabilities").get("completionProvider");
+    assert_eq!(provider.get("resolveProvider"), &Json::Bool(true));
+    let items = [
+        item(&msgs, 2, "twice"),
+        item(&msgs, 3, "println"),
+        item(&msgs, 4, "push"),
+    ];
+    for i in &items {
+        assert!(i.get("documentation") == &Json::Null, "{i}");
+        assert!(i.get("data").get("u").as_str().is_some(), "{i}");
+    }
+    // The same buffer again: resolve what the first session offered.
+    let msgs = std_session("lsp-resolve", TWICE, |uri| {
+        let mut steps = vec![request(1, "textDocument/hover", at(uri, 2, 4))];
+        for (n, i) in (2..).zip(&items) {
+            steps.push(request(n, "completionItem/resolve", i.clone()));
+        }
+        steps
+    });
+    let doc = |id| {
+        reply(&msgs, id)
+            .get("documentation")
+            .get("value")
+            .as_str()
+            .unwrap_or("")
+            .to_owned()
+    };
+    assert!(
+        doc(2).contains("fn twice(n: i32, m: i32) -> i32"),
+        "{}",
+        doc(2)
+    );
+    assert!(doc(2).contains("Doubles `n`."), "{}", doc(2));
+    assert!(
+        doc(3).starts_with("```nabi\n") && doc(3).contains("println"),
+        "{}",
+        doc(3)
+    );
+    assert!(doc(4).contains("fn push("), "{}", doc(4));
+}
+
+/// A function's item is a call snippet when the client takes snippets,
+/// not before a written `(`; plain text otherwise.
+#[test]
+#[allow(clippy::literal_string_with_formatting_args)]
+fn completion_call_snippets() {
+    let steps = |uri: &str| {
+        vec![
+            request(1, "textDocument/hover", at(uri, 2, 4)),
+            change(uri, &format!("{TWICE}let a = tw\n")),
+            request(2, "textDocument/completion", at(uri, 4, 10)),
+            change(uri, &format!("{TWICE}let b = tw(1, 2);\n")),
+            request(3, "textDocument/completion", at(uri, 4, 10)),
+            change(uri, &format!("{TWICE}xs.pu\n")),
+            request(4, "textDocument/completion", at(uri, 4, 5)),
+        ]
+    };
+    let msgs = client_session("lsp-snippets", client(true), TWICE, steps);
+    let twice = item(&msgs, 2, "twice");
+    assert_eq!(
+        twice.get("insertText").as_str(),
+        Some("twice(${1:n}, ${2:m})$0")
+    );
+    assert_eq!(twice.get("insertTextFormat"), &Json::num(2));
+    let called = item(&msgs, 3, "twice");
+    assert_eq!(called.get("insertText"), &Json::Null, "{called}");
+    let push = item(&msgs, 4, "push");
+    let snippet = push.get("insertText").as_str().unwrap_or("");
+    assert!(
+        snippet.starts_with("push(${1:") && snippet.ends_with(")$0"),
+        "{push}"
+    );
+    assert!(!snippet.contains("self"), "{push}");
+    let msgs = client_session("lsp-snippets", client(false), TWICE, steps);
+    for (id, label) in [(2, "twice"), (4, "push")] {
+        let i = item(&msgs, id, label);
+        assert_eq!(i.get("insertText"), &Json::Null, "{i}");
+        assert_eq!(i.get("insertTextFormat"), &Json::Null, "{i}");
+    }
+}
+
+/// A word naming an item not in scope offers it with the `use` that
+/// brings it in, placed after the last `use`; not for a short word or
+/// in a `use`.
+#[test]
+fn completion_auto_import() {
+    let base = "//! A tool.\nuse std::env;\nlet n = 1;\n";
+    let text = format!("{base}let s = read_to_s\nr\n");
+    let msgs = std_session("lsp-auto-import", base, |uri| {
+        vec![
+            request(1, "textDocument/hover", at(uri, 2, 4)),
+            change(uri, &text),
+            request(2, "textDocument/completion", at(uri, 3, 17)),
+            request(3, "textDocument/completion", at(uri, 4, 1)),
+            change(uri, &format!("{base}use read_to_s\n")),
+            request(4, "textDocument/completion", at(uri, 3, 14)),
+        ]
+    });
+    let read = item(&msgs, 2, "read_to_str");
+    assert_eq!(
+        read.get("detail").as_str(),
+        Some("use std::fs::read_to_str;")
+    );
+    let Json::Arr(edits) = read.get("additionalTextEdits") else {
+        panic!("no edit: {read}");
+    };
+    let [edit] = edits.as_slice() else {
+        panic!("{read}")
+    };
+    assert_eq!(
+        edit.get("newText").as_str(),
+        Some("use std::fs::read_to_str;\n")
+    );
+    let start = edit.get("range").get("start");
+    assert_eq!(start.get("line"), &Json::num(2), "{edit}");
+    assert_eq!(start.get("character"), &Json::num(0), "{edit}");
+    let short = labels(&msgs, 3);
+    assert!(!short.iter().any(|l| l == "read_to_str"), "{short:?}");
+    let in_use = labels(&msgs, 4);
+    assert!(!in_use.iter().any(|l| l == "read_to_str"), "{in_use:?}");
+}
+
+/// Locals rank above the buffer's items, those above the names in scope
+/// and keywords, and those above auto-imports.
+#[test]
+fn completion_ranking() {
+    let base = "fn read_one() -> i32 { 1 }\nlet read_n = 1;\n";
+    let text = format!("{base}let x = rea\n");
+    let msgs = std_session("lsp-ranking", base, |uri| {
+        vec![
+            request(1, "textDocument/hover", at(uri, 1, 4)),
+            change(uri, &text),
+            request(2, "textDocument/completion", at(uri, 2, 11)),
+        ]
+    });
+    let sort = |label: &str| {
+        item(&msgs, 2, label)
+            .get("sortText")
+            .as_str()
+            .unwrap_or("")
+            .to_owned()
+    };
+    let (local, own, import) = (sort("read_n"), sort("read_one"), sort("read_to_str"));
+    assert!(local < own && own < import, "{local} {own} {import}");
+    let Json::Arr(items) = reply(&msgs, 2) else {
+        panic!("no items")
+    };
+    for i in &items {
+        let s = i.get("sortText").as_str().unwrap_or("");
+        let import = i.get("additionalTextEdits") != &Json::Null;
+        assert_eq!(import, s.starts_with('4'), "{i}");
+        assert!(s.starts_with('4') || s < import_rank(&items), "{i}");
+    }
+}
+
+/// The lowest `sortText` of an auto-import.
+fn import_rank(items: &[Json]) -> &str {
+    items
+        .iter()
+        .filter(|i| i.get("additionalTextEdits") != &Json::Null)
+        .filter_map(|i| i.get("sortText").as_str())
+        .min()
+        .unwrap_or("4")
 }
