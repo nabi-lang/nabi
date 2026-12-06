@@ -73,15 +73,17 @@ println(f"ticks: {ticks}, on the grid: {took >= 85}");
 
 // Busy past five periods: the late tick completes at once, the missed
 // ones are skipped, and the next waits for its grid point.
+// The next is judged from the interval's start, not from the late tick:
+// a sleep may overshoot to just before the 1200 ms grid point (Windows).
+let made = Instant::now();
 let slow = task::interval(Duration::ms(200));
 await task::sleep(Duration::ms(1100));
 let t0 = Instant::now();
 await slow.tick();
 let late = t0.elapsed().as_ms();
-let t1 = Instant::now();
 await slow.tick();
-let next = t1.elapsed().as_ms();
-println(f"late tick at once: {late < 50}, next waits: {next >= 20}");
+let next = made.elapsed().as_ms();
+println(f"late tick at once: {late < 50}, next waits: {next >= 1195 && next < 1390}");
 
 // `reset` starts the grid again from now.
 let ri = task::interval(Duration::ms(40));
