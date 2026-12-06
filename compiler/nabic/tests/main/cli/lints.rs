@@ -343,3 +343,119 @@ fn pub_fn_nonunit_body_fix() {
         assert!(stdout.contains(fix), "{fix}\n{stdout}");
     }
 }
+
+/// A lint group's name sets its lints' level in flags, attributes and
+/// `lints`: `pedantic` turns on an allow-by-default lint, `complexity`
+/// denies its lints, `correctness` allows deny-by-default ones.
+#[test]
+fn lint_groups_set_levels() {
+    let dir = scratch("lint-groups");
+    let app = new_package(&dir, "app", false);
+    let src = "fn f(a: i32, b: i32, c: i32, d: i32, e: i32, g: i32, h: i32, i: i32) -> i32 {\n    \
+               a + b + c + d + e + g + h + i\n}\n\
+               fn main() {\n    let x = 1;\n    x = x;\n    println(f(x + 0, 1, 1, 1, 1, 1, 1, 1));\n}\n";
+    put(app.join("src/main.nabi"), src).unwrap();
+    let err = text(&nabic(None, &app, &["check"]).stderr);
+    assert!(
+        err.contains("error[E0131]: `x` is assigned to itself")
+            && err.contains("warning[E0131]: this operation leaves the value as it is")
+            && !err.contains("too_many_params"),
+        "{err}"
+    );
+    let args = [
+        "check",
+        "-A",
+        "correctness",
+        "-W",
+        "pedantic",
+        "-D",
+        "complexity",
+    ];
+    let out = nabic(None, &app, &args);
+    assert_exit(&out, 1);
+    let err = text(&out.stderr);
+    assert!(
+        !err.contains("assigned to itself")
+            && err.contains("warning[E0131]: `f` takes 8 parameters without a default")
+            && err.contains("`-W pedantic` on the command line")
+            && err.contains("error[E0131]: this operation leaves the value as it is")
+            && err.contains("`-D complexity` on the command line"),
+        "{err}"
+    );
+    let manifest = app.join("nabi.nabion");
+    put(&manifest, "Package { name: \"app\" }\n").unwrap();
+    let from = format!("--lints-from-manifest={}", manifest.display());
+    let out = nabic(None, &app, &["check", "-A", "correctness", &from]);
+    assert_exit(&out, 0);
+    put(
+        app.join("src/main.nabi"),
+        format!("#![allow(correctness, complexity)]\n#![deny(pedantic)]\n{src}"),
+    )
+    .unwrap();
+    let out = nabic(None, &app, &["check"]);
+    assert_exit(&out, 1);
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("error[E0131]: `f` takes 8 parameters")
+            && err.contains("`#[deny(too_many_params)]` set here")
+            && !err.contains("assigned to itself")
+            && !err.contains("leaves the value"),
+        "{err}"
+    );
+    let out = nabic(None, &app, &["check", "-W", "pedantc"]);
+    assert!(
+        text(&out.stderr)
+            .contains("unknown lint `pedantc` on the command line; did you mean `pedantic`?"),
+        "{}",
+        text(&out.stderr)
+    );
+    let list = nabic_tools::lint::list();
+    for want in [
+        "correctness (deny): code that is wrong\n  nan_comparison",
+        "perf (warn): code that does needless work at run time\n  redundant_clone",
+        "  needless_return          allow 0.1.14 ",
+    ] {
+        assert!(list.contains(want), "missing {want:?}:\n{list}");
+    }
+}
+
+/// The edits of `needless_bool`, `needless_return`, `identity_op` and
+/// `needless_format`.
+#[test]
+fn needless_lints_carry_fixes() {
+    let env = setup();
+    let dir = scratch("lint-needless-fix");
+    put(
+        dir.join("bad.nabi"),
+        "fn pos(x: i32) -> bool {\n    if x > 0 { true } else { false }\n}\n\
+         fn neg(x: i32) -> bool {\n    if x > 0 { false } else { true }\n}\n\
+         fn twice(x: i32) -> i32 {\n    return x * 2;\n}\n\
+         fn name(s: str) -> str {\n    f\"{s}\"\n}\n\
+         fn main() {\n    let n = 3;\n    let m = (n + 1) * 1;\n    \
+         println(f\"{pos(n)} {neg(n)} {twice(n + 0)} {name(\"a\")} {m}\");\n}\n",
+    )
+    .unwrap();
+    let out = nabic(
+        Some(&env),
+        &dir,
+        &[
+            "check",
+            "-W",
+            "needless_return",
+            "--message-format=json",
+            "bad.nabi",
+        ],
+    );
+    assert_exit(&out, 0);
+    let stdout = text(&out.stdout);
+    for fix in [
+        r#""line_start":2,"col_start":5,"byte_start":29,"byte_end":61,"text":"x > 0","title":"write `x > 0`""#,
+        r#""line_start":5,"col_start":5,"byte_start":93,"byte_end":125,"text":"!(x > 0)","title":"write `!(x > 0)`""#,
+        r#""line_start":8,"col_start":5,"byte_start":158,"byte_end":171,"text":"x * 2","title":"write `x * 2`""#,
+        r#""line_start":11,"col_start":5,"byte_start":203,"byte_end":209,"text":"s","title":"write `s`""#,
+        r#""text":"(n + 1)","title":"write `(n + 1)`""#,
+        r#""text":"n","title":"write `n`""#,
+    ] {
+        assert!(stdout.contains(fix), "{fix}\n{stdout}");
+    }
+}

@@ -144,6 +144,14 @@ fn f() {
     let quiet = live.wait(|m| published_for(m, &lib));
     let ds = diags(&quiet);
     assert!(!has_error(&ds) && !unused(&ds), "{ds:?}");
+    // A group's name, as anywhere a lint's is.
+    live.send(&configure(Json::obj([
+        ("features", Json::Arr(vec![Json::str("fast")])),
+        ("lints", Json::obj([("complexity", Json::str("deny"))])),
+    ])));
+    let denied = live.wait(|m| published_for(m, &lib));
+    let ds = diags(&denied);
+    assert!(has_error(&ds) && unused(&ds), "{ds:?}");
     live.finish();
     let _ = std::fs::remove_dir_all(&dir);
 }

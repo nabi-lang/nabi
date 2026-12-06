@@ -1,0 +1,38 @@
+// expect-exit: 0
+// expect-lint: 13:4 `sum8` takes 8 parameters without a default, more than 7
+// expect-lint: 24:8 `add8` takes 8 parameters without a default, more than 7
+// expect-stdout: 36 28 36 28
+
+// `too_many_params` is pedantic: allow by default, on here with the
+// group's name. Parameters with a default and `self` do not count, so
+// seven plain ones, or eight with a default, are fine.
+
+#![warn(pedantic)]
+#![allow(missing_docs)]
+
+fn sum8(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) -> i32 {
+    a + b + c + d + e + f + g + h
+}
+
+fn sum7(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32 = 0) -> i32 {
+    a + b + c + d + e + f + g + h
+}
+
+struct Acc { n: i32 }
+
+impl Acc {
+    fn add8(self, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) -> i32 {
+        self.n + a + b + c + d + e + f + g + h
+    }
+
+    fn add7(self, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32) -> i32 {
+        self.n + a + b + c + d + e + f + g
+    }
+}
+
+fn main() {
+    let acc = Acc { n: 0 };
+    let s = sum8(1, 2, 3, 4, 5, 6, 7, 8);
+    let t = sum7(1, 2, 3, 4, 5, 6, 7);
+    println(f"{s} {t} {acc.add8(1, 2, 3, 4, 5, 6, 7, 8)} {acc.add7(1, 2, 3, 4, 5, 6, 7)}");
+}

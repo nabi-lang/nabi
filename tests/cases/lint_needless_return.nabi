@@ -1,0 +1,51 @@
+// expect-exit: 0
+// expect-lint: 17:5 `return` as the last statement: end the body with `x * 2`, without `return` and `;`
+// expect-lint: 22:9 `return` as the last statement: end the body with `self.n`, without `return` and `;`
+// expect-stdout: 4 3 -1 2 5
+
+// `needless_return`: `return x;` as the last statement of a function
+// or method body. An early `return`, a `return` in a closure or in a
+// branch, a bare `return;`, and a body that already ends in a value
+// are left alone. The lint is pedantic: `return` at the end is a
+// common way to write a body.
+
+#![warn(needless_return)]
+
+struct Box { n: i32 }
+
+fn twice(x: i32) -> i32 {
+    return x * 2;
+}
+
+impl Box {
+    fn get(self) -> i32 {
+        return self.n;
+    }
+}
+
+fn sign(x: i32) -> i32 {
+    if x < 0 {
+        return -1;
+    }
+    x
+}
+
+fn early(x: i32) -> i32 {
+    if x > 10 {
+        return 10;
+    }
+    let f = |y: i32| { return y + 1; };
+    f(x)
+}
+
+fn unit(xs: List<i32>) {
+    if xs.is_empty() {
+        return;
+    }
+    println(xs[0]);
+}
+
+fn main() {
+    unit([]);
+    println(f"{twice(2)} {Box { n: 3 }.get()} {sign(-4)} {early(1)} {sign(5)}");
+}

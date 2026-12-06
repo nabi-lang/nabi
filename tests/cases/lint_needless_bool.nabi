@@ -1,0 +1,49 @@
+// expect-exit: 0
+// expect-lint: 13:5 this `if` gives the condition as a `bool`: write `x > 0`
+// expect-lint: 17:5 this `if` gives the negated condition as a `bool`: write `!(x > 0 || x < -5)`
+// expect-lint: 21:13 this `if` gives the negated condition as a `bool`: write `!flag`
+// expect-stdout: true false false true true 1
+
+// `needless_bool`: an `if` whose branches are only `true` and `false`
+// is its condition, or the condition negated. Branches that do more,
+// give the same value, or are `else if` chains are left alone (the
+// help's edit is checked in `cli::lints`).
+
+fn pos(x: i32) -> bool {
+    if x > 0 { true } else { false }
+}
+
+fn out(x: i32) -> bool {
+    if x > 0 || x < -5 { false } else { true }
+}
+
+fn flip(flag: bool) -> bool {
+    let b = if flag { false } else { true };
+    b
+}
+
+fn same(x: i32) -> bool {
+    if x > 0 { true } else { true }
+}
+
+fn chain(x: i32) -> bool {
+    if x > 0 { true } else if x < 0 { false } else { true }
+}
+
+fn more(x: i32) -> bool {
+    if x > 0 {
+        println("pos");
+        true
+    } else {
+        false
+    }
+}
+
+fn num(x: i32) -> i32 {
+    if x > 0 { 1 } else { 0 }
+}
+
+fn main() {
+    let quiet = same(0) && chain(0) && !more(0);
+    println(f"{pos(1)} {out(1)} {flip(true)} {flip(false)} {quiet} {num(2)}");
+}

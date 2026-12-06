@@ -1,14 +1,14 @@
 //! `nabi lint`: style and common-mistake checks over a
 //! type-checked package (no codegen).
 //!
-//! Most lints walk the parsed AST; `redundant_cast` / `redundant_clone`
-//! read HIR types. Lowering reports uses of marked functions, fields,
-//! consts and statics (`deprecated`, `deprecated_safe`) as warnings that
+//! Most lints walk the parsed AST; `redundant_cast`, `redundant_clone`,
+//! `identity_op` and `needless_format` read HIR types. Lowering reports
+//! uses of marked functions, fields, consts and statics (`deprecated`,
+//! `deprecated_safe`) as warnings that
 //! carry the lint; deprecated types are matched by path here. Levels:
-//! each lint's default, then `-A/-W/-D name` (later wins; `nabi` prepends
-//! `nabi.nabion` `lints`), then
-//! `#[allow/warn/deny]` on an enclosing item, `mod` or `#![..]`
-//! (innermost wins).
+//! the level of each lint's group, then `-A/-W/-D name` (later wins;
+//! `nabi` prepends `nabi.nabion` `lints`), then `#[allow/warn/deny]` on
+//! an enclosing item, `mod` or `#![..]` (innermost wins).
 //!
 //! Items only have start spans, so an attribute's scope runs to the next
 //! sibling's start. Name-based lints match the last path segment, so a
@@ -19,12 +19,14 @@
 mod docs;
 mod hir;
 mod naming;
+mod needless;
 mod scope;
 mod table;
 mod unused;
 
 pub(crate) use crate::lint::docs::*;
 pub(crate) use crate::lint::hir::*;
+pub(crate) use crate::lint::needless::*;
 pub(crate) use crate::lint::scope::*;
 pub use crate::lint::table::*;
 pub use nabic_core::lint::Level;
@@ -32,8 +34,8 @@ pub use nabic_core::lint::Level;
 use crate::analysis::each_block;
 use nabic_ast::{
     AccessTail, AttrArg, AttrBody, Attribute, Block, CallArg, CaptureSpec, Expr, ExprKind,
-    ExternItem, FnDef, ImplItem, Item, Literal, Pattern, PatternKind, Stmt, StmtKind, TraitItem,
-    TryKind, Ty, TyKind, UseTree, UseTreeKind,
+    ExternItem, FStringPart, FnDef, ImplItem, Item, Literal, Pattern, PatternKind, Stmt, StmtKind,
+    TraitItem, TryKind, Ty, TyKind, UseTree, UseTreeKind,
 };
 use nabic_core::{HashMap, HashSet, Visibility};
 use nabic_diagnostic::{Code, Fix, NabiDiagnostic, Severity, Span};
@@ -356,6 +358,14 @@ struct Cx<'a> {
     /// `(file, start, end)` of the receivers of user-written `x.clone()`
     /// calls: a primitive's clone lowers to exactly that span.
     clones: HashSet<(u32, u32, u32)>,
+    /// `identity_op` candidates by whole span: the operand that is the
+    /// value.
+    identities: HashMap<(u32, u32, u32), Span>,
+    /// `needless_format` candidates by the whole span of the hole: the
+    /// f-string.
+    formats: HashMap<(u32, u32, u32), Span>,
+    /// `(file, start)` of the `if` after an `else`: not one to replace.
+    else_ifs: HashSet<(u32, u32)>,
     must_use: HashMap<String, String>,
     /// `#[must_use]` structs and enums by short name: the message.
     must_use_types: HashMap<String, String>,
@@ -430,6 +440,9 @@ impl<'a> Cx<'a> {
             all_names: HashSet::default(),
             casts: HashSet::default(),
             clones: HashSet::default(),
+            identities: HashMap::default(),
+            formats: HashMap::default(),
+            else_ifs: HashSet::default(),
             must_use,
             must_use_types: marked_types(all_files, library, "must_use"),
             stmt_exprs: HashMap::default(),
@@ -733,6 +746,10 @@ impl<'a> Cx<'a> {
         self.in_fn -= 1;
         if let Some(b) = &f.body {
             self.unreachable(&b.stmts, b.trailing.as_deref());
+        }
+        self.needless_return(f);
+        if !fixed {
+            self.too_many_params(f);
         }
     }
 
@@ -1362,7 +1379,11 @@ impl AstVisitor for Cx<'_> {
                 }
             }
             ExprKind::Literal(Literal::Str(text)) => self.missing_f(text, e.span),
-            ExprKind::OpInfix { op, lhs, rhs } => self.comparison(e, op, lhs, rhs),
+            ExprKind::OpInfix { op, lhs, rhs } => {
+                self.comparison(e, op, lhs, rhs);
+                self.identity_candidate(e, op, lhs, rhs);
+            }
+            ExprKind::FString(parts) => self.format_candidate(e, parts),
             ExprKind::While { cond, body, .. } => {
                 if matches!(cond.kind, ExprKind::Literal(Literal::Bool(true))) {
                     let fix = self.src(cond.span).filter(|c| *c == "true").map(|_| {
@@ -1426,8 +1447,15 @@ impl AstVisitor for Cx<'_> {
             | ExprKind::AsyncBlock(b)
             | ExprKind::YieldBlock(b)
             | ExprKind::AsyncYieldBlock(b) => self.block(b),
-            ExprKind::If { then_branch, .. } => {
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
                 self.type_switch(e);
+                if let Some(other) = else_branch {
+                    self.if_else(e, cond, then_branch, other);
+                }
                 self.block(then_branch);
             }
             _ => {}
@@ -1609,16 +1637,49 @@ mod tests {
     #[test]
     fn warnings_group_takes_later_lints() {
         static FAKE: &[Lint] = &[
-            warn("old", "a lint of the first release"),
-            warn_since("new", "a lint of a later release"),
-            Lint {
-                name: "quiet",
-                default: Level::Allow,
-                desc: "a lint off by default",
-                since: "0.2.0",
-            },
+            lint(Group::Style, "old", "a lint of the first release"),
+            lint(Group::Style, "new", "a lint of a later release").since("0.2.0"),
+            lint(Group::Pedantic, "quiet", "a lint off by default").since("0.2.0"),
         ];
         assert_eq!(expand_in(FAKE, "warnings").unwrap(), ["old", "new"]);
         assert_eq!(expand_in(FAKE, "all").unwrap(), ["old", "new", "quiet"]);
+        assert_eq!(expand_in(FAKE, "style").unwrap(), ["old", "new"]);
+    }
+
+    /// Every lint is in one group, at the group's level; no two lints
+    /// or groups share a name.
+    #[test]
+    fn groups_set_levels() {
+        for l in LINTS {
+            assert_eq!(l.default, l.group.level(), "{}", l.name);
+        }
+        let mut names: Vec<&str> = LINTS.iter().map(|l| l.name).collect();
+        names.extend(Group::ALL.iter().map(|g| g.name()));
+        names.extend(GROUPS.iter().map(|(g, _)| *g));
+        names.extend(["all", "warnings"]);
+        let n = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), n);
+        let total: usize = Group::ALL
+            .iter()
+            .map(|g| expand(g.name()).unwrap().len())
+            .sum();
+        assert_eq!(total, LINTS.len());
+        assert_eq!(
+            expand("correctness").unwrap(),
+            ["nan_comparison", "self_assignment"]
+        );
+        assert_eq!(
+            expand("pedantic").unwrap(),
+            ["needless_return", "missing_docs", "too_many_params"]
+        );
+        assert!(!expand("warnings").unwrap().contains(&"too_many_params"));
+        let list = list();
+        assert!(
+            list.contains("pedantic (allow): stricter checks")
+                && list.contains("  too_many_params          allow 0.1.14 "),
+            "{list}"
+        );
     }
 }

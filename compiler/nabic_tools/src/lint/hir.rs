@@ -1,7 +1,9 @@
-//! Lints over HIR types: `#[must_use]`, casts and clones, deprecated types.
+//! Lints over HIR types: `#[must_use]`, casts and clones, identity
+//! operations and copying f-strings, deprecated types.
 
 #[allow(clippy::wildcard_imports)]
 use crate::lint::*;
+use nabic_ir_common::PrimTy;
 
 /// Every function in `items` by short name: per attribute in `attrs`, its
 /// message, for names no unmarked function shares.
@@ -109,6 +111,9 @@ impl Cx<'_> {
         let files: HashSet<u32> = user.iter().map(|f| f.file_id).collect();
         let mut hits: Vec<(&'static str, Span, String, Option<Span>)> = Vec::new();
         let mut cloned: HashSet<(u32, u32)> = HashSet::default();
+        let mut identities: Vec<(Span, Span)> = Vec::new();
+        // Per `needless_format` hole: whether every node there is a `str`.
+        let mut holes: HashMap<(u32, u32, u32), bool> = HashMap::default();
         // The package's own bodies.
         let own: Vec<&nabic_hir::HirFunction> = hir
             .functions
@@ -130,6 +135,10 @@ impl Cx<'_> {
                 }
                 if !files.contains(&e.span.file) {
                     return;
+                }
+                if self.formats.contains_key(&whole(e.span)) {
+                    let s = matches!(e.ty, HirTy::Prim(PrimTy::Str));
+                    *holes.entry(whole(e.span)).or_insert(true) &= s;
                 }
                 match &e.kind {
                     // An enum's cast reads its tag: `from_ty` is the tag's type.
@@ -168,9 +177,38 @@ impl Cx<'_> {
                             None,
                         ));
                     }
+                    // An operation on integers only: `x + 0` of a float
+                    // turns `-0.0` into `0.0`.
+                    HirExprKind::PrimBinOp { .. } if is_int(&e.ty) => {
+                        if let Some(&kept) = self.identities.get(&whole(e.span)) {
+                            if !identities.iter().any(|(s, _)| *s == e.span) {
+                                identities.push((e.span, kept));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             });
+        }
+        for (e, kept) in identities {
+            self.identity_op(e, kept);
+        }
+        let mut formats: Vec<(Span, Span)> = holes
+            .into_iter()
+            .filter(|(_, all)| *all)
+            .filter_map(|(h, _)| {
+                let hole = Span {
+                    file: h.0,
+                    start: h.1,
+                    end: h.2,
+                    ..Span::DUMMY
+                };
+                Some((*self.formats.get(&h)?, hole))
+            })
+            .collect();
+        formats.sort_by_key(|(e, _)| key(*e));
+        for (e, hole) in formats {
+            self.needless_format(e, hole);
         }
         let types: MustUse = hir
             .structs
@@ -355,6 +393,25 @@ impl TypeMarks {
                 && (unique || (segs.len() > 1 && (*k == path || k.ends_with(&format!("::{path}")))))
         })
     }
+}
+
+/// An integer type.
+const fn is_int(t: &HirTy) -> bool {
+    matches!(
+        t,
+        HirTy::Prim(
+            PrimTy::I8
+                | PrimTy::I16
+                | PrimTy::I32
+                | PrimTy::I64
+                | PrimTy::Isize
+                | PrimTy::U8
+                | PrimTy::U16
+                | PrimTy::U32
+                | PrimTy::U64
+                | PrimTy::Usize
+        )
+    )
 }
 
 /// `t` as the user writes it: structs and enums by their own name (as

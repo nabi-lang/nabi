@@ -1,0 +1,27 @@
+// expect-exit: 0
+// expect-lint: 15:13 this operation leaves the value as it is: write `n`
+// expect-lint: 16:13 this operation leaves the value as it is: write `n`
+// expect-lint: 17:13 this operation leaves the value as it is: write `(n + a)`
+// expect-lint: 18:13 this operation leaves the value as it is: write `b`
+// expect-lint: 19:13 this operation leaves the value as it is: write `(c - 1)`
+// expect-stdout: 3 3 6 3 5 0 2.5 4 -3 3
+
+// `identity_op`: adding or subtracting `0`, or multiplying or dividing
+// by `1`, gives an integer back unchanged. A float is not checked (`x +
+// 0` of `-0.0` is `0.0`), nor `0 - x`, nor a compound assignment.
+
+fn main() {
+    let n = 3;
+    let a = n + 0;
+    let b = 0 + n;
+    let c = 1 * (n + a);
+    let d = b * 1;
+    let e = (c - 1) / 1;
+    let z = 0.0 + 0;
+    let f = 2.5 * 1;
+    let g = 4;
+    g += 0;
+    let h = 0 - n;
+    let i = n - 0 * 2;
+    println(f"{a} {b} {c} {d} {e} {z} {f} {g} {h} {i}");
+}
