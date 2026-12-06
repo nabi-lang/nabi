@@ -880,11 +880,10 @@ impl Walk<'_, '_> {
             .map(|(l, _)| *l)
             .collect();
         let mut held: BTreeSet<Place> = BTreeSet::new();
-        for d in &exit.dup {
-            let al = whole(d);
-            s.dups.extend(to_roots(&al));
-            held.extend(al.iter().filter(|a| ins.contains(&a.0)).cloned());
-        }
+        // Only roots and `In` ends are kept of what the dups' walks find.
+        let al = ends.whole_union(&exit.dup, |a| root_of(a.0).is_some() || ins.contains(&a.0));
+        s.dups.extend(to_roots(&al));
+        held.extend(al.into_iter().filter(|a| ins.contains(&a.0)));
         // Through a summary place: the other end of an `In` edge at or
         // around a dup's alias holds it. (A `Taken` end met so needs no
         // edge: the `Into` edges of the roots below cover it.)

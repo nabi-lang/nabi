@@ -109,6 +109,35 @@ fn whole_is_reach_with_no_sub() {
     assert!(later > 0, "no walk where a part is reached first");
 }
 
+/// The dups' walks joined once are each walk's places, joined: with
+/// classes a part leads back into, and starts in one class.
+#[test]
+fn whole_union_is_each_whole() {
+    let mut back = 0;
+    for seed in 0..300 {
+        let s = random_state(seed, 16);
+        let mut g = Lcg(seed + 3000);
+        let starts: Vec<Place> = (0..8).map(|_| g.place(6)).collect();
+        let keep = |p: &Place| p.0.0 % 2 == 0 || p.1.is_empty();
+        let mut ends = SameEnds::new(&s);
+        let mut want: BTreeSet<Place> = BTreeSet::new();
+        for q in &starts {
+            want.extend(ends.whole(q).into_iter().filter(keep));
+        }
+        let mut ends = SameEnds::new(&s);
+        let got = ends.whole_union(&starts, keep);
+        let n = got.len();
+        let got: BTreeSet<Place> = got.into_iter().collect();
+        assert_eq!((n, got), (want.len(), want), "seed {seed}");
+        back += usize::from(starts.iter().any(|q| {
+            ends.reach(q)
+                .iter()
+                .any(|(sub, p)| !sub.is_empty() && ends.whole(p).contains(q))
+        }));
+    }
+    assert!(back > 0, "no class a part leads back into");
+}
+
 #[test]
 fn gone_lookups_are_the_scan() {
     let mut g = Lcg(7);
