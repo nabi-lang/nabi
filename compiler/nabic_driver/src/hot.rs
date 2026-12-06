@@ -39,6 +39,11 @@ pub fn pin(name: &str) -> String {
     nabic_codegen::pkg_hash(&format!("nabi-hot\0{name}"))
 }
 
+/// [`pin`] in full, what the descriptors of the session carry.
+fn pin_full(name: &str) -> String {
+    nabic_codegen::pkg_sha256(&format!("nabi-hot\0{name}"))
+}
+
 /// The dump of a version: `<out stem>.layout`.
 #[must_use]
 pub fn layout_path(out: &Path) -> PathBuf {
@@ -90,13 +95,19 @@ pub(crate) fn prepare(mir: &mut MirModule, hot: &Hot) -> Result<(), Vec<NabiDiag
     let Some(own) = mir.link.lib.clone() else {
         return Ok(());
     };
+    let mut pinned = Vec::new();
     for (prefix, hash) in &mut mir.link.packages {
         if prefix.is_empty() || *prefix == own {
             *hash = pin(&own);
+            pinned.push((prefix.clone(), pin_full(&own)));
         } else if hot.deps.contains(prefix) {
             *hash = pin(prefix);
+            pinned.push((prefix.clone(), pin_full(prefix)));
         }
     }
+    let sha = &mut mir.link.sha256;
+    sha.retain(|(p, _)| pinned.iter().all(|(q, _)| q != p));
+    sha.extend(pinned);
     let base = match &hot.base {
         Some(p) => Some(read(p).map_err(|e| {
             vec![
@@ -564,6 +575,8 @@ mod tests {
         assert_eq!(pin("game"), pin("game"));
         assert_ne!(pin("game"), pin("engine"));
         assert_eq!(pin("game").len(), 8);
+        assert!(pin_full("game").starts_with(&pin("game")));
+        assert_eq!(pin_full("game").len(), 64);
     }
 
     #[test]

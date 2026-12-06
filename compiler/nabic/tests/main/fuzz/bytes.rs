@@ -242,6 +242,7 @@ fn nabihir_seeds() -> Vec<Vec<u8>> {
         producer: "nabic 0.1.0 (fuzz)".into(),
         name: "geom".into(),
         hash: "0123abcd".into(),
+        sha256: format!("0123abcd{}", "5".repeat(56)),
         src_dir: PathBuf::from("/nabi/geom/src"),
         type_offset: 801,
         type_count: 3,

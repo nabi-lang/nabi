@@ -506,6 +506,66 @@ fn plugin_toolchain_mismatch() {
     );
 }
 
+const HASH_HOST: &str = r#"use std::plugin;
+
+fn main() {
+    println(shapes::scale());
+    for name in ["same", "other"] {
+        let path = f"{name}/target/PROFILE/{plugin::file(name)}";
+        let p = try plugin::load(path) catch e { println(e); continue; };
+        println(try! p.get::<fn(i32) -> i32>(f"{name}::area")(2));
+    }
+}
+"#;
+
+/// A package both sides have matches by its full hash: a plugin whose
+/// copy differs only past the 8 digits in its symbols is refused.
+#[test]
+fn plugin_package_hash() {
+    let _ = setup();
+    if !supported() {
+        return;
+    }
+    let dir = scratch("plugin-package-hash");
+    let lib = "pub fn area(r: i32) -> i32 { r * r * shapes::scale() }\n";
+    let profile = out_dir(&dir, "app");
+    let profile = profile.file_name().unwrap().to_str().unwrap();
+    let host = HASH_HOST.replace("PROFILE", profile);
+    write(
+        &dir,
+        &[
+            ("shapes/src/lib.nabi", "pub fn scale() -> i32 { 3 }\n"),
+            ("same/src/lib.nabi", lib),
+            ("other/src/lib.nabi", lib),
+            ("app/src/main.nabi", &host),
+        ],
+    );
+    let shapes = format!(
+        "--extern=shapes={}",
+        dir.join("shapes/src/lib.nabi").display()
+    );
+    let plugin = |pkg: &str, env: &[(&str, &str)]| {
+        let mut c = Command::new(NABIC);
+        c.current_dir(&dir)
+            .env("NABI_HOME", crate::common::workspace())
+            .envs(env.iter().copied())
+            .args(["-q", "build", pkg, "--crate-type=plugin", &shapes])
+            .args(crate::common::opt_flags());
+        ok(&c.output().unwrap());
+    };
+    plugin("same", &[]);
+    plugin("other", &[("NABI_TEST_PLUGIN_SHA256_FLIP", "shapes")]);
+    ok(&nabic(&dir, "app", &[&shapes]));
+    let exe = out_dir(&dir, "app").join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let out = Command::new(exe).current_dir(&dir).output().unwrap();
+    ok(&out);
+    let o = text(&out.stdout);
+    assert!(
+        o.starts_with("3\n12\nthe plugin uses packages this program does not have: shapes;"),
+        "{o}"
+    );
+}
+
 /// Unload waits while a closure the plugin made is alive, and the
 /// plugin is gone once it is not.
 #[test]

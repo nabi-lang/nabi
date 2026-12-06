@@ -547,7 +547,25 @@ mod tests {
             ("m.nabi".to_owned(), "fn f() {}\n"),
             ("lib.nabi".to_owned(), "pub mod m;\n"),
         ];
-        assert_eq!(super::hash_package(&mut files), "12436437");
+        let full = super::hash_package(&mut files);
+        assert_eq!(
+            full,
+            "1243643706a308d7e5e43c9892d707b2d386004fa7e32f1c75e3c4ef9cdbec5d"
+        );
+        // Symbols take the first 8 digits; an 8-digit hash kept from an
+        // older build has no full one.
+        let (short, long) = super::split_hashes(vec![
+            ("geo".to_owned(), full.clone()),
+            ("old".to_owned(), "0123abcd".to_owned()),
+        ]);
+        assert_eq!(
+            short,
+            [
+                ("geo".to_owned(), "12436437".to_owned()),
+                ("old".to_owned(), "0123abcd".to_owned())
+            ]
+        );
+        assert_eq!(long, [("geo".to_owned(), full)]);
     }
 
     /// Compile `src` as an anonymous program for `triple` with the core

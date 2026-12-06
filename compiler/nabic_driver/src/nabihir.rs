@@ -6,7 +6,8 @@
 //! producer str                      "nabic <version> (<compiler id>)"
 //! meta     str name | str hash | str source dir
 //!          varint gc type offset | varint gc type count
-//!          varint n | n x str feature
+//!          varint n | n x str feature | varint n | n x str dep
+//!          [str sha256]                (absent before 0.1.14)
 //! body     varint n | n x (str path | str text)   (at body_offset)
 //!          varint n | n x (str function | str summary)
 //!          varint n | n x (str function | varint flags
@@ -40,6 +41,9 @@ pub struct Nabihir {
     pub name: String,
     /// Package hash its symbols were mangled with.
     pub hash: String,
+    /// The full package hash (64 hex digits) a module descriptor carries,
+    /// empty when unknown.
+    pub sha256: String,
     /// Where the package's sources were: the body's files live there
     /// (an overlay; the disk is not read).
     pub src_dir: PathBuf,
@@ -191,6 +195,7 @@ impl Nabihir {
         for d in &self.deps {
             put_str(&mut meta, d);
         }
+        put_str(&mut meta, &self.sha256);
         let mut out = MAGIC.to_vec();
         out.extend(VERSION.to_le_bytes());
         out.extend(0u32.to_le_bytes());
@@ -234,6 +239,7 @@ impl Nabihir {
             producer: r.str()?,
             name: r.str()?,
             hash: r.str()?,
+            sha256: String::new(),
             src_dir: PathBuf::from(r.str()?),
             type_offset: u32::try_from(r.varint()?).map_err(|_| "bad type offset")?,
             type_count: u32::try_from(r.varint()?).map_err(|_| "bad type count")?,
@@ -248,6 +254,9 @@ impl Nabihir {
         }
         for _ in 0..r.varint()? {
             out.deps.push(r.str()?);
+        }
+        if r.pos < body {
+            out.sha256 = r.str()?;
         }
         r.pos = body;
         for _ in 0..r.varint()? {
@@ -740,6 +749,7 @@ mod tests {
             producer: "p".into(),
             name: "dep".into(),
             hash: "0123abcd".into(),
+            sha256: format!("0123abcd{}", "e".repeat(56)),
             src_dir: "/x/dep".into(),
             type_offset: 3,
             type_count: 4,
@@ -770,6 +780,7 @@ mod tests {
         let back = Nabihir::decode(&b).unwrap();
         assert_eq!(back.text(), r.text());
         assert_eq!(back.facts, r.facts);
+        assert_eq!(back.sha256, r.sha256);
         assert_eq!(back.fact("dep::g"), Some(r.facts[1].1));
         assert_eq!(back.fact("dep::h"), None);
         assert!(

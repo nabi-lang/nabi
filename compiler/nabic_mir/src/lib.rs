@@ -147,6 +147,9 @@ pub struct Link {
     /// user package), longest prefix first. Empty: one hash
     /// over the printed MIR.
     pub packages: Vec<(String, String)>,
+    /// The full package hash (64 hex digits) per prefix of `packages`,
+    /// for module descriptors; a prefix may be missing.
+    pub sha256: Vec<(String, String)>,
     /// This module is package `lib`'s prebuilt library: only that
     /// package's functions and statics are exported, the rest of the
     /// code it uses (library, instances) is a private copy.

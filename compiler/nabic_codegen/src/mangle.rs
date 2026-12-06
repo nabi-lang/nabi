@@ -124,9 +124,16 @@ pub fn str_global(bytes: &[u8]) -> String {
     format!("nabi.str.{}", &hex(&sha256(bytes))[..16])
 }
 
-/// 8-hex-digit package hash over the package's content.
+/// 8-hex-digit package hash over the package's content: the first
+/// digits of [`pkg_sha256`].
 pub fn pkg_hash(content: &str) -> String {
-    hex(&sha256(content.as_bytes()))[..8].to_owned()
+    pkg_sha256(content)[..8].to_owned()
+}
+
+/// The full package hash, 64 hex digits: what a module descriptor's
+/// `PkgDesc::sha256` holds.
+pub fn pkg_sha256(content: &str) -> String {
+    hex(&sha256(content.as_bytes()))
 }
 
 /// A `_Y` symbol taken apart.

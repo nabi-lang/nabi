@@ -31,6 +31,14 @@ pub mod flags {
     pub const HOT: u16 = 4;
     /// Gave a C callback of its own code out: never unmapped.
     pub const NO_UNLOAD: u16 = 8;
+    /// Every `PkgDesc::sha256` is the full package hash.
+    ///
+    /// Without it (0.1.13 and earlier) only the first 4 bytes are set,
+    /// the `pkg8` digits decoded. A flag, not a new `version`: the layout
+    /// is the same, and a loader that refuses another `version` before
+    /// reading `toolchain` would call the module not a plugin instead of
+    /// naming the toolchain.
+    pub const FULL_HASH: u16 = 16;
 }
 
 /// `Import::kind` and `Export::kind`.
@@ -54,7 +62,8 @@ pub struct PkgDesc {
     pub version: Str,
     /// The 8 hex digits of the package hash in its `_Y` symbols.
     pub pkg8: [u8; 8],
-    /// The full SHA-256 of the package's content.
+    /// The full SHA-256 of the package's content, whose first 4 bytes
+    /// `pkg8` writes in hex; only those 4 without [`flags::FULL_HASH`].
     pub sha256: [u8; 32],
 }
 
