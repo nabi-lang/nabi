@@ -6,6 +6,7 @@
 //! names. Output goes to an injected writer so a caller can capture it.
 
 pub mod bench;
+pub mod junit;
 pub mod test;
 
 use nabic_core::term::{self, Role, Stream};
@@ -51,8 +52,9 @@ pub const TEST_OPTIONS: &[(&str, &str)] = &[
     ),
     ("--show-output", "the output of passing tests too"),
     (
-        "--format=human|json",
-        "json: one JSON line per test and a summary on stdout, the human text on stderr",
+        "--format=human|json|junit",
+        "json: one JSON line per test and a summary on stdout; junit: a JUnit XML report on \
+         stdout; the human text goes to stderr",
     ),
     (
         "--list",
@@ -111,6 +113,8 @@ pub struct RunOptions {
     pub json: bool,
     /// `bench --format=nabibench`.
     pub nabibench: bool,
+    /// `test --format=junit`.
+    pub junit: bool,
     /// `--list`: the cases' names, not their runs.
     pub list: bool,
     /// `test --exact`.
@@ -187,9 +191,16 @@ pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<Stri
                 }
             }
             (_, "--format") => match (kind, value()?.as_str()) {
-                (_, "human") => (o.json, o.nabibench) = (false, false),
-                (_, "json") => (o.json, o.nabibench) = (true, false),
-                ("bench", "nabibench") => (o.json, o.nabibench) = (false, true),
+                (_, "human") => (o.json, o.nabibench, o.junit) = (false, false, false),
+                (_, "json") => (o.json, o.nabibench, o.junit) = (true, false, false),
+                ("bench", "nabibench") => (o.json, o.nabibench, o.junit) = (false, true, false),
+                ("test", "junit") => (o.json, o.nabibench, o.junit) = (false, false, true),
+                ("bench", "junit") => {
+                    return Err(
+                        "`--format` takes human, json or nabibench for bench; `junit` is for test"
+                            .to_owned(),
+                    );
+                }
                 ("bench", v) => {
                     return Err(format!(
                         "`--format` takes human, json or nabibench, not `{v}`"
@@ -197,11 +208,13 @@ pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<Stri
                 }
                 (_, "nabibench") => {
                     return Err(
-                        "`--format` takes human or json for test; `nabibench` is for bench"
+                        "`--format` takes human, json or junit for test; `nabibench` is for bench"
                             .to_owned(),
                     );
                 }
-                (_, v) => return Err(format!("`--format` takes human or json, not `{v}`")),
+                (_, v) => {
+                    return Err(format!("`--format` takes human, json or junit, not `{v}`"));
+                }
             },
             _ => rest.push(a.clone()),
         }
@@ -357,13 +370,20 @@ pub fn run_manifest_to(
         return 1;
     }
     let threads = if kind == "test" { test_threads(o) } else { 1 };
-    let (text_out, mut records): (&mut dyn Write, Option<&mut dyn Write>) = if o.json {
-        (human, Some(out))
+    let (text_out, mut records, xml): (&mut dyn Write, Sink<'_>, Sink<'_>) = if o.json {
+        (human, Some(out), None)
+    } else if o.junit && kind == "test" {
+        (human, None, Some(out))
     } else {
-        (out, None)
+        (out, None, None)
     };
+    let mut suites: Vec<junit::Suite> = Vec::new();
     let mut ok = true;
     for (exe, cases) in &harnesses {
+        // Its unit: the executable's name, or `doc` for settled doc tests.
+        let unit = exe
+            .file_stem()
+            .map_or_else(|| "doc".to_owned(), |s| s.to_string_lossy().into_owned());
         let passed = if kind == "bench" {
             let names: Vec<String> = cases.iter().map(|c| c.name.clone()).collect();
             let opts = bench::Options {
@@ -382,7 +402,22 @@ pub fn run_manifest_to(
                 runner: &runner,
                 ..select
             };
-            test::run_to(exe, cases, &opts, text_out, records.as_deref_mut())
+            let mut suite = junit::Suite {
+                name: unit,
+                ..junit::Suite::default()
+            };
+            let passed = test::run_with(
+                exe,
+                cases,
+                &opts,
+                text_out,
+                records.as_deref_mut(),
+                xml.is_some().then_some(&mut suite),
+            );
+            if xml.is_some() {
+                suites.push(suite);
+            }
+            passed
         };
         let _ = text_out.flush();
         if let Some(r) = records.as_deref_mut() {
@@ -394,8 +429,21 @@ pub fn run_manifest_to(
             break;
         }
     }
+    if let Some(xml) = xml {
+        if let Err(e) = junit::write(xml, &suites) {
+            let _ = writeln!(
+                text_out,
+                "nabi: {} cannot write the JUnit report: {e}",
+                term::label(Stream::Stderr, Role::Error)
+            );
+            return 1;
+        }
+    }
     i32::from(!ok)
 }
+
+/// Where a run's output goes besides its human text, if anywhere.
+type Sink<'a> = Option<&'a mut dyn Write>;
 
 /// A manifest value with its `\\` and `\n` escapes read back.
 fn unescape(s: &str) -> String {

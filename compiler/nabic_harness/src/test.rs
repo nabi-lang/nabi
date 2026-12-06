@@ -5,7 +5,7 @@
 //! executable runs the named test when it is its only argument and exits
 //! non-zero if it fails. A test that outlives its timeout is killed.
 
-use crate::{command, count, ms, re_match, record};
+use crate::{command, count, junit, ms, re_match, record};
 use nabic_diagnostic::Json;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -130,7 +130,19 @@ pub fn run_to(
     tests: &[Case],
     opts: &Options<'_>,
     out: &mut dyn Write,
+    records: Option<&mut (dyn Write + '_)>,
+) -> bool {
+    run_with(exe, tests, opts, out, records, None)
+}
+
+/// [`run_to`]; with `junit`, each test as it ended goes there too.
+pub fn run_with(
+    exe: &Path,
+    tests: &[Case],
+    opts: &Options<'_>,
+    out: &mut dyn Write,
     mut records: Option<&mut (dyn Write + '_)>,
+    junit: Option<&mut junit::Suite>,
 ) -> bool {
     let started = Instant::now();
     let selected: Vec<&Case> = tests.iter().filter(|t| opts.selects(t)).collect();
@@ -210,6 +222,20 @@ pub fn run_to(
         failed.len(),
         started.elapsed().as_secs_f64()
     );
+    if let Some(suite) = junit {
+        suite.time += started.elapsed();
+        suite.cases.extend(results.iter().map(|r| junit::Case {
+            name: r.case.name.clone(),
+            time: r.took,
+            end: match &r.end {
+                End::Passed => junit::End::Passed,
+                End::Failed(why) => junit::End::Failed("failed", why.clone()),
+                End::TimedOut(t) => junit::End::Failed("timeout", timed_out(*t)),
+                End::Ignored(why) => junit::End::Skipped(why.clone()),
+            },
+            output: String::from_utf8_lossy(&r.output).into_owned(),
+        }));
+    }
     if let Some(rec) = records {
         let result = if failed.is_empty() { "ok" } else { "failed" };
         record(

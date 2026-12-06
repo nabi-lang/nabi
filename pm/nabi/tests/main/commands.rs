@@ -799,6 +799,47 @@ fn bench_output_is_human_when_piped() {
     );
 }
 
+/// `nabi test --format=junit`: the `JUnit` report alone on stdout, the
+/// human text on stderr.
+#[test]
+fn test_format_junit() {
+    let root = scratch("test-junit");
+    let home = root.join("home");
+    ok(&nabi(&home, &root, &["new", "j"]));
+    let dir = root.join("j");
+    write(
+        &dir.join("src/main.nabi"),
+        "fn main() {}\n#[test]\nfn one() {}\n\
+         #[test]\nfn two() { println(\"a < b\"); panic(\"no\"); }\n",
+    );
+    let out = nabi(&home, &dir, &["-q", "test", "--format=junit"]);
+    assert_eq!(out.status.code(), Some(1));
+    let xml = text(&out.stdout);
+    assert!(
+        xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites "),
+        "{xml}"
+    );
+    assert!(xml.trim_end().ends_with("</testsuites>"), "{xml}");
+    assert!(xml.contains("tests=\"2\" failures=\"1\""), "{xml}");
+    assert!(
+        xml.contains("<testcase name=\"one\" classname=\"j-test\""),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<system-out>") && xml.contains("a &lt; b\n"),
+        "{xml}"
+    );
+    let err = text(&out.stderr);
+    assert!(err.contains("test two ... FAILED"), "{err}");
+    let out = nabi(&home, &dir, &["bench", "--format=junit"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("`junit` is for test"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 /// `nabi cache` names the toolchain's cache and prunes it; a bad value
 /// says what to write.
 #[test]

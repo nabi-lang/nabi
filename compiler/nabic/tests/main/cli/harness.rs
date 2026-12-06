@@ -130,11 +130,11 @@ fn test_format_json() {
     };
     assert_eq!(
         take(&["--format", "xml"]),
-        "`--format` takes human or json, not `xml`"
+        "`--format` takes human, json or junit, not `xml`"
     );
     assert_eq!(
         take(&["--format=nabibench"]),
-        "`--format` takes human or json for test; `nabibench` is for bench"
+        "`--format` takes human, json or junit for test; `nabibench` is for bench"
     );
     // The runner's options are not nabic's.
     let out = nabic(Some(&env), &lib, &["test", "--format", "json"]);
@@ -144,6 +144,160 @@ fn test_format_json() {
         "{}",
         text(&out.stderr)
     );
+}
+
+/// Whether `xml` is a well-formed XML document: the declaration, one
+/// root, tags that nest and close, quoted attributes, and `&` only in a
+/// known reference. Enough for what the runner writes: no DTD, comments
+/// or CDATA.
+pub(crate) fn well_formed(xml: &str) -> Result<(), String> {
+    fn text_ok(t: &str) -> Result<(), String> {
+        if t.contains('<') {
+            return Err(format!("`<` in text: {t:?}"));
+        }
+        let mut rest = t;
+        while let Some(at) = rest.find('&') {
+            let after = &rest[at + 1..];
+            let end = after.find(';').ok_or_else(|| format!("bare `&`: {t:?}"))?;
+            let name = &after[..end];
+            let known = matches!(name, "amp" | "lt" | "gt" | "quot" | "apos")
+                || name
+                    .strip_prefix('#')
+                    .is_some_and(|n| n.parse::<u32>().is_ok());
+            if !known {
+                return Err(format!("unknown reference `&{name};`"));
+            }
+            rest = &after[end + 1..];
+        }
+        if t.chars()
+            .any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return Err(format!("control character in {t:?}"));
+        }
+        Ok(())
+    }
+    let body = xml
+        .strip_prefix("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        .ok_or("no XML declaration")?;
+    let mut stack: Vec<&str> = Vec::new();
+    let mut roots = 0;
+    let mut rest = body;
+    while let Some(open) = rest.find('<') {
+        let text = &rest[..open];
+        if stack.is_empty() && !text.trim().is_empty() {
+            return Err(format!("text outside the root: {text:?}"));
+        }
+        text_ok(text)?;
+        let close = rest[open..].find('>').ok_or("unclosed tag")? + open;
+        let tag = &rest[open + 1..close];
+        rest = &rest[close + 1..];
+        if let Some(name) = tag.strip_prefix('/') {
+            match stack.pop() {
+                Some(top) if top == name => continue,
+                top => return Err(format!("`</{name}>` closes {top:?}")),
+            }
+        }
+        let empty = tag.ends_with('/');
+        let tag = tag.trim_end_matches('/');
+        let (name, mut attrs) = tag.split_once(' ').unwrap_or((tag, ""));
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(format!("bad tag name `{name}`"));
+        }
+        // `key="value"` pairs.
+        loop {
+            attrs = attrs.trim_start();
+            if attrs.is_empty() {
+                break;
+            }
+            let (key, after) = attrs
+                .split_once("=\"")
+                .ok_or_else(|| format!("bad attribute in <{tag}>"))?;
+            if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(format!("bad attribute name `{key}`"));
+            }
+            let end = after.find('"').ok_or("unclosed attribute")?;
+            text_ok(&after[..end])?;
+            attrs = &after[end + 1..];
+        }
+        if stack.is_empty() {
+            roots += 1;
+        }
+        if !empty {
+            stack.push(name);
+        }
+    }
+    if !rest.trim().is_empty() {
+        return Err(format!("text after the root: {rest:?}"));
+    }
+    match (roots, stack.last()) {
+        (1, None) => Ok(()),
+        (_, Some(open)) => Err(format!("`<{open}>` never closed")),
+        (n, None) => Err(format!("{n} root elements")),
+    }
+}
+
+/// The checker turns away what is not well-formed.
+#[test]
+fn well_formed_rejects() {
+    let decl = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+    assert!(well_formed(&[decl, "\n<a b=\"c\">x &amp; y<d/></a>\n"].concat()).is_ok());
+    for bad in [
+        "<a><b></a></b>",
+        "<a>x & y</a>",
+        "<a b=c/>",
+        "<a/><a/>",
+        "<a>",
+        "<a>&nbsp;</a>",
+        "<a>\x1b</a>",
+    ] {
+        assert!(well_formed(&[decl, bad].concat()).is_err(), "{bad}");
+    }
+}
+
+/// `test --format junit`: a `JUnit` report on stdout, a testcase per test
+/// with its failure or skip and its output; the human text elsewhere.
+#[test]
+fn test_format_junit() {
+    let env = setup();
+    let dir = scratch("test-junit");
+    let lib = new_package(&dir, "xlib", true);
+    let mut src = fs::read_to_string(lib.join("src/lib.nabi")).unwrap();
+    src.push_str(
+        "\n#[test]\nfn boom() {\n    println(\"<noise> & more\");\n    panic(\"boom\");\n}\n\
+         \n#[test]\n#[ignore = \"needs 'net'\"]\nfn slow() { return; }\n",
+    );
+    put(lib.join("src/lib.nabi"), src).unwrap();
+    let (code, out, human, _) = harness_json(&env, &lib, "test", &["--format=junit"]);
+    assert_eq!(code, 1, "{out}\n{human}");
+    well_formed(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
+    assert!(
+        out.contains(
+            "<testsuites name=\"nabi test\" tests=\"3\" failures=\"1\" errors=\"0\" skipped=\"1\""
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("<testcase name=\"adds\" classname=\"libxlib-test\""),
+        "{out}"
+    );
+    assert!(
+        out.contains("<failure type=\"failed\" message=\"panicked (exit 101)\"/>"),
+        "{out}"
+    );
+    assert!(out.contains("&lt;noise&gt; &amp; more"), "{out}");
+    assert!(
+        out.contains("<skipped message=\"needs &apos;net&apos;\"/>"),
+        "{out}"
+    );
+    assert!(human.contains("test boom ... FAILED"), "{human}");
+    assert!(!human.contains("<testsuites"), "{human}");
+    // A clean run; bench has no JUnit.
+    let (code, out, _, _) = harness_json(&env, &lib, "test", &["--format=junit", "adds"]);
+    assert_eq!(code, 0, "{out}");
+    well_formed(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
+    assert!(out.contains("tests=\"1\" failures=\"0\""), "{out}");
+    let e = nabic_harness::take_options("bench", &["--format=junit".to_owned()]).unwrap_err();
+    assert!(e.contains("`junit` is for test"), "{e}");
 }
 
 /// `bench --format json`: the `#nabibench` line becomes a record; what the
