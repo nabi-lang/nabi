@@ -1,0 +1,10 @@
+// expect-error: 9:54: cannot find value `e0` in this scope
+
+// `cast` of a value that failed to type reports only that value; it
+// once built a dispatcher on the error type and crashed (fuzz
+// check_bdc0b065).
+use core::reflect;
+
+fn main() {
+    if let e: List<i32> = reflect::cast::<List<i32>>(e0) { () }
+}

@@ -6,8 +6,8 @@ clang -O2, runs each best-of-N under /usr/bin/time, records instructions
 retired, user CPU and peak RSS in bench/history.jsonl keyed by the git
 commit, and compares against the previous record and against the LLVM
 backend's numbers in bench/llvm.json. Exit 1 when a benchmark regresses
-past the threshold (instructions, or user time where instructions are not
-available), or when a --compile, --scaling or --pauses result misses its
+past the threshold (instructions, or user time where neither run had
+instructions), or when a --compile, --scaling or --pauses result misses its
 budget in bench/budgets.json.
 """
 
@@ -421,7 +421,9 @@ def main():
         vs_llvm = r["insns"] / lv["insns"] if lv.get("insns") and r.get("insns") else None
         if c and outputs.get("c/" + name) != outputs.get(name):
             mismatches.append(name)
-        key = di if di is not None else du
+        # User time only against a baseline that had no counter either:
+        # one with instructions was measured on another machine.
+        key = di if di is not None else (du if not o.get("insns") else None)
         flag = ""
         if key is not None and key > a.threshold:
             flag = "  REGRESSION"
@@ -446,6 +448,8 @@ def main():
         print(f"OUTPUT MISMATCH: {n} prints differently from c/{n}")
     if regressions:
         print(f"{len(regressions)} regression(s) over {a.threshold}%: {', '.join(regressions)}")
+    if not any(r.get("insns") for n, r in results.items() if n.startswith("compile/")):
+        print("no instruction counter here: compile budgets and deltas not checked")
     misses = over_budget(results, budgets)
     for m in misses:
         print(f"OVER BUDGET: {m}")
