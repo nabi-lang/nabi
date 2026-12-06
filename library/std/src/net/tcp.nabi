@@ -247,10 +247,45 @@ impl TcpStream {
         }
     }
 
+    /// The keepalive idle time (`TCP_KEEPIDLE`; `TCP_KEEPALIVE` on
+    /// Apple); `none` when keepalive is off.
+    pub fn keepalive(self) throws (IoError) -> Duration | none { try self.sock.secs_opt(2) }
+
+    /// Time between keepalive probes (`TCP_KEEPINTVL`, whole seconds, at
+    /// least 1).
+    pub fn set_keepalive_interval(self, dur: Duration) throws (IoError) { try self.sock.setopt(19, dur.as_secs()); }
+    /// `TCP_KEEPINTVL`.
+    pub fn keepalive_interval(self) throws (IoError) -> Duration { Duration::secs(try self.sock.getopt(19)) }
+
+    /// Unanswered keepalive probes before the connection drops
+    /// (`TCP_KEEPCNT`, at least 1).
+    pub fn set_keepalive_retries(self, count: u32) throws (IoError) { try self.sock.setopt(20, count as i64); }
+    /// `TCP_KEEPCNT`.
+    pub fn keepalive_retries(self) throws (IoError) -> u32 { (try self.sock.getopt(20)) as u32 }
+
     /// Set `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn set_ttl(self, ttl: u32) throws (IoError) { try self.sock.setopt(11, ttl as i64); }
     /// `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn ttl(self) throws (IoError) -> u32 { (try self.sock.getopt(11)) as u32 }
+
+    /// The type of service of outgoing packets (`IP_TOS`, or
+    /// `IPV6_TCLASS` on an IPv6 socket): DSCP and ECN bits.
+    pub fn set_tos(self, tos: u32) throws (IoError) { try self.sock.setopt(18, tos as i64); }
+    /// `IP_TOS`, or `IPV6_TCLASS` on an IPv6 socket.
+    pub fn tos(self) throws (IoError) -> u32 { (try self.sock.getopt(18)) as u32 }
+
+    /// The next bytes into `buf` without taking them: the next `read`
+    /// sees them again; the count.
+    pub fn peek(self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let (n, _) = try self.sock.peek_from(buf);
+        n
+    }
+
+    /// `peek` that suspends the task until data arrives.
+    pub async fn peek_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let (n, _) = try await self.sock.peek_from_async(buf);
+        n
+    }
 
     /// Make a blocking read throw `TimedOut` after `dur`; `none` waits forever.
     pub const fn set_read_timeout(self, dur: Duration | none) { self.sock.set_timeout(0, dur); }
@@ -309,6 +344,8 @@ impl From<TcpStream> for Socket {
 
 impl Read for TcpStream {
     fn read(ref self, buf: SliceMut<u8>) throws (IoError) -> usize { try self.sock.read(buf) }
+    /// One `recvmsg` (`WSARecv`) filling `bufs` in order.
+    fn read_vectored(ref self, bufs: Slice<SliceMut<u8>>) throws (IoError) -> usize { try self.sock.read_vectored(bufs) }
     #[internal]
     const fn copy_handle(self) -> i32 { self.sock.copy_fd() }
     fn read_to_end(ref self) throws (IoError) -> List<u8> { try self.sock.read_to_end() }
@@ -320,12 +357,17 @@ impl Write for TcpStream {
     const fn flush(ref self) throws (IoError) {}
     #[internal]
     const fn copy_handle(self) -> i32 { self.sock.copy_fd() }
+    /// One `sendmsg` (`WSASend`) of `bufs` in order.
+    fn write_vectored(ref self, bufs: Slice<Slice<u8>>) throws (IoError) -> usize { try self.sock.write_vectored(bufs) }
     fn write_all<B: AsBytes>(ref self, buf: B) throws (IoError) { try self.sock.write_all(buf.byte_slice()); }
 }
 
 /// Cancel-safe: a cancelled read or write moved no bytes.
 impl AsyncRead for TcpStream {
     async fn read_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize { try await self.sock.read_async(buf) }
+    async fn read_vectored_async(ref self, bufs: Slice<SliceMut<u8>>) throws (IoError) -> usize {
+        try await self.sock.read_vectored_async(bufs)
+    }
     async fn read_to_end_async(ref self) throws (IoError) -> List<u8> { try await self.sock.read_to_end_async() }
 }
 
@@ -334,6 +376,9 @@ impl AsyncWrite for TcpStream {
         try await self.sock.write_async(buf.byte_slice())
     }
     async fn flush_async(ref self) throws (IoError) {}
+    async fn write_vectored_async(ref self, bufs: Slice<Slice<u8>>) throws (IoError) -> usize {
+        try await self.sock.write_vectored_async(bufs)
+    }
     async fn write_all_async<B: AsBytes>(ref self, buf: B) throws (IoError) {
         try await self.sock.write_all_async(buf.byte_slice());
     }

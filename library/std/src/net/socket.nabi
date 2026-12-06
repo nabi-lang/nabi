@@ -6,7 +6,7 @@ use core::convert::AsBytes;
 use core::io::{AsyncClose, AsyncRead, AsyncWrite, Close, IoError, IoErrorKind, Read, Write};
 use core::time::Duration;
 use std::fs::off;
-use std::net::addr::{ADDR_WORDS, SocketAddr, addr_at, number, words_of};
+use std::net::addr::{ADDR_WORDS, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, addr_at, number, words_of};
 use std::sys::{check, mut_region, region, take_handle, use_begin, use_close, use_end, word_at, would_block};
 
 /// `[fd, calls in flight]` (`io::use_begin`) shared by copies of a
@@ -207,6 +207,32 @@ impl Sock {
         }
     }
 
+    /// Join (`join` 1) or leave (0) IPv4 multicast group `addr` on the
+    /// interface whose address is `interface`.
+    pub(pkg) fn multicast_v4(self, addr: Ipv4Addr, interface: Ipv4Addr, join: i32, what: str) throws (IoError) {
+        let fd = try self.enter();
+        let r = unsafe { nabi_net_multicast_v4(fd, addr.to_bits(), interface.to_bits(), join) };
+        self.done();
+        try check(r as i64, what);
+    }
+
+    /// Join (`join` 1) or leave (0) IPv6 multicast group `addr` on the
+    /// interface numbered `interface` (0: the default).
+    pub(pkg) fn multicast_v6(self, addr: Ipv6Addr, interface: u32, join: i32, what: str) throws (IoError) {
+        let w = words_of(SocketAddr::V6(SocketAddrV6::new(addr, 0u16, 0u32, interface)));
+        let fd = try self.enter();
+        let r = unsafe { nabi_net_multicast_v6(fd, w, join) };
+        self.done();
+        try check(r as i64, what);
+    }
+
+    /// Option `opt` in whole seconds; `none` when off (negative).
+    pub(pkg) fn secs_opt(self, opt: i32) throws (IoError) -> Duration | none {
+        let s = try self.getopt(opt);
+        if s < 0i64 { return none; }
+        Duration::secs(s)
+    }
+
     /// Bind `addr`, then listen when `backlog >= 0`; the sock is closed
     /// on failure.
     pub(pkg) fn bind_listen(self, addr: SocketAddr, backlog: i32) throws (IoError) {
@@ -282,6 +308,34 @@ impl Sock {
         loop {
             if let k: usize = try self.send_to_once(b, at, n, addr) { return k; }
             await task::writable(try self.live());
+        }
+    }
+
+    /// The next datagram (or stream bytes) copied into `buf`, left
+    /// queued: its length and sender, or `none` on `WouldBlock`.
+    pub(pkg) fn peek_once(self, buf: SliceMut<u8>) throws (IoError) -> (usize, SocketAddr) | none {
+        unsafe {
+            let out: GcBuf<i64> = buf_new(ADDR_WORDS);
+            let (b, at, n) = mut_region(buf);
+            let fd = try self.enter();
+            let r = nabi_net_peek(fd, b, at, n, out) as i64;
+            self.done();
+            if would_block(r) { return none; }
+            ((try check(r, "peek")) as usize, addr_at(out, 0))
+        }
+    }
+
+    pub(pkg) fn peek_from(self, buf: SliceMut<u8>) throws (IoError) -> (usize, SocketAddr) {
+        loop {
+            if let r: (usize, SocketAddr) = try self.peek_once(buf) { return r; }
+            try self.block(0, "peek");
+        }
+    }
+
+    pub(pkg) async fn peek_from_async(self, buf: SliceMut<u8>) throws (IoError) -> (usize, SocketAddr) {
+        loop {
+            if let r: (usize, SocketAddr) = try self.peek_once(buf) { return r; }
+            await task::readable(try self.live());
         }
     }
 
@@ -411,6 +465,64 @@ impl Sock {
         }
     }
 
+    /// One scatter read into the regions `(bufs, spans)` of `vec_of`: the
+    /// count, or `none` on `WouldBlock`.
+    fn read_vec_once(self, bufs: GcBuf<GcBuf<u8>>, spans: GcBuf<i64>, n: usize) throws (IoError) -> usize | none {
+        let fd = try self.enter();
+        let r = unsafe { nabi_net_recv_vec(fd, bufs, spans, n) } as i64;
+        self.done();
+        if would_block(r) { return none; }
+        (try check(r, "read")) as usize
+    }
+
+    /// One gather write of the regions `(bufs, spans)` of `vec_of`: the
+    /// count, or `none` on `WouldBlock`.
+    fn write_vec_once(self, bufs: GcBuf<GcBuf<u8>>, spans: GcBuf<i64>, n: usize) throws (IoError) -> usize | none {
+        let fd = try self.enter();
+        let r = unsafe { nabi_net_send_vec(fd, bufs, spans, n) } as i64;
+        self.done();
+        if would_block(r) { return none; }
+        (try check(r, "write")) as usize
+    }
+
+    /// Scatter read: one `recvmsg` (`WSARecv`) filling `bufs` in order.
+    pub(pkg) fn read_vectored(self, bufs: Slice<SliceMut<u8>>) throws (IoError) -> usize {
+        let (b, s, n) = vec_of_mut(bufs);
+        if n == 0 { return 0; }
+        loop {
+            if let k: usize = try self.read_vec_once(b, s, n) { return k; }
+            try self.block(0, "read");
+        }
+    }
+
+    pub(pkg) async fn read_vectored_async(self, bufs: Slice<SliceMut<u8>>) throws (IoError) -> usize {
+        let (b, s, n) = vec_of_mut(bufs);
+        if n == 0 { return 0; }
+        loop {
+            if let k: usize = try self.read_vec_once(b, s, n) { return k; }
+            await task::readable(try self.live());
+        }
+    }
+
+    /// Gather write: one `sendmsg` (`WSASend`) of `bufs` in order.
+    pub(pkg) fn write_vectored(self, bufs: Slice<Slice<u8>>) throws (IoError) -> usize {
+        let (b, s, n) = vec_of(bufs);
+        if n == 0 { return 0; }
+        loop {
+            if let k: usize = try self.write_vec_once(b, s, n) { return k; }
+            try self.block(1, "write");
+        }
+    }
+
+    pub(pkg) async fn write_vectored_async(self, bufs: Slice<Slice<u8>>) throws (IoError) -> usize {
+        let (b, s, n) = vec_of(bufs);
+        if n == 0 { return 0; }
+        loop {
+            if let k: usize = try self.write_vec_once(b, s, n) { return k; }
+            await task::writable(try self.live());
+        }
+    }
+
     pub(pkg) fn write_all(self, data: Slice<u8>) throws (IoError) {
         let (b, at, n) = unsafe { data.raw_parts() };
         let done = 0usize;
@@ -438,6 +550,43 @@ impl Sock {
             }
         }
     }
+}
+
+/// The buffer table and `(offset, length)` pairs of a vectored read,
+/// and the buffer count.
+fn vec_of_mut(bufs: Slice<SliceMut<u8>>) -> (GcBuf<GcBuf<u8>>, GcBuf<i64>, usize) {
+    let n = bufs.len();
+    let table: GcBuf<GcBuf<u8>> = unsafe { buf_new(n + 1) };
+    let spans: GcBuf<i64> = unsafe { buf_new(2 * n + 2) };
+    let i = 0usize;
+    for buf in bufs {
+        let (b, at, k) = mut_region(buf);
+        unsafe {
+            table[i] = b;
+            spans[2 * i] = at as i64;
+            spans[2 * i + 1] = k as i64;
+        }
+        i += 1;
+    }
+    (table, spans, n)
+}
+
+/// As `vec_of_mut`, for a vectored write.
+fn vec_of(bufs: Slice<Slice<u8>>) -> (GcBuf<GcBuf<u8>>, GcBuf<i64>, usize) {
+    let n = bufs.len();
+    let table: GcBuf<GcBuf<u8>> = unsafe { buf_new(n + 1) };
+    let spans: GcBuf<i64> = unsafe { buf_new(2 * n + 2) };
+    let i = 0usize;
+    for buf in bufs {
+        let (b, at, k) = unsafe { buf.raw_parts() };
+        unsafe {
+            table[i] = b;
+            spans[2 * i] = at as i64;
+            spans[2 * i + 1] = k as i64;
+        }
+        i += 1;
+    }
+    (table, spans, n)
 }
 
 /// An address family.
@@ -702,10 +851,106 @@ impl Socket {
     }
 
     /// `SO_LINGER` in whole seconds; `none` when off.
-    pub fn linger(self) throws (IoError) -> Duration | none {
-        let s = try self.sock.getopt(13);
-        if s < 0i64 { return none; }
-        Duration::secs(s)
+    pub fn linger(self) throws (IoError) -> Duration | none { try self.sock.secs_opt(13) }
+
+    /// The keepalive idle time (`TCP_KEEPIDLE`; `TCP_KEEPALIVE` on
+    /// Apple); `none` when keepalive is off.
+    pub fn keepalive(self) throws (IoError) -> Duration | none { try self.sock.secs_opt(2) }
+
+    /// Time between keepalive probes (`TCP_KEEPINTVL`, whole seconds, at
+    /// least 1).
+    pub fn set_keepalive_interval(self, dur: Duration) throws (IoError) { try self.sock.setopt(19, dur.as_secs()); }
+    /// `TCP_KEEPINTVL`.
+    pub fn keepalive_interval(self) throws (IoError) -> Duration { Duration::secs(try self.sock.getopt(19)) }
+
+    /// Unanswered keepalive probes before the connection drops
+    /// (`TCP_KEEPCNT`, at least 1).
+    pub fn set_keepalive_retries(self, count: u32) throws (IoError) { try self.sock.setopt(20, count as i64); }
+    /// `TCP_KEEPCNT`.
+    pub fn keepalive_retries(self) throws (IoError) -> u32 { (try self.sock.getopt(20)) as u32 }
+
+    /// Join the IPv4 multicast group `addr` on the interface whose address
+    /// is `interface` (`0.0.0.0`: the default).
+    pub fn join_multicast_v4(self, addr: Ipv4Addr, interface: Ipv4Addr) throws (IoError) {
+        try self.sock.multicast_v4(addr, interface, 1, "join_multicast_v4");
+    }
+    /// Leave the IPv4 multicast group `addr` on `interface`.
+    pub fn leave_multicast_v4(self, addr: Ipv4Addr, interface: Ipv4Addr) throws (IoError) {
+        try self.sock.multicast_v4(addr, interface, 0, "leave_multicast_v4");
+    }
+
+    /// Join the IPv6 multicast group `addr` on the interface numbered
+    /// `interface` (0: the default).
+    pub fn join_multicast_v6(self, addr: Ipv6Addr, interface: u32) throws (IoError) {
+        try self.sock.multicast_v6(addr, interface, 1, "join_multicast_v6");
+    }
+    /// Leave the IPv6 multicast group `addr` on interface `interface`.
+    pub fn leave_multicast_v6(self, addr: Ipv6Addr, interface: u32) throws (IoError) {
+        try self.sock.multicast_v6(addr, interface, 0, "leave_multicast_v6");
+    }
+
+    /// Whether this host receives its own IPv4 multicast datagrams
+    /// (`IP_MULTICAST_LOOP`).
+    pub fn set_multicast_loop_v4(self, on: bool) throws (IoError) { try self.sock.setopt(4, flag(on)); }
+    /// `IP_MULTICAST_LOOP`.
+    pub fn multicast_loop_v4(self) throws (IoError) -> bool { (try self.sock.getopt(4)) != 0i64 }
+
+    /// Hops an IPv4 multicast datagram may take (`IP_MULTICAST_TTL`).
+    pub fn set_multicast_ttl_v4(self, ttl: u32) throws (IoError) { try self.sock.setopt(5, ttl as i64); }
+    /// `IP_MULTICAST_TTL`.
+    pub fn multicast_ttl_v4(self) throws (IoError) -> u32 { (try self.sock.getopt(5)) as u32 }
+
+    /// Send IPv4 multicast through the interface whose address is
+    /// `interface` (`IP_MULTICAST_IF`; `0.0.0.0`: the default).
+    pub fn set_multicast_if_v4(self, interface: Ipv4Addr) throws (IoError) {
+        try self.sock.setopt(17, interface.to_bits() as i64);
+    }
+    /// `IP_MULTICAST_IF`.
+    pub fn multicast_if_v4(self) throws (IoError) -> Ipv4Addr { Ipv4Addr::from((try self.sock.getopt(17)) as u32) }
+
+    /// Whether this host receives its own IPv6 multicast datagrams
+    /// (`IPV6_MULTICAST_LOOP`).
+    pub fn set_multicast_loop_v6(self, on: bool) throws (IoError) { try self.sock.setopt(14, flag(on)); }
+    /// `IPV6_MULTICAST_LOOP`.
+    pub fn multicast_loop_v6(self) throws (IoError) -> bool { (try self.sock.getopt(14)) != 0i64 }
+
+    /// Hops an IPv6 multicast datagram may take (`IPV6_MULTICAST_HOPS`).
+    pub fn set_multicast_hops_v6(self, hops: u32) throws (IoError) { try self.sock.setopt(15, hops as i64); }
+    /// `IPV6_MULTICAST_HOPS`.
+    pub fn multicast_hops_v6(self) throws (IoError) -> u32 { (try self.sock.getopt(15)) as u32 }
+
+    /// Send IPv6 multicast through the interface numbered `interface`
+    /// (`IPV6_MULTICAST_IF`; 0, the default, is refused on macOS).
+    pub fn set_multicast_if_v6(self, interface: u32) throws (IoError) { try self.sock.setopt(16, interface as i64); }
+    /// `IPV6_MULTICAST_IF`.
+    pub fn multicast_if_v6(self) throws (IoError) -> u32 { (try self.sock.getopt(16)) as u32 }
+
+    /// The type of service of outgoing packets (`IP_TOS`, or
+    /// `IPV6_TCLASS` on an IPv6 socket): DSCP and ECN bits.
+    pub fn set_tos(self, tos: u32) throws (IoError) { try self.sock.setopt(18, tos as i64); }
+    /// `IP_TOS`, or `IPV6_TCLASS` on an IPv6 socket.
+    pub fn tos(self) throws (IoError) -> u32 { (try self.sock.getopt(18)) as u32 }
+
+    /// The next bytes into `buf` without taking them: the next `read`
+    /// sees them again; the count.
+    pub fn peek(self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let (n, _) = try self.sock.peek_from(buf);
+        n
+    }
+
+    /// `peek` that suspends the task until data arrives.
+    pub async fn peek_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let (n, _) = try await self.sock.peek_from_async(buf);
+        n
+    }
+
+    /// The next datagram into `buf` (truncated to `buf.len()`) and its
+    /// sender, without taking it: the next `recv_from` gets it again.
+    pub fn peek_from(self, buf: SliceMut<u8>) throws (IoError) -> (usize, SocketAddr) { try self.sock.peek_from(buf) }
+
+    /// `peek_from` that suspends the task until a datagram arrives.
+    pub async fn peek_from_async(ref self, buf: SliceMut<u8>) throws (IoError) -> (usize, SocketAddr) {
+        try await self.sock.peek_from_async(buf)
     }
 
     /// A second handle to the same socket.
@@ -720,6 +965,8 @@ pub(pkg) const fn flag(on: bool) -> i64 { if on { 1i64 } else { 0i64 } }
 
 impl Read for Socket {
     fn read(ref self, buf: SliceMut<u8>) throws (IoError) -> usize { try self.sock.read(buf) }
+    /// One `recvmsg` (`WSARecv`) filling `bufs` in order.
+    fn read_vectored(ref self, bufs: Slice<SliceMut<u8>>) throws (IoError) -> usize { try self.sock.read_vectored(bufs) }
     fn read_to_end(ref self) throws (IoError) -> List<u8> { try self.sock.read_to_end() }
 }
 
@@ -727,11 +974,16 @@ impl Write for Socket {
     fn write<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize { try self.sock.write(buf.byte_slice()) }
     /// Nothing to flush: writes go straight to the socket.
     const fn flush(ref self) throws (IoError) {}
+    /// One `sendmsg` (`WSASend`) of `bufs` in order.
+    fn write_vectored(ref self, bufs: Slice<Slice<u8>>) throws (IoError) -> usize { try self.sock.write_vectored(bufs) }
     fn write_all<B: AsBytes>(ref self, buf: B) throws (IoError) { try self.sock.write_all(buf.byte_slice()); }
 }
 
 impl AsyncRead for Socket {
     async fn read_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize { try await self.sock.read_async(buf) }
+    async fn read_vectored_async(ref self, bufs: Slice<SliceMut<u8>>) throws (IoError) -> usize {
+        try await self.sock.read_vectored_async(bufs)
+    }
     async fn read_to_end_async(ref self) throws (IoError) -> List<u8> { try await self.sock.read_to_end_async() }
 }
 
@@ -740,6 +992,9 @@ impl AsyncWrite for Socket {
         try await self.sock.write_async(buf.byte_slice())
     }
     async fn flush_async(ref self) throws (IoError) {}
+    async fn write_vectored_async(ref self, bufs: Slice<Slice<u8>>) throws (IoError) -> usize {
+        try await self.sock.write_vectored_async(bufs)
+    }
     async fn write_all_async<B: AsBytes>(ref self, buf: B) throws (IoError) {
         try await self.sock.write_all_async(buf.byte_slice());
     }

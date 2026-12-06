@@ -21,7 +21,7 @@
 //! `connect_async` races the answers with Happy Eyeballs (RFC 8305).
 //!
 //! `read(buf)` fills `buf[0..n]` of a `SliceMut<u8>`; writes take
-//! any `AsBytes`. No IPv6 multicast. TLS 1.3 is `tls`.
+//! any `AsBytes`. TLS 1.3 is `tls`.
 
 pub mod tls;
 

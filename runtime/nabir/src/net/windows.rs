@@ -41,15 +41,26 @@ const SO_ERROR: i32 = 0x1007;
 const IPPROTO_IP: i32 = 0;
 const IPPROTO_TCP: i32 = 6;
 const IPPROTO_IPV6: i32 = 41;
+const IP_TOS: i32 = 3;
 const IP_TTL: i32 = 4;
-const IPV6_V6ONLY: i32 = 27;
-const IPV6_UNICAST_HOPS: i32 = 4;
-const TCP_NODELAY: i32 = 1;
-const TCP_KEEPIDLE: i32 = 3;
+const IP_MULTICAST_IF: i32 = 9;
 const IP_MULTICAST_TTL: i32 = 10;
 const IP_MULTICAST_LOOP: i32 = 11;
 const IP_ADD_MEMBERSHIP: i32 = 12;
 const IP_DROP_MEMBERSHIP: i32 = 13;
+const IPV6_UNICAST_HOPS: i32 = 4;
+const IPV6_MULTICAST_IF: i32 = 9;
+const IPV6_MULTICAST_HOPS: i32 = 10;
+const IPV6_MULTICAST_LOOP: i32 = 11;
+const IPV6_ADD_MEMBERSHIP: i32 = 12;
+const IPV6_DROP_MEMBERSHIP: i32 = 13;
+const IPV6_V6ONLY: i32 = 27;
+const IPV6_TCLASS: i32 = 39;
+const TCP_NODELAY: i32 = 1;
+const TCP_KEEPIDLE: i32 = 3;
+const TCP_KEEPCNT: i32 = 16;
+const TCP_KEEPINTVL: i32 = 17;
+const MSG_PEEK: i32 = 0x2;
 const FIONBIO: i32 = 0x8004_667E_u32 as i32;
 const SIO_BASE_HANDLE: u32 = 0x4800_0022;
 const WSA_FLAG_OVERLAPPED: u32 = 0x1;
@@ -120,6 +131,19 @@ struct IpMreq {
     interface: u32,
 }
 
+#[repr(C)]
+struct Ipv6Mreq {
+    multiaddr: [u8; 16],
+    interface: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WsaBuf {
+    len: u32,
+    buf: *mut u8,
+}
+
 unsafe extern "system" {
     fn WSAStartup(version: u16, data: *mut u8) -> i32;
     fn WSAGetLastError() -> i32;
@@ -175,6 +199,24 @@ unsafe extern "system" {
         fromlen: *mut i32,
     ) -> i32;
     fn shutdown(s: SOCKET, how: i32) -> i32;
+    fn WSARecv(
+        s: SOCKET,
+        bufs: *mut WsaBuf,
+        n: u32,
+        got: *mut u32,
+        flags: *mut u32,
+        ov: *mut c_void,
+        routine: *mut c_void,
+    ) -> i32;
+    fn WSASend(
+        s: SOCKET,
+        bufs: *mut WsaBuf,
+        n: u32,
+        sent: *mut u32,
+        flags: u32,
+        ov: *mut c_void,
+        routine: *mut c_void,
+    ) -> i32;
     fn GetAddrInfoExW(
         node: *const u16,
         service: *const u16,
@@ -512,6 +554,39 @@ pub unsafe extern "C" fn nabi_net_recv_from(
     len: usize,
     out: *mut u8,
 ) -> isize {
+    // SAFETY: caller contract.
+    unsafe { recv_from(fd, buf, off, len, out, 0) }
+}
+
+/// [`nabi_net_recv_from`] that leaves the data queued (`MSG_PEEK`).
+///
+/// # Safety
+/// `buf` must be a live `GcBuf<u8>` with at least `off + len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nabi_net_peek(
+    fd: i32,
+    buf: *mut u8,
+    off: usize,
+    len: usize,
+    out: *mut u8,
+) -> isize {
+    // SAFETY: caller contract.
+    unsafe { recv_from(fd, buf, off, len, out, MSG_PEEK) }
+}
+
+/// `recvfrom` with `flags` into `buf[off..off + len]`; the sender goes to
+/// `out` (may be null).
+///
+/// # Safety
+/// `buf` must be a live `GcBuf<u8>` with at least `off + len` bytes.
+unsafe fn recv_from(
+    fd: i32,
+    buf: *mut u8,
+    off: usize,
+    len: usize,
+    out: *mut u8,
+    flags: i32,
+) -> isize {
     // SAFETY: zeroed storage is a valid out-buffer.
     let mut ss: SockaddrStorage = unsafe { zeroed() };
     let mut sl = size_of::<SockaddrStorage>() as i32;
@@ -521,7 +596,7 @@ pub unsafe extern "C" fn nabi_net_recv_from(
             sock(fd),
             region(buf, off),
             len.min(i32::MAX as usize) as i32,
-            0,
+            flags,
             &mut ss,
             &mut sl,
         )
@@ -533,10 +608,110 @@ pub unsafe extern "C" fn nabi_net_recv_from(
     } else {
         n
     };
-    if n >= 0 && sl > 0 {
+    // A stream socket leaves the sender unset.
+    if n >= 0 && sl > 0 && u16::from_ne_bytes([ss.0[0], ss.0[1]]) != 0 {
         write_addr(out, &ss);
     }
     n
+}
+
+/// The most buffers one vectored call hands Winsock; a call with more
+/// reads or writes the first ones.
+const MAX_BUFS: usize = 64;
+
+/// `n` (at most [`MAX_BUFS`]) buffers of a vectored call as `WSABUF`s:
+/// `bufs` a `GcBuf<GcBuf<u8>>`, `spans` its `(offset, length)` pairs.
+///
+/// # Safety
+/// `bufs` must be a live `GcBuf<GcBuf<u8>>` of `n` buffers and `spans` a
+/// live `GcBuf<i64>` of `2 * n` words, each region in its buffer.
+#[allow(clippy::cast_ptr_alignment)] // GC payloads are 8-aligned
+unsafe fn wsa_bufs(bufs: *mut u8, spans: *mut u8, n: usize) -> ([WsaBuf; MAX_BUFS], u32) {
+    let mut v = [WsaBuf {
+        len: 0,
+        buf: ptr::null_mut(),
+    }; MAX_BUFS];
+    let n = n.min(MAX_BUFS);
+    for (i, w) in v.iter_mut().take(n).enumerate() {
+        // SAFETY: caller contract.
+        unsafe {
+            let b = *bufs.add(HEADER_SIZE).cast::<*mut u8>().add(i);
+            w.buf = region(b, *word(spans, 2 * i) as usize);
+            w.len = (*word(spans, 2 * i + 1) as usize).min(u32::MAX as usize) as u32;
+        }
+    }
+    (v, n as u32)
+}
+
+/// One scatter read into `n` buffers (`bufs[i][off..off + len]`, the
+/// pairs in `spans`): the count (0 at the end) or `-error`.
+///
+/// # Safety
+/// As [`wsa_bufs`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nabi_net_recv_vec(
+    fd: i32,
+    bufs: *mut u8,
+    spans: *mut u8,
+    n: usize,
+) -> isize {
+    // SAFETY: caller contract.
+    let (mut table, count) = unsafe { wsa_bufs(bufs, spans, n) };
+    let mut got = 0u32;
+    let mut flags = 0u32;
+    // SAFETY: `table` holds `count` writable regions; no overlapped I/O.
+    let res = unsafe {
+        WSARecv(
+            sock(fd),
+            table.as_mut_ptr(),
+            count,
+            &mut got,
+            &mut flags,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if res == 0 {
+        return got as isize;
+    }
+    match wsa_fail() {
+        err if err == -win::WSAESHUTDOWN => 0,
+        err => err as isize,
+    }
+}
+
+/// One gather write of `n` buffers (as in [`nabi_net_recv_vec`]): the
+/// count or `-error`.
+///
+/// # Safety
+/// As [`wsa_bufs`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nabi_net_send_vec(
+    fd: i32,
+    bufs: *mut u8,
+    spans: *mut u8,
+    n: usize,
+) -> isize {
+    // SAFETY: caller contract.
+    let (mut table, count) = unsafe { wsa_bufs(bufs, spans, n) };
+    let mut sent = 0u32;
+    // SAFETY: `table` holds `count` readable regions; no overlapped I/O.
+    let res = unsafe {
+        WSASend(
+            sock(fd),
+            table.as_mut_ptr(),
+            count,
+            &mut sent,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if res == 0 {
+        sent as isize
+    } else {
+        wsa_fail() as isize
+    }
 }
 
 /// `shutdown`: `how` 0 read, 1 write, 2 both (the Winsock numbering).
@@ -546,18 +721,33 @@ pub extern "C" fn nabi_net_shutdown(fd: i32, how: i32) -> i32 {
     ok(unsafe { shutdown(sock(fd), how.clamp(0, 2)) })
 }
 
-/// The hop-limit option of `fd`: `IPV6_UNICAST_HOPS` on an IPv6
-/// socket, `IP_TTL` otherwise.
-fn ttl_opt(fd: i32) -> (i32, i32) {
+/// Whether `fd` is an IPv6 socket.
+fn is_v6(fd: i32) -> bool {
     // SAFETY: zeroed storage is a valid out-buffer.
     let mut ss: SockaddrStorage = unsafe { zeroed() };
     let mut len = size_of::<SockaddrStorage>() as i32;
     // SAFETY: valid out-pointers.
     let r = unsafe { getsockname(sock(fd), &mut ss, &mut len) };
-    if r == 0 && i32::from(u16::from_ne_bytes([ss.0[0], ss.0[1]])) == AF_INET6 {
+    r == 0 && i32::from(u16::from_ne_bytes([ss.0[0], ss.0[1]])) == AF_INET6
+}
+
+/// The hop-limit option of `fd`: `IPV6_UNICAST_HOPS` on an IPv6
+/// socket, `IP_TTL` otherwise.
+fn ttl_opt(fd: i32) -> (i32, i32) {
+    if is_v6(fd) {
         (IPPROTO_IPV6, IPV6_UNICAST_HOPS)
     } else {
         (IPPROTO_IP, IP_TTL)
+    }
+}
+
+/// The traffic-class option of `fd`: `IPV6_TCLASS` on an IPv6 socket,
+/// `IP_TOS` otherwise.
+fn tos_opt(fd: i32) -> (i32, i32) {
+    if is_v6(fd) {
+        (IPPROTO_IPV6, IPV6_TCLASS)
+    } else {
+        (IPPROTO_IP, IP_TOS)
     }
 }
 
@@ -574,11 +764,15 @@ fn getopt(fd: i32, level: i32, name: i32) -> Result<i32, i32> {
     if r != 0 { Err(wsa_fail()) } else { Ok(v) }
 }
 
-/// Socket options by library code: 1 `TCP_NODELAY`, 2 keepalive (`val`
-/// idle seconds, < 0 off), 3 `SO_BROADCAST`, 4 `IP_MULTICAST_LOOP`, 5
-/// `IP_MULTICAST_TTL`, 7 `SO_REUSEADDR`, 9 `SO_RCVBUF`, 10 `SO_SNDBUF`, 11
-/// `IP_TTL` (`IPV6_UNICAST_HOPS` on IPv6), 12 `IPV6_V6ONLY`, 13 `SO_LINGER` (`val` seconds, < 0 off); 6
-/// `UDP_SEGMENT` is Linux only, 8 `SO_REUSEPORT` Unix only.
+/// Socket options by library code, as on POSIX: 1 `TCP_NODELAY`, 2
+/// keepalive (`val` idle seconds, < 0 off), 3 `SO_BROADCAST`, 4
+/// `IP_MULTICAST_LOOP`, 5 `IP_MULTICAST_TTL`, 7 `SO_REUSEADDR`, 9
+/// `SO_RCVBUF`, 10 `SO_SNDBUF`, 11 `IP_TTL` (`IPV6_UNICAST_HOPS` on
+/// IPv6), 12 `IPV6_V6ONLY`, 13 `SO_LINGER` (`val` seconds, < 0 off), 14
+/// `IPV6_MULTICAST_LOOP`, 15 `IPV6_MULTICAST_HOPS`, 16 `IPV6_MULTICAST_IF`,
+/// 17 `IP_MULTICAST_IF`, 18 `IP_TOS` (`IPV6_TCLASS` on IPv6), 19
+/// `TCP_KEEPINTVL`, 20 `TCP_KEEPCNT`; 6 `UDP_SEGMENT` is Linux only, 8
+/// `SO_REUSEPORT` Unix only.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_net_setopt(fd: i32, opt: i32, val: i64) -> i32 {
     let v = val as i32;
@@ -602,6 +796,16 @@ pub extern "C" fn nabi_net_setopt(fd: i32, opt: i32, val: i64) -> i32 {
             setopt(fd, level, name, v)
         }
         12 => setopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, v),
+        14 => setopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, v),
+        15 => setopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, v),
+        16 => setopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, v),
+        17 => setopt(fd, IPPROTO_IP, IP_MULTICAST_IF, (val as u32).to_be() as i32),
+        18 => {
+            let (level, name) = tos_opt(fd);
+            setopt(fd, level, name, v)
+        }
+        19 => setopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, v.max(1)),
+        20 => setopt(fd, IPPROTO_TCP, TCP_KEEPCNT, v.max(1)),
         13 => {
             let l = Linger {
                 onoff: u16::from(v >= 0),
@@ -623,13 +827,20 @@ pub extern "C" fn nabi_net_setopt(fd: i32, opt: i32, val: i64) -> i32 {
 }
 
 /// The value of option `opt` (as in [`nabi_net_setopt`]) into word 0 of
-/// the `GcBuf<i64>` `out`: 0 / 1 for a flag, a size, a TTL, or the linger
-/// seconds (-1: off). 0 or `-error`.
+/// the `GcBuf<i64>` `out`: 0 / 1 for a flag, a size, a TTL, an interface,
+/// or the keepalive idle / linger seconds (-1: off). 0 or `-error`.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_net_getopt(fd: i32, opt: i32, out: *mut u8) -> i32 {
     let v = match opt {
         1 => getopt(fd, IPPROTO_TCP, TCP_NODELAY),
+        2 => match getopt(fd, SOL_SOCKET, SO_KEEPALIVE) {
+            Ok(0) => Ok(-1),
+            Ok(_) => getopt(fd, IPPROTO_TCP, TCP_KEEPIDLE),
+            Err(e) => Err(e),
+        },
         3 => getopt(fd, SOL_SOCKET, SO_BROADCAST),
+        4 => getopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP),
+        5 => getopt(fd, IPPROTO_IP, IP_MULTICAST_TTL),
         7 => getopt(fd, SOL_SOCKET, SO_REUSEADDR),
         9 => getopt(fd, SOL_SOCKET, SO_RCVBUF),
         10 => getopt(fd, SOL_SOCKET, SO_SNDBUF),
@@ -638,6 +849,16 @@ pub extern "C" fn nabi_net_getopt(fd: i32, opt: i32, out: *mut u8) -> i32 {
             getopt(fd, level, name)
         }
         12 => getopt(fd, IPPROTO_IPV6, IPV6_V6ONLY),
+        14 => getopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP),
+        15 => getopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS),
+        16 => getopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF),
+        17 => getopt(fd, IPPROTO_IP, IP_MULTICAST_IF).map(|a| u32::from_be(a as u32) as i32),
+        18 => {
+            let (level, name) = tos_opt(fd);
+            getopt(fd, level, name)
+        }
+        19 => getopt(fd, IPPROTO_TCP, TCP_KEEPINTVL),
+        20 => getopt(fd, IPPROTO_TCP, TCP_KEEPCNT),
         13 => {
             let mut l = Linger { onoff: 0, secs: 0 };
             let mut n = size_of::<Linger>() as i32;
@@ -685,6 +906,37 @@ pub extern "C" fn nabi_net_multicast_v4(fd: i32, group: u32, iface: u32, join: i
             name,
             (&raw const m).cast(),
             size_of::<IpMreq>() as i32,
+        )
+    })
+}
+
+/// Join (`join != 0`) or leave the IPv6 multicast group in the address
+/// words `addr` on the interface its scope id names (0: the default).
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_net_multicast_v6(fd: i32, addr: *mut u8, join: i32) -> i32 {
+    let (ss, _) = read_addr(addr);
+    // SAFETY: `read_addr` fills a `sockaddr_in6` for an IPv6 address.
+    let a = unsafe { &*(&raw const ss).cast::<SockaddrIn6>() };
+    if i32::from(a.family) != AF_INET6 {
+        return -win::WSAEINVAL;
+    }
+    let m = Ipv6Mreq {
+        multiaddr: a.addr,
+        interface: a.scope_id,
+    };
+    let name = if join != 0 {
+        IPV6_ADD_MEMBERSHIP
+    } else {
+        IPV6_DROP_MEMBERSHIP
+    };
+    // SAFETY: a valid option.
+    ok(unsafe {
+        setsockopt(
+            sock(fd),
+            IPPROTO_IPV6,
+            name,
+            (&raw const m).cast(),
+            size_of::<Ipv6Mreq>() as i32,
         )
     })
 }
