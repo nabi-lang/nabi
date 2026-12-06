@@ -50,6 +50,10 @@ global options:
   -A|-W|-D <lint|group>        allow / warn / deny a lint (repeatable, later
                                wins; `#[allow(..)]` etc. in the source
                                override)
+  -Z time-passes               at exit, each compiler pass's wall time,
+                               peak RSS at its end and calls on stderr,
+                               nested passes indented (work spread over
+                               threads sums each thread's time)
 
 build options:
   -o, --output <path>          output file
@@ -202,7 +206,7 @@ environment:
                     own linker)
   NABI_TARGET_DIR   target/ location (default: inside the package)
   NABI_VERBOSE      1: same as --verbose
-  NABI_TIME_PASSES  1: the wall time of each compiler pass on stderr
+  NABI_TIME_PASSES  1: same as -Z time-passes
   NABI_INCREMENTAL  where the front end keeps parses and lowered bodies
                     (default: target/<profile>/incremental/; 0: nowhere)
   NABI_INCREMENTAL_VERIFY

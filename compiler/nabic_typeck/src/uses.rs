@@ -140,6 +140,11 @@ fn reexport_key(module: &str, name: &str) -> String {
     }
 }
 
+/// The module part of `path` (empty at the root).
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once("::").map_or("", |(m, _)| m)
+}
+
 /// Re-exports by alias key (the first of each) and by `(module, name)`,
 /// kept in step with a growing list.
 #[derive(Default)]
@@ -293,13 +298,38 @@ pub fn glob_reexports(
         .collect();
     let mut expanded: HashSet<String> = HashSet::default();
     let mut reported = HashSet::default();
+    // What a glob may reach, by parent module: the items in `own`'s
+    // order, then `out`'s keys as it grows.
+    let own_list: Vec<(&str, &str, Visibility)> =
+        own.iter().map(|(n, v)| (*n, parent_of(n), *v)).collect();
+    let mut own_at: HashMap<&str, Vec<usize>> = HashMap::default();
+    for (i, (_, parent, _)) in own_list.iter().enumerate() {
+        own_at.entry(*parent).or_default().push(i);
+    }
+    let mut out_keys: Vec<(String, Visibility)> = Vec::new();
+    let mut out_at: HashMap<String, Vec<usize>> = HashMap::default();
+    let note = |keys: &mut Vec<(String, Visibility)>,
+                at: &mut HashMap<String, Vec<usize>>,
+                r: &ReExport| {
+        let k = key(&r.module_path, &r.short_name);
+        at.entry(parent_of(&k).to_owned())
+            .or_default()
+            .push(keys.len());
+        keys.push((k, r.vis));
+    };
+    for r in &out {
+        note(&mut out_keys, &mut out_at, r);
+    }
     // To a fixed point: a glob may reach what another glob re-exported.
     loop {
         let mut added = false;
         // A re-exported module reads as `pub use <module>::*` inside
         // the alias.
-        for r in &out {
-            let alias = key(&r.module_path, &r.short_name);
+        for (r, (alias, _)) in out.iter().zip(&out_keys) {
+            if expanded.contains(alias) {
+                continue;
+            }
+            let alias = alias.clone();
             let target = ends.end(&out, &r.full_path);
             if !mods.contains_key(target.as_str()) || !expanded.insert(alias.clone()) {
                 continue;
@@ -321,8 +351,7 @@ pub fn glob_reexports(
         for g in &globs {
             let (module, vis, prefix, deep, span) =
                 (&g.module, &g.vis, &g.prefix, &g.deep, &g.span);
-            let under = |path: &str| {
-                let parent = path.rsplit_once("::").map_or("", |(m, _)| m);
+            let under = |parent: &str| {
                 // `pkg::**` of the package being built stays in it.
                 let below = if prefix.is_empty() {
                     let first = parent.split("::").next().unwrap_or("");
@@ -330,19 +359,31 @@ pub fn glob_reexports(
                         && !nabic_core::TIERS.contains(&first)
                         && !crate::lower::is_dependency(first)
                 } else {
-                    parent.starts_with(&format!("{prefix}::"))
+                    parent
+                        .strip_prefix(prefix.as_str())
+                        .is_some_and(|rest| rest.starts_with("::"))
                 };
-                parent == prefix || (*deep && below)
+                parent == prefix || below
             };
-            let reached: Vec<(String, Visibility)> = own
-                .iter()
-                .map(|(n, v)| ((*n).to_owned(), *v))
-                .chain(
-                    out.iter()
-                        .map(|r| (key(&r.module_path, &r.short_name), r.vis)),
-                )
-                .filter(|(n, _)| under(n))
-                .collect();
+            let reached: Vec<(String, Visibility)> = if *deep {
+                (own_list.iter())
+                    .filter(|(_, parent, _)| under(parent))
+                    .map(|(n, _, v)| ((*n).to_owned(), *v))
+                    .chain(
+                        (out_keys.iter())
+                            .filter(|(k, _)| under(parent_of(k)))
+                            .cloned(),
+                    )
+                    .collect()
+            } else {
+                (own_at.get(prefix.as_str()).into_iter().flatten())
+                    .map(|&i| (own_list[i].0.to_owned(), own_list[i].2))
+                    .chain(
+                        (out_at.get(prefix.as_str()).into_iter().flatten())
+                            .map(|&i| out_keys[i].clone()),
+                    )
+                    .collect()
+            };
             for (path, item_vis) in reached {
                 let (parent, short) = path.rsplit_once("::").unwrap_or(("", &path));
                 let alias = key(module, short);
@@ -384,6 +425,7 @@ pub fn glob_reexports(
                                 *vis
                             },
                         });
+                        note(&mut out_keys, &mut out_at, &out[out.len() - 1]);
                         chains.insert(alias, g.chain.clone());
                         added = true;
                     }

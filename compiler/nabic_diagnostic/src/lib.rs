@@ -52,23 +52,9 @@ impl Span {
     }
 }
 
-/// `NABI_TIME_PASSES=1`: each compiler pass's wall time on stderr.
-#[must_use]
-pub fn time_passes() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| nabic_core::env_flag("NABI_TIME_PASSES"))
-}
-
-/// Run `f` as pass `what`, timed under `NABI_TIME_PASSES`.
+/// Run `f` as pass `what`, timed under `-Z time-passes`.
 pub fn time<T>(what: &str, f: impl FnOnce() -> T) -> T {
-    let _pass = nabic_core::Pass::enter(what);
-    if !time_passes() {
-        return f();
-    }
-    let t = std::time::Instant::now();
-    let r = f();
-    eprintln!("time: {:>9.1}ms  {what}", t.elapsed().as_secs_f64() * 1e3);
-    r
+    nabic_core::timing::time(what, f)
 }
 
 /// One compile's source files by id (`Span::file` - 1), for locations and
@@ -393,6 +379,9 @@ pub struct Fix {
     pub text: String,
     /// What the edit does, as a code action title.
     pub title: String,
+    /// The edit the error names and nothing else (a close name, a
+    /// missing `try`): `nabi fix` applies it to an error too.
+    pub sure: bool,
 }
 
 /// The fixes of a diagnostic: one word while empty, which is most of
@@ -552,6 +541,24 @@ impl NabiDiagnostic {
             span,
             text: text.into(),
             title: title.into(),
+            sure: false,
+        });
+        self
+    }
+
+    /// `with_fix` for an edit that is the one fix (`Fix::sure`).
+    #[must_use]
+    pub fn with_sure_fix(
+        mut self,
+        span: Span,
+        text: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
+        self.fixes.push(Fix {
+            span,
+            text: text.into(),
+            title: title.into(),
+            sure: true,
         });
         self
     }
@@ -1315,7 +1322,12 @@ nabic_core::codec_enum!(Severity {
     Note
 });
 nabic_core::codec_struct!(Label { span, message });
-nabic_core::codec_struct!(Fix { span, text, title });
+nabic_core::codec_struct!(Fix {
+    span,
+    text,
+    title,
+    sure
+});
 nabic_core::codec_enum!(Tag {
     None,
     NoDisplay,

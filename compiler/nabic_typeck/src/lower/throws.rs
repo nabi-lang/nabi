@@ -299,7 +299,7 @@ pub(crate) fn unpack_call(ctx: &mut LowerCtx<'_>, call: HirExpr) -> HirExpr {
                 end: span.start,
                 ..span
             };
-            d = d.with_fix(at, "try ", "mark the call with `try`");
+            d = d.with_sure_fix(at, "try ", "mark the call with `try`");
         }
         ctx.emit_diag(d);
     } else {

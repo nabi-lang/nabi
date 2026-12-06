@@ -1,0 +1,117 @@
+//! CRC-32 checksums: `Crc32` (IEEE 802.3, the zlib / gzip / PNG / zip
+//! one) and `Crc32c` (Castagnoli: iSCSI, SCTP, ext4, Btrfs). Both are
+//! reflected, start at all ones and end inverted. They catch accidental
+//! corruption, not tampering: an attacker can forge any CRC, so for
+//! that use a MAC (`crypto::Hmac`) or a hash (`crypto::sha2`). Here and
+//! not in `crypto` because they are not cryptographic.
+//!
+//! Table-driven, eight bytes per step (slicing-by-8), no CPU-specific
+//! instructions: the same result on every target.
+
+/// The slicing-by-8 tables of the reflected polynomials, IEEE from 0
+/// and Castagnoli from 2048: table `k` (entries `256 * k ..` of each) is
+/// the CRC of a byte followed by `k` zeros.
+const fn tables() -> [u32; 4096] {
+    let t: [u32; 4096] = [0u32; 4096];
+    for b in 0usize..2 {
+        let poly = if b == 0 { 0xedb88320u32 } else { 0x82f63b78u32 };
+        let o = 2048 * b;
+        for n in 0..256 {
+            let c = n as u32;
+            for _ in 0..8 {
+                c = if (c & 1u32) == 1u32 { (c >> 1) ^ poly } else { c >> 1 };
+            }
+            t[o + n] = c;
+        }
+        for n in 0..256 {
+            for k in 1..8 {
+                let p = t[o + 256 * (k - 1) + n];
+                t[o + 256 * k + n] = t[o + (p & 0xffu32) as usize] ^ (p >> 8);
+            }
+        }
+    }
+    t
+}
+
+const TABLES: [u32; 4096] = tables();
+const IEEE: usize = 0;
+const CASTAGNOLI: usize = 2048;
+
+/// `c` (the inverted running value) advanced over `s` with the tables
+/// at `o`.
+fn advance(o: usize, c: u32, s: Slice<u8>) -> u32 {
+    let i = 0usize;
+    let n = s.len();
+    while i + 8 <= n {
+        let a = c ^ ((s[i] as u32) | ((s[i + 1] as u32) << 8) | ((s[i + 2] as u32) << 16) | ((s[i + 3] as u32) << 24));
+        c = TABLES[o + 1792 + (a & 0xffu32) as usize] ^ TABLES[o + 1536 + ((a >> 8) & 0xffu32) as usize]
+        ^ TABLES[o + 1280 + ((a >> 16) & 0xffu32) as usize] ^ TABLES[o + 1024 + (a >> 24) as usize]
+        ^ TABLES[o + 768 + s[i + 4] as usize] ^ TABLES[o + 512 + s[i + 5] as usize]
+        ^ TABLES[o + 256 + s[i + 6] as usize] ^ TABLES[o + s[i + 7] as usize];
+        i += 8;
+    }
+    while i < n {
+        c = TABLES[o + ((c ^ (s[i] as u32)) & 0xffu32) as usize] ^ (c >> 8);
+        i += 1;
+    }
+    c
+}
+
+/// CRC-32 (IEEE): polynomial 0x04c11db7, reflected (0xedb88320). The
+/// check value, of "123456789", is 0xcbf43926. A value: copying it forks
+/// the running checksum.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Crc32 {
+    c: u32;
+}
+
+impl Debug for Crc32 {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Crc32 { .. }") }
+}
+
+impl Crc32 {
+    /// An empty running checksum.
+    pub const fn new() -> Crc32 { Crc32 { c: 0xffffffffu32 } }
+
+    /// The CRC-32 of `data`, in one call.
+    pub fn checksum<B: AsBytes>(data: B) -> u32 {
+        advance(IEEE, 0xffffffffu32, data.byte_slice()) ^ 0xffffffffu32
+    }
+
+    /// Feed `data` in; call `finish` for the checksum.
+    pub fn update<B: AsBytes>(ref self, data: B) {
+        self.c = advance(IEEE, self.c, data.byte_slice());
+    }
+
+    /// The CRC of everything fed so far; the state is not reset.
+    pub const fn finish(self) -> u32 { self.c ^ 0xffffffffu32 }
+}
+
+/// CRC-32C (Castagnoli): polynomial 0x1edc6f41, reflected (0x82f63b78).
+/// The check value, of "123456789", is 0xe3069283. A value, like `Crc32`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Crc32c {
+    c: u32;
+}
+
+impl Debug for Crc32c {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Crc32c { .. }") }
+}
+
+impl Crc32c {
+    /// An empty running checksum.
+    pub const fn new() -> Crc32c { Crc32c { c: 0xffffffffu32 } }
+
+    /// The CRC-32C of `data`, in one call.
+    pub fn checksum<B: AsBytes>(data: B) -> u32 {
+        advance(CASTAGNOLI, 0xffffffffu32, data.byte_slice()) ^ 0xffffffffu32
+    }
+
+    /// Feed `data` in; call `finish` for the checksum.
+    pub fn update<B: AsBytes>(ref self, data: B) {
+        self.c = advance(CASTAGNOLI, self.c, data.byte_slice());
+    }
+
+    /// The CRC of everything fed so far; the state is not reset.
+    pub const fn finish(self) -> u32 { self.c ^ 0xffffffffu32 }
+}

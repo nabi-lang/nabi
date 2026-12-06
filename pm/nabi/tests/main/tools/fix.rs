@@ -92,3 +92,69 @@ fn fix_applies_lint_fixes_until_clean() {
     fails(&out, "to fix by hand first; nothing was changed");
     assert!(read(&main).contains("while true"));
 }
+
+const TYPOS: &str = "\
+//! app
+use core::str::StrBuf;
+
+struct Point { name: str; value: i32; }
+
+fn read() throws (IoError) -> i32 { 1 }
+
+fn count_items(n: i32) -> i32 { n }
+
+fn main() throws (IoError) {
+    let p: Pont = Point { name: \"a\", value: 2 };
+    let s = StrBuf::new();
+    let n = read();
+    let total = cout_items(n + p.valeu + s.lenn() as i32);
+    let here = Path::new(\"a\");
+    later = 2;
+    println(f\"{totl} {here} {later} {p.name}\");
+}
+";
+
+const TYPOS_FIXED: &str = "\
+//! app
+use core::str::StrBuf;
+use std::path::Path;
+
+struct Point { name: str; value: i32; }
+
+fn read() throws (IoError) -> i32 { 1 }
+
+fn count_items(n: i32) -> i32 { n }
+
+fn main() throws (IoError) {
+    let p: Point = Point { name: \"a\", value: 2 };
+    let s = StrBuf::new();
+    let n = try read();
+    let total = count_items(n + p.value + s.len() as i32);
+    let here = Path::new(\"a\");
+    let later = 2;
+    println(f\"{total} {here} {later} {p.name}\");
+}
+";
+
+/// An error's one sure fix (a close name, a missing `try` or `use`, a
+/// `let`) is applied; one with a choice of fixes stops it.
+#[test]
+fn fix_applies_sure_error_fixes() {
+    let root = scratch("fix-errors");
+    let (home, dir) = (root.join("home"), root.join("app"));
+    write(&dir.join("nabi.nabion"), "Package { name: \"app\" }\n");
+    let main = dir.join("src/main.nabi");
+    write(&main, TYPOS);
+
+    let out = nabi(&home, &dir, &["fix", "--allow-dirty"]);
+    ok(&out);
+    assert_eq!(read(&main), TYPOS_FIXED);
+    ok(&nabi(&home, &dir, &["check"]));
+
+    // `cont` may be `count` or a new variable: left to the editor.
+    let both = "fn main() { let count = 1; cont = 2; println(f\"{count}\"); }\n";
+    write(&main, both);
+    let out = nabi(&home, &dir, &["fix", "--allow-dirty"]);
+    fails(&out, "to fix by hand first; nothing was changed");
+    assert_eq!(read(&main), both);
+}

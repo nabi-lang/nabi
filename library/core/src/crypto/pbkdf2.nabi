@@ -1,0 +1,162 @@
+//! PBKDF2 (RFC 8018) with HMAC over any `HashAlgorithm`: a key from a
+//! password, slowed by an iteration count. PBKDF2 costs time but no
+//! memory, so hardware built for it guesses passwords cheaply; prefer
+//! `argon2` for new password storage, and use PBKDF2 where a format or
+//! policy requires it. OWASP (2023) suggests at least 600 000
+//! iterations with SHA-256 and 210 000 with SHA-512.
+
+use core::crypto::HashAlgorithm;
+use core::crypto::Secret;
+use core::crypto::hmac::Hmac;
+use core::crypto::sha2::{Digest, IV256, IV384, IV512, compress256_words, compress512_words};
+
+/// `len` bytes of key from `password` and `salt` (16 random bytes or
+/// more, unique per password) after `iterations` rounds of
+/// HMAC-`alg`. Throws when `iterations` is 0 or `len` is more than
+/// `(2^32 - 1) * output_len`.
+pub fn derive<P: AsBytes, S: AsBytes>(alg: HashAlgorithm, password: P, salt: S, iterations: u32, len: usize) throws (ValueError) -> Secret {
+    if iterations == 0u32 {
+        throw ValueError::new("PBKDF2 iterations must be at least 1");
+    }
+    let ol = alg.output_len();
+    if (len as u64) > 0xffffffffu64 * (ol as u64) {
+        throw ValueError::new("PBKDF2 output too long");
+    }
+    let pw = password.byte_slice();
+    let base = Hmac::new(alg, pw);
+    let s = salt.byte_slice();
+    let out = Secret::zeroed(len);
+    // The iterations after the first run on the HMAC's two compression
+    // states directly: two compressions each, not a full HMAC.
+    let key = pad_key(alg, pw);
+    let at = 0usize;
+    let block = 1u32;
+    while at < len {
+        // U_1 = HMAC(password, salt || INT(block)).
+        let h = base;
+        h.update(s);
+        let c: [u8; 168] = [0u8; 168];
+        for i in 0..4 { c[i] = (block >> (24 - 8 * i) as u32) as u8; }
+        h.update_raw(c, 4);
+        let u1 = h.outer_raw().finish_raw();
+        let t = match alg {
+            HashAlgorithm::Sha256 => rounds256(key, u1, iterations),
+            HashAlgorithm::Sha384 => rounds512(key, u1, iterations, IV384, 6),
+            HashAlgorithm::Sha512 => rounds512(key, u1, iterations, IV512, 8),
+            _ => rounds(base, u1, iterations, ol),
+        };
+        for j in 0..ol {
+            if at < len {
+                out[at] = t[j];
+                at += 1;
+            }
+        }
+        block = block.wrapping_add(1u32);
+    }
+    out
+}
+
+/// The HMAC key, hashed when longer than the block, zero-padded.
+fn pad_key(alg: HashAlgorithm, k: Slice<u8>) -> [u8; 168] {
+    let kb: [u8; 168] = [0u8; 168];
+    if k.len() > alg.block_len() {
+        let d = Digest::new(alg);
+        d.update(k);
+        let h = d.finish_raw();
+        for i in 0..alg.output_len() { kb[i] = h[i]; }
+    } else {
+        for i in 0..k.len() { kb[i] = k[i]; }
+    }
+    kb
+}
+
+/// T = U_1 ^ ... ^ U_c through `Hmac`, for any hash.
+const fn rounds(base: Hmac, u1: [u8; 64], c: u32, ol: usize) -> [u8; 64] {
+    let t = u1;
+    let u: [u8; 168] = [0u8; 168];
+    for j in 0..ol { u[j] = u1[j]; }
+    for _ in 1u32..c {
+        let h = base;
+        h.update_raw(u, ol);
+        let d = h.outer_raw().finish_raw();
+        for j in 0..ol {
+            u[j] = d[j];
+            t[j] = t[j] ^ d[j];
+        }
+    }
+    t
+}
+
+/// `rounds` for HMAC-SHA-256.
+const fn rounds256(key: [u8; 168], u1: [u8; 64], c: u32) -> [u8; 64] {
+    let ki: [u32; 16] = [0u32; 16];
+    let ko: [u32; 16] = [0u32; 16];
+    for i in 0..16 {
+        let w = 0u32;
+        for j in 0..4 { w = (w << 8) | (key[4 * i + j] as u32); }
+        ki[i] = w ^ 0x36363636u32;
+        ko[i] = w ^ 0x5c5c5c5cu32;
+    }
+    let si = compress256_words(IV256, ki);
+    let so = compress256_words(IV256, ko);
+    // The second block of either hash: 32 bytes, the padding, and the
+    // length of 96 bytes in bits.
+    let m: [u32; 16] = [0u32; 16];
+    m[8] = 0x80000000u32;
+    m[15] = 768u32;
+    let t: [u32; 8] = [0u32; 8];
+    for i in 0..8 {
+        t[i] = ((u1[4 * i] as u32) << 24) | ((u1[4 * i + 1] as u32) << 16)
+            | ((u1[4 * i + 2] as u32) << 8) | (u1[4 * i + 3] as u32);
+        m[i] = t[i];
+    }
+    for _ in 1u32..c {
+        let x = compress256_words(si, m);
+        for i in 0..8 { m[i] = x[i]; }
+        let u = compress256_words(so, m);
+        for i in 0..8 {
+            m[i] = u[i];
+            t[i] = t[i] ^ u[i];
+        }
+    }
+    let out: [u8; 64] = [0u8; 64];
+    for i in 0..32 { out[i] = (t[i / 4] >> (24 - 8 * (i % 4)) as u32) as u8; }
+    out
+}
+
+/// `rounds` for HMAC-SHA-512 (`n` = 8 words, IV512) and HMAC-SHA-384
+/// (6, IV384).
+const fn rounds512(key: [u8; 168], u1: [u8; 64], c: u32, iv: [u64; 8], n: usize) -> [u8; 64] {
+    let ki: [u64; 16] = [0u64; 16];
+    let ko: [u64; 16] = [0u64; 16];
+    for i in 0..16 {
+        let w = 0u64;
+        for j in 0..8 { w = (w << 8) | (key[8 * i + j] as u64); }
+        ki[i] = w ^ 0x3636363636363636u64;
+        ko[i] = w ^ 0x5c5c5c5c5c5c5c5cu64;
+    }
+    let si = compress512_words(iv, ki);
+    let so = compress512_words(iv, ko);
+    let m: [u64; 16] = [0u64; 16];
+    m[n] = 0x8000000000000000u64;
+    m[15] = ((128 + 8 * n) * 8) as u64;
+    let t: [u64; 8] = [0u64; 8];
+    for i in 0..n {
+        let w = 0u64;
+        for j in 0..8 { w = (w << 8) | (u1[8 * i + j] as u64); }
+        t[i] = w;
+        m[i] = w;
+    }
+    for _ in 1u32..c {
+        let x = compress512_words(si, m);
+        for i in 0..n { m[i] = x[i]; }
+        let u = compress512_words(so, m);
+        for i in 0..n {
+            m[i] = u[i];
+            t[i] = t[i] ^ u[i];
+        }
+    }
+    let out: [u8; 64] = [0u8; 64];
+    for i in 0..8 * n { out[i] = (t[i / 8] >> (56 - 8 * (i % 8)) as u64) as u8; }
+    out
+}

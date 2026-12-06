@@ -12,6 +12,7 @@ pub(crate) fn check_unresolved_types(
     spans: &HashMap<String, nabic_diagnostic::Span>,
     generics_of: &dyn Fn(&str) -> Option<(nabic_ast::Generics, nabic_diagnostic::Span)>,
     names: &TypeNames,
+    sources: &nabic_diagnostic::SourceMap,
 ) {
     // Report each unknown name at the first item naming it, not at the
     // thread-local current span (whatever pass ran last).
@@ -131,23 +132,21 @@ pub(crate) fn check_unresolved_types(
                 .iter()
                 .copied()
                 .filter(|n| module.type_visibility.get(*n) == Some(&Visibility::Pub));
-            if let Some(h) = crate::lower::wide_int_help(&t) {
-                d.with_help(h)
-            } else if let Some(h) = tier_type_help(&t, &named) {
-                d.with_help(h)
-            } else if let Some(h) = resolve::own_library_import(&t, public) {
-                d.with_help(h)
-            } else if let Some(h) = crate::lower::join_help(
-                (!t.contains("::"))
-                    .then(|| names.import_help(&at, names.type_leaf(&t), |k| names.type_vis(k)))
-                    .flatten(),
-                nabic_diagnostic::suggest(leaf_name(&t), known.iter().copied())
-                    .map(|s| format!("did you mean `{s}`?")),
-            ) {
-                d.with_help(h)
-            } else {
-                d
-            }
+            let help = crate::lower::wide_int_help(&t)
+                .or_else(|| tier_type_help(&t, &named))
+                .or_else(|| resolve::own_library_import(&t, public))
+                .or_else(|| {
+                    crate::lower::join_help(
+                        (!t.contains("::"))
+                            .then(|| {
+                                names.import_help(&at, names.type_leaf(&t), |k| names.type_vis(k))
+                            })
+                            .flatten(),
+                        nabic_diagnostic::suggest(leaf_name(&t), known.iter().copied())
+                            .map(|s| format!("did you mean `{s}`?")),
+                    )
+                });
+            crate::lower::with_name_help(d, sources, span, &t, help)
         };
         diags.push(d);
         reported.push(t);

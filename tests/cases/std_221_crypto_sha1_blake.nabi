@@ -1,0 +1,165 @@
+// expect-exit: 0
+// expect-stdout:
+// sha1 empty da39a3ee5e6b4b0d3255bfef95601890afd80709
+// sha1 abc a9993e364706816aba3e25717850c26c9cd0d89d
+// sha1 two 84983e441c3bd26ebaae4aa1f95129e5e54670f1
+// sha1 rfc3174-4 dea356a2cddd90c7a7ecedc5ebb563934f460452
+// sha1 million-a 34aa973cd4c4daa4f61eeb2bdbad27316534016f
+// sha1 fork true true 20
+// websocket accept s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+// blake2b abc ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923
+// blake2b empty 786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce
+// blake2b kat 0 10ebb67700b1868efb4417987acf4690ae9d972fb7a590c2f02871799aaa4786b5e996e8f0f4eb981fc214b005f42d2ff4233499391653df7aefcbc13fc51568
+// blake2b kat 1 961f6dd1e4dd30f63901690c512e78e4b45e4742ed197c3c5e45c549fd25f2e4187b0bc9fe30492b16b0d0bc4ef9b0f34c7003fac09a5ef1532e69430234cebd
+// blake2b kat 255 142709d62e28fcccd0af97fad0f8465b971e82201dc51070faa0372aa43e92484be1c1e73ba10906d5d1853db6a4106e0a7bf9800d373d6dee2d46d62ef2a461
+// blake2b-256 abc bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319
+// blake2b-160 keyed 489bfaab44c5cb3080ed2649fac2cdab75298f72 20
+// blake2b split true
+// blake2b errors: BLAKE2b output length must be 1 to 64 bytes / BLAKE2b output length must be 1 to 64 bytes / BLAKE2b key must be at most 64 bytes
+// b3 0 af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262 92b2b75604ed3c761f9d6f62392c8a9227ad0ea3f09573e783f1498a4ed60d26 2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d
+// b3 1 2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213 6d7878dfff2f485635d39013278ae14f1454b8c0a3a2d34bc1ab38228a80c95b b3e2e340a117a499c6cf2398a19ee0d29cca2bb7404c73063382693bf66cb06c
+// b3 63 e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b bb1eb5d4afa793c1ebdd9fb08def6c36d10096986ae0cfe148cd101170ce37ae b6451e30b953c206e34644c6803724e9d2725e0893039cfc49584f991f451af3
+// b3 64 4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98 ba8ced36f327700d213f120b1a207a3b8c04330528586f414d09f2f7d9ccb7e6 a5c4a7053fa86b64746d4bb688d06ad1f02a18fce9afd3e818fefaa7126bf73e
+// b3 65 de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee c0a4edefa2d2accb9277c371ac12fcdbb52988a86edc54f0716e1591b4326e72 51fd05c3c1cfbc8ed67d139ad76f5cf8236cd2acd26627a30c104dfd9d3ff8a8
+// b3 1023 10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11 c951ecdf03288d0fcc96ee3413563d8a6d3589547f2c2fb36d9786470f1b9d6e 74a16c1c3d44368a86e1ca6df64be6a2f64cce8f09220787450722d85725dea5
+// b3 1024 42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7 75c46f6f3d9eb4f55ecaaee480db732e6c2105546f1e675003687c31719c7ba4 7356cd7720d5b66b6d0697eb3177d9f8d73a4a5c5e968896eb6a689684302706
+// b3 1025 d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444 357dc55de0c7e382c900fd6e320acc04146be01db6a8ce7210b7189bd664ea69 effaa245f065fbf82ac186839a249707c3bddf6d3fdda22d1b95a3c970379bcb
+// b3 2048 e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a 879cf1fa2ea0e79126cb1063617a05b6ad9d0b696d0d757cf053439f60a99dd1 7b2945cb4fef70885cc5d78a87bf6f6207dd901ff239201351ffac04e1088a23
+// b3 2049 5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030 9f29700902f7c86e514ddc4df1e3049f258b2472b6dd5267f61bf13983b78dd5 2ea477c5515cc3dd606512ee72bb3e0e758cfae7232826f35fb98ca1bcbdf273
+// b3 3072 b98cb0ff3623be03326b373de6b9095218513e64f1ee2edd2525c7ad1e5cffd2 044a0e7b172a312dc02a4c9a818c036ffa2776368d7f528268d2e6b5df191770 050df97f8c2ead654d9bb3ab8c9178edcd902a32f8495949feadcc1e0480c46b
+// b3 3073 7124b49501012f81cc7f11ca069ec9226cecb8a2c850cfe644e327d22d3e1cd3 68dede9bef00ba89e43f31a6825f4cf433389fedae75c04ee9f0cf16a427c95a 72613c9ec9ff7e40f8f5c173784c532ad852e827dba2bf85b2ab4b76f7079081
+// b3 8193 bab6c09cb8ce8cf459261398d2e7aef35700bf488116ceb94a36d0f5f1b7bc3b 954a2a75420c8d6547e3ba5b98d963e6fa6491addc8c023189cc519821b4a1f5 af1e0346e389b17c23200270a64aa4e1ead98c61695d917de7d5b00491c9b0f1
+// b3 31744 62b6960e1a44bcc1eb1a611a8d6235b6b4b78f32e7abc4fb4c6cdcce94895c47 efa53b389ab67c593dba624d898d0f7353ab99e4ac9d42302ee64cbf9939a419 39772aef80e0ebe60596361e45b061e8f417429d529171b6764468c22928e28e
+// b3 xof 0 af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262e00f03e7b69af26b7faaf09fcd333050338ddfe085b8cc869ca98b206c08243a26f5487789e8f660afe6c99ef9e0c52b92e7393024a80459cf91f476f9ffdbda7001c22e159b402631f277ca96f2defdf1078282314e763699a31c5363165421cce14d
+// b3 keyed xof 0 92b2b75604ed3c761f9d6f62392c8a9227ad0ea3f09573e783f1498a4ed60d26b18171a2f22a4b94822c701f107153dba24918c4bae4d2945c20ece13387627d3b73cbf97b797d5e59948c7ef788f54372df45e45e4293c7dc18c1d41144a9758be58960856be1eabbe22c2653190de560ca3b2ac4aa692a9210694254c371e851bc8f
+// b3 derive xof 0 2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d905630c8be290dfcf3e6842f13bddd573c098c3f17361f1f206b8cad9d088aa4a3f746752c6b0ce6a83b0da81d59649257cdf8eb3e9f7d4998e41021fac119deefb896224ac99f860011f73609e6e0e4540f93b273e56547dfd3aa1a035ba6689d89a0
+// b3 xof 1025 d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444f4c4a22b4b399155358a994e52bf255de60035742ec71bd08ac275a1b51cc6bfe332b0ef84b409108cda080e6269ed4b3e2c3f7d722aa4cdc98d16deb554e5627be8f955c98e1d5f9565a9194cad0c4285f93700062d9595adb992ae68ff12800ab67a
+// b3 keyed xof 1025 357dc55de0c7e382c900fd6e320acc04146be01db6a8ce7210b7189bd664ea69362396b77fdc0d2634a552970843722066c3c15902ae5097e00ff53f1e116f1cd5352720113a837ab2452cafbde4d54085d9cf5d21ca613071551b25d52e69d6c81123872b6f19cd3bc1333edf0c52b94de23ba772cf82636cff4542540a7738d5b930
+// b3 derive xof 1025 effaa245f065fbf82ac186839a249707c3bddf6d3fdda22d1b95a3c970379bcb5d31013a167509e9066273ab6e2123bc835b408b067d88f96addb550d96b6852dad38e320b9d940f86db74d398c770f462118b35d2724efa13da97194491d96dd37c3c09cbef665953f2ee85ec83d88b88d11547a6f911c8217cca46defa2751e7f3ad
+// b3 split true true true
+// b3 fork true
+// b3 key error: BLAKE3 key must be 32 bytes
+// b3 consts 20 64 32
+
+// SHA-1 (FIPS 180-4 / RFC 3174 examples, the RFC 6455 handshake),
+// BLAKE2b (RFC 7693 appendix A, the reference blake2b-kat.txt keyed
+// cases, other lengths from Python's hashlib) and BLAKE3 (a subset of
+// the official test_vectors.json: input byte i is i % 251, the key and
+// context are the file's).
+use core::crypto::{Sha1, Blake2b, Blake3};
+
+fn hex<B: convert::AsBytes>(b: B) -> str { encoding::hex::encode(b) }
+
+fn input(n: usize) -> List<u8> {
+    let l: List<u8> = List::with_capacity(n);
+    for i in 0..n { l.push((i % 251) as u8); }
+    l
+}
+
+fn seq(n: usize) -> List<u8> {
+    let l: List<u8> = [];
+    for i in 0..n { l.push(i as u8); }
+    l
+}
+
+fn main() {
+    println(f"sha1 empty {hex(Sha1::digest(""))}");
+    println(f"sha1 abc {hex(Sha1::digest("abc"))}");
+    println(f"sha1 two {hex(Sha1::digest("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))}");
+    println(f"sha1 rfc3174-4 {hex(Sha1::digest("01234567".repeat(80)))}");
+    let h = Sha1::new();
+    let chunk = "a".repeat(1000);
+    for _ in 0..1000 { h.update(chunk); }
+    println(f"sha1 million-a {hex(h.finish())}");
+    let a = Sha1::new();
+    a.update("ab");
+    let b = a;
+    a.update("c");
+    b.update("c");
+    println(f"sha1 fork {a.finish() == Sha1::digest("abc")} {b.finish() == a.finish()} {Sha1::OUTPUT_LEN}");
+    let key = "dGhlIHNhbXBsZSBub25jZQ==";
+    println(f"websocket accept {encoding::base64::encode(Sha1::digest(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))}");
+
+    println(f"blake2b abc {hex(Blake2b::digest("abc"))}");
+    println(f"blake2b empty {hex(Blake2b::digest(""))}");
+    let k64 = seq(64);
+    for n in [0usize, 1, 255] {
+        let m = try! Blake2b::new_keyed(k64, 64);
+        m.update(seq(n));
+        println(f"blake2b kat {n} {hex(m.finish())}");
+    }
+    let s = try! Blake2b::new(32);
+    s.update("abc");
+    println(f"blake2b-256 abc {hex(s.finish())}");
+    let k = try! Blake2b::new_keyed("key", 20);
+    k.update(input(1000));
+    println(f"blake2b-160 keyed {hex(k.finish())} {k.output_len()}");
+    // Splits around the 128-byte block, whose last one is compressed
+    // differently.
+    let all = input(1000);
+    let whole = Blake2b::digest(all);
+    let ok = true;
+    for cut in [0usize, 1, 127, 128, 129, 256, 999, 1000] {
+        let p = try! Blake2b::new(64);
+        p.update(all[0:cut]);
+        p.update(all[cut:1000]);
+        ok = ok && p.finish() == whole;
+    }
+    println(f"blake2b split {ok}");
+    let e1 = "";
+    let e2 = "";
+    let e3 = "";
+    try Blake2b::new(0) catch e { e1 = e.to_str(); };
+    try Blake2b::new(65) catch e { e2 = e.to_str(); };
+    try Blake2b::new_keyed(seq(65), 64) catch e { e3 = e.to_str(); };
+    println(f"blake2b errors: {e1} / {e2} / {e3}");
+
+    let bkey = "whats the Elvish word for friend";
+    let ctx = "BLAKE3 2019-12-27 16:29:52 test vectors context";
+    for n in [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 3072, 3073, 8193, 31744] {
+        let x = input(n);
+        let kh = try! Blake3::keyed_hash(bkey, x);
+        let dk = Blake3::derive_key(ctx, x, 32);
+        println(f"b3 {n} {hex(Blake3::digest(x))} {hex(kh)} {hex(dk)}");
+    }
+    for n in [0usize, 1025] {
+        let x = input(n);
+        let h = Blake3::new();
+        h.update(x);
+        println(f"b3 xof {n} {hex(h.finish_xof(131))}");
+        let kh = try! Blake3::new_keyed(bkey);
+        kh.update(x);
+        println(f"b3 keyed xof {n} {hex(kh.finish_xof(131))}");
+        println(f"b3 derive xof {n} {hex(Blake3::derive_key(ctx, x, 131))}");
+    }
+    // Splits at chunk (1024) and block (64) edges and in odd pieces.
+    let big = input(31744);
+    let want = Blake3::digest(big);
+    let edges = true;
+    for cut in [1usize, 63, 64, 65, 1023, 1024, 1025, 2048, 4096, 31743] {
+        let p = Blake3::new();
+        p.update(big[0:cut]);
+        p.update(big[cut:31744]);
+        edges = edges && p.finish() == want;
+    }
+    let odd = Blake3::new();
+    let at = 0usize;
+    let step = 1usize;
+    while at < 31744 {
+        let to = if at + step > 31744 { 31744 } else { at + step };
+        odd.update(big[at:to]);
+        at = to;
+        step = step * 3 % 1999 + 1;
+    }
+    let xof = Blake3::new();
+    xof.update(big);
+    println(f"b3 split {edges} {odd.finish() == want} {xof.finish_xof(32) == want}");
+    let f = Blake3::new();
+    f.update("ab");
+    let g = f;
+    f.update("c");
+    g.update("c");
+    println(f"b3 fork {f.finish() == g.finish()}");
+    try Blake3::new_keyed(seq(31)) catch e { println(f"b3 key error: {e}"); };
+    println(f"b3 consts {Sha1::OUTPUT_LEN} {Blake2b::OUTPUT_LEN} {Blake3::OUTPUT_LEN}");
+}

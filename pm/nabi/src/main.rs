@@ -11,11 +11,11 @@ fn main() {
         let what = "internal error";
         let host = env!("NABI_HOST");
         eprintln!("{}", nabic_core::ice_report("nabi", what, version, host));
-        std::process::exit(nabic_core::ICE_EXIT);
+        nabic_core::timing::exit(nabic_core::ICE_EXIT);
     }));
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if let Some(code) = nabi::proxy(&args) {
-        std::process::exit(code);
+        nabic_core::timing::exit(code);
     }
-    std::process::exit(nabi::main_with_os(args));
+    nabic_core::timing::exit(nabi::main_with_os(args));
 }

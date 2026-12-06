@@ -279,16 +279,21 @@ fn finish(
         "wasm32" => isa::wasm::emit,
         _ => isa::a64::emit,
     };
-    let mut c = module::compile(module, opts, sources, unit, &mut { emit }, false);
+    let mut c = nabic_diagnostic::time("codegen", || {
+        module::compile(module, opts, sources, unit, &mut { emit }, false)
+    });
     // COFF: `CodeView`, which Windows debuggers read, below.
     if opts.debug && !c.obj.coff {
-        debug::dwarf::write(&mut c.obj, module, sources);
+        nabic_diagnostic::time("debug info", || {
+            debug::dwarf::write(&mut c.obj, module, sources);
+        });
     }
     if let Some(d) = nabic_codegen::codegen_error(std::mem::take(&mut c.errors)) {
         return Err(d);
     }
     if c.obj.wasm.is_some() {
-        let (object, asm) = isa::wasm::object::write_listed(&c.obj);
+        let (object, asm) =
+            nabic_diagnostic::time("object", || isa::wasm::object::write_listed(&c.obj));
         return Ok(Output {
             object,
             gc_types: c.gc_types.len() as u32,
@@ -298,19 +303,21 @@ fn finish(
         });
     }
     let mut asm = c.obj.asm.take();
-    obj::objc::define(&mut c.obj);
-    c.obj.drop_unreferenced();
-    let object = if c.obj.coff {
-        let cv = opts
-            .debug
-            .then(|| debug::codeview::write(&c.obj, module, sources))
-            .flatten();
-        obj::coff::write(&c.obj, cv.as_ref())
-    } else if c.obj.elf {
-        obj::elf::write(&c.obj)
-    } else {
-        obj::macho::write(&c.obj)
-    };
+    let object = nabic_diagnostic::time("object", || {
+        obj::objc::define(&mut c.obj);
+        c.obj.drop_unreferenced();
+        if c.obj.coff {
+            let cv = opts
+                .debug
+                .then(|| debug::codeview::write(&c.obj, module, sources))
+                .flatten();
+            obj::coff::write(&c.obj, cv.as_ref())
+        } else if c.obj.elf {
+            obj::elf::write(&c.obj)
+        } else {
+            obj::macho::write(&c.obj)
+        }
+    });
     if c.obj.src.is_some() {
         asm = Some(asm::source::write(&c.obj, &object));
     }

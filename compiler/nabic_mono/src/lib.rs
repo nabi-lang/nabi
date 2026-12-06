@@ -26,7 +26,9 @@ impl nabic_typeck::Mono for Hook {
         args: &[HirExpr],
         span: nabic_diagnostic::Span,
     ) -> Option<(nabic_ir_common::FunctionId, HirTy)> {
-        instance::monomorphize_on(ctx, fn_def, self_ty, self_hint, args, span)
+        nabic_core::timing::time_outer("mono", || {
+            instance::monomorphize_on(ctx, fn_def, self_ty, self_hint, args, span)
+        })
     }
 
     fn bind_self(
@@ -98,6 +100,6 @@ impl nabic_typeck::Mono for Hook {
         ctx: &lower::LowerCtx<'_>,
         p: &lower::mono::OpenInst,
     ) -> Option<nabic_ir_common::FunctionId> {
-        instance::solve_instance(ctx, p)
+        nabic_core::timing::time_outer("mono", || instance::solve_instance(ctx, p))
     }
 }

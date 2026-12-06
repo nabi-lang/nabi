@@ -211,6 +211,7 @@ pub(crate) fn each<T: Send>(
     let chunks: Vec<std::sync::Mutex<&mut [MirFunction]>> =
         fs.chunks_mut(CHUNK).map(std::sync::Mutex::new).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let passes = nabic_core::timing::passes();
     let mut done: Vec<(usize, T)> = std::thread::scope(|s| {
         let mut workers = Vec::new();
         for _ in 0..cores.min(n / (MIN / 2)) {
@@ -218,6 +219,7 @@ pub(crate) fn each<T: Send>(
                 // Passes recurse over the MIR as the compile thread does.
                 .stack_size(256 << 20)
                 .spawn_scoped(s, || {
+                    nabic_core::timing::adopt(passes.clone());
                     let mut out = Vec::new();
                     loop {
                         let c = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

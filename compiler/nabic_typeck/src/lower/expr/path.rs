@@ -816,13 +816,17 @@ pub(crate) fn lower_path(
         .filter(|_| segs.len() == 1)
         .and_then(|n| ctx.variant_not_in_scope(n))
     {
-        return ctx.unknown_name(Code::UNRESOLVED_VARIANT, span, msg, Some(help));
+        let e = ctx.unknown_name(Code::UNRESOLVED_VARIANT, span, msg, Some(help.clone()));
+        ctx.name_fixes_last(span, &segs, Some(&help));
+        return e;
     }
     let help = ctx.value_help(&segs);
-    ctx.unknown_name(
+    let e = ctx.unknown_name(
         Code::UNRESOLVED_NAME,
         span,
         format!("cannot find value `{}` in this scope", segs.join("::")),
-        help,
-    )
+        help.clone(),
+    );
+    ctx.name_fixes_last(span, &segs, help.as_deref());
+    e
 }

@@ -134,7 +134,7 @@ fn member_completion_without_a_compile() {
             Some(&good),
             &[],
         );
-        let labels: Vec<&str> = found.iter().map(|c| c.0.as_str()).collect();
+        let labels: Vec<&str> = found.iter().map(|c| c.label.as_str()).collect();
         for m in ["x", "y", "sum"] {
             assert!(labels.contains(&m), "{typed}: {labels:?}");
         }

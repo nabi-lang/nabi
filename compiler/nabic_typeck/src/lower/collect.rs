@@ -493,7 +493,7 @@ pub fn lower_full(
     input: &crate::HirInput,
     sources: &nabic_diagnostic::SourceMap,
 ) -> HirModule {
-    let collect_started = nabic_diagnostic::time_passes().then(std::time::Instant::now);
+    let collect_started = nabic_core::timing::start("hir collect");
     resolve::set_packages(input.packages.clone());
     resolve::set_scopes(input.scopes.clone());
     resolve::set_own_library(input.own_library.clone());
@@ -627,12 +627,7 @@ pub fn lower_full(
         Ok(c) => c,
         Err(m) => return *m,
     };
-    if let Some(t) = collect_started {
-        eprintln!(
-            "time: {:>9.1}ms  hir collect",
-            t.elapsed().as_secs_f64() * 1e3
-        );
-    }
+    drop(collect_started);
     let mut module = finish(c, [lib, user], raw_uses, &at);
     crate::lower::metause::note(&meta_sites, &mut module.diagnostics);
     module
@@ -1063,6 +1058,7 @@ fn finish<'a>(
         &names.unknown_spans.take(),
         &generics_of,
         &names,
+        sources,
     );
     check_static_cycles(&mut module);
     check_value_types(&mut module);

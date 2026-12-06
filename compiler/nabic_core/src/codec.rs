@@ -363,8 +363,11 @@ impl<T: Codec> Codec for Option<T> {
 }
 
 /// A value read from its encoding when first used (`Dec::keep`), else
-/// at once. Its position-free encoding is its fingerprint.
-pub struct Lazy<T> {
+/// at once. Its position-free encoding is its fingerprint. Clones share
+/// the value (and its one read) until one is written to.
+pub struct Lazy<T>(std::sync::Arc<Shared<T>>);
+
+struct Shared<T> {
     value: std::sync::OnceLock<T>,
     /// Where its encoding lies in `Keep::buf`, until read.
     src: Option<(Keep, usize, usize)>,
@@ -373,18 +376,18 @@ pub struct Lazy<T> {
 
 impl<T> Lazy<T> {
     pub fn new(v: T) -> Self {
-        Self {
+        Self(std::sync::Arc::new(Shared {
             value: std::sync::OnceLock::from(v),
             src: None,
             fp: std::sync::OnceLock::new(),
-        }
+        }))
     }
 }
 
 impl<T: Codec> Lazy<T> {
     fn get(&self) -> &T {
-        self.value.get_or_init(|| {
-            let (keep, a, b) = self.src.as_ref().expect("a lazy value has a source");
+        self.0.value.get_or_init(|| {
+            let (keep, a, b) = self.0.src.as_ref().expect("a lazy value has a source");
             let mut d = Dec::new(&keep.buf[*a..*b]);
             d.files = keep.files.as_deref();
             d.keep = Some(keep.clone());
@@ -396,19 +399,24 @@ impl<T: Codec> Lazy<T> {
         })
     }
 
-    /// The value, read if not yet.
-    pub fn into_inner(self) -> T {
-        self.get();
-        self.value.into_inner().expect("read above")
-    }
-
     /// A hash of its position-free encoding.
     pub fn fingerprint(&self) -> u64 {
-        *self.fp.get_or_init(|| {
+        *self.0.fp.get_or_init(|| {
             let mut e = Enc::new(false);
             self.get().enc(&mut e);
             crate::hash::fast(&e.buf)
         })
+    }
+}
+
+impl<T: Codec + Clone> Lazy<T> {
+    /// The value, read if not yet.
+    pub fn into_inner(self) -> T {
+        self.get();
+        match std::sync::Arc::try_unwrap(self.0) {
+            Ok(s) => s.value.into_inner().expect("read above"),
+            Err(shared) => shared.value.get().expect("read above").clone(),
+        }
     }
 }
 
@@ -419,26 +427,23 @@ impl<T: Codec> std::ops::Deref for Lazy<T> {
     }
 }
 
-impl<T: Codec> std::ops::DerefMut for Lazy<T> {
+impl<T: Codec + Clone> std::ops::DerefMut for Lazy<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.get();
-        self.src = None;
-        self.fp = std::sync::OnceLock::new();
-        self.value.get_mut().expect("read above")
+        if std::sync::Arc::get_mut(&mut self.0).is_none() {
+            // Shared: written to, it becomes its own copy.
+            *self = Self::new(self.get().clone());
+        }
+        let s = std::sync::Arc::get_mut(&mut self.0).expect("not shared");
+        s.src = None;
+        s.fp = std::sync::OnceLock::new();
+        s.value.get_mut().expect("read above")
     }
 }
 
-impl<T: Clone> Clone for Lazy<T> {
+impl<T> Clone for Lazy<T> {
     fn clone(&self) -> Self {
-        Self {
-            value: self.value.clone(),
-            src: if self.value.get().is_some() {
-                None
-            } else {
-                self.src.clone()
-            },
-            fp: self.fp.clone(),
-        }
+        Self(std::sync::Arc::clone(&self.0))
     }
 }
 
@@ -483,11 +488,11 @@ impl<T: Codec> Codec for Lazy<T> {
         if a + n > keep.buf.len() {
             return None;
         }
-        Some(Self {
+        Some(Self(std::sync::Arc::new(Shared {
             value: std::sync::OnceLock::new(),
             src: Some((keep, a, a + n)),
             fp: std::sync::OnceLock::from(fp),
-        })
+        })))
     }
 }
 
@@ -743,13 +748,18 @@ mod tests {
         let (lazy, n) = <(Lazy<String>, u32)>::dec(&mut dec).unwrap();
         assert!(dec.done());
         assert_eq!(n, 7);
-        assert!(lazy.value.get().is_none());
+        assert!(lazy.0.value.get().is_none());
         // The fingerprint is kept, not read.
         assert_eq!(enc(&(lazy.clone(), 7), false), enc(&value(), false));
-        assert!(lazy.value.get().is_none());
+        assert!(lazy.0.value.get().is_none());
         assert_eq!(*lazy, "body");
-        let mut changed = lazy;
+        // A clone shares the read; a write copies first.
+        let mut changed = lazy.clone();
+        assert!(std::sync::Arc::ptr_eq(&lazy.0, &changed.0));
         changed.push('!');
+        assert_eq!(*lazy, "body");
+        assert_eq!(*changed, "body!");
+        assert_eq!(enc(&(lazy, 7), false), enc(&value(), false));
         assert_ne!(enc(&(changed, 7), false), enc(&value(), false));
         // A frame that runs past the bytes is a miss.
         let mut cut = Dec::new(&buf[..buf.len() - 2]);

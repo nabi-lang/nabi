@@ -54,5 +54,5 @@ pub fn cmd_check(mut a: Args, codegen: bool) {
         );
     }
     finished(&a, started);
-    process::exit(i32::from(errors > 0));
+    nabic_core::timing::exit(i32::from(errors > 0));
 }

@@ -88,7 +88,7 @@ pub fn settle() {
     let (Some(dir), Some(max)) = (crate::cache_dir(), max_size()) else {
         return;
     };
-    settle_in(&dir, n, max, GRACE);
+    nabic_diagnostic::time("cache settle", || settle_in(&dir, n, max, GRACE));
 }
 
 /// `settle` for the cache at `dir`; whether it scanned.

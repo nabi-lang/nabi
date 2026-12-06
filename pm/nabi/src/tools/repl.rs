@@ -5,7 +5,6 @@ use nabic::{Args, VERSION, discover_at, fail, lib_name, prebuild, usage_error, w
 use nabic_interface::Package;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::process;
 
 pub(crate) fn cmd_repl(mut a: Args, packages: nabirepl::Packages) {
     // Standard input is the cell input.
@@ -57,7 +56,7 @@ pub(crate) fn cmd_repl(mut a: Args, packages: nabirepl::Packages) {
         package,
         banner: (interactive && std::io::stdout().is_terminal() && !a.quiet).then(banner),
     };
-    process::exit(nabirepl::main(
+    nabic_core::timing::exit(nabirepl::main(
         a.bootstrap,
         a.externs,
         deps,
@@ -160,7 +159,7 @@ pub(crate) fn cmd_jupyter(mut a: Args, packages: nabirepl::Packages) {
         package: None,
         banner: Some(banner()),
     };
-    process::exit(nabirepl_jupyter::serve(
+    nabic_core::timing::exit(nabirepl_jupyter::serve(
         &file,
         a.bootstrap,
         a.externs,

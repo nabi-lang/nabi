@@ -1,5 +1,5 @@
 //! Language server over stdio (JSON-RPC 2.0 with `Content-Length`
-//! framing, `nabils_protocol`), full-text sync.
+//! framing, `nabils_protocol`), incremental text sync.
 //!
 //! Checks (`analysis::check`: front end and lints, no codegen) run in the
 //! background, one at a time, on the latest text; queries answer at once
@@ -8,10 +8,23 @@
 
 mod actions;
 mod calls;
+mod completion;
 mod definition;
+mod derive;
 mod diagnostics;
+mod extract;
+mod folding;
+mod highlight;
 mod hints;
+mod imports;
+mod inline;
+mod lens;
+mod lines;
+mod links;
+mod members;
 mod references;
+mod scope;
+mod selection;
 mod signature;
 mod symbols;
 #[cfg(test)]
@@ -40,7 +53,7 @@ use nabic_tools::cursor::{
 };
 use nabic_tools::hover::{Member, hover, indexed_member, macro_hover, member_at};
 use nabic_tools::lint::Levels;
-use nabils_protocol::{line_col, offset, path_uri, range, read_message, uri_path, write_message};
+use nabils_protocol::{offset, path_uri, range, read_message, uri_path, write_message};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -109,6 +122,15 @@ pub struct Externs {
 /// package, the environment's).
 pub type Deps = Box<dyn FnMut(&Path) -> Result<Externs, String> + Send>;
 
+/// What the client said it can do at `initialize`.
+#[derive(Default)]
+struct Client {
+    /// It registers file watchers on request.
+    watch: bool,
+    /// It takes snippets in completion items.
+    snippets: bool,
+}
+
 struct Server<W> {
     out: W,
     bootstrap: Vec<PathBuf>,
@@ -119,8 +141,7 @@ struct Server<W> {
     resolved: HashMap<PathBuf, Externs>,
     /// The editor's workspace folders.
     folders: Vec<PathBuf>,
-    /// The client registers file watchers on request.
-    watch: bool,
+    client: Client,
     levels: Levels,
     docs: HashMap<String, Doc>,
     /// Operator tokens by package directory (`operator_tokens`), until
@@ -137,6 +158,12 @@ struct Server<W> {
     seq: u64,
     /// The last buffer edit.
     edited: Option<Instant>,
+    /// The last semantic tokens sent for each buffer, and their result id.
+    tokens: HashMap<String, (String, Vec<u32>)>,
+    /// Semantic token results sent so far.
+    token_ids: u64,
+    /// The code lens commands the client runs (`lens`).
+    commands: Vec<String>,
 }
 
 /// Serve `input` until `exit` or EOF, linting at `levels`; exit code 0
@@ -188,7 +215,7 @@ pub fn serve_with(
         deps,
         resolved: HashMap::default(),
         folders: Vec::new(),
-        watch: false,
+        client: Client::default(),
         levels: levels.into(),
         docs: HashMap::default(),
         ops: HashMap::default(),
@@ -198,6 +225,9 @@ pub fn serve_with(
         running: None,
         seq: 0,
         edited: None,
+        tokens: HashMap::default(),
+        token_ids: 0,
+        commands: Vec::new(),
     };
     let mut ended = false;
     loop {
@@ -299,10 +329,10 @@ impl<W: Write> Server<W> {
             "" if !matches!(id, Json::Null) => return None,
             "initialize" => {
                 self.workspace(params);
-                Self::initialize_result()
+                self.initialize_result()
             }
             "initialized" => {
-                if self.watch {
+                if self.client.watch {
                     self.watch_manifests();
                 }
                 return None;
@@ -351,14 +381,16 @@ impl<W: Write> Server<W> {
             "exit" => return Some(i32::from(!self.shutdown)),
             "textDocument/didOpen" | "textDocument/didChange" => {
                 let text = if method == "textDocument/didOpen" {
-                    params.get("textDocument").get("text")
+                    params
+                        .get("textDocument")
+                        .get("text")
+                        .as_str()
+                        .map(str::to_owned)
                 } else {
-                    match params.get("contentChanges") {
-                        Json::Arr(cs) => cs.last().map_or(&Json::Null, |c| c.get("text")),
-                        _ => &Json::Null,
-                    }
+                    let old = self.docs.get(&uri).map_or("", |d| d.text.as_str());
+                    apply_changes(old, params.get("contentChanges"))
                 };
-                if let Some(text) = text.as_str() {
+                if let Some(text) = text {
                     let path = uri_path(&uri);
                     let doc = self.docs.entry(uri).or_insert(Doc {
                         text: String::new(),
@@ -371,7 +403,7 @@ impl<W: Write> Server<W> {
                         asked: 0,
                         moved: None,
                     });
-                    text.clone_into(&mut doc.text);
+                    doc.text = text;
                     doc.dirty = true;
                     self.edited = Some(Instant::now());
                     self.invalidate(&path);
@@ -380,18 +412,53 @@ impl<W: Write> Server<W> {
             }
             "textDocument/didClose" => {
                 self.docs.remove(&uri);
+                self.tokens.remove(&uri);
                 self.invalidate(&uri_path(&uri));
                 self.publish(&uri, Vec::new());
                 return None;
             }
-            "textDocument/semanticTokens/full" => {
-                let ops = self.operator_tokens(&uri_path(&uri));
-                let data = self
+            "textDocument/semanticTokens/full"
+            | "textDocument/semanticTokens/full/delta"
+            | "textDocument/semanticTokens/range" => self.semantic(method, &uri, params),
+            "textDocument/foldingRange" => {
+                let found = self
                     .docs
                     .get(&uri)
-                    .map(|d| semantic_tokens(&d.text, &ops))
-                    .unwrap_or_default();
-                Json::obj([("data", Json::Arr(data.into_iter().map(Json::num).collect()))])
+                    .map(|d| folding::folding_ranges(&d.text));
+                Json::Arr(found.unwrap_or_default())
+            }
+            "textDocument/selectionRange" => {
+                let found = self.docs.get(&uri).map(|d| {
+                    let at: Vec<usize> = match params.get("positions") {
+                        Json::Arr(ps) => ps.iter().map(|p| pos_offset(&d.text, p)).collect(),
+                        _ => Vec::new(),
+                    };
+                    selection::selection_ranges(&d.text, &at)
+                });
+                Json::Arr(found.unwrap_or_default())
+            }
+            "textDocument/documentHighlight" => {
+                let ops = self.operator_tokens(&uri_path(&uri));
+                let key = uri_path(&uri).display().to_string();
+                let found = self.docs.get(&uri).map(|d| {
+                    let off = pos_offset(&d.text, params.get("position"));
+                    highlight::highlights(d, &key, off, &ops)
+                });
+                Json::Arr(found.unwrap_or_default())
+            }
+            "textDocument/documentLink" => {
+                let found = self
+                    .docs
+                    .get(&uri)
+                    .map(|d| links::document_links(&d.text, &uri_path(&uri)));
+                Json::Arr(found.unwrap_or_default())
+            }
+            "textDocument/codeLens" => {
+                let found = self
+                    .docs
+                    .get(&uri)
+                    .map(|d| lens::code_lenses(&uri, &d.text, &self.commands));
+                Json::Arr(found.unwrap_or_default())
             }
             "workspace/executeCommand" => {
                 let args: Vec<String> = match params.get("arguments") {
@@ -420,7 +487,7 @@ impl<W: Write> Server<W> {
                 }
                 let found = self.docs.get(&uri).map(|d| {
                     let (ctx, at) = (params.get("context"), params.get("range"));
-                    actions::code_actions(&uri, &d.text, &d.diags, ctx, at)
+                    actions::code_actions(&uri, d, ctx, at)
                 });
                 Json::Arr(found.unwrap_or_default())
             }
@@ -434,6 +501,11 @@ impl<W: Write> Server<W> {
                     self.refresh(&uri);
                 }
                 self.inlay_hints(&uri, params.get("range"))
+            }
+            "completionItem/resolve" => {
+                let uri = params.get("data").get("u").as_str().unwrap_or("");
+                let doc = self.docs.get(uri);
+                completion::resolve(params, doc)
             }
             "workspace/symbol" => {
                 self.flush();
@@ -505,90 +577,101 @@ impl<W: Write> Server<W> {
         None
     }
 
-    fn initialize_result() -> Json {
-        Json::obj([
+    fn initialize_result(&self) -> Json {
+        let mut caps = Json::obj([
             (
-                "capabilities",
+                "textDocumentSync",
                 Json::obj([
-                    (
-                        "textDocumentSync",
-                        Json::obj([
-                            ("openClose", Json::Bool(true)),
-                            ("change", Json::num(1)),
-                            ("save", Json::obj([("includeText", Json::Bool(false))])),
-                        ]),
-                    ),
-                    (
-                        "workspace",
-                        Json::obj([(
-                            "workspaceFolders",
-                            Json::obj([
-                                ("supported", Json::Bool(true)),
-                                ("changeNotifications", Json::Bool(true)),
-                            ]),
-                        )]),
-                    ),
-                    ("hoverProvider", Json::Bool(true)),
-                    ("definitionProvider", Json::Bool(true)),
-                    ("referencesProvider", Json::Bool(true)),
-                    ("implementationProvider", Json::Bool(true)),
-                    ("typeDefinitionProvider", Json::Bool(true)),
-                    ("callHierarchyProvider", Json::Bool(true)),
-                    ("workspaceSymbolProvider", Json::Bool(true)),
-                    ("inlayHintProvider", Json::Bool(true)),
-                    (
-                        "renameProvider",
-                        Json::obj([("prepareProvider", Json::Bool(true))]),
-                    ),
-                    (
-                        "codeActionProvider",
-                        Json::obj([("codeActionKinds", Json::Arr(vec![Json::str("quickfix")]))]),
-                    ),
-                    (
-                        "signatureHelpProvider",
-                        Json::obj([(
-                            "triggerCharacters",
-                            Json::Arr(vec![Json::str("("), Json::str(",")]),
-                        )]),
-                    ),
-                    (
-                        "executeCommandProvider",
-                        Json::obj([("commands", Json::Arr(vec![Json::str(actions::NABI_ADD)]))]),
-                    ),
-                    ("documentSymbolProvider", Json::Bool(true)),
-                    ("documentFormattingProvider", Json::Bool(true)),
-                    (
-                        "completionProvider",
-                        Json::obj([(
-                            "triggerCharacters",
-                            Json::Arr(vec![Json::str("."), Json::str(":")]),
-                        )]),
-                    ),
-                    // Highlight what the static grammar cannot know:
-                    // macro calls and user-defined literal suffixes.
-                    (
-                        "semanticTokensProvider",
-                        Json::obj([
-                            (
-                                "legend",
-                                Json::obj([
-                                    (
-                                        "tokenTypes",
-                                        Json::Arr(vec![
-                                            Json::str("macro"),
-                                            Json::str("decorator"),
-                                            Json::str("keyword"),
-                                            Json::str("operator"),
-                                        ]),
-                                    ),
-                                    ("tokenModifiers", Json::Arr(Vec::new())),
-                                ]),
-                            ),
-                            ("full", Json::Bool(true)),
-                        ]),
-                    ),
+                    ("openClose", Json::Bool(true)),
+                    ("change", Json::num(2)),
+                    ("save", Json::obj([("includeText", Json::Bool(false))])),
                 ]),
             ),
+            (
+                "workspace",
+                Json::obj([(
+                    "workspaceFolders",
+                    Json::obj([
+                        ("supported", Json::Bool(true)),
+                        ("changeNotifications", Json::Bool(true)),
+                    ]),
+                )]),
+            ),
+            ("hoverProvider", Json::Bool(true)),
+            ("definitionProvider", Json::Bool(true)),
+            ("referencesProvider", Json::Bool(true)),
+            ("implementationProvider", Json::Bool(true)),
+            ("typeDefinitionProvider", Json::Bool(true)),
+            ("callHierarchyProvider", Json::Bool(true)),
+            ("workspaceSymbolProvider", Json::Bool(true)),
+            ("inlayHintProvider", Json::Bool(true)),
+            ("foldingRangeProvider", Json::Bool(true)),
+            ("selectionRangeProvider", Json::Bool(true)),
+            ("documentHighlightProvider", Json::Bool(true)),
+            (
+                "documentLinkProvider",
+                Json::obj([("resolveProvider", Json::Bool(false))]),
+            ),
+            (
+                "renameProvider",
+                Json::obj([("prepareProvider", Json::Bool(true))]),
+            ),
+            (
+                "codeActionProvider",
+                Json::obj([(
+                    "codeActionKinds",
+                    Json::Arr(actions::KINDS.iter().map(|k| Json::str(*k)).collect()),
+                )]),
+            ),
+            (
+                "signatureHelpProvider",
+                Json::obj([(
+                    "triggerCharacters",
+                    Json::Arr(vec![Json::str("("), Json::str(",")]),
+                )]),
+            ),
+            (
+                "executeCommandProvider",
+                Json::obj([("commands", Json::Arr(vec![Json::str(actions::NABI_ADD)]))]),
+            ),
+            ("documentSymbolProvider", Json::Bool(true)),
+            ("documentFormattingProvider", Json::Bool(true)),
+            (
+                "completionProvider",
+                Json::obj([
+                    (
+                        "triggerCharacters",
+                        Json::Arr(vec![Json::str("."), Json::str(":")]),
+                    ),
+                    ("resolveProvider", Json::Bool(true)),
+                ]),
+            ),
+            (
+                "semanticTokensProvider",
+                Json::obj([
+                    (
+                        "legend",
+                        Json::obj([
+                            ("tokenTypes", strings(&tokens::TOKEN_TYPES)),
+                            ("tokenModifiers", strings(&tokens::TOKEN_MODIFIERS)),
+                        ]),
+                    ),
+                    ("full", Json::obj([("delta", Json::Bool(true))])),
+                    ("range", Json::Bool(true)),
+                ]),
+            ),
+        ]);
+        // Lenses only for a client that runs their commands.
+        if !self.commands.is_empty() {
+            if let Json::Obj(fields) = &mut caps {
+                fields.push((
+                    "codeLensProvider".to_owned(),
+                    Json::obj([("resolveProvider", Json::Bool(false))]),
+                ));
+            }
+        }
+        Json::obj([
+            ("capabilities", caps),
             (
                 "serverInfo",
                 Json::obj([
@@ -614,12 +697,61 @@ impl<W: Write> Server<W> {
             let root = root.or_else(|| params.get("rootPath").as_str().map(PathBuf::from));
             self.folders.extend(root);
         }
-        self.watch = params
+        self.client.watch = params
             .get("capabilities")
             .get("workspace")
             .get("didChangeWatchedFiles")
             .get("dynamicRegistration")
             == &Json::Bool(true);
+        self.client.snippets = params
+            .get("capabilities")
+            .get("textDocument")
+            .get("completion")
+            .get("completionItem")
+            .get("snippetSupport")
+            == &Json::Bool(true);
+        self.commands = lens::client_commands(params);
+    }
+
+    /// `textDocument/semanticTokens/full`, `/full/delta` and `/range`.
+    fn semantic(&mut self, method: &str, uri: &str, params: &Json) -> Json {
+        let ops = self.operator_tokens(&uri_path(uri));
+        let Some(doc) = self.docs.get(uri) else {
+            return Json::Null;
+        };
+        let text = doc.text.as_str();
+        let sems = classify(text, &ops);
+        if method == "textDocument/semanticTokens/range" {
+            let r = params.get("range");
+            let (s, e) = (
+                pos_offset(text, r.get("start")),
+                pos_offset(text, r.get("end")),
+            );
+            let data = encode(text, &in_range(&sems, s, e));
+            return Json::obj([("data", numbers(&data))]);
+        }
+        let data = encode(text, &sems);
+        self.token_ids += 1;
+        let id = self.token_ids.to_string();
+        let old = self.tokens.insert(uri.to_owned(), (id.clone(), data));
+        let data = &self.tokens[uri].1;
+        let prev = params.get("previousResultId").as_str();
+        match old.filter(|(o, _)| method.ends_with("/delta") && Some(o.as_str()) == prev) {
+            Some((_, old)) => {
+                let (start, delete, new) = token_edit(&old, data);
+                let edits = if delete == 0 && new.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Json::obj([
+                        ("start", Json::num(start as u32)),
+                        ("deleteCount", Json::num(delete as u32)),
+                        ("data", numbers(&new)),
+                    ])]
+                };
+                Json::obj([("resultId", Json::Str(id)), ("edits", Json::Arr(edits))])
+            }
+            None => Json::obj([("resultId", Json::Str(id)), ("data", numbers(data))]),
+        }
     }
 
     /// Ask the client to report changes of every manifest and lock.
@@ -714,6 +846,31 @@ impl<W: Write> Server<W> {
             Some(e) => (&e.externs, &e.deps),
             None => (&self.externs, &[]),
         }
+    }
+
+    /// The packages a file of `path`'s package names by its own `use`:
+    /// its direct dependencies and its own library (by code name).
+    fn direct_deps(&self, path: &Path) -> Vec<String> {
+        let (externs, deps) = self.externs_of(path);
+        let pkg = nabic_interface::discover(path)
+            .ok()
+            .filter(|p| !p.anonymous);
+        let own = pkg.as_ref().map(|p| nabic_interface::code_name(&p.name));
+        let mut out: Vec<String> = externs
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| {
+                // Another package's dependency only: not ours to name.
+                let theirs = deps.iter().any(|(_, d)| d == *n);
+                let ours = deps.iter().any(|(p, d)| d == *n && Some(p) == own.as_ref());
+                ours || !theirs
+            })
+            .cloned()
+            .collect();
+        if pkg.as_ref().is_some_and(|p| p.library.is_some()) {
+            out.extend(own);
+        }
+        out
     }
 
     /// The operator tokens the files of `path`'s package lex: its own
@@ -1247,19 +1404,23 @@ impl<W: Write> Server<W> {
             "textDocument/completion" => {
                 let compile = |t: &str| self.compile(&path, t);
                 let good = doc.good.as_ref();
-                let (_, found) =
-                    nabic_tools::complete::complete(text, &key, off, compile, good, &[]);
-                Some(Json::Arr(
-                    found
-                        .into_iter()
-                        .map(|(label, kind, detail)| {
-                            Json::obj([
-                                ("label", Json::Str(label)),
-                                ("kind", Json::num(kind)),
-                                ("detail", Json::Str(detail)),
-                            ])
-                        })
-                        .collect(),
+                let direct = self.direct_deps(&path);
+                let open = |p: &str| nabic_core::in_toolchain(p) || direct.iter().any(|d| d == p);
+                let (_, found) = nabic_tools::complete::complete_with(
+                    text,
+                    &key,
+                    off,
+                    compile,
+                    good,
+                    &[],
+                    Some(&open),
+                );
+                Some(completion::items(
+                    uri,
+                    text,
+                    off,
+                    found,
+                    self.client.snippets,
                 ))
             }
             _ => None,
@@ -1462,6 +1623,42 @@ impl Shape<'_> {
             ("children", Json::Arr(children)),
         ])
     }
+}
+
+/// The byte offset of LSP position `p` in `text`.
+fn pos_offset(text: &str, p: &Json) -> usize {
+    let line = p.get("line").as_u32().unwrap_or(0);
+    let col = p.get("character").as_u32().unwrap_or(0);
+    offset(text, line, col)
+}
+
+/// `old` with the `contentChanges` of a `didChange` applied in order: a
+/// change with a range replaces it, one without is the whole text.
+fn apply_changes(old: &str, changes: &Json) -> Option<String> {
+    let Json::Arr(cs) = changes else {
+        return None;
+    };
+    let mut text = old.to_owned();
+    for c in cs {
+        let new = c.get("text").as_str()?;
+        match c.get("range") {
+            Json::Null => new.clone_into(&mut text),
+            r => {
+                let s = pos_offset(&text, r.get("start"));
+                let e = pos_offset(&text, r.get("end")).max(s);
+                text.replace_range(s..e, new);
+            }
+        }
+    }
+    Some(text)
+}
+
+fn numbers(data: &[u32]) -> Json {
+    Json::Arr(data.iter().map(|&n| Json::num(n)).collect())
+}
+
+fn strings(names: &[&str]) -> Json {
+    Json::Arr(names.iter().map(|&n| Json::str(n)).collect())
 }
 
 fn location_at(uri: &str, text: &str, start: usize, end: usize) -> Json {

@@ -30,10 +30,10 @@ pub fn check(
 ) -> (CompileResult, Vec<NabiDiagnostic>) {
     session.set_keep_ast(true);
     session.set_library_items(true);
-    let result = match source {
+    let result = nabic_diagnostic::time("front end", || match source {
         Some(s) => session.compile_source(s, path, nabic_interface::SourceMap::new()),
         None => session.compile_file(path),
-    };
+    });
     if result.has_errors() {
         let diags = result
             .warnings
@@ -290,32 +290,8 @@ impl Analysis {
         out
     }
 
-    /// The doc comment of the function defined at `span`.
-    pub fn fn_doc(&self, span: Span) -> String {
-        fn find(items: &[Item], span: Span) -> Option<&[nabic_ast::Attribute]> {
-            items.iter().find_map(|item| match item {
-                Item::Fn(f) if f.span == span => Some(f.attrs.as_slice()),
-                Item::Impl(i) => i.items.iter().find_map(|ii| match ii {
-                    ImplItem::Method(m) if m.span == span => Some(m.attrs.as_slice()),
-                    _ => None,
-                }),
-                Item::Trait(t) => t.items.iter().find_map(|ti| match ti {
-                    TraitItem::Method(m) if m.span == span => Some(m.attrs.as_slice()),
-                    _ => None,
-                }),
-                Item::Mod(m) => find(m.items.as_deref().unwrap_or_default(), span),
-                _ => None,
-            })
-        }
-        self.items_of(span.file)
-            .find_map(|items| find(items, span))
-            .map(crate::doc::doc_text)
-            .unwrap_or_default()
-    }
-
-    /// The `some ..` a function defined at `span` writes as its return
-    /// type, or the named `some` type (`type X = some Tr;`) it returns.
-    pub fn opaque_ret(&self, span: Span) -> Option<String> {
+    /// The function (or method) defined at `span`.
+    pub fn fn_def(&self, span: Span) -> Option<&nabic_ast::FnDef> {
         fn find(items: &[Item], span: Span) -> Option<&nabic_ast::FnDef> {
             items.iter().find_map(|item| match item {
                 Item::Fn(f) if f.span == span => Some(f),
@@ -323,13 +299,61 @@ impl Analysis {
                     ImplItem::Method(m) if m.span == span => Some(m),
                     _ => None,
                 }),
+                Item::Trait(t) => t.items.iter().find_map(|ti| match ti {
+                    TraitItem::Method(m) if m.span == span => Some(m),
+                    _ => None,
+                }),
                 Item::Mod(m) => find(m.items.as_deref().unwrap_or_default(), span),
                 _ => None,
             })
         }
-        let f = self
-            .items_of(span.file)
-            .find_map(|items| find(items, span))?;
+        self.items_of(span.file).find_map(|items| find(items, span))
+    }
+
+    /// The item a full path names (`std::fs::read_to_str`,
+    /// `util::Point`), of the library or a package; not an impl's.
+    pub fn item_by_path(&self, path: &str) -> Option<&Item> {
+        fn find<'a>(items: &'a [Item], segs: &[&str]) -> Option<&'a Item> {
+            let (first, rest) = segs.split_first()?;
+            items.iter().find_map(|item| match item {
+                Item::Mod(m) if !rest.is_empty() && m.name == *first => {
+                    find(m.items.as_deref().unwrap_or_default(), rest)
+                }
+                _ if rest.is_empty() && item.name() == Some(*first) => Some(item),
+                _ => None,
+            })
+        }
+        let library = self.library.map(|p| p.items.as_slice()).unwrap_or_default();
+        let segs: Vec<&str> = path.split("::").collect();
+        library
+            .iter()
+            .find(|i| item_kind(i).is_some() && i.name() == Some(path))
+            .or_else(|| {
+                self.sources.iter().find_map(|f| {
+                    let module: Vec<&str> = f.module.iter().map(String::as_str).collect();
+                    find(&f.items, segs.strip_prefix(module.as_slice())?)
+                })
+            })
+    }
+
+    /// The doc of the item a full path names: its signature in a `nabi`
+    /// fence, then its doc text.
+    pub fn path_doc(&self, path: &str) -> Option<String> {
+        let item = self.item_by_path(path)?;
+        Some(doc_block(&item_sig(item, None), item.attrs()))
+    }
+
+    /// The doc comment of the function defined at `span`.
+    pub fn fn_doc(&self, span: Span) -> String {
+        self.fn_def(span)
+            .map(|f| crate::doc::doc_text(&f.attrs))
+            .unwrap_or_default()
+    }
+
+    /// The `some ..` a function defined at `span` writes as its return
+    /// type, or the named `some` type (`type X = some Tr;`) it returns.
+    pub fn opaque_ret(&self, span: Span) -> Option<String> {
+        let f = self.fn_def(span)?;
         let t = f.ret_ty.as_ref()?;
         let shown = match &t.kind {
             nabic_ast::TyKind::Some(_) => true,
@@ -378,18 +402,7 @@ impl Analysis {
     /// The `some ..` parameters of the function defined at `span`, by
     /// name.
     pub fn some_params(&self, span: Span) -> Vec<(String, String)> {
-        fn find(items: &[Item], span: Span) -> Option<&nabic_ast::FnDef> {
-            items.iter().find_map(|item| match item {
-                Item::Fn(f) if f.span == span => Some(f),
-                Item::Impl(i) => i.items.iter().find_map(|ii| match ii {
-                    ImplItem::Method(m) if m.span == span => Some(m),
-                    _ => None,
-                }),
-                Item::Mod(m) => find(m.items.as_deref().unwrap_or_default(), span),
-                _ => None,
-            })
-        }
-        let Some(f) = self.items_of(span.file).find_map(|items| find(items, span)) else {
+        let Some(f) = self.fn_def(span) else {
             return Vec::new();
         };
         f.params
@@ -446,17 +459,28 @@ impl Analysis {
     /// prelude's (implicit `use core::prelude::*;`) and those its
     /// `use` items bring in. Sorted, without duplicates.
     pub fn scope_names(&self) -> Vec<String> {
+        self.scope_items().into_iter().map(|(n, _)| n).collect()
+    }
+
+    /// `scope_names` with the full path each name stands for (the
+    /// first by path of a name brought in twice).
+    pub fn scope_items(&self) -> Vec<(String, String)> {
         // `**` brings in the items of every module below, but only the
         // modules right below by name.
-        fn glob(names: &Names, path: &str, deep: bool, out: &mut Vec<String>) {
+        fn glob(names: &Names, path: &str, deep: bool, out: &mut Vec<(String, String)>) {
             let under = format!("{path}::");
             for (m, n, kind) in names {
                 if m == path || (deep && *kind != MODULE && m.starts_with(&under)) {
-                    out.push(n.clone());
+                    out.push((n.clone(), format!("{m}::{n}")));
                 }
             }
         }
-        fn uses(names: &Names, t: &nabic_ast::UseTree, base: &str, out: &mut Vec<String>) {
+        fn uses(
+            names: &Names,
+            t: &nabic_ast::UseTree,
+            base: &str,
+            out: &mut Vec<(String, String)>,
+        ) {
             let mut path = base.to_owned();
             for s in &t.prefix.segments {
                 if !path.is_empty() {
@@ -467,7 +491,9 @@ impl Analysis {
             match &t.kind {
                 nabic_ast::UseTreeKind::Simple(alias) => {
                     let last = t.prefix.segments.last().map(|s| s.name.clone());
-                    out.extend(alias.clone().or(last));
+                    if let Some(n) = alias.clone().or(last) {
+                        out.push((n, path));
+                    }
                 }
                 nabic_ast::UseTreeKind::Glob => glob(names, &path, false, out),
                 nabic_ast::UseTreeKind::GlobRecursive => glob(names, &path, true, out),
@@ -498,7 +524,7 @@ impl Analysis {
             }
         }
         out.sort();
-        out.dedup();
+        out.dedup_by(|a, b| a.0 == b.0);
         out
     }
 
@@ -605,13 +631,7 @@ impl Analysis {
         // The first of the best rank.
         let best = found.iter().map(|f| f.0).max()?;
         let (_, sig, attrs) = found.iter().find(|f| f.0 == best)?;
-        let doc = crate::doc::doc_text(attrs);
-        let code = format!("```nabi\n{sig}\n```");
-        Some(if doc.is_empty() {
-            code
-        } else {
-            format!("{code}\n\n{doc}")
-        })
+        Some(doc_block(sig, attrs))
     }
 
     /// `(module path, name, kind)` of each public item of the library and
@@ -898,9 +918,20 @@ pub fn reexport(pkg: &str, file: &Path, name: &str) -> Option<String> {
     })
 }
 
+/// Markdown doc: `sig` in a `nabi` fence, then the doc text of `attrs`.
+pub(crate) fn doc_block(sig: &str, attrs: &[nabic_ast::Attribute]) -> String {
+    let doc = crate::doc::doc_text(attrs);
+    let code = format!("```nabi\n{sig}\n```");
+    if doc.is_empty() {
+        code
+    } else {
+        format!("{code}\n\n{doc}")
+    }
+}
+
 /// The signature of a public item (or of `method` of the impl `item`),
 /// named as a user writes it.
-fn item_sig(item: &Item, method: Option<&nabic_ast::FnDef>) -> String {
+pub(crate) fn item_sig(item: &Item, method: Option<&nabic_ast::FnDef>) -> String {
     let short = |n: &str| n.rsplit("::").next().unwrap_or(n).to_owned();
     let fn_sig = |f: &nabic_ast::FnDef| {
         let mut f = f.clone();

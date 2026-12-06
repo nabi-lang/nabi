@@ -199,7 +199,7 @@ pub(crate) fn no_method_help(
     }
     if let Some((plain, help)) = twin_help(ctx, ty, method, &format!("{r}.")) {
         if let Some(at) = method_span(ctx, recv.span, span, method) {
-            ctx.fix_last(at, plain, format!("use `{plain}`"));
+            ctx.sure_fix_last(at, plain, format!("use `{plain}`"));
         }
         return help;
     }
@@ -217,7 +217,7 @@ pub(crate) fn no_method_help(
     let pick = nabic_diagnostic::suggest(method, names.iter().map(String::as_str));
     if let Some(s) = pick {
         if let Some(at) = method_span(ctx, recv.span, span, method) {
-            ctx.fix_last(at, s, format!("use `{s}`"));
+            ctx.sure_fix_last(at, s, format!("use `{s}`"));
         }
         return format!("did you mean `{s}`?");
     }
@@ -307,7 +307,7 @@ fn path_twin_help(ctx: &LowerCtx<'_>, full: &str, name: &str, display: &str, spa
         .and_then(|t| t.find(name))
         .and_then(|i| ctx.sub_span(span, i, i + name.len()));
     if let Some(at) = at {
-        ctx.fix_last(at, plain, format!("use `{plain}`"));
+        ctx.sure_fix_last(at, plain, format!("use `{plain}`"));
     }
     ctx.help_last(Some(help));
     true

@@ -38,23 +38,35 @@ const K512: [u64; 80] = [
     0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64,
 ];
 
-const IV512: [u64; 8] = [
+pub(pkg) const IV256: [u32; 8] = [
+    0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+    0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+];
+
+pub(pkg) const IV512: [u64; 8] = [
     0x6a09e667f3bcc908u64, 0xbb67ae8584caa73bu64, 0x3c6ef372fe94f82bu64, 0xa54ff53a5f1d36f1u64,
     0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64, 0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64,
 ];
 
-const IV384: [u64; 8] = [
+pub(pkg) const IV384: [u64; 8] = [
     0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64, 0x9159015a3070dd17u64, 0x152fecd8f70e5939u64,
     0x67332667ffc00b31u64, 0x8eb44a8768581511u64, 0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64,
 ];
 
 /// One SHA-256 compression of `buf` into `hs`.
 const fn compress256(hs: [u32; 8], buf: [u8; 64]) -> [u32; 8] {
-    let w: [u32; 64] = [0u32; 64];
+    let m: [u32; 16] = [0u32; 16];
     for i in 0..16 {
-        w[i] = ((buf[4 * i] as u32) << 24) | ((buf[4 * i + 1] as u32) << 16)
+        m[i] = ((buf[4 * i] as u32) << 24) | ((buf[4 * i + 1] as u32) << 16)
             | ((buf[4 * i + 2] as u32) << 8) | (buf[4 * i + 3] as u32);
     }
+    compress256_words(hs, m)
+}
+
+/// One SHA-256 compression of the big-endian block words `m` into `hs`.
+pub(pkg) const fn compress256_words(hs: [u32; 8], m: [u32; 16]) -> [u32; 8] {
+    let w: [u32; 64] = [0u32; 64];
+    for i in 0..16 { w[i] = m[i]; }
     for i in 16..64 {
         let x = w[i - 15];
         let y = w[i - 2];
@@ -98,14 +110,21 @@ const fn compress256(hs: [u32; 8], buf: [u8; 64]) -> [u32; 8] {
 
 /// One SHA-512 compression of `buf` into `hs`.
 const fn compress512(hs: [u64; 8], buf: [u8; 128]) -> [u64; 8] {
-    let w: [u64; 80] = [0u64; 80];
+    let m: [u64; 16] = [0u64; 16];
     for i in 0..16 {
         let v = 0u64;
         for j in 0..8 {
             v = (v << 8) | (buf[8 * i + j] as u64);
         }
-        w[i] = v;
+        m[i] = v;
     }
+    compress512_words(hs, m)
+}
+
+/// One SHA-512 compression of the big-endian block words `m` into `hs`.
+pub(pkg) const fn compress512_words(hs: [u64; 8], m: [u64; 16]) -> [u64; 8] {
+    let w: [u64; 80] = [0u64; 80];
+    for i in 0..16 { w[i] = m[i]; }
     for i in 16..80 {
         let x = w[i - 15];
         let y = w[i - 2];
@@ -158,8 +177,7 @@ struct Sha256State {
 impl Sha256State {
     const fn new() -> Sha256State {
         Sha256State {
-            h: [0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
-                0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32],
+            h: IV256,
             buf: [0u8; 64],
             n: 0,
             total: 0u64,

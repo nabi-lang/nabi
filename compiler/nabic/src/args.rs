@@ -50,7 +50,7 @@ pub fn usage_error(msg: &str) -> ! {
     let tool = cli::invoked_as();
     let msg = msg.replace("usage: nabic ", &format!("usage: {tool} "));
     eprintln!("{tool}: {msg}\n{}", read_usage());
-    process::exit(2);
+    nabic_core::timing::exit(2);
 }
 
 /// "run `nabic help build` for usage"; under `nabi`, the command may be
@@ -82,7 +82,7 @@ pub fn option_error(msg: impl Into<String>, help: impl Into<String>) -> ! {
     if !JSON.load(std::sync::atomic::Ordering::Relaxed) {
         eprintln!("{}", read_usage());
     }
-    process::exit(2);
+    nabic_core::timing::exit(2);
 }
 
 /// Colour and message format before the options are read, so an option
@@ -119,7 +119,7 @@ pub fn fail(msg: &str) -> ! {
         cli::invoked_as(),
         term::label(Stream::Stderr, Role::Error)
     );
-    process::exit(1);
+    nabic_core::timing::exit(1);
 }
 
 /// `raw` up to `--`, then the program's arguments `tail` (`cli::os_args`).
@@ -302,6 +302,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
                 a.opt_set = true;
             }
             "-C" | "--codegen" => codegen_option(&mut a, &value(&name, inline, &mut it)),
+            "-Z" => developer_option(&value(&name, inline, &mut it)),
             "--keep" => a.opts.keep_temps = true,
             "-g" => a.opts.debug = true,
             "--remap-path-prefix" => {
@@ -354,7 +355,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             "-h" | "--help" if a.cmd.is_empty() => "help".clone_into(&mut a.cmd),
             "-h" | "--help" => {
                 print!("{}", command_help(&a.cmd));
-                process::exit(0);
+                nabic_core::timing::exit(0);
             }
             "--version" | "-V" if a.cmd.is_empty() => "version".clone_into(&mut a.cmd),
             // `-` alone is a positional (stdin).
@@ -479,6 +480,23 @@ pub fn codegen_option(a: &mut Args, v: &str) {
         },
     }
 }
+
+/// `-Z <option>`: a developer option.
+pub fn developer_option(v: &str) {
+    match v {
+        "time-passes" => nabic_core::timing::enable(),
+        _ => option_error(
+            format!(
+                "unknown developer option `{v}`{}",
+                cli::did_you_mean(v, DEVELOPER, &[])
+            ),
+            "`-Z` takes `time-passes`",
+        ),
+    }
+}
+
+/// The `-Z` options, for "did you mean".
+const DEVELOPER: [&str; 1] = ["time-passes"];
 
 /// The `-C` keys, for "did you mean".
 const CODEGEN: [&str; 5] = [

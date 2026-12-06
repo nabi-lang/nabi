@@ -146,7 +146,7 @@ pub(crate) fn bool_cast(
         format!("cannot cast `{}` as `bool`", from.name()),
         format!("compare instead: `{text} != {zero}`"),
     );
-    ctx.fix_last(span, fix.clone(), format!("write `{fix}`"));
+    ctx.sure_fix_last(span, fix.clone(), format!("write `{fix}`"));
     poison(span)
 }
 

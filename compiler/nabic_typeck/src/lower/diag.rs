@@ -226,12 +226,39 @@ impl<'a> LowerCtx<'a> {
     /// Attach a fix (replace `span` with `text`) to the diagnostic just
     /// emitted.
     pub(crate) fn fix_last(&self, span: Span, text: impl Into<String>, title: impl Into<String>) {
+        self.push_fix(span, text.into(), title.into(), false);
+    }
+
+    /// `fix_last` for the one edit the error names (`Fix::sure`).
+    pub(crate) fn sure_fix_last(
+        &self,
+        span: Span,
+        text: impl Into<String>,
+        title: impl Into<String>,
+    ) {
+        self.push_fix(span, text.into(), title.into(), true);
+    }
+
+    fn push_fix(&self, span: Span, text: String, title: String, sure: bool) {
         let fix = nabic_diagnostic::Fix {
             span,
-            text: text.into(),
-            title: title.into(),
+            text,
+            title,
+            sure,
         };
         self.with_last(|d| d.fixes.push(fix));
+    }
+
+    /// The edits `help` names for `segs`, written at the start of `at`,
+    /// on the diagnostic just emitted (see `name_fixes`).
+    pub(crate) fn name_fixes_last(&self, at: Span, segs: &[&str], help: Option<&str>) {
+        // A name a meta template wrote is not in the user's text.
+        let Some(help) = help.filter(|_| self.access.borrow().is_none()) else {
+            return;
+        };
+        for f in name_fixes(self.env.sources, at, &segs.join("::"), help) {
+            self.with_last(|d| d.fixes.push(f));
+        }
     }
 
     /// Tag the diagnostic just emitted.
@@ -271,16 +298,37 @@ impl<'a> LowerCtx<'a> {
                 self.ty_name(&HirTy::Struct(sid))
             ),
         );
-        let help = nabic_diagnostic::suggest(name, fields.iter().copied())
-            .map(|s| format!("did you mean `{s}`?"))
-            .or_else(|| {
-                (!fields.is_empty() && fields.len() <= 8).then(|| {
-                    let list: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
-                    format!("available fields: {}", list.join(", "))
-                })
-            });
+        let pick = nabic_diagnostic::suggest(name, fields.iter().copied());
+        let help = pick.map(|s| format!("did you mean `{s}`?")).or_else(|| {
+            (!fields.is_empty() && fields.len() <= 8).then(|| {
+                let list: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
+                format!("available fields: {}", list.join(", "))
+            })
+        });
         self.help_last(help);
+        if let Some((s, at)) = pick.zip(self.field_name_at(span, name)) {
+            self.sure_fix_last(at, s, format!("write `{s}`"));
+        }
         e
+    }
+
+    /// The one place `outer` writes field `name`: after a `.`, or before
+    /// a `:` (a struct literal or pattern; not a shorthand, where the
+    /// name is a variable too).
+    fn field_name_at(&self, outer: Span, name: &str) -> Option<Span> {
+        let text = self.src(outer)?;
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut hits = text.match_indices(name).filter(|(i, _)| {
+            let end = i + name.len();
+            !text[..*i].ends_with(word) && !text[end..].starts_with(word)
+        });
+        let (at, _) = hits.next()?;
+        if hits.next().is_some() {
+            return None;
+        }
+        let after = text[at + name.len()..].trim_start();
+        let named = text[..at].ends_with('.') || after.starts_with(':') && !after.starts_with("::");
+        named.then(|| self.sub_span(outer, at, at + name.len()))?
     }
 
     /// "did you mean" for an unknown type path: types of the current

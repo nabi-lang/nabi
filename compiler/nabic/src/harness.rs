@@ -58,7 +58,8 @@ pub fn cmd_harness(mut a: Args, mode: Mode) {
             harnesses.extend(crate::doctest::build(&mut a, &lib, &lib_files));
         }
     }
-    write_harness_manifest(&a, mode, filter.as_deref(), &harnesses);
+    let out = out_dir(&a, Some(&pkg));
+    write_harness_manifest(&a, mode, filter.as_deref(), &out, &harnesses);
 }
 
 /// Build `pkg`'s test or bench harness into the target directory; its
@@ -91,7 +92,8 @@ pub fn build_harness(a: &Args, pkg: &Package, mode: Mode) -> (PathBuf, Vec<Case>
 
 /// Write the harness manifest `nabi` runs.
 ///
-/// Its kind and filter, the runner a non-host target's executables need
+/// Its kind and filter, the output directory (`outdir`, where `nabi bench`
+/// keeps baselines), the runner a non-host target's executables need
 /// (`runner` words, or `norunner` and why none was found), then each
 /// executable with its cases. Without `--emit-harness`, name the built
 /// executables for a human instead.
@@ -99,6 +101,7 @@ pub fn write_harness_manifest(
     a: &Args,
     mode: Mode,
     filter: Option<&str>,
+    out: &Path,
     harnesses: &[(PathBuf, Vec<Case>)],
 ) {
     let Some(path) = a.emit_harness.as_ref() else {
@@ -125,6 +128,9 @@ pub fn write_harness_manifest(
     if let Some(f) = filter {
         m.push_str(&format!("filter {f}\n"));
     }
+    // Absolute, as the executables; an older runner skips the line.
+    let out = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    m.push_str(&format!("outdir {}\n", out.display()));
     // One line per word: a word may hold spaces.
     match runner(a.spec()) {
         Ok(words) => {
