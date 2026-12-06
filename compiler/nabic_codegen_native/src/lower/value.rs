@@ -212,14 +212,14 @@ impl FnLower<'_, '_> {
             if cc::scalar_k(from, self.c.t) == cc::scalar_k(to, self.c.t) {
                 return v;
             }
-            self.err(format!("cast from `{from:?}` to `{to:?}`"));
+            self.ice(&format!("cast from `{from:?}` to `{to:?}`"));
             return self.zero_val(to);
         };
         if prim_class(*fp, pw) == prim_class(*tp, pw) {
             return v;
         }
         let Val::S(a, fk) = v else {
-            self.err(format!("cast from `{fp:?}` to `{tp:?}`"));
+            self.ice(&format!("cast from `{fp:?}` to `{tp:?}`"));
             return self.zero_val(to);
         };
         let tk = cc::prim_k(*tp, pw);
@@ -254,7 +254,7 @@ impl FnLower<'_, '_> {
             },
             (false, false, true, true) => Conv::FToF,
             _ => {
-                self.err(format!("cast from `{fp:?}` to `{tp:?}`"));
+                self.ice(&format!("cast from `{fp:?}` to `{tp:?}`"));
                 return self.zero_val(to);
             }
         };
