@@ -350,6 +350,29 @@ impl Parser<'_, '_> {
                     continue;
                 }
                 let lt = self.peek()?;
+                if self.vla_ok && self.params_depth == 0 {
+                    // A block-scope object: the size may be read at run
+                    // time.
+                    let toks = self.bracketed()?;
+                    let (c, whole) = self.with_tokens(toks.clone(), Self::expr);
+                    match c.map(|c| self.rvalue(&c).v) {
+                        Ok(Val::Int(n)) if whole && n >= 0 => {
+                            suffix.push(Chunk::Array(Some(n as u64)));
+                        }
+                        Ok(Val::Int(_)) if whole => {
+                            return Err(self.err(lt.loc, "array has a negative size"));
+                        }
+                        _ => {
+                            let (e, whole) = self.with_tokens(toks, Self::tree_expr);
+                            let e = e?;
+                            if !whole {
+                                return Err(self.err(lt.loc, "expected ']' after the array size"));
+                            }
+                            suffix.push(Chunk::Vla(Box::new(e)));
+                        }
+                    }
+                    continue;
+                }
                 let e = self.expr()?;
                 self.expect("]")?;
                 let e = self.rvalue(&e);
@@ -358,14 +381,25 @@ impl Parser<'_, '_> {
                     Val::Int(_) => {
                         return Err(self.err(lt.loc, "array has a negative size"));
                     }
-                    // A variable length array: only in parameters, where
-                    // it decays.
+                    // A variable length array parameter decays; only its
+                    // outermost size may vary.
+                    _ if self.params_depth > 0
+                        && suffix.iter().any(|c| matches!(c, Chunk::Array(_))) =>
+                    {
+                        return Err(self.err(
+                            lt.loc,
+                            "`nabi cc` takes a variable length array parameter only with a \
+                             varying outermost size; pass a flat pointer (`int *a`) and index \
+                             it as `a[i * m + j]`",
+                        ));
+                    }
                     _ if self.params_depth > 0 => None,
                     _ if self.bodies_on && !self.scopes.is_empty() => {
                         return Err(self.err(
                             lt.loc,
-                            "variable length arrays are not supported by `nabi cc`; give the \
-                             array a constant size, or allocate it: \
+                            "`nabi cc` takes variable length arrays only as block-scope objects \
+                             (`int a[n];`), not in `typedef`, `static`, `extern`, casts or \
+                             `sizeof(T)`; give this array a constant size, or allocate it: \
                              `int *a = malloc(n * sizeof *a);` .. `free(a);`",
                         ));
                     }
@@ -567,6 +601,7 @@ impl Parser<'_, '_> {
                     QualType { ty, konst: *konst }
                 }
                 Chunk::Array(n) => QualType::new(self.types.add(Type::Array { elem: q, len: *n })),
+                Chunk::Vla(_) => QualType::new(self.types.add(Type::Array { elem: q, len: None })),
                 Chunk::Func {
                     params,
                     variadic,
@@ -609,6 +644,74 @@ impl Parser<'_, '_> {
         let mut attrs = specs.attrs.clone();
         attrs.merge(&d.attrs);
         Ok(self.apply(base, &specs, &d.chunks, &attrs))
+    }
+
+    /// The tokens of an array size through its `]` (eaten), the `]` as
+    /// the end.
+    fn bracketed(&mut self) -> R<Vec<Tok>> {
+        let mut out = Vec::new();
+        let mut depth = 0u32;
+        loop {
+            let t = self.bump()?;
+            if t.kind == Kind::Eof {
+                return Err(self.err(t.loc, "expected ']' after the array size"));
+            }
+            if t.kind == Kind::Punct {
+                match self.name(t.sym) {
+                    "[" | "(" | "{" => depth += 1,
+                    "]" if depth == 0 => {
+                        out.push(Tok {
+                            kind: Kind::Eof,
+                            ..t
+                        });
+                        return Ok(out);
+                    }
+                    "]" | ")" | "}" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            out.push(t);
+        }
+    }
+
+    /// `f` over `toks` (ending in an end-of-file token) instead of the
+    /// input: its result, and whether it read them all.
+    fn with_tokens<T>(
+        &mut self,
+        toks: Vec<Tok>,
+        f: impl FnOnce(&mut Self) -> R<T>,
+    ) -> (R<T>, bool) {
+        let saved = std::mem::replace(&mut self.buf, toks.into());
+        let last = self.last;
+        let r = f(self);
+        let whole = self.peek().is_ok_and(|t| t.kind == Kind::Eof);
+        self.buf = saved;
+        self.last = last;
+        (r, whole)
+    }
+
+    /// Take the varying sizes out of a block-scope object's declarator
+    /// (`T[]` left in their place), outermost first.
+    pub(crate) fn vla_sizes(&self, chunks: &mut [Chunk]) -> R<Vec<Expr>> {
+        let Some(last) = chunks.iter().rposition(|c| matches!(c, Chunk::Vla(_))) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for c in &mut chunks[..=last] {
+            match std::mem::replace(c, Chunk::Array(None)) {
+                Chunk::Vla(e) => out.push(*e),
+                a @ Chunk::Array(_) => *c = a,
+                _ => {
+                    return Err(self.err(
+                        self.last,
+                        "`nabi cc` takes variable length arrays only as objects, not behind a \
+                         pointer or as a function result; declare the array itself (`int \
+                         a[n][m];`), or use a flat pointer indexed `a[i * m + j]`",
+                    ));
+                }
+            }
+        }
+        Ok(out)
     }
 }
 

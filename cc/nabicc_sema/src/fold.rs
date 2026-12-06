@@ -91,7 +91,14 @@ fn fold_in(cx: &Ty<'_>, e: &TExpr) -> Option<Const> {
             }
             match (v, cx.prim_of(e.ty)) {
                 (Const::Int(i), Some(p)) if p.is_integer() => Const::Int(cx.wrap(p, i)),
-                (Const::Int(i), Some(p)) if p.is_float() => Const::Float(round(p, i as f64)),
+                (Const::Int(i), Some(p)) if p.is_float() => {
+                    let f = if cx.prim_of(x.ty) == Some(Prim::UInt128) {
+                        i as u128 as f64
+                    } else {
+                        i as f64
+                    };
+                    Const::Float(round(p, f))
+                }
                 (Const::Float(f), Some(p)) if p.is_integer() => {
                     if p == Prim::Bool {
                         Const::Int(i128::from(f != 0.0))
@@ -126,7 +133,7 @@ fn fold_in(cx: &Ty<'_>, e: &TExpr) -> Option<Const> {
             _ => return None,
         },
         TK::Neg(x) => match fold_in(cx, x)? {
-            Const::Int(v) => Const::Int(cx.wrap(cx.prim_of(e.ty)?, -v)),
+            Const::Int(v) => Const::Int(cx.wrap(cx.prim_of(e.ty)?, v.wrapping_neg())),
             Const::Float(v) => Const::Float(-v),
             Const::Addr(..) => return None,
         },
@@ -144,13 +151,20 @@ fn fold_in(cx: &Ty<'_>, e: &TExpr) -> Option<Const> {
             match (fold_in(cx, a)?, fold_in(cx, b)?) {
                 (Const::Int(x), Const::Int(y)) => {
                     let bits = cx.0.t.bits(p);
+                    // `unsigned __int128` past 2^127 is negative here.
+                    let wide = p == Prim::UInt128;
                     let v = match op {
                         Arith::Add => x.wrapping_add(y),
                         Arith::Sub => x.wrapping_sub(y),
                         Arith::Mul => x.wrapping_mul(y),
-                        Arith::Div if y != 0 => x / y,
-                        Arith::Rem if y != 0 => x % y,
+                        Arith::Div if y != 0 && wide => ((x as u128) / (y as u128)) as i128,
+                        Arith::Rem if y != 0 && wide => ((x as u128) % (y as u128)) as i128,
+                        Arith::Div if y != 0 => x.wrapping_div(y),
+                        Arith::Rem if y != 0 => x.wrapping_rem(y),
                         Arith::Shl if (0..i128::from(bits)).contains(&y) => x << y,
+                        Arith::Shr if (0..i128::from(bits)).contains(&y) && wide => {
+                            ((x as u128) >> y) as i128
+                        }
                         Arith::Shr if (0..i128::from(bits)).contains(&y) => x >> y,
                         Arith::And => x & y,
                         Arith::Or => x | y,
@@ -173,7 +187,9 @@ fn fold_in(cx: &Ty<'_>, e: &TExpr) -> Option<Const> {
             }
         }
         TK::Cmp(c, a, b) => {
+            let wide = cx.prim_of(a.ty) == Some(Prim::UInt128);
             let r = match (fold_in(cx, a)?, fold_in(cx, b)?) {
+                (Const::Int(x), Const::Int(y)) if wide => cmp(*c, (x as u128).cmp(&(y as u128))),
                 (Const::Int(x), Const::Int(y)) => cmp(*c, x.cmp(&y)),
                 (Const::Float(x), Const::Float(y)) => match x.partial_cmp(&y) {
                     Some(o) => cmp(*c, o),

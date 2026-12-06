@@ -20,6 +20,8 @@ const N_WEAK_DEF: u16 = 0x80;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
 const S_ATTR_DEBUG: u32 = 0x0200_0000;
+const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
+const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
 /// `UNWIND_ARM64_MODE_FRAME`: `fp` / `lr` pushed, `fp` the frame.
 const UNWIND_ARM64_MODE_FRAME: u32 = 0x0400_0000;
 
@@ -91,6 +93,8 @@ pub fn write(obj: &Obj) -> Vec<u8> {
             Sect::Const => ("__TEXT", "__const", 0),
             Sect::DataConst => ("__DATA", "__const", 0),
             Sect::Data => ("__DATA", "__data", 0),
+            Sect::Tls => ("__DATA", "__thread_data", S_THREAD_LOCAL_REGULAR),
+            Sect::TlsVars => ("__DATA", "__thread_vars", S_THREAD_LOCAL_VARIABLES),
             Sect::Objc(p) => p.section(),
         }
     };

@@ -18,7 +18,9 @@ mod body;
 mod data;
 mod expr;
 mod layout;
+mod scope;
 mod va;
+mod wide;
 
 use nabic_core::HashMap;
 use nabic_diagnostic::SourceMap;
@@ -291,7 +293,7 @@ enum Ref {
 
 fn refs_stmt(s: &TStmt, w: &mut Vec<Ref>) {
     match &s.kind {
-        TS::Expr(e) | TS::Do(_, e) => {
+        TS::Expr(e) | TS::Do(_, e) | TS::VlaAlloc(_, e) => {
             refs_expr(e, w);
             if let TS::Do(b, _) = &s.kind {
                 refs_stmt(b, w);
@@ -305,7 +307,7 @@ fn refs_stmt(s: &TStmt, w: &mut Vec<Ref>) {
                 }
             }
         }
-        TS::Block(ss) => ss.iter().for_each(|s| refs_stmt(s, w)),
+        TS::Block(ss) | TS::Seq(ss) => ss.iter().for_each(|s| refs_stmt(s, w)),
         TS::If(c, a, b) => {
             refs_expr(c, w);
             refs_stmt(a, w);

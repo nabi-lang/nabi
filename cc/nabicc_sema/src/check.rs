@@ -53,6 +53,10 @@ pub struct Cx<'a> {
     /// At file scope (initializers of statics, sizes): constants only.
     pub(crate) file_scope: bool,
     pub(crate) hidden: u32,
+    /// Variable length array locals of the function being checked.
+    pub(crate) vlas: HashMap<LocalId, crate::vla::Vla>,
+    /// Their sizes as read, by parser local.
+    pub(crate) vla_sizes: HashMap<u32, Vec<nabicc_parse::tree::Expr>>,
 }
 
 /// Check what `p` read (with bodies) as one translation unit.
@@ -81,6 +85,8 @@ pub fn check(p: &mut Parser<'_, '_>) -> Result<crate::Unit, Error> {
         variadic: false,
         file_scope: true,
         hidden: 0,
+        vlas: HashMap::default(),
+        vla_sizes: HashMap::default(),
     };
     cx.merge(p)?;
     // Initializers, then bodies: a body may use any object.
@@ -166,14 +172,6 @@ impl Cx<'_> {
                 }
                 g
             } else {
-                if v.tls && (!v.is_extern || v.init.is_some()) {
-                    return Err(self.err(
-                        v.loc,
-                        "defining thread-local variables is not supported by `nabi cc` yet \
-                         (declaring one `extern` is); keep the state in a struct passed to each \
-                         thread",
-                    ));
-                }
                 let g = self.globals.len();
                 self.globals.push(Global {
                     name: v.name.clone(),
@@ -196,6 +194,21 @@ impl Cx<'_> {
             if v.init.is_some() {
                 // Defined: whatever came before was a declaration.
                 self.globals[id].def = Def::Tentative;
+            }
+            if self.globals[id].tls != v.tls {
+                let (a, b) = if v.tls {
+                    ("thread-local", "not")
+                } else {
+                    ("not thread-local", "thread-local")
+                };
+                return Err(self.err(
+                    v.loc,
+                    &format!(
+                        "`{}` is declared {a} here but {b} before; give every declaration \
+                         the same `_Thread_local`",
+                        v.name
+                    ),
+                ));
             }
             self.var_map.push(id);
         }
@@ -299,6 +312,8 @@ impl Cx<'_> {
         self.label_count = 0;
         self.loops = 0;
         self.switches.clear();
+        self.vlas.clear();
+        self.vla_sizes.clear();
         self.fn_name.clone_from(&self.funcs[f].name);
         let Type::Func(fty) = self.types.get(self.funcs[f].ty).clone() else {
             return Err(self.err(b.end, "a function definition without a function type"));
@@ -312,7 +327,10 @@ impl Cx<'_> {
             ));
         }
         let mut params = Vec::new();
-        for l in &b.locals {
+        for (i, l) in b.locals.iter().enumerate() {
+            if !l.vla.is_empty() {
+                self.vla_sizes.insert(i as u32, l.vla.clone());
+            }
             let ty = self.unqual(l.ty.ty);
             if l.kind == LocalKind::Static {
                 let g = self.hidden_global(
@@ -322,6 +340,7 @@ impl Cx<'_> {
                     l.loc,
                 );
                 self.globals[g].align = l.align;
+                self.globals[g].tls = l.tls;
                 self.slots.push(Slot::Global(g));
             } else {
                 let id = self.new_local(&l.name, ty, l.loc);

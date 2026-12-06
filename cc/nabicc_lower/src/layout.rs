@@ -5,7 +5,10 @@ use nabic_ir_common::PrimTy;
 use nabic_mir::MirTy;
 use nabicc_lex::Loc;
 use nabicc_parse::ty::{Func, Type, TypeId};
-use nabicc_target::Prim;
+use nabicc_target::{Arch, Prim};
+
+/// The MIR struct id of `__int128` (records' ids start past it).
+pub(crate) const WIDE: u32 = 999_999;
 
 impl Lx<'_> {
     pub(crate) fn func_type(&self, t: TypeId) -> Option<Func> {
@@ -21,6 +24,19 @@ impl Lx<'_> {
         let types = &self.u.types;
         let c = types.canon(t);
         Ok(match types.get(c).clone() {
+            Type::Prim(Prim::Int128 | Prim::UInt128) => {
+                if !types.t.int128 {
+                    return Err(self.err(
+                        loc,
+                        &format!(
+                            "`__int128` is not available on {} (C has it on 64-bit targets); \
+                             keep the value in two `unsigned long long` halves",
+                            types.t.triple
+                        ),
+                    ));
+                }
+                self.wide_ty()
+            }
             Type::Prim(p) => MirTy::Prim(match self.prim(p) {
                 Some(p) => p,
                 None if p == Prim::Void => return Ok(MirTy::Unit),
@@ -64,7 +80,59 @@ impl Lx<'_> {
 
     /// The MIR type of a parameter or result (`void` is `()`).
     pub(crate) fn param_ty(&mut self, t: TypeId, loc: Loc) -> R<MirTy> {
-        self.mir_ty(t, loc)
+        let ty = self.mir_ty(t, loc)?;
+        if ty == self.wide_ty() {
+            self.wide_abi(loc)?;
+        }
+        Ok(ty)
+    }
+
+    /// `__int128` (signed or not): its two 64-bit halves in memory order,
+    /// as aligned as C aligns it, which the C ABI passes as one integer.
+    pub(crate) fn wide_ty(&mut self) -> MirTy {
+        let u = MirTy::Prim(PrimTy::U64);
+        let ty = MirTy::Struct(nabic_hir::StructId(WIDE), vec![u.clone(), u]);
+        if self.reprs.contains_key(&WIDE) {
+            return ty;
+        }
+        let align = self.u.types.t.prim(Prim::Int128).1 as u32;
+        let repr = nabic_hir::Repr {
+            c: true,
+            align: if align > 8 { align } else { 0 },
+            c_kind: nabic_hir::CKind::Int128,
+            ..nabic_hir::Repr::default()
+        };
+        self.reprs.insert(WIDE, repr);
+        let mut reprs = (*self.t.reprs).clone();
+        reprs.insert(WIDE, repr);
+        self.t.reprs = std::sync::Arc::new(reprs);
+        let halves = if self.u.types.t.big_endian {
+            ["hi", "lo"]
+        } else {
+            ["lo", "hi"]
+        };
+        self.struct_names.insert(
+            WIDE,
+            ("__int128".to_owned(), halves.map(str::to_owned).to_vec()),
+        );
+        ty
+    }
+
+    /// Whether `__int128` crosses a call here: the C ABIs `nabi cc`
+    /// passes it by are x86-64's and `AArch64`'s.
+    pub(crate) fn wide_abi(&self, loc: Loc) -> R<()> {
+        let t = &self.u.types.t;
+        if matches!(t.arch, Arch::X86_64 | Arch::Aarch64) {
+            return Ok(());
+        }
+        Err(self.err(
+            loc,
+            &format!(
+                "`nabi cc` does not pass `__int128` to or from functions on {}; pass a \
+                 pointer to it, or its two `unsigned long long` halves",
+                t.triple
+            ),
+        ))
     }
 
     /// The MIR primitive of C type `p`.
@@ -109,11 +177,6 @@ impl Lx<'_> {
                 self.u.types.t.prim(p).0 * 8,
                 self.u.types.t.triple
             ),
-            Prim::Int128 | Prim::UInt128 => {
-                "`__int128` is not supported by `nabi cc` yet; split the value into two 64-bit \
-                 halves"
-                    .to_owned()
-            }
             _ => format!(
                 "`{}` arithmetic is not supported by `nabi cc` yet; convert to `float` first",
                 p.name()

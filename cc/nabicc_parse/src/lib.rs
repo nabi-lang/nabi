@@ -250,6 +250,8 @@ pub(crate) enum Chunk {
         null: Option<objc::Null>,
     },
     Array(Option<u64>),
+    /// A variable length array's size (block-scope objects only).
+    Vla(Box<tree::Expr>),
     Func {
         params: Vec<(Option<String>, QualType)>,
         variadic: bool,
@@ -278,6 +280,9 @@ pub struct Parser<'p, 't> {
     hidden: Vec<(Sym, QualType)>,
     /// Parameter lists being read: only there may an array size vary.
     params_depth: u32,
+    /// The declarator being read declares a block-scope object: its
+    /// array sizes may vary.
+    vla_ok: bool,
     last: Loc,
     /// Read function bodies and initializers (`nabi cc`); bindgen
     /// skips them.
@@ -314,6 +319,7 @@ impl<'p, 't> Parser<'p, 't> {
             tags: HashMap::default(),
             hidden: Vec::new(),
             params_depth: 0,
+            vla_ok: false,
             last: Loc::default(),
             bodies_on: false,
             bodies: Vec::new(),

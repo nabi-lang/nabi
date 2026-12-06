@@ -333,11 +333,30 @@ impl Cx<'_> {
                 TExpr::new(TK::Builtin(bt, vec![a, b, r]), bool_, loc)
             }
             "alloca" | "_alloca" | "alloca_with_align" => {
-                return Err(self.err(
-                    loc,
-                    "`alloca` is not supported by `nabi cc`: use `malloc` and `free`, or a \
-                     fixed-size array",
-                ));
+                let with_align = base == "alloca_with_align";
+                need(self, if with_align { 2 } else { 1 })?;
+                if with_align {
+                    let a = self.value(&args[1])?;
+                    match self.const_int(&a) {
+                        Some(bits) if (8..=128).contains(&bits) => {}
+                        _ => {
+                            return Err(self.err(
+                                args[1].loc,
+                                "`nabi cc` aligns `alloca` memory to 16 bytes at most: give an \
+                                 alignment in bits from 8 to 128",
+                            ));
+                        }
+                    }
+                }
+                let n = self.value(&args[0])?;
+                if !self.is_int(n.ty) {
+                    return Err(self.err(args[0].loc, "the size given `alloca` must be an integer"));
+                }
+                let st = self.prim_ty(self.types.t.size_t);
+                let n = self.conv(n, st);
+                let void = self.prim_ty(Prim::Void);
+                let p = self.ptr_to(void);
+                TExpr::new(TK::Builtin(Builtin::Alloca, vec![n]), p, loc)
             }
             "frame_address" | "return_address" => {
                 return Err(self.err(loc, &format!("`{name}` is not supported by `nabi cc`")));

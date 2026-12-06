@@ -22,6 +22,7 @@ mod expr;
 mod fold;
 mod init;
 mod stmt;
+mod vla;
 
 pub use crate::check::check;
 pub use crate::fold::{Const, Sym, fold, wrap};
@@ -64,7 +65,7 @@ pub struct Global {
     pub def: Def,
     /// `aligned` / `_Alignas`, bytes (0: the type's).
     pub align: u64,
-    /// `_Thread_local` (declared only: definitions are refused).
+    /// `_Thread_local`: one object per thread.
     pub tls: bool,
     pub loc: Loc,
 }
@@ -288,7 +289,13 @@ pub enum TS {
     Expr(TExpr),
     /// A local initialized: zeroed, then the stores.
     Init(LocalId, TInit),
+    /// A block: a scope.
     Block(Vec<TStmt>),
+    /// Statements in a row, no scope of their own.
+    Seq(Vec<TStmt>),
+    /// Variable length array local (a pointer) set to this many bytes of
+    /// heap memory, freed when the enclosing block is left.
+    VlaAlloc(LocalId, TExpr),
     If(TExpr, Box<TStmt>, Option<Box<TStmt>>),
     While(TExpr, Box<TStmt>),
     Do(Box<TStmt>, TExpr),

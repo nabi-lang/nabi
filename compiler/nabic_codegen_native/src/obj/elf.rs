@@ -29,6 +29,7 @@ const SHF_ALLOC: u64 = 2;
 const SHF_EXECINSTR: u64 = 4;
 const SHF_INFO_LINK: u64 = 0x40;
 const SHF_LINK_ORDER: u64 = 0x80;
+const SHF_TLS: u64 = 0x400;
 const SHF_EXCLUDE: u64 = 0x8000_0000;
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
@@ -447,14 +448,18 @@ pub fn write(obj: &Obj) -> Vec<u8> {
     let mut relas: Vec<(usize, Vec<Rela>)> = Vec::new();
     for (k, p) in pieces.iter().enumerate() {
         let data = &obj.sects[&p.sect].data[p.start as usize..p.end as usize];
-        let bss = p.sect == Sect::Data && p.relocs.is_empty() && data.iter().all(|&b| b == 0);
+        let bss = matches!(p.sect, Sect::Data | Sect::Tls)
+            && p.relocs.is_empty()
+            && data.iter().all(|&b| b == 0);
         let (prefix, flags) = match p.sect {
             Sect::Text => (".text", SHF_ALLOC | SHF_EXECINSTR),
             Sect::Const => (".rodata", SHF_ALLOC),
             Sect::DataConst => (".data.rel.ro", SHF_ALLOC | SHF_WRITE),
             Sect::Data if bss => (".bss", SHF_ALLOC | SHF_WRITE),
             Sect::Data => (".data", SHF_ALLOC | SHF_WRITE),
-            Sect::Objc(_) => unreachable!("Objective-C metadata is Mach-O only"),
+            Sect::Tls if bss => (".tbss", SHF_ALLOC | SHF_WRITE | SHF_TLS),
+            Sect::Tls => (".tdata", SHF_ALLOC | SHF_WRITE | SHF_TLS),
+            Sect::TlsVars | Sect::Objc(_) => unreachable!("Mach-O sections in ELF"),
         };
         sect_syms.push(outs.len());
         // A data pointer's addend is written in place; RELA carries it
@@ -772,10 +777,10 @@ pub fn write(obj: &Obj) -> Vec<u8> {
                 sect_syms[k],
                 u64::from(off - pieces[k].start),
                 u64::from(size),
-                if sec == Sect::Text {
-                    STT_FUNC
-                } else {
-                    STT_OBJECT
+                match sec {
+                    Sect::Text => STT_FUNC,
+                    Sect::Tls => STT_TLS,
+                    _ => STT_OBJECT,
                 },
             ),
             _ => (0, 0, 0, if tls[i] { STT_TLS } else { STT_NOTYPE }),

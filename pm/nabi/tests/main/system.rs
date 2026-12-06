@@ -298,3 +298,233 @@ fn main() {
         "dlopen main 1 2 thread 5 10\nlinked main 1 2 thread 5 10\n"
     );
 }
+
+/// C `__int128` across calls to and from clang's code, thread-locals the
+/// C defines (each Nabi thread its own), variable length arrays and
+/// `alloca`: the C checks itself and says which check failed. Skipped
+/// without clang; on the host only.
+#[cfg(unix)]
+#[test]
+fn c_int128_thread_local_vla() {
+    if crate::tools::test_target().is_some() {
+        return;
+    }
+    let root = scratch("cwide");
+    let home = root.join("home");
+    let def = root.join("def");
+    write(&def.join("abi.c"), C_ABI);
+    let Ok(out) = Command::new("clang")
+        .args(["-O2", "-c", "-o"])
+        .arg(def.join("abi.o"))
+        .arg(def.join("abi.c"))
+        .output()
+    else {
+        eprintln!("skipped: no clang");
+        return;
+    };
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let ar = nabild::archive::write(
+        nabild::archive::Kind::Gnu,
+        &[("abi.o".to_owned(), fs::read(def.join("abi.o")).unwrap())],
+    );
+    fs::write(def.join("libabi.a"), ar).unwrap();
+    let app = root.join("app");
+    write(
+        &app.join("nabi.nabion"),
+        "Package {\n    name: \"app\",\n    c: { sources: [\"c/w.c\"] },\n}\n",
+    );
+    write(&app.join("c/w.c"), C_WIDE);
+    write(
+        &app.join("src/main.nabi"),
+        r#"use std::thread;
+
+#[link("abi")]
+extern "C" {
+    fn c_check(one: i32) -> i32;
+    fn tl_bump(by: i64) -> i64;
+}
+
+fn main() {
+    let r = unsafe { c_check(1) };
+    let m = unsafe { tl_bump(1) };
+    let h = thread::spawn(|| (unsafe { tl_bump(5) }, unsafe { tl_bump(5) }));
+    let (a, b) = try! h.join();
+    println(f"check {r} main {m} {unsafe { tl_bump(1) }} thread {a} {b}");
+}
+"#,
+    );
+    for opt in [&["run", "-q"][..], &["run", "-q", "--release"]] {
+        let out = nabi_cmd(&home, &app, opt)
+            .env("LIBRARY_PATH", &def)
+            .output()
+            .unwrap();
+        assert_eq!(
+            ok(&out),
+            "check 0 main 101001 102002 thread 105001 110002\n",
+            "{opt:?}"
+        );
+    }
+}
+
+/// clang's side: `__int128` in registers, split past them, on the
+/// stack, in a struct; and calls back.
+const C_ABI: &str = r"typedef __int128 i128;
+i128 c_skew(long a, i128 b) { return b * 3 + a; }
+i128 c_late(long a, long b, long c, long d, long e, long f, long g, i128 h) {
+    return h - (a + b + c + d + e + f + g);
+}
+i128 c_stack(long a, long b, long c, long d, long e, long f, long g, long h, int i, i128 j,
+             int k) {
+    return j + i + k + a + h;
+}
+struct big { i128 x; long y; };
+i128 c_struct(struct big s, i128 t) { return s.x + s.y + t; }
+i128 n_skew(long a, i128 b);
+i128 n_late(long a, long b, long c, long d, long e, long f, long g, i128 h);
+i128 n_stack(long a, long b, long c, long d, long e, long f, long g, long h, int i, i128 j,
+             int k);
+i128 n_struct(struct big s, i128 t);
+i128 c_calls(void) {
+    i128 big = (i128)0x1234567 << 70;
+    struct big s = { big, 5 };
+    return n_skew(1, big) + n_late(1, 2, 3, 4, 5, 6, 7, big) +
+           n_stack(1, 2, 3, 4, 5, 6, 7, 8, 9, big, 11) + n_struct(s, big);
+}
+_Thread_local long c_tls = 40;
+";
+
+/// nabicc's side. Expected values are clang's.
+const C_WIDE: &str = r#"#include <alloca.h>
+#include <string.h>
+
+typedef __int128 i128;
+typedef unsigned __int128 u128;
+#define U(h, l) (((u128)(h##ULL) << 64) | (l##ULL))
+
+static int bad;
+#define CHECK(n, c) do { if (!(c) && !bad) bad = (n); } while (0)
+
+i128 c_skew(long a, i128 b);
+i128 c_late(long a, long b, long c, long d, long e, long f, long g, i128 h);
+i128 c_stack(long a, long b, long c, long d, long e, long f, long g, long h, int i, i128 j,
+             int k);
+struct big { i128 x; long y; };
+i128 c_struct(struct big s, i128 t);
+i128 c_calls(void);
+extern _Thread_local long c_tls;
+
+i128 n_skew(long a, i128 b) { return b * 3 + a; }
+i128 n_late(long a, long b, long c, long d, long e, long f, long g, i128 h) {
+    return h - (a + b + c + d + e + f + g);
+}
+i128 n_stack(long a, long b, long c, long d, long e, long f, long g, long h, int i, i128 j,
+             int k) {
+    return j + i + k + a + h;
+}
+i128 n_struct(struct big s, i128 t) { return s.x + s.y + t; }
+
+_Thread_local long counter = 100;
+
+long tl_bump(long by) {
+    static __thread int n;
+    n++;
+    counter += by;
+    return counter * 1000 + n;
+}
+
+static void wide(int one) {
+    u128 a = U(0x0123456789abcdef, 0xfedcba9876543210);
+    u128 b = (u128)one * 0xffffffffffffffffULL + 3;
+    CHECK(1, a + b == U(0x0123456789abcdf0, 0xfedcba9876543212));
+    CHECK(2, a - b == U(0x0123456789abcdee, 0xfedcba987654320e));
+    CHECK(3, a * b == U(0x0123456789abcdef, 0xfdb97530eca86420));
+    CHECK(4, a / b == 0x0123456789abcdefULL);
+    CHECK(5, a % b == 0xfc962fc962fc9632ULL);
+    CHECK(6, a >> 7 == U(0x0002468acf13579b, 0xdffdb97530eca864));
+    i128 s = -(i128)a;
+    CHECK(7, (u128)(s >> 100) == U(0xffffffffffffffff, 0xffffffffffedcba9));
+    CHECK(8, (u128)(s / 12345) == U(0xfffff9f5ba0adf82, 0x4af1b1b9110e9ce5));
+    CHECK(9, (u128)(s % 12345) == U(0xffffffffffffffff, 0xffffffffffffeef3));
+    int n = one + 70;
+    CHECK(10, a << n == U(0x6e5d4c3b2a190800, 0));
+    CHECK(11, a < b == 0 && s < 0 && (i128)b > s);
+    CHECK(12, (double)a == 1.5123660752041709e+36 && (double)s == -1.5123660752041709e+36);
+    CHECK(13, (u128)1.5e38 == U(0x70d8f2fc87ca2800, 0));
+    CHECK(14, (u128)(i128)-1.5e30 == U(0xffffffed113d14c7, 0x9651000000000000));
+    char buf[48];
+    int k = 0;
+    u128 v = ~(u128)0 * one;
+    do {
+        buf[k++] = (char)('0' + (int)(v % 10));
+        v /= 10;
+    } while (v);
+    for (int i = 0; i < k / 2; i++) {
+        char t = buf[i];
+        buf[i] = buf[k - 1 - i];
+        buf[k - 1 - i] = t;
+    }
+    buf[k] = 0;
+    CHECK(15, strcmp(buf, "340282366920938463463374607431768211455") == 0);
+}
+
+static void abi(void) {
+    i128 big = (i128)0x1234567 << 70;
+    struct big s = { big, 5 };
+    CHECK(20, (u128)c_skew(1, big) == U(0xda740d40, 1));
+    CHECK(21, (u128)c_late(1, 2, 3, 4, 5, 6, 7, big) == U(0x48d159bf, 0xffffffffffffffe4));
+    CHECK(22, (u128)c_stack(1, 2, 3, 4, 5, 6, 7, 8, 9, big, 11) == U(0x48d159c0, 0x1d));
+    CHECK(23, (u128)c_struct(s, big) == U(0x91a2b380, 5));
+    CHECK(24, (u128)c_calls() == U(0x1fdb97440, 7));
+    CHECK(25, c_tls == 40);
+}
+
+static long rows(int n, int m) {
+    int a[n][m];
+    long sum = 0;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < m; j++)
+            a[i][j] = i * 100 + j;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < m; j++)
+            sum += a[i][j];
+    CHECK(30, sizeof a == (unsigned long)n * m * sizeof(int) && sizeof a[0] == m * sizeof(int));
+    return sum;
+}
+
+static int jumps(int n) {
+    int count = 0;
+again:;
+    {
+        int v[n + count];
+        v[n + count - 1] = count;
+        if (++count < 50) goto again;
+    }
+    return count;
+}
+
+static int stacked(void) {
+    int s = 0;
+    for (int i = 1; i < 100; i++) {
+        int *q = alloca(i * sizeof *q);
+        q[i - 1] = i;
+        s += q[i - 1];
+        if (((unsigned long)q & 15) != 0) return -1;
+    }
+    return s;
+}
+
+static void arrays(int one) {
+    CHECK(31, rows(3 + one, 5) == 3040);
+    CHECK(32, jumps(8) == 50);
+    CHECK(33, stacked() == 4950);
+    double d[one + 3][3];
+    CHECK(34, sizeof d / sizeof d[0] == 4);
+}
+
+int c_check(int one) {
+    wide(one);
+    abi();
+    arrays(one);
+    return bad;
+}
+"#;

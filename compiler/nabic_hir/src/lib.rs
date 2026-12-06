@@ -174,6 +174,9 @@ pub enum CKind {
     Simd,
     /// `Mask<T, N>`: no C type.
     Mask,
+    /// `nabi cc`'s `__int128`: two 64-bit halves the C ABI passes as
+    /// one 16-byte integer.
+    Int128,
 }
 
 /// One `#[niche(..)]` value, read against the field's primitive type.

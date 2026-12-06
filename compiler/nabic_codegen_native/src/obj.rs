@@ -17,15 +17,23 @@ pub enum Sect {
     /// Read-only data with relocations (pointers).
     DataConst,
     Data,
+    /// Thread-local data: what each thread's copy starts as (ELF
+    /// `.tdata`, COFF `.tls$`, Mach-O `__thread_data`).
+    Tls,
+    /// Mach-O thread-local descriptors (`__thread_vars`), one per
+    /// thread-local in `Tls`.
+    TlsVars,
     /// Mach-O Objective-C metadata (`objc`).
     Objc(objc::Part),
 }
 
-pub const SECTS: [Sect; 8] = [
+pub const SECTS: [Sect; 10] = [
     Sect::Text,
     Sect::Const,
     Sect::DataConst,
     Sect::Data,
+    Sect::Tls,
+    Sect::TlsVars,
     Sect::Objc(objc::Part::Methname),
     Sect::Objc(objc::Part::Selrefs),
     Sect::Objc(objc::Part::Classrefs),

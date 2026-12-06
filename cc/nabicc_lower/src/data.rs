@@ -50,6 +50,16 @@ impl Lx<'_> {
                     return Err(self.err(loc, "an address in an integer narrower than a pointer"));
                 }
                 let to = match s {
+                    Sym::Global(g) if self.u.globals[g].tls => {
+                        return Err(self.err(
+                            loc,
+                            &format!(
+                                "the address of thread-local `{}` is not a constant (each thread \
+                                 has its own); take it at run time, in a function",
+                                self.u.globals[g].name
+                            ),
+                        ));
+                    }
                     Sym::Global(g) => CRef::Static(self.u.globals[g].symbol.clone()),
                     Sym::Func(f) => match self.fn_ids.get(&f) {
                         Some(id) => CRef::Fn(*id),

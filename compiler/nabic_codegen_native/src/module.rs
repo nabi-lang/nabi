@@ -866,20 +866,48 @@ fn c_statics(module: &MirModule, fns: &HashMap<FunctionId, Sig>, ctx: &mut Ctx<'
             let v = ctx.obj.int_bytes(r.addend as u64, pw as usize);
             bytes[at..at + pw as usize].copy_from_slice(&v);
         }
-        let sect = if s.is_mut {
-            Sect::Data
-        } else if c.relocs.is_empty() {
-            Sect::Const
-        } else {
-            Sect::DataConst
+        let wasm_threads = ctx.obj.wasm.as_ref().map(|w| w.threads);
+        let macho = !ctx.obj.elf && !ctx.obj.coff && wasm_threads.is_none();
+        // A thread-local as the runtime's own `nabi_tls`: Mach-O its
+        // template and a descriptor `Inst::Tls` reaches it through,
+        // ELF / COFF its template, wasm TLS with threads, plain data
+        // without.
+        let (sect, at) = match (c.tls, wasm_threads) {
+            (true, Some(threads)) => {
+                if threads {
+                    ctx.obj
+                        .wasm
+                        .as_mut()
+                        .expect("a wasm object")
+                        .tls
+                        .insert(sym);
+                }
+                (Sect::Data, sym)
+            }
+            (true, None) if macho => (Sect::Tls, ctx.sym(&format!("{}$tlv$init", s.name))),
+            (true, None) => (Sect::Tls, sym),
+            (false, _) if s.is_mut => (Sect::Data, sym),
+            (false, _) if c.relocs.is_empty() => (Sect::Const, sym),
+            (false, _) => (Sect::DataConst, sym),
         };
-        let off = ctx.obj.define_data(sym, sect, &bytes, align, c.global);
+        let off = ctx
+            .obj
+            .define_data(at, sect, &bytes, align, c.global && at == sym);
         for r in &c.relocs {
             let to = match &r.to {
                 nabic_mir::CRef::Static(n) => ctx.sym(n),
                 nabic_mir::CRef::Fn(id) => fns[id].sym,
             };
             ctx.obj.abs64(sect, off + r.at, to);
+        }
+        if at != sym {
+            let boot = ctx.sym("_tlv_bootstrap");
+            let words = vec![0u8; 3 * pw as usize];
+            let d = ctx
+                .obj
+                .define_data(sym, Sect::TlsVars, &words, pw, c.global);
+            ctx.obj.abs64(Sect::TlsVars, d, boot);
+            ctx.obj.abs64(Sect::TlsVars, d + 2 * pw, at);
         }
     }
 }

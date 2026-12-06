@@ -90,7 +90,13 @@ impl Cx<'_> {
                     return TExpr::new(TK::Int(self.wrap(b, v)), to, e.loc);
                 }
                 if b.is_float() {
-                    return TExpr::new(TK::Float(v as f64), to, e.loc);
+                    // `unsigned __int128` past 2^127 is negative here.
+                    let f = if a == Prim::UInt128 {
+                        v as u128 as f64
+                    } else {
+                        v as f64
+                    };
+                    return TExpr::new(TK::Float(f), to, e.loc);
                 }
             }
             if let (TK::Float(v), true) = (&e.kind, b.is_float()) {
@@ -127,6 +133,9 @@ impl Cx<'_> {
 
     pub(crate) fn expr(&mut self, e: &Expr) -> R<TExpr> {
         let loc = e.loc;
+        if let Some((id, idx)) = self.vla_of(e) {
+            return self.vla_lvalue(id, &idx, loc);
+        }
         Ok(match &e.kind {
             ExprKind::Int(v, Prim::Void) => {
                 let void = self.prim_ty(Prim::Void);
@@ -231,11 +240,17 @@ impl Cx<'_> {
                 }
             }
             ExprKind::SizeofExpr(a) => {
+                if let Some(t) = self.vla_size(a, true, loc) {
+                    return Ok(t);
+                }
                 let t = self.expr(a)?;
                 self.size_expr(t.ty, true, loc)?
             }
             ExprKind::SizeofType(q) => self.size_expr(q.ty, true, loc)?,
             ExprKind::AlignofExpr(a) => {
+                if let Some(t) = self.vla_size(a, false, loc) {
+                    return Ok(t);
+                }
                 let t = self.expr(a)?;
                 self.size_expr(t.ty, false, loc)?
             }
@@ -425,7 +440,7 @@ impl Cx<'_> {
                     (UnOp::Plus, _) => v,
                     (UnOp::Neg, TK::Int(x)) => {
                         let p = self.prim_of(ty).unwrap_or(Prim::Int);
-                        self.int(-x, p, loc)
+                        self.int(x.wrapping_neg(), p, loc)
                     }
                     (UnOp::Neg, TK::Float(x)) => TExpr::new(TK::Float(-x), ty, loc),
                     (UnOp::BitNot, TK::Int(x)) => {
@@ -587,6 +602,12 @@ impl Cx<'_> {
             let x = self.conv(x, ct);
             let y = self.conv(y, ct);
             if let (TK::Int(p), TK::Int(q)) = (&x.kind, &y.kind) {
+                let (p, q) = if self.prim_of(ct) == Some(Prim::UInt128) {
+                    // Ordered as unsigned: flip the sign bit.
+                    (&(p ^ i128::MIN), &(q ^ i128::MIN))
+                } else {
+                    (p, q)
+                };
                 let r = match c {
                     Cmp::Eq => p == q,
                     Cmp::Ne => p != q,
@@ -681,12 +702,16 @@ impl Cx<'_> {
                         v
                     }
                 };
+                // `unsigned __int128` past 2^127 is negative here.
+                let wide = unsigned && bits >= 128;
                 let v = match ar {
                     Arith::Add => a.wrapping_add(b),
                     Arith::Sub => a.wrapping_sub(b),
                     Arith::Mul => a.wrapping_mul(b),
-                    Arith::Div if b != 0 => ua(a) / ua(b),
-                    Arith::Rem if b != 0 => ua(a) % ua(b),
+                    Arith::Div if b != 0 && wide => ((a as u128) / (b as u128)) as i128,
+                    Arith::Rem if b != 0 && wide => ((a as u128) % (b as u128)) as i128,
+                    Arith::Div if b != 0 => ua(a).wrapping_div(ua(b)),
+                    Arith::Rem if b != 0 => ua(a).wrapping_rem(ua(b)),
                     Arith::Div | Arith::Rem => return None,
                     Arith::Shl => {
                         if !(0..i128::from(bits)).contains(&b) {
@@ -698,7 +723,11 @@ impl Cx<'_> {
                         if !(0..i128::from(bits)).contains(&b) {
                             return None;
                         }
-                        ua(a) >> b
+                        if wide {
+                            ((a as u128) >> b) as i128
+                        } else {
+                            ua(a) >> b
+                        }
                     }
                     Arith::And => a & b,
                     Arith::Or => a | b,
