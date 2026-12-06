@@ -50,7 +50,7 @@ pub fn usage_error(msg: &str) -> ! {
     let tool = cli::invoked_as();
     let msg = msg.replace("usage: nabic ", &format!("usage: {tool} "));
     eprintln!("{tool}: {msg}\n{}", read_usage());
-    process::exit(2);
+    nabic_core::timing::exit(2);
 }
 
 /// "run `nabic help build` for usage"; under `nabi`, the command may be
@@ -82,7 +82,7 @@ pub fn option_error(msg: impl Into<String>, help: impl Into<String>) -> ! {
     if !JSON.load(std::sync::atomic::Ordering::Relaxed) {
         eprintln!("{}", read_usage());
     }
-    process::exit(2);
+    nabic_core::timing::exit(2);
 }
 
 /// Colour and message format before the options are read, so an option
@@ -119,7 +119,7 @@ pub fn fail(msg: &str) -> ! {
         cli::invoked_as(),
         term::label(Stream::Stderr, Role::Error)
     );
-    process::exit(1);
+    nabic_core::timing::exit(1);
 }
 
 /// `raw` up to `--`, then the program's arguments `tail` (`cli::os_args`).
@@ -355,7 +355,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             "-h" | "--help" if a.cmd.is_empty() => "help".clone_into(&mut a.cmd),
             "-h" | "--help" => {
                 print!("{}", command_help(&a.cmd));
-                process::exit(0);
+                nabic_core::timing::exit(0);
             }
             "--version" | "-V" if a.cmd.is_empty() => "version".clone_into(&mut a.cmd),
             // `-` alone is a positional (stdin).

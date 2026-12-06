@@ -41,13 +41,30 @@ pub fn enable() {
             fn atexit(f: extern "C" fn()) -> i32;
         }
         extern "C" fn at_exit() {
-            if let Some(t) = report() {
-                let _ = std::io::stderr().write_all(t.as_bytes());
-            }
+            print_once();
         }
         // SAFETY: registers a plain function.
         unsafe { atexit(at_exit) };
     }
+}
+
+/// Print the table on stderr, once per process.
+fn print_once() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if let Some(t) = report() {
+        let _ = std::io::stderr().write_all(t.as_bytes());
+    }
+}
+
+/// `process::exit` that prints the table first: on Windows
+/// `process::exit` is `ExitProcess`, which skips the C runtime's
+/// `atexit` handlers.
+pub fn exit(code: i32) -> ! {
+    print_once();
+    std::process::exit(code)
 }
 
 /// Whether passes are timed: `-Z time-passes` or `NABI_TIME_PASSES=1`.

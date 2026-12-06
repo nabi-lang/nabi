@@ -220,7 +220,7 @@ pub fn could_not_build(a: &Args, pkg: &Package, errors: usize, warnings: usize) 
             counts(errors, warnings)
         );
     }
-    process::exit(1);
+    nabic_core::timing::exit(1);
 }
 
 /// `1 error, 2 warnings`.
@@ -411,7 +411,7 @@ pub fn finished(a: &Args, started: Instant) {
 pub fn fail_on<T>(r: Result<T, nabic_interface::NabiDiagnostic>, sources: &SourceMap) -> T {
     r.unwrap_or_else(|d| {
         sources.report(&d);
-        process::exit(1)
+        nabic_core::timing::exit(1)
     })
 }
 
