@@ -8,13 +8,13 @@
 use crate::unicode::norm::Runs;
 use crate::unicode::tables as t;
 
-type Table = Runs<u32, 8>;
+pub(crate) type Table = Runs<u32, 8>;
 
 /// The char at byte `i` of `b` and its length; an ill-formed byte is a
 /// one-byte U+FFFD.
 #[inline]
 #[allow(clippy::many_single_char_names)]
-fn decode(b: &[u8], i: usize) -> (u32, usize) {
+pub(crate) fn decode(b: &[u8], i: usize) -> (u32, usize) {
     let x = b[i];
     if x < 0x80 {
         return (u32::from(x), 1);
@@ -84,7 +84,7 @@ pub fn grapheme_end(b: &[u8], pos: usize) -> usize {
 
 // The arms follow the rules one by one, in their order.
 #[allow(clippy::many_single_char_names, clippy::match_same_arms)]
-fn grapheme_end_in(b: &[u8], pos: usize, table: &mut Table) -> usize {
+pub(crate) fn grapheme_end_in(b: &[u8], pos: usize, table: &mut Table) -> usize {
     if pos >= b.len() {
         return b.len();
     }

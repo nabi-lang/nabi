@@ -19,7 +19,8 @@ use nabic_ir_common::{Abi, FnRole, FunctionId, Inline, Linkage, LocalId, PrimTy,
 ///   read its bytes or words (`str.rs`, `fmt.rs`'s `nabi_fmt_len`), and
 ///   `nabi_str_trim` returns a slice of its argument;
 /// - `nabi_buf_utf8_error` reads a buffer's bytes;
-/// - character properties, case mapping and segmentation: table lookups
+/// - character properties, case mapping, segmentation and display
+///   width: table lookups
 ///   (`unicode`); the normalization check reads its argument and `malloc`
 ///   scratch;
 /// - libm and `core` float functions: pure on their arguments (`math.rs`;
@@ -48,6 +49,8 @@ const READONLY: &[&str] = &[
     "nabi_str_grapheme_count",
     "nabi_str_grapheme_count_parked",
     "nabi_str_word_end",
+    "nabi_str_width",
+    "nabi_str_width_parked",
     "nabi_str_is_normalized",
     "nabi_str_byte",
     "nabi_str_bytes_buf",
@@ -57,6 +60,7 @@ const READONLY: &[&str] = &[
     "nabi_buf_utf8_error_parked",
     "nabi_char_props",
     "nabi_char_to_case",
+    "nabi_char_width",
     "nabi_f16_from_f32",
     "nabi_f16_to_f32",
     "nabi_f16_from_f64",

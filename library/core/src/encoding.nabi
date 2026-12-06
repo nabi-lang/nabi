@@ -1,10 +1,13 @@
-//! core::encoding - bytes as text (RFC 4648): `hex` and `base64`.
-//! Encoders return `str` or fill a `SliceMut<u8>`; decoders return
-//! `List<u8>` or fill a `SliceMut<u8>`, and throw `DecodeError` naming
+//! core::encoding - bytes as text: `hex`, `base32` and `base64`
+//! (RFC 4648), and `percent` for URIs (RFC 3986) and forms. Encoders
+//! return `str` or fill a `SliceMut<u8>`; decoders return `List<u8>`
+//! (or `str`) or fill a `SliceMut<u8>`, and throw `DecodeError` naming
 //! the byte offset of the first problem.
 
+pub mod base32;
 pub mod base64;
 pub mod hex;
+pub mod percent;
 
 use core::collections::raw::GcBuf;
 
@@ -23,9 +26,12 @@ pub enum DecodeErrorKind {
     /// Padding where the codec takes none, missing where it needs it,
     /// or of the wrong length.
     InvalidPadding,
+    /// Bytes that are not UTF-8 where the result is text.
+    InvalidUtf8,
 }
 
-/// Text that `hex::decode` or `base64::decode` cannot decode.
+/// Text that a decoder (`hex`, `base32`, `base64`, `percent`) cannot
+/// decode.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DecodeError {
     kind: DecodeErrorKind;

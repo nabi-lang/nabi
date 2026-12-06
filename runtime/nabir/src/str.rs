@@ -20,6 +20,7 @@ use nabir_abi::str as str_ops;
 use nabir_abi::unicode;
 use nabir_abi::unicode::norm::{self, Buf, Form, Qc};
 use nabir_abi::unicode::segment;
+use nabir_abi::unicode::width;
 use nabir_common::header::{HEADER_ALIGN, HEADER_SIZE};
 #[cfg(target_os = "none")]
 use nabir_common::sys::libc;
@@ -682,6 +683,25 @@ pub extern "C" fn nabi_str_grapheme_count_parked(s: NabiStr) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_str_word_end(s: NabiStr, pos: usize) -> usize {
     segment::word_end(s.bytes(), pos)
+}
+
+/// The terminal columns `c` takes (`width::char_width`); `cjk` nonzero
+/// counts the ambiguous ones as two.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_char_width(c: u32, cjk: i32) -> u32 {
+    width::char_width(c, cjk != 0)
+}
+
+/// The terminal columns `s` takes (`width::str_width`).
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_str_width(s: NabiStr, cjk: i32) -> usize {
+    width::str_width(s.bytes(), cjk != 0)
+}
+
+/// [`nabi_str_width`], parked (a long `s`).
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_str_width_parked(s: NabiStr, cjk: i32) -> usize {
+    parked(true, || nabi_str_width(s, cjk))
 }
 
 #[cfg(test)]

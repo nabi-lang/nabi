@@ -1,0 +1,112 @@
+// expect-exit: 0
+// expect-stdout:
+// b32 [] [MY======] [MZXQ====] [MZXW6===] [MZXW6YQ=] [MZXW6YTB] [MZXW6YTBOI======]
+// nopad [] [MY] [MZXQ] [MZXW6] [MZXW6YQ] [MZXW6YTB] [MZXW6YTBOI]
+// hex [] [CO======] [CPNG====] [CPNMU===] [CPNMUOG=] [CPNMUOJ1] [CPNMUOJ1E8======]
+// hex nopad [] [CO] [CPNG] [CPNMU] [CPNMUOG] [CPNMUOJ1] [CPNMUOJ1E8]
+// unb32 [] [f] [fo] [foo] [foob] [fooba] [foobar]
+// unb32 nopad [] [f] [fo] [foo] [foob] [fooba] [foobar]
+// unhex [] [f] [fo] [foo] [foob] [fooba] [foobar]
+// lower foobar foobar
+// round 256 true true true true
+// len 0 8 8 8 8 8 16 | 0 2 4 5 7 8 10 | 0 0 1 1 2 3 3 4 5
+// into 8 [77, 90, 88, 87, 54, 89, 81, 61, 0] 5 [102, 111, 111, 98, 97, 0]
+// InvalidByte 1: base32: '1' at byte 1 is base32hex; decode with base32::HEX
+// InvalidByte 0: base32: 'W' at byte 0 is standard base32; decode with base32::STANDARD
+// InvalidByte 2: base32: '+' at byte 2 is not base32; use A-Z and 2-7
+// InvalidByte 4: base32: byte 0x20 at byte 4 is not base32; use A-Z and 2-7
+// InvalidPadding 1: base32: '=' at byte 1: '=' pads only the end of the text
+// InvalidPadding 2: base32: padded text must be a multiple of 8 characters long, not 7; fix the '=' count or drop the padding
+// InvalidPadding 2: base32: '=' at byte 2, but this codec takes no padding; drop the '=' or decode with base32::STANDARD
+// InvalidPadding 2: base32: text of 2 characters has no '=' padding, which this codec requires; pad it to a multiple of 8 or decode with base32::STANDARD
+// InvalidLength 2: base32: text is cut short at byte 2; a last group has 2, 4, 5, 7 or 8 characters, not 3
+// InvalidLength 0: base32: text is cut short at byte 0; a last group has 2, 4, 5, 7 or 8 characters, not 1
+// InvalidLength 13: base32: text is cut short at byte 13; a last group has 2, 4, 5, 7 or 8 characters, not 6
+// InvalidByte 1: base32: 'Z' at byte 1 sets bits past the end of the data; the last character must be 'Y'
+// InvalidByte 6: base32: 'R' at byte 6 sets bits past the end of the data; the last character must be 'Q'
+// InvalidByte 1: base32: 'P' at byte 1 sets bits past the end of the data; the last character must be 'O'
+// InvalidPadding 2: base32: '=' at byte 2: '=' pads only the end of the text
+// ok [] [] [102]
+
+// RFC 4648 section 10 vectors for base32 and base32hex, padded and
+// not; decoding takes either case, rejects non-canonical trailing bits,
+// lengths no encoder writes and stray padding, and every error names
+// the byte and what to write instead.
+use core::encoding::base32::{Alphabet, Codec, Padding};
+use core::encoding::{DecodeError, base32};
+
+fn utf8(b: List<u8>) -> str { try! str::from_utf8(b) }
+
+fn show(e: DecodeError) { println(f"{e.kind():?} {e.position()}: {e}"); }
+
+fn bad(s: str, codec: Codec) {
+    try { let d = base32::decode(s, codec); println(f"decoded {d:?}"); } catch e { show(e); }
+}
+
+fn main() {
+    let words = ["", "f", "fo", "foo", "foob", "fooba", "foobar"];
+    let out = "b32";
+    for w in words { out += f" [{base32::encode(w)}]"; }
+    println(out);
+    out = "nopad";
+    for w in words { out += f" [{base32::encode(w, base32::STANDARD_NO_PAD)}]"; }
+    println(out);
+    out = "hex";
+    for w in words { out += f" [{base32::encode(w, base32::HEX)}]"; }
+    println(out);
+    out = "hex nopad";
+    for w in words { out += f" [{base32::encode(w, base32::HEX_NO_PAD)}]"; }
+    println(out);
+    out = "unb32";
+    for w in words { out += f" [{utf8(try! base32::decode(base32::encode(w)))}]"; }
+    println(out);
+    out = "unb32 nopad";
+    for w in words { out += f" [{utf8(try! base32::decode(base32::encode(w, base32::STANDARD_NO_PAD)))}]"; }
+    println(out);
+    out = "unhex";
+    for w in words { out += f" [{utf8(try! base32::decode(base32::encode(w, base32::HEX), base32::HEX))}]"; }
+    println(out);
+    println(f"lower {utf8(try! base32::decode("mzxw6ytboi======"))} {utf8(try! base32::decode("cpnmuoj1e8", base32::HEX))}");
+
+    let all: List<u8> = [];
+    for i in 0..256 { all.push(i as u8); }
+    let a = try! base32::decode(base32::encode(all)) == all;
+    let b = try! base32::decode(base32::encode(all, base32::HEX_NO_PAD), base32::HEX) == all;
+    let sl = try! base32::decode(base32::encode(all[1:254])) == all[1:254].to_list();
+    // base32hex keeps the order of the bytes it encodes.
+    let sorted = base32::encode("ab", base32::HEX) < base32::encode("ac", base32::HEX);
+    println(f"round {all.len()} {a} {b} {sl} {sorted}");
+
+    let lens = "len";
+    for n in [0usize, 1, 2, 3, 4, 5, 6] { lens += f" {base32::encoded_len(n)}"; }
+    lens += " |";
+    for n in [0usize, 1, 2, 3, 4, 5, 6] { lens += f" {base32::encoded_len(n, base32::STANDARD_NO_PAD)}"; }
+    lens += " |";
+    for n in [0usize, 1, 2, 3, 4, 5, 6, 7, 8] { lens += f" {base32::decoded_len_max(n)}"; }
+    println(lens);
+
+    let e: List<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+    let ne = base32::encode_into("foob", e);
+    let d: List<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+    let nd = try! base32::decode_into("MZXW6YTB", d);
+    println(f"into {ne} {e:?} {nd} {d:?}");
+
+    let std = base32::STANDARD;
+    bad("M1======", std);
+    bad("WY======", base32::HEX);
+    bad("MZ+W6===", std);
+    bad("MZXW 6==", std);
+    bad("M=======", std);
+    bad("MY=====", std);
+    bad("MY======", base32::STANDARD_NO_PAD);
+    bad("MY", Codec::new(Alphabet::Standard, Padding::Present));
+    bad("MZX", std);
+    bad("M", std);
+    bad("MZXW6YTBMZXW6Y", std);
+    bad("MZ======", std);
+    bad("MZXW6YR=", std);
+    bad("CP", base32::HEX);
+    bad("MY=======", std);
+    let empty: List<u8> = [];
+    println(f"ok {try! base32::decode(empty):?} {try! base32::decode("", base32::HEX):?} {try! base32::decode("MY", Codec::new(Alphabet::Standard, Padding::Absent)):?}");
+}

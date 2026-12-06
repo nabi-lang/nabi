@@ -1,0 +1,79 @@
+// expect-exit: 0
+// expect-stdout:
+// unreserved Hello%2C%20World%21 a%20b%26c%3Dd%2Fe%3Ff%23g AZaz09-._~ %C3%80 %EC%95%88%EB%85%95
+// path /a%20b/c%25d;e=f:@!$'()*+,
+// segment a%2Fb%20c:@
+// query q=a%20b&x=1/2?y%23z
+// fragment sec%201?/%23
+// userinfo user:p%40ss%20w
+// form a+b%2Bc%7E*%C3%A9 x%3D1%26y%3D2
+// len 5 7 3
+// decode Hello, World! é a+b [255, 0] [37]
+// form a b+c 한 x=1&y=2
+// round true true true true true true true true
+// InvalidLength 3: percent: '%' at byte 3 is cut short; an escape is '%' and two hex digits, and a '%' itself is written %25
+// InvalidLength 0: percent: '%' at byte 0 is cut short; an escape is '%' and two hex digits, and a '%' itself is written %25
+// InvalidByte 1: percent: '%' at byte 0 is followed by 'G', not two hex digits; write a '%' itself as %25
+// InvalidByte 3: percent: '%' at byte 1 is followed by 'x', not two hex digits; write a '%' itself as %25
+// InvalidByte 2: percent: '%' at byte 1 is followed by byte 0x20, not two hex digits; write a '%' itself as %25
+// InvalidUtf8 2: percent: the text decodes to bytes that are not UTF-8, from byte 2; escape each UTF-8 byte of the text, as %C3%A9 for U+00E9, or decode to bytes with percent::decode
+// InvalidUtf8 6: percent: the text decodes to bytes that are not UTF-8, from byte 6; escape each UTF-8 byte of the text, as %C3%A9 for U+00E9, or decode to bytes with percent::decode
+// InvalidUtf8 2: percent: a form value decodes to bytes that are not UTF-8, from byte 2; escape each UTF-8 byte of the text, as %C3%A9 for U+00E9, or decode to bytes with percent::decode
+// bytes [255]
+
+// Percent encoding (RFC 3986 section 2.1) with the component sets of
+// its grammar (sections 2.2, 2.3, 3.2.1, 3.3, 3.4, 3.5) and the
+// application/x-www-form-urlencoded set (WHATWG URL); the RFC's own
+// example "%C3%80" for U+00C0 (section 2.5). Escapes are upper case
+// on the way out and either case on the way in; a broken escape or
+// text that is not UTF-8 is an error naming its byte.
+use core::encoding::percent::EncodeSet;
+use core::encoding::{DecodeError, percent};
+
+fn show(e: DecodeError) { println(f"{e.kind():?} {e.position()}: {e}"); }
+
+fn bad(s: str) {
+    try { let d = percent::decode_str(s); println(f"decoded {d}"); } catch e { show(e); }
+}
+
+fn bad_form(s: str) {
+    try { let d = percent::decode_form(s); println(f"decoded {d}"); } catch e { show(e); }
+}
+
+fn main() {
+    println(f"unreserved {percent::encode("Hello, World!")} {percent::encode("a b&c=d/e?f#g")} {percent::encode("AZaz09-._~")} {percent::encode("\u{C0}")} {percent::encode("안녕")}");
+    println(f"path {percent::encode("/a b/c%d;e=f:@!$'()*+,", EncodeSet::Path)}");
+    println(f"segment {percent::encode("a/b c:@", EncodeSet::PathSegment)}");
+    println(f"query {percent::encode("q=a b&x=1/2?y#z", EncodeSet::Query)}");
+    println(f"fragment {percent::encode("sec 1?/#", EncodeSet::Fragment)}");
+    println(f"userinfo {percent::encode("user:p@ss w", EncodeSet::UserInfo)}");
+    println(f"form {percent::encode("a b+c~*é", EncodeSet::Form)} {percent::encode("x=1&y=2", EncodeSet::Form)}");
+    println(f"len {percent::encoded_len("a b")} {percent::encoded_len("a b/c", EncodeSet::Path)} {percent::encoded_len("a b", EncodeSet::Form)}");
+
+    let raw = try! percent::decode("%ff%00");
+    let pct = try! percent::decode("%25");
+    println(f"decode {try! percent::decode_str("Hello%2C%20World%21")} {try! percent::decode_str("%c3%a9")} {try! percent::decode_str("a+b")} {raw:?} {pct:?}");
+    println(f"form {try! percent::decode_form("a+b%2Bc")} {try! percent::decode_form("%ED%95%9C")} {try! percent::decode_form(percent::encode("x=1&y=2", EncodeSet::Form))}");
+
+    let all: List<u8> = [];
+    for i in 0..256 { all.push(i as u8); }
+    let sets = [EncodeSet::Unreserved, EncodeSet::Path, EncodeSet::PathSegment, EncodeSet::Query, EncodeSet::Fragment, EncodeSet::UserInfo];
+    let out = "round";
+    for set in sets { out += f" {try! percent::decode(percent::encode(all, set)) == all}"; }
+    let form = percent::encode(all, EncodeSet::Form);
+    let back = try! percent::decode(form.replace("+", "%20"));
+    out += f" {back == all}";
+    let text = "공백 & 기호 = 100% ✓";
+    out += f" {try! percent::decode_form(percent::encode(text, EncodeSet::Form)) == text}";
+    println(out);
+
+    bad("abc%");
+    bad("%4");
+    bad("%G1");
+    bad("a%2x");
+    bad("a% 1");
+    bad("ab%FFcd");
+    bad("%C3%A9%C3");
+    bad_form("x+%E9");
+    println(f"bytes {try! percent::decode("%FF"):?}");
+}
