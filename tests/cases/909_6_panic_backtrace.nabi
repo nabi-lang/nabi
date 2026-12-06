@@ -5,13 +5,17 @@
 // expect-stderr: boom 3
 // expect-stderr: stack backtrace:
 // expect-stderr: 0: inner
+// expect-stderr: at *909_6_panic_backtrace.nabi:23
 // expect-stderr: 1: outer
+// expect-stderr: at *909_6_panic_backtrace.nabi:30
 // expect-stderr: 2: main
+// expect-stderr: at *909_6_panic_backtrace.nabi:34
 // expect-stderr: note: some details are omitted, run with `NABI_BACKTRACE=full` for a verbose backtrace.
 // expect-stdout:
 
 // `NABI_BACKTRACE=1`: the panic lists the functions on the call stack,
-// innermost first, without the standard library's panic functions.
+// innermost first, without the standard library's panic functions, each
+// with the `path:line` of its call.
 
 #[inline(never)]
 fn inner(n: i64) -> i64 {

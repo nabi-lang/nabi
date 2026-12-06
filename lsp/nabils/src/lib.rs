@@ -5,6 +5,10 @@
 //! background, one at a time, on the latest text; queries answer at once
 //! from the last check that type-checked, through the edit since when it
 //! does not touch the position.
+//!
+//! Diagnostics go out for every file of an open buffer's package
+//! (`sweep`), pushed or, for a client that pulls them, pulled (`pull`);
+//! `settings` lists what the client may set.
 
 mod actions;
 mod calls;
@@ -14,6 +18,7 @@ mod derive;
 mod diagnostics;
 mod extract;
 mod folding;
+mod fragment;
 mod highlight;
 mod hints;
 mod imports;
@@ -22,10 +27,13 @@ mod lens;
 mod lines;
 mod links;
 mod members;
+mod pull;
 mod references;
 mod scope;
 mod selection;
+mod settings;
 mod signature;
+mod sweep;
 mod symbols;
 #[cfg(test)]
 mod tests;
@@ -61,6 +69,8 @@ use std::time::{Duration, Instant};
 
 /// The package manifest, beside its lock `nabi.lock`.
 const MANIFEST: &str = "nabi.nabion";
+/// The lock file beside it, also NABION.
+const LOCK: &str = "nabi.lock";
 
 pub(crate) struct Doc {
     text: String,
@@ -86,6 +96,9 @@ pub(crate) struct Doc {
     /// (`Some(n)`), and no later check is in: positions do not tell what
     /// `good` still knows.
     moved: Option<u64>,
+    /// Opened, saved or rechecked since its last check: with `checkOn:
+    /// save`, only such a buffer is checked in the background.
+    ready: bool,
 }
 
 /// What the server waits on: a client message, the end of input or a
@@ -94,6 +107,7 @@ enum Event {
     Msg(Json),
     End,
     Checked,
+    Swept,
 }
 
 /// A background check's result: the buffer, its snapshot and the check.
@@ -129,6 +143,26 @@ struct Client {
     watch: bool,
     /// It takes snippets in completion items.
     snippets: bool,
+    /// It pulls diagnostics: none are pushed.
+    pull: bool,
+    refresh: Refresh,
+    config: Config,
+}
+
+/// The `workspace/*/refresh` requests the client takes.
+#[derive(Default)]
+struct Refresh {
+    diagnostics: bool,
+    hints: bool,
+}
+
+/// How the client gives its settings.
+#[derive(Default)]
+struct Config {
+    /// It answers `workspace/configuration`.
+    pull: bool,
+    /// It registers `workspace/didChangeConfiguration` on request.
+    watch: bool,
 }
 
 struct Server<W> {
@@ -164,6 +198,21 @@ struct Server<W> {
     token_ids: u64,
     /// The code lens commands the client runs (`lens`).
     commands: Vec<String>,
+    settings: settings::Settings,
+    /// Every file's last diagnostics, by path.
+    reports: HashMap<PathBuf, pull::Report>,
+    /// Diagnostic result ids handed out so far.
+    report_ids: u64,
+    /// Some report changed since the client was last told.
+    stale: bool,
+    /// A `workspace/diagnostic` waiting for news.
+    held: Option<pull::Held>,
+    /// Package directories waiting for a sweep.
+    sweeps: Vec<PathBuf>,
+    /// The running sweep's result, once it is done.
+    sweeping: Option<mpsc::Receiver<sweep::Swept>>,
+    /// The closed files each package's last sweep reported.
+    swept: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 /// Serve `input` until `exit` or EOF, linting at `levels`; exit code 0
@@ -228,11 +277,23 @@ pub fn serve_with(
         tokens: HashMap::default(),
         token_ids: 0,
         commands: Vec::new(),
+        settings: settings::Settings::default(),
+        reports: HashMap::default(),
+        report_ids: 0,
+        stale: false,
+        held: None,
+        sweeps: Vec::new(),
+        sweeping: None,
+        swept: HashMap::default(),
     };
     let mut ended = false;
     loop {
         // Wait for the next event; with a check due, only until it is.
-        let due = server.due().map(|w| if ended { Duration::ZERO } else { w });
+        let due = match (server.due(), server.sweep_due()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let due = due.map(|w| if ended { Duration::ZERO } else { w });
         let first = match due {
             Some(wait) if wait.is_zero() => rx.try_recv().ok(),
             Some(wait) => match rx.recv_timeout(wait) {
@@ -240,7 +301,7 @@ pub fn serve_with(
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
-            None if ended && server.running.is_none() => break,
+            None if ended && server.running.is_none() && server.sweeping.is_none() => break,
             None => match rx.recv() {
                 Ok(e) => Some(e),
                 Err(_) => break,
@@ -275,11 +336,16 @@ pub fn serve_with(
                 }
                 Event::End => ended = true,
                 Event::Checked => server.checked(),
+                Event::Swept => server.swept(),
             }
         }
         if server.due().is_some_and(|w| ended || w.is_zero()) {
             server.start_check();
         }
+        if server.sweep_due().is_some_and(|w| ended || w.is_zero()) {
+            server.start_sweep();
+        }
+        server.diagnostics_changed();
     }
     if !server.initialized {
         eprintln!("nabils: input ended before the editor sent `initialize`");
@@ -325,18 +391,34 @@ impl<W: Write> Server<W> {
             .to_owned();
         self.initialized |= method == "initialize";
         let result = match method {
-            // A reply to one of our requests (`client/registerCapability`).
-            "" if !matches!(id, Json::Null) => return None,
+            // A reply to one of our requests.
+            "" if !matches!(id, Json::Null) => {
+                self.answered(id, msg.get("result"));
+                return None;
+            }
             "initialize" => {
                 self.workspace(params);
                 self.initialize_result()
             }
             "initialized" => {
-                if self.client.watch {
-                    self.watch_manifests();
+                self.initialized_now();
+                return None;
+            }
+            "workspace/didChangeConfiguration" => {
+                if self.client.config.pull {
+                    self.pull_settings();
+                } else {
+                    self.configure(params.get("settings"));
                 }
                 return None;
             }
+            "$/cancelRequest" => {
+                self.cancel_held(params.get("id"));
+                return None;
+            }
+            "textDocument/diagnostic" => self.pull(&uri, params.get("previousResultId").as_str()),
+            "workspace/diagnostic" => self.pull_workspace(id, params)?,
+            "textDocument/rangeFormatting" => self.format_range(&uri, params.get("range")),
             "workspace/didChangeWorkspaceFolders" => {
                 let event = params.get("event");
                 let paths = |k: &str| match event.get(k) {
@@ -354,28 +436,20 @@ impl<W: Write> Server<W> {
                 return None;
             }
             "workspace/didChangeWatchedFiles" => {
-                let changed = match params.get("changes") {
-                    Json::Arr(cs) => cs
-                        .iter()
-                        .filter_map(|c| c.get("uri").as_str())
-                        .any(|u| is_manifest(&uri_path(u))),
-                    _ => false,
-                };
-                if changed {
-                    self.deps_changed();
-                }
+                self.watched(params.get("changes"));
                 return None;
             }
             "textDocument/didSave" => {
-                if is_manifest(&uri_path(&uri)) {
-                    self.deps_changed();
-                }
+                self.saved(&uri_path(&uri));
                 return None;
             }
             "shutdown" => {
                 // What was typed last is checked and published first.
                 self.flush();
                 self.shutdown = true;
+                if let Some((held, _)) = self.held.take() {
+                    self.reply(&held, Json::obj([("items", Json::Arr(Vec::new()))]));
+                }
                 Json::Null
             }
             "exit" => return Some(i32::from(!self.shutdown)),
@@ -392,6 +466,10 @@ impl<W: Write> Server<W> {
                 };
                 if let Some(text) = text {
                     let path = uri_path(&uri);
+                    let opened = method == "textDocument/didOpen";
+                    if opened {
+                        self.reopened(&uri, &path);
+                    }
                     let doc = self.docs.entry(uri).or_insert(Doc {
                         text: String::new(),
                         dirty: true,
@@ -402,19 +480,26 @@ impl<W: Write> Server<W> {
                         shown: 0,
                         asked: 0,
                         moved: None,
+                        ready: true,
                     });
                     doc.text = text;
                     doc.dirty = true;
+                    doc.ready |= opened;
                     self.edited = Some(Instant::now());
                     self.invalidate(&path);
+                    if opened || !self.settings.on_save {
+                        self.sweep_later(&path);
+                    }
                 }
                 return None;
             }
             "textDocument/didClose" => {
                 self.docs.remove(&uri);
                 self.tokens.remove(&uri);
-                self.invalidate(&uri_path(&uri));
+                let path = uri_path(&uri);
+                self.invalidate(&path);
                 self.publish(&uri, Vec::new());
+                self.sweep_later(&path);
                 return None;
             }
             "textDocument/semanticTokens/full"
@@ -500,7 +585,11 @@ impl<W: Write> Server<W> {
                 {
                     self.refresh(&uri);
                 }
-                self.inlay_hints(&uri, params.get("range"))
+                if self.settings.inlay_hints {
+                    self.inlay_hints(&uri, params.get("range"))
+                } else {
+                    Json::Arr(Vec::new())
+                }
             }
             "completionItem/resolve" => {
                 let uri = params.get("data").get("u").as_str().unwrap_or("");
@@ -636,6 +725,7 @@ impl<W: Write> Server<W> {
             ),
             ("documentSymbolProvider", Json::Bool(true)),
             ("documentFormattingProvider", Json::Bool(true)),
+            ("documentRangeFormattingProvider", Json::Bool(true)),
             (
                 "completionProvider",
                 Json::obj([
@@ -661,12 +751,23 @@ impl<W: Write> Server<W> {
                 ]),
             ),
         ]);
-        // Lenses only for a client that runs their commands.
-        if !self.commands.is_empty() {
-            if let Json::Obj(fields) = &mut caps {
+        if let Json::Obj(fields) = &mut caps {
+            // Lenses only for a client that runs their commands.
+            if !self.commands.is_empty() {
                 fields.push((
                     "codeLensProvider".to_owned(),
                     Json::obj([("resolveProvider", Json::Bool(false))]),
+                ));
+            }
+            // Pulled diagnostics only for a client that pulls.
+            if self.client.pull {
+                fields.push((
+                    "diagnosticProvider".to_owned(),
+                    Json::obj([
+                        ("identifier", Json::str("nabi")),
+                        ("interFileDependencies", Json::Bool(true)),
+                        ("workspaceDiagnostics", Json::Bool(true)),
+                    ]),
                 ));
             }
         }
@@ -680,6 +781,84 @@ impl<W: Write> Server<W> {
                 ]),
             ),
         ])
+    }
+
+    /// `initialized`: register what the client registers on request,
+    /// ask for its settings, check the folders' packages.
+    fn initialized_now(&mut self) {
+        if self.client.watch {
+            self.watch_manifests();
+        }
+        if self.client.config.watch {
+            self.watch_settings();
+        }
+        if self.client.config.pull {
+            self.pull_settings();
+        }
+        let folders = self.folders.clone();
+        for f in folders {
+            if let Some(root) = nabic_interface::root_file(&f) {
+                self.sweep_later(&root);
+            }
+        }
+    }
+
+    /// The client's reply `result` to our request `id`.
+    fn answered(&mut self, id: &Json, result: &Json) {
+        if id.as_str() != Some(settings::CONFIG_ID) {
+            return;
+        }
+        if let Json::Arr(vs) = result {
+            let v = vs.first().cloned().unwrap_or(Json::Null);
+            self.configure(&v);
+        }
+    }
+
+    /// `workspace/didChangeWatchedFiles`: a manifest or lock changes
+    /// the dependencies; a source file its package's closed files.
+    fn watched(&mut self, changes: &Json) {
+        let paths: Vec<PathBuf> = match changes {
+            Json::Arr(cs) => cs
+                .iter()
+                .filter_map(|c| c.get("uri").as_str().map(uri_path))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if paths.iter().any(|p| is_manifest(p)) {
+            self.deps_changed();
+        }
+        for p in paths
+            .iter()
+            .filter(|p| p.extension().is_some_and(|x| x == "nabi"))
+        {
+            self.sweep_later(p);
+        }
+    }
+
+    /// `textDocument/didSave` of `path`: the buffers reading it are due
+    /// a check (`checkOn: save`), and its package a sweep.
+    fn saved(&mut self, path: &Path) {
+        if is_manifest(path) {
+            self.deps_changed();
+        }
+        for (u, doc) in &mut self.docs {
+            if uri_path(u) == path || doc.inputs.iter().any(|p| p == path) {
+                doc.ready = true;
+            }
+        }
+        self.sweep_later(path);
+    }
+
+    /// `textDocument/rangeFormatting` of `at` in `uri`.
+    fn format_range(&mut self, uri: &str, at: &Json) -> Json {
+        let path = uri_path(uri);
+        let ops = self.operator_tokens(&path);
+        let found = self.docs.get(uri).and_then(|d| {
+            let s = pos_offset(&d.text, at.get("start"));
+            let e = pos_offset(&d.text, at.get("end"));
+            fragment::format_range(&path, &d.text, s, e, &ops)
+        });
+        found.map_or(Json::Null, Json::Arr)
     }
 
     /// `initialize`'s workspace folders (else `rootUri` / `rootPath`) and
@@ -711,6 +890,19 @@ impl<W: Write> Server<W> {
             .get("snippetSupport")
             == &Json::Bool(true);
         self.commands = lens::client_commands(params);
+        let caps = params.get("capabilities");
+        let ws = caps.get("workspace");
+        self.client.pull = matches!(caps.get("textDocument").get("diagnostic"), Json::Obj(_));
+        let yes = |v: &Json| v == &Json::Bool(true);
+        self.client.refresh = Refresh {
+            diagnostics: yes(ws.get("diagnostics").get("refreshSupport")),
+            hints: yes(ws.get("inlayHint").get("refreshSupport")),
+        };
+        self.client.config = Config {
+            pull: yes(ws.get("configuration")),
+            watch: yes(ws.get("didChangeConfiguration").get("dynamicRegistration")),
+        };
+        self.configure(params.get("initializationOptions"));
     }
 
     /// `textDocument/semanticTokens/full`, `/full/delta` and `/range`.
@@ -772,7 +964,11 @@ impl<W: Write> Server<W> {
                             "registerOptions",
                             Json::obj([(
                                 "watchers",
-                                Json::Arr(vec![watcher("**/nabi.nabion"), watcher("**/nabi.lock")]),
+                                Json::Arr(vec![
+                                    watcher("**/nabi.nabion"),
+                                    watcher("**/nabi.lock"),
+                                    watcher("**/*.nabi"),
+                                ]),
                             )]),
                         ),
                     ])]),
@@ -785,11 +981,35 @@ impl<W: Write> Server<W> {
     /// every buffer again.
     fn deps_changed(&mut self) {
         self.resolved.clear();
+        self.recheck();
+    }
+
+    /// What every check compiles with changed: check every buffer and
+    /// package again.
+    fn recheck(&mut self) {
         self.ops.clear();
         let seq = self.seq;
         for doc in self.docs.values_mut() {
             doc.dirty = true;
+            doc.ready = true;
             doc.moved = Some(seq);
+        }
+        let paths: Vec<PathBuf> = self.docs.keys().map(|u| uri_path(u)).collect();
+        for p in paths {
+            self.sweep_later(&p);
+        }
+    }
+
+    /// `uri` opens: a sweep's report of its file (maybe under another
+    /// spelling of its URI) gives way to the buffer's.
+    fn reopened(&mut self, uri: &str, path: &Path) {
+        let old = self
+            .reports
+            .get(path)
+            .filter(|r| r.uri != uri && !r.items.is_empty())
+            .map(|r| r.uri.clone());
+        if let Some(old) = old {
+            self.publish(&old, Vec::new());
         }
     }
 
@@ -922,6 +1142,9 @@ impl<W: Write> Server<W> {
             s.add_extern_dep(d.clone(), n.clone());
         }
         s.set_anonymous(anonymous);
+        for c in self.settings.cfg_flags() {
+            s.add_cfg(c);
+        }
         // Submodule files as edited.
         for (uri, d) in &self.docs {
             s.add_buffer(uri_path(uri), d.text.clone());
@@ -941,7 +1164,7 @@ impl<W: Write> Server<W> {
     /// other the executable's, which mounts the library (as edited) as
     /// dependency `<name>`.
     fn prepare(&self, path: &Path, text: &str) -> Job {
-        let levels = self.levels.clone();
+        let levels = self.check_levels();
         let Some(pkg) = nabic_interface::discover(path)
             .ok()
             .filter(|p| !p.anonymous)
@@ -1046,7 +1269,7 @@ impl<W: Write> Server<W> {
     /// How long until a background check is due; `None` while one runs
     /// or no buffer needs one.
     fn due(&self) -> Option<Duration> {
-        if self.running.is_some() || !self.docs.values().any(|d| d.dirty) {
+        if self.running.is_some() || !self.docs.values().any(|d| self.ready(d)) {
             return None;
         }
         Some(
@@ -1061,7 +1284,7 @@ impl<W: Write> Server<W> {
         let Some(uri) = self
             .docs
             .iter()
-            .filter(|(_, d)| d.dirty)
+            .filter(|(_, d)| self.ready(d))
             .map(|(u, _)| u.clone())
             .min()
         else {
@@ -1077,6 +1300,12 @@ impl<W: Write> Server<W> {
             let _ = done.send((uri, seq, job()));
             let _ = events.send(Event::Checked);
         });
+    }
+
+    /// `doc` waits for a background check: edited, and with `checkOn:
+    /// save` opened or saved since.
+    const fn ready(&self, doc: &Doc) -> bool {
+        doc.dirty && (doc.ready || !self.settings.on_save)
     }
 
     /// Wait for the background check of `uri` when one runs: until it is
@@ -1129,9 +1358,12 @@ impl<W: Write> Server<W> {
     fn snapshot(&mut self, uri: &str) -> Option<(u64, Job)> {
         let doc = self.docs.get(uri)?;
         let path = uri_path(uri);
-        // A `.nabion` data file (`nabi.nabion`, the package manifest) is one
-        // NABION value, not a module: only its syntax is checked here.
-        if path.extension().is_some_and(|x| x == "nabion") {
+        // A `.nabion` data file (`nabi.nabion`, the package manifest) or the
+        // lock file is one NABION value, not a module: only its syntax is
+        // checked here.
+        if path.extension().is_some_and(|x| x == "nabion")
+            || path.file_name().is_some_and(|n| n == LOCK)
+        {
             let diags = match nabic_nabion::parse(&doc.text) {
                 Ok(_) => Vec::new(),
                 Err(e) => {
@@ -1141,6 +1373,7 @@ impl<W: Write> Server<W> {
             };
             let doc = self.docs.get_mut(uri).expect("checked above");
             doc.dirty = false;
+            doc.ready = false;
             let json = diags.iter().map(|(j, _)| j.clone()).collect();
             doc.diags = diags;
             self.publish(uri, json);
@@ -1152,6 +1385,7 @@ impl<W: Write> Server<W> {
         self.seq += 1;
         let doc = self.docs.get_mut(uri).expect("checked above");
         doc.dirty = false;
+        doc.ready = false;
         doc.asked = self.seq;
         Some((self.seq, job))
     }
@@ -1200,17 +1434,6 @@ impl<W: Write> Server<W> {
             doc.diags = diags;
             self.publish(uri, json);
         }
-    }
-
-    fn publish(&mut self, uri: &str, diags: Vec<Json>) {
-        self.send(&Json::obj([
-            ("jsonrpc", Json::str("2.0")),
-            ("method", Json::str("textDocument/publishDiagnostics")),
-            (
-                "params",
-                Json::obj([("uri", Json::str(uri)), ("diagnostics", Json::Arr(diags))]),
-            ),
-        ]));
     }
 
     /// `textDocument/rename`: an item of the package in every file of it

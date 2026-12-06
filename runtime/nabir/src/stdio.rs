@@ -318,6 +318,17 @@ pub unsafe extern "C" fn nabi_stdin_read(
         }
         (*pos, *end) = (0, n as usize);
     }
+    // SAFETY: caller contract.
+    unsafe { take(&g, dst, len, delim) }
+}
+
+/// Up to `len` held bytes into `dst`, stopping after `delim` (lock held,
+/// something held).
+///
+/// # Safety
+/// `dst` must be writable for `len` bytes.
+unsafe fn take(g: &Guard<'_>, dst: *mut u8, len: usize, delim: i32) -> isize {
+    let (data, pos, end) = g.parts();
     let avail = &data[*pos..*end];
     let mut n = avail.len().min(len);
     if let Some(i) = avail[..n].iter().position(|&b| i32::from(b) == delim) {
@@ -327,4 +338,148 @@ pub unsafe extern "C" fn nabi_stdin_read(
     unsafe { ptr::copy_nonoverlapping(avail.as_ptr(), dst, n) };
     *pos += n;
     n as isize
+}
+
+// Async stdio. The event loop waits for a pipe, socket or terminal
+// (`nabi_stdio_mode` 1): a read is made only once `poll` says it will
+// not block. Anything else (a regular file, `/dev/null`, a Windows
+// console or pipe, a stdin hook) waits on the blocking lane
+// (`nabi_stdin_fill`), whose bytes land in the shared buffer, so a read
+// cancelled meanwhile loses nothing. fd 0 never becomes non-blocking:
+// the flag would be shared with every process on the same terminal.
+
+/// `-errno` of a stdin read that would wait for input.
+#[cfg(any(unix, target_family = "wasm", target_os = "none"))]
+const WOULD_BLOCK: i32 = libc::EAGAIN;
+#[cfg(windows)]
+const WOULD_BLOCK: i32 = nabir_common::win::WSAEWOULDBLOCK;
+
+/// `-errno` of a stdin read that would wait for another reader (on
+/// Windows, where every wait is on the blocking lane, `WOULD_BLOCK`).
+#[cfg(any(unix, target_family = "wasm", target_os = "none"))]
+const BUSY: i32 = libc::EBUSY;
+#[cfg(windows)]
+const BUSY: i32 = WOULD_BLOCK;
+
+/// `nabi_stdio_mode` of fds 0-2 once known: -1 unknown, else 0 / 1.
+static MODE: [AtomicI32; 3] = [const { AtomicI32::new(-1) }; 3];
+
+/// How async stdio waits for `fd` (0-2): 1 on the event loop, 0 on the
+/// blocking lane.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_stdio_mode(fd: i32) -> i32 {
+    if fd == 0 && !IN_HOOK.load(Ordering::Acquire).is_null() {
+        return 0;
+    }
+    let Some(m) = usize::try_from(fd).ok().and_then(|i| MODE.get(i)) else {
+        return 0;
+    };
+    let k = m.load(Ordering::Relaxed);
+    if k >= 0 {
+        return k;
+    }
+    let k = i32::from(pollable(fd));
+    m.store(k, Ordering::Relaxed);
+    k
+}
+
+/// Whether the poller takes `fd` and `poll` reports on it: a pipe, a
+/// socket or a terminal. Not a regular file (always ready), nor a device
+/// epoll refuses (`/dev/null`) or macOS `poll` does (`/dev/tty`).
+#[cfg(unix)]
+fn pollable(fd: i32) -> bool {
+    // SAFETY: an all-zero `stat` is a valid out-buffer.
+    let mut st: libc::stat = unsafe { core::mem::zeroed() };
+    // SAFETY: valid out-pointer.
+    if unsafe { libc::fstat(fd, &raw mut st) } < 0 {
+        return false;
+    }
+    let t = st.st_mode & libc::S_IFMT;
+    if t != libc::S_IFIFO && t != libc::S_IFSOCK && t != libc::S_IFCHR {
+        return false;
+    }
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    if unsafe { libc::poll(&raw mut p, 1, 0) } < 0 || p.revents & libc::POLLNVAL != 0 {
+        return false;
+    }
+    crate::net::nabi_io_watch(fd, 3) == 0
+}
+
+#[cfg(not(unix))]
+const fn pollable(_fd: i32) -> bool {
+    false
+}
+
+/// Whether a read of fd 0 would not block now (input, its end, or an
+/// error to report).
+#[cfg(unix)]
+fn stdin_ready() -> bool {
+    let mut p = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    unsafe { libc::poll(&raw mut p, 1, 0) > 0 }
+}
+
+#[cfg(not(unix))]
+const fn stdin_ready() -> bool {
+    false
+}
+
+/// `nabi_stdin_read` that never waits: the held bytes, else one read of
+/// fd 0 when it is ready (`nabi_stdio_mode(0) == 1` only), else
+/// `-WOULD_BLOCK`; `-BUSY` while another read holds the buffer.
+///
+/// # Safety
+/// `buf` must be a live `GcBuf<u8>` with at least `off + len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nabi_stdin_try_read(
+    buf: *mut u8,
+    off: usize,
+    len: usize,
+    delim: i32,
+) -> isize {
+    if len == 0 {
+        return 0;
+    }
+    if !IN.lock.try_lock() {
+        return -(BUSY as isize);
+    }
+    let g = Guard(&IN);
+    let (data, pos, end) = g.parts();
+    if *pos == *end {
+        if nabi_stdio_mode(0) == 0 || !stdin_ready() {
+            return -(WOULD_BLOCK as isize);
+        }
+        let n = read0(data.as_mut_ptr(), CAP);
+        if n <= 0 {
+            return n;
+        }
+        (*pos, *end) = (0, n as usize);
+    }
+    // SAFETY: caller contract.
+    unsafe { take(&g, buf.add(HEADER_SIZE + off), len, delim) }
+}
+
+/// Wait (parked) until the stdin buffer holds bytes: their count, 0 at
+/// the end of input, or `-errno`. For the blocking lane.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_stdin_fill() -> isize {
+    let g = IN.lock();
+    let (data, pos, end) = g.parts();
+    if *pos < *end {
+        return (*end - *pos) as isize;
+    }
+    let n = read0(data.as_mut_ptr(), CAP);
+    if n > 0 {
+        (*pos, *end) = (0, n as usize);
+    }
+    n
 }

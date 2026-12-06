@@ -15,6 +15,11 @@
 //! A plain call never suspends: inside a task it blocks the
 //! worker, because a sync fn cannot suspend a stackless coroutine.
 //!
+//! Names go to the system resolver (`getaddrinfo`; `GetAddrInfoExW` on
+//! Windows), hosts file first. `resolve` blocks; `resolve_async` and
+//! `TcpStream::connect_async` look up on the blocking lane, and
+//! `connect_async` races the answers with Happy Eyeballs (RFC 8305).
+//!
 //! `read(buf)` fills `buf[0..n]` of a `SliceMut<u8>`; writes take
 //! any `AsBytes`. TLS 1.3 is `tls`.
 
@@ -26,7 +31,7 @@ mod tcp;
 mod udp;
 
 pub(pkg) use std::net::addr::ADDR_WORDS;
-pub use std::net::addr::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs, resolve};
+pub use std::net::addr::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs, resolve, resolve_async};
 pub use std::net::socket::{Domain, Protocol, Shutdown, Socket, SocketType};
 pub(pkg) use std::net::socket::{Sock, sock_of};
 pub(pkg) use std::net::tcp::{Duplex, rejoin};

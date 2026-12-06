@@ -507,9 +507,13 @@ pub(crate) unsafe extern "system" fn on_ctrl(ev: DWORD) -> win::BOOL {
 
 /// Flush stdout on a console event, then pass it on: to a later
 /// handler that routes it, else the default one, which ends the
-/// process.
-unsafe extern "system" fn flush_ctrl(_ev: DWORD) -> win::BOOL {
+/// process (raw mode ends with it).
+unsafe extern "system" fn flush_ctrl(ev: DWORD) -> win::BOOL {
     crate::stdio::flush_in_signal();
+    let sig = event_signal(ev);
+    if sig <= 0 || SIGNALS.load(Ordering::Acquire) & (1 << sig) == 0 {
+        crate::term::restore_in_signal();
+    }
     0
 }
 
@@ -562,6 +566,7 @@ pub extern "C" fn nabi_os_raise(sig: i32) -> i32 {
     }
     // The CRT's default actions end the process without `atexit`.
     crate::stdio::flush_in_signal();
+    crate::term::restore_in_signal();
     // SAFETY: plain CRT call.
     if unsafe { libc::raise(sig) } != 0 {
         -win::ERROR_INVALID_PARAMETER

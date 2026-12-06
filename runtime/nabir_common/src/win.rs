@@ -86,11 +86,62 @@ pub struct SECURITY_ATTRIBUTES {
 }
 
 #[repr(C)]
+pub struct COORD {
+    pub X: i16,
+    pub Y: i16,
+}
+
+#[repr(C)]
+pub struct SMALL_RECT {
+    pub Left: i16,
+    pub Top: i16,
+    pub Right: i16,
+    pub Bottom: i16,
+}
+
+#[repr(C)]
+pub struct CONSOLE_SCREEN_BUFFER_INFO {
+    pub dwSize: COORD,
+    pub dwCursorPosition: COORD,
+    pub wAttributes: u16,
+    pub srWindow: SMALL_RECT,
+    pub dwMaximumWindowSize: COORD,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FILETIME {
     pub lo: DWORD,
     pub hi: DWORD,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SYSTEMTIME {
+    pub wYear: u16,
+    pub wMonth: u16,
+    pub wDayOfWeek: u16,
+    pub wDay: u16,
+    pub wHour: u16,
+    pub wMinute: u16,
+    pub wSecond: u16,
+    pub wMilliseconds: u16,
+}
+
+#[repr(C)]
+pub struct DYNAMIC_TIME_ZONE_INFORMATION {
+    pub Bias: i32,
+    pub StandardName: [u16; 32],
+    pub StandardDate: SYSTEMTIME,
+    pub StandardBias: i32,
+    pub DaylightName: [u16; 32],
+    pub DaylightDate: SYSTEMTIME,
+    pub DaylightBias: i32,
+    pub TimeZoneKeyName: [u16; 128],
+    pub DynamicDaylightTimeDisabled: u8,
+}
+
+pub const TIME_ZONE_ID_INVALID: DWORD = u32::MAX;
 
 #[repr(C)]
 pub struct SYSTEM_INFO {
@@ -246,6 +297,10 @@ pub const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
 pub const STD_OUTPUT_HANDLE: DWORD = -11i32 as DWORD;
 pub const STD_ERROR_HANDLE: DWORD = -12i32 as DWORD;
 pub const ENABLE_VIRTUAL_TERMINAL_PROCESSING: DWORD = 0x0004;
+pub const ENABLE_PROCESSED_INPUT: DWORD = 0x0001;
+pub const ENABLE_LINE_INPUT: DWORD = 0x0002;
+pub const ENABLE_ECHO_INPUT: DWORD = 0x0004;
+pub const ENABLE_VIRTUAL_TERMINAL_INPUT: DWORD = 0x0200;
 
 pub const MEM_COMMIT: DWORD = 0x1000;
 pub const MEM_RESERVE: DWORD = 0x2000;
@@ -407,6 +462,7 @@ unsafe extern "system" {
     pub fn GetFileType(h: HANDLE) -> DWORD;
     pub fn GetConsoleMode(h: HANDLE, mode: *mut DWORD) -> BOOL;
     pub fn SetConsoleMode(h: HANDLE, mode: DWORD) -> BOOL;
+    pub fn GetConsoleScreenBufferInfo(h: HANDLE, info: *mut CONSOLE_SCREEN_BUFFER_INFO) -> BOOL;
     pub fn WriteConsoleW(
         h: HANDLE,
         buf: *const u16,
@@ -475,6 +531,7 @@ unsafe extern "system" {
     pub fn QueryPerformanceCounter(v: *mut i64) -> BOOL;
     pub fn QueryPerformanceFrequency(v: *mut i64) -> BOOL;
     pub fn GetSystemTimePreciseAsFileTime(t: *mut FILETIME);
+    pub fn GetDynamicTimeZoneInformation(info: *mut DYNAMIC_TIME_ZONE_INFORMATION) -> DWORD;
     pub fn GetThreadTimes(
         t: HANDLE,
         created: *mut FILETIME,

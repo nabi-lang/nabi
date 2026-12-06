@@ -23,7 +23,7 @@ mod unix;
 mod zerocopy;
 
 #[cfg(not(target_os = "wasi"))]
-pub use crate::net::posix::poll::reset_poller;
+pub use crate::net::posix::poll::{nabi_io_watch, reset_poller};
 
 #[cfg(any(unix, target_env = "p2"))]
 use crate::os::{EAI_BASE, cs};
@@ -173,13 +173,27 @@ fn no_eintr(mut f: impl FnMut() -> isize) -> isize {
 
 #[cfg(any(unix, target_env = "p2"))]
 /// Resolve `host` (a name or numeric address) with `port`: up to `max`
-/// addresses into `out` (`max * ADDR_WORDS` words), stream sockets only.
-/// The count or `-code` (an errno, or a resolver code from `EAI_BASE`).
+/// addresses of `family` (0: either, 4, 6) into `out` (`max * ADDR_WORDS`
+/// words), stream sockets only. `getaddrinfo` cannot be stopped, so
+/// `ctl` ([`nabi_net_resolve_cancel`]) is unused here. The count or
+/// `-code` (an errno, or a resolver code from `EAI_BASE`).
 #[unsafe(no_mangle)]
-pub extern "C" fn nabi_net_resolve(host: NabiStr, port: u16, out: *mut u8, max: usize) -> i32 {
+pub extern "C" fn nabi_net_resolve(
+    host: NabiStr,
+    port: u16,
+    family: i32,
+    out: *mut u8,
+    max: usize,
+    _ctl: *mut u8,
+) -> i32 {
     // SAFETY: zeroed hints are valid; `cs` NUL-terminates `host`.
     let mut hints: libc::addrinfo = unsafe { zeroed() };
     hints.ai_socktype = libc::SOCK_STREAM;
+    hints.ai_family = match family {
+        4 => libc::AF_INET,
+        6 => libc::AF_INET6,
+        _ => libc::AF_UNSPEC,
+    };
     let mut res: *mut libc::addrinfo = core::ptr::null_mut();
     let (r, e) = native(|| unsafe {
         libc::getaddrinfo(
@@ -214,3 +228,8 @@ pub extern "C" fn nabi_net_resolve(host: NabiStr, port: u16, out: *mut u8, max: 
     unsafe { libc::freeaddrinfo(res) };
     n as i32
 }
+
+/// Stop the lookup `ctl` belongs to. `getaddrinfo` has no way to, so
+/// nothing: the lookup ends on its lane thread and its result is dropped.
+#[unsafe(no_mangle)]
+pub const extern "C" fn nabi_net_resolve_cancel(_ctl: *mut u8) {}

@@ -55,11 +55,22 @@ mod session;
 mod stack;
 mod stdio;
 mod str;
+#[cfg(not(target_os = "none"))]
+mod term;
 mod thread;
 mod types;
 #[cfg(any(windows, test))]
 mod winargs;
 mod xfer;
+/// Only where the platform knows a local zone that `TZ` and
+/// `/etc/localtime` do not give: Windows, Android, the browser.
+#[cfg(any(
+    windows,
+    target_os = "android",
+    all(target_os = "wasi", nabi_solo, target_env = "p1"),
+    test
+))]
+mod zone;
 
 pub use str::NabiStr;
 

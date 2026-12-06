@@ -246,11 +246,17 @@ fn main() {
             .output()
             .unwrap();
         let stderr = text(&run.stderr);
+        // Frame lines, without the `at path:line` lines under them.
         let frames: Vec<&str> = stderr
             .lines()
             .skip_while(|l| *l != "stack backtrace:")
             .skip(1)
+            .filter(|l| !l.trim_start().starts_with("at "))
             .collect();
+        assert!(
+            stderr.contains("main.nabi:5"),
+            "{mode}: leaf's frame has its line: {stderr}"
+        );
         let names: Vec<&str> = frames
             .iter()
             .filter_map(|l| l.split_once(" - ").map(|(_, n)| n))

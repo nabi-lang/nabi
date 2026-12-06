@@ -10,8 +10,13 @@ impl FnLower<'_, '_> {
         } else {
             self.c.sources.location(self.at)
         };
-        let p = Panic { msg, at };
-        if let Some((_, l)) = self.panics.iter().find(|(q, _)| *q == p) {
+        let pos = (self.at.line, self.at.col.max(1), self.at_scope);
+        let p = Panic { msg, at, pos };
+        if let Some((_, l)) = self
+            .panics
+            .iter()
+            .find(|(q, _)| q.msg == msg && q.at == p.at)
+        {
             return *l;
         }
         let l = self.label();
@@ -143,6 +148,10 @@ impl FnLower<'_, '_> {
         let str_ty = MirTy::Prim(PrimTy::Str);
         for (p, l) in std::mem::take(&mut self.panics) {
             self.push(Inst::Label(l));
+            // The check's line, not the one the code before ends on.
+            if p.pos.0 != 0 {
+                self.push(Inst::Line(p.pos.0, p.pos.1, p.pos.2));
+            }
             let msg = self.tmp(&str_ty);
             self.str_lit(p.msg, msg);
             let at = if p.at == "#caller" {

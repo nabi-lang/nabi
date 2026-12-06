@@ -122,6 +122,16 @@ extern "nabi" {
     // 1 when the fd is a terminal (a console on Windows), else 0.
     fn nabi_is_terminal(fd: i32) -> i32;
     fn nabi_stdin_read(buf: GcBuf<u8>, off: usize, len: usize, delim: i32) -> isize;
+    // Async stdio: 1 when the event loop waits for the fd, 0 when the
+    // blocking lane does; a read that never waits (`-EAGAIN` when it
+    // would, `-EBUSY` while another holds the buffer); a wait until the
+    // buffer holds bytes (their count, 0 at the end).
+    fn nabi_stdio_mode(fd: i32) -> i32;
+    fn nabi_stdin_try_read(buf: GcBuf<u8>, off: usize, len: usize, delim: i32) -> isize;
+    fn nabi_stdin_fill() -> isize;
+    // The terminal: `rows << 16 | columns` or `-errno`; raw mode on / off.
+    fn nabi_term_size() -> i64;
+    fn nabi_term_raw(on: i32) -> i32;
 
     // Files and directories.
     fn nabi_os_open(dir: i32, path: str, how: GcBuf<u32>) -> i32;
@@ -175,6 +185,11 @@ extern "nabi" {
     fn nabi_os_getcwd(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
     fn nabi_os_chdir(path: str) -> i32;
     fn nabi_os_current_exe(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    // The local time zone where `TZ` and `/etc/localtime` say nothing
+    // (Windows, Android, the browser): `name`, or `name\nrule`. Android's
+    // tz database: a zone's TZif.
+    fn nabi_time_zone_local(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    fn nabi_time_tzdata(name: str, buf: GcBuf<u8>, off: usize, len: usize) -> isize;
 
     // Processes and signals.
     fn nabi_os_spawn(
@@ -215,7 +230,8 @@ extern "nabi" {
     fn nabi_net_peek(fd: i32, buf: GcBuf<u8>, off: usize, len: usize, out: GcBuf<i64>) -> isize;
     fn nabi_net_recv_vec(fd: i32, bufs: GcBuf<GcBuf<u8>>, spans: GcBuf<i64>, n: usize) -> isize;
     fn nabi_net_send_vec(fd: i32, bufs: GcBuf<GcBuf<u8>>, spans: GcBuf<i64>, n: usize) -> isize;
-    fn nabi_net_resolve(host: str, port: u16, out: GcBuf<i64>, max: usize) -> i32;
+    fn nabi_net_resolve(host: str, port: u16, family: i32, out: GcBuf<i64>, max: usize, ctl: GcBuf<i64>) -> i32;
+    fn nabi_net_resolve_cancel(ctl: GcBuf<i64>);
     fn nabi_net_unix(kind: i32, path: str, op: i32) -> i32;
     fn nabi_net_unix_pair(kind: i32, out: GcBuf<i32>) -> i32;
     fn nabi_net_unix_path(fd: i32, peer: i32, buf: GcBuf<u8>, off: usize, len: usize) -> isize;

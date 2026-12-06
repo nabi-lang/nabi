@@ -1,0 +1,37 @@
+// only-os: linux macos freebsd windows
+// expect-exit: 0
+// expect-stdout:
+// terminal: false false false
+// size: none
+// raw: InvalidInput
+// stdin async: 0 0
+// stdout async: 13
+// done
+
+// Not a terminal, as under the test harness (stdin the null device,
+// stdout and stderr pipes): `terminal::size()` is none, `raw_mode()`
+// throws `InvalidInput`, and async stdin reads the end of input.
+use core::io::{AsyncBufRead, IoError, IoErrorKind};
+use std::terminal;
+
+async fn run() throws (IoError) {
+    let line = StrBuf::new();
+    let n = try await io::stdin().read_line_async(line);
+    let k = try await io::stdin().read_async(List::filled(8, 0u8));
+    println(f"stdin async: {n} {k}");
+    let w = try await io::stdout().write_async("stdout async:");
+    println(f" {w}");
+    try await io::stdout().flush_async();
+}
+
+fn main() throws (IoError) {
+    println(f"terminal: {io::stdin().is_terminal()} {io::stdout().is_terminal()} {io::stderr().is_terminal()}");
+    println(f"size: {terminal::size():?}");
+    let kind = try {
+        let _raw = try terminal::raw_mode();
+        "entered"
+    } catch e: IoError { f"{e.kind():?}" };
+    println(f"raw: {kind}");
+    try task::try_block_on(run());
+    println("done");
+}
