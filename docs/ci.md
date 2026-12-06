@@ -81,6 +81,9 @@ arm64, `windows-2022` x86_64, `windows-11-arm` aarch64 (nightly and manual runs 
   pinned, checksum-verified minisign on PATH).
 - `lint` also runs `cargo deny --locked check` (`deny.toml`: licenses, advisories, bans, sources) with a pinned,
   checksum-verified cargo-deny.
+- `lint` checks the workflows twice: actionlint, and zizmor's offline security audits (`just audit-actions`,
+  `.github/zizmor.yml` holds each ignore with its reason). just, shfmt, actionlint and zizmor are release
+  binaries at a pinned version with a pinned SHA-256, not actions.
 - `dco`: every commit of a pull request carries a `Signed-off-by` line (the org's `reusable-dco.yml`).
 - `lint` also runs `scripts/test/prep.sh`: `release/prep.sh`, `changelog/lint.sh` and `changelog/pr.sh`
   against a fake history and stubbed `gh` and `cargo`, and `release/ready.sh ci` against fake runs and their
@@ -122,6 +125,18 @@ GitHub's.
   github.repository`. On a public repository also keep
   "Require approval for all outside collaborators" (Settings -> Actions -> General) and put the runners in a
   runner group limited to this repository.
+
+## Workflow hardening
+
+- Every action, third-party and the org's own (`nabi-lang/.github`), is pinned to a full commit SHA with its
+  tag in a comment; Dependabot (`.github/dependabot.yml`) bumps the pins a week after a release at the
+  earliest.
+- Each workflow's default token is `contents: read` or none; a job that needs more asks for it itself.
+- A checkout keeps no credentials (`persist-credentials: false`) unless the job pushes; `queue-head` fetches
+  a PR head through `gh auth git-credential` instead. `release-ready.yml` keeps them for `git ls-remote
+  origin`.
+- Event data reaches a `run:` script through `env:`, never as `${{ }}` in the script.
+- `scorecard.yml`: OpenSSF Scorecard, weekly and on a push to `main`, into code scanning.
 
 ## Fuzzing
 
