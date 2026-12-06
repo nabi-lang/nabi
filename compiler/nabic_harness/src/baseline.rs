@@ -125,13 +125,16 @@ pub enum Change {
 
 /// `now` against `then`: the change in median, in percent, counts when it
 /// passes `noise` percent and the two results' MADs together.
+///
+/// A median under the clock's tick is saved as 0; the percent is then taken
+/// against 1 ns.
 #[must_use]
 pub fn compare(now: Stats, then: Option<Stats>, noise: f64) -> Change {
-    let Some(then) = then.filter(|t| t.median_ns > 0.0) else {
+    let Some(then) = then else {
         return Change::New;
     };
     let delta = now.median_ns - then.median_ns;
-    let pct = delta / then.median_ns * 100.0;
+    let pct = delta / then.median_ns.max(1.0) * 100.0;
     if pct.abs() <= noise || delta.abs() <= now.mad_ns + then.mad_ns {
         Change::Same(pct)
     } else if delta > 0.0 {
@@ -179,6 +182,18 @@ mod tests {
 
     const fn s(median_ns: f64, mad_ns: f64) -> Stats {
         Stats { median_ns, mad_ns }
+    }
+
+    #[test]
+    fn zero_baseline_is_compared() {
+        assert_eq!(
+            compare(s(7.0, 7.0), Some(s(0.0, 0.0)), 50.0),
+            Change::Same(700.0)
+        );
+        assert_eq!(
+            compare(s(90.0, 1.0), Some(s(0.0, 0.0)), 50.0),
+            Change::Regressed(9000.0)
+        );
     }
 
     #[test]
