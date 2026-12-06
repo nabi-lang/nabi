@@ -3,7 +3,7 @@
 //! `core::time`.
 //!
 //! One executor per process, started on first use: N workers on threads
-//! that live as long as the process (N = online CPUs or `NABIR_WORKERS`),
+//! that live as long as the process (N = `cpu_count()` or `NABIR_WORKERS`),
 //! the blocking lane and the I/O driver. `block_on` and `par::*` attach
 //! the calling thread as a guest until their future and its
 //! `spawn_local` tasks are done. Without threads (wasm32-wasip2, the
@@ -1132,7 +1132,9 @@ pub fn worker_count() -> usize {
     executor().workers()
 }
 
-/// Online CPUs (the default pool size).
+/// CPUs this process may use, at least 1 (the default pool size): the
+/// online CPUs, cut down to the CPU affinity mask and, on Linux, to the
+/// cgroup CPU quota (`cpu.max`, rounded up).
 pub fn cpu_count() -> usize {
     unsafe { nabi_cpu_count() }.max(1)
 }

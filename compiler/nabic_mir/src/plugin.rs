@@ -228,6 +228,7 @@ fn extern_static(name: &str, ty: MirTy) -> MirStaticDef {
         dll_import: false,
         init_fn: None,
         c: None,
+        span: nabic_diagnostic::Span::DUMMY,
     }
 }
 

@@ -281,8 +281,7 @@ pub fn c_refusal(target: &Target, params: &[MirTy], ret: &MirTy) -> Option<(Stri
             if !(vectors && matches!(size, 8 | 16) && lanes >= 2) {
                 return Some((
                     format!("a `Simd` of {size} bytes cannot cross the C ABI on {triple}"),
-                    "help: pass a pointer to its lanes: `ConstPtr<T>` to an array of them"
-                        .to_owned(),
+                    "pass a pointer to its lanes: `ConstPtr<T>` to an array of them".to_owned(),
                 ));
             }
             continue;
@@ -301,11 +300,9 @@ pub fn c_refusal(target: &Target, params: &[MirTy], ret: &MirTy) -> Option<(Stri
         };
         if !has {
             let help = if arg {
-                "help: pass its bits: declare the parameter `u16` and pass `x.to_bits()`".to_owned()
+                "pass its bits: declare the parameter `u16` and pass `x.to_bits()`".to_owned()
             } else {
-                format!(
-                    "help: take its bits: declare the result `u16` and use `{name}::from_bits(r)`"
-                )
+                format!("take its bits: declare the result `u16` and use `{name}::from_bits(r)`")
             };
             let what = if arg { "argument" } else { "result" };
             return Some((

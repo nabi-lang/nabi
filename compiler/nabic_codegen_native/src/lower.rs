@@ -109,8 +109,9 @@ pub struct Ctx<'a> {
     /// Functions a call cycle can enter: they poll on entry
     /// (`reentrant_functions`).
     pub reentrant: &'a HashSet<FunctionId>,
-    /// Unsupported constructs, at their function (dummy outside one).
-    pub errors: Vec<(nabic_diagnostic::Span, String)>,
+    /// Codegen errors, each its own diagnostic at its statement or
+    /// function (dummy outside one).
+    pub errors: Vec<nabic_diagnostic::NabiDiagnostic>,
     /// Functions whose function-value thunk (`thunk`) this object needs.
     pub thunks: std::collections::BTreeSet<FunctionId>,
     /// A plugin (`--crate-type=plugin`): GC type ids and the TLS block
@@ -903,9 +904,37 @@ impl<'c, 'a> FnLower<'c, 'a> {
         }
     }
 
+    /// Where an error in this function is: the statement being lowered,
+    /// else the function.
+    const fn here(&self) -> nabic_diagnostic::Span {
+        if self.at.is_dummy() {
+            self.f.span
+        } else {
+            self.at
+        }
+    }
+
+    /// `what` cannot be compiled for this target (`E0129`).
     fn err(&mut self, what: String) {
+        self.err_help(what, None);
+    }
+
+    /// `err`, with `help` (what to write instead).
+    fn err_help(&mut self, what: String, help: Option<String>) {
         let msg = format!("in `{}`: unsupported in codegen: {what}", self.f.name);
-        self.c.errors.push((self.f.span, msg));
+        let mut d = nabic_codegen::unsupported(self.here(), msg);
+        if let Some(h) = help {
+            d = d.with_help(h);
+        }
+        self.c.errors.push(d);
+    }
+
+    /// `what` should not reach codegen: an internal compiler error.
+    fn ice(&mut self, what: &str) {
+        let msg = format!("in `{}`: {what}", self.f.name);
+        self.c
+            .errors
+            .push(nabic_codegen::internal(self.here(), &msg));
     }
 
     fn pw(&self) -> u32 {
@@ -1220,8 +1249,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             }
             Terminator::Unreachable => self.push(Inst::Trap),
             Terminator::Suspend { .. } => {
-                let msg = "internal: a coroutine suspend point survived MIR".to_owned();
-                self.c.errors.push((self.f.span, msg));
+                self.ice("a coroutine suspend point survived MIR");
                 self.push(Inst::Trap);
             }
         }
@@ -1275,7 +1303,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
 /// field, `stdcall` for `extern "system"` (`system`) where it is;
 /// `None` (and an error) where the target cannot pass it.
 pub fn classify(
-    errors: &mut Vec<(nabic_diagnostic::Span, String)>,
+    errors: &mut Vec<nabic_diagnostic::NabiDiagnostic>,
     at: nabic_diagnostic::Span,
     t: &Target,
     params: &[MirTy],
@@ -1283,8 +1311,7 @@ pub fn classify(
     (variadic, system): (bool, bool),
 ) -> Option<FnAbi> {
     if let Some((why, help)) = abi::c_refusal(t, params, ret) {
-        errors.push((at, why));
-        errors.push((at, help));
+        errors.push(nabic_codegen::unsupported(at, why).with_help(help));
         return None;
     }
     let mut fa = abi::classify(t, params, ret, variadic);
@@ -1299,18 +1326,17 @@ pub fn classify(
                 && t.c_abi == nabic_mir::CAbi::X86Win
         };
         if !a.stdcall && a.args.iter().zip(params).any(|(x, p)| by_ref(x, p)) {
-            errors.push((
-                at,
-                "a struct with `#[repr(align(N))]` past 4 cannot be passed by value to a cdecl C \
-                 function on i686 Windows"
-                    .to_owned(),
-            ));
-            errors.push((
-                at,
-                "help: pass a pointer to it (`ConstPtr<T>`), or declare the function \
-                 `extern \"system\"` if C declares it `__stdcall`"
-                    .to_owned(),
-            ));
+            errors.push(
+                nabic_codegen::unsupported(
+                    at,
+                    "a struct with `#[repr(align(N))]` past 4 cannot be passed by value to a \
+                     cdecl C function on i686 Windows",
+                )
+                .with_help(
+                    "pass a pointer to it (`ConstPtr<T>`), or declare the function \
+                     `extern \"system\"` if C declares it `__stdcall`",
+                ),
+            );
             return None;
         }
         if a.stdcall {
@@ -1343,10 +1369,9 @@ pub fn classify(
         }
     }
     if fa.is_none() {
-        errors.push((
+        errors.push(nabic_codegen::unsupported(
             at,
-            "unsupported in codegen: a `struct` by value across the C ABI on this target"
-                .to_owned(),
+            "unsupported in codegen: a `struct` by value across the C ABI on this target",
         ));
     }
     fa

@@ -242,6 +242,8 @@ pub struct MirStaticDef {
     /// A C object (`nabi cc`): defined under its own name with these
     /// bytes; `init` is not read.
     pub c: Option<CData>,
+    /// The item (dummy for one the compiler made).
+    pub span: Span,
 }
 
 /// The bytes of a C object, with the addresses in them.

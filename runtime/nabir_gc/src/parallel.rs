@@ -197,22 +197,9 @@ static COUNT: AtomicUsize = AtomicUsize::new(usize::MAX);
 static WAKE_LOCK: sys::Lock = sys::Lock::new();
 static WAKE: sys::Cond = sys::Cond::new();
 
-/// Online CPUs, at least 1.
-fn cpus() -> usize {
-    #[cfg(unix)]
-    // SAFETY: plain sysconf query.
-    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
-    #[cfg(windows)]
-    // SAFETY: plain query; 0xFFFF = every processor group.
-    let n = unsafe { nabir_common::win::GetActiveProcessorCount(0xFFFF) };
-    #[cfg(not(any(unix, windows)))]
-    let n = 1;
-    usize::try_from(n).unwrap_or(1).max(1)
-}
-
 /// The workers, started on first use: `NABIR_GC_WORKERS`, else one per
-/// CPU beyond the collector's; at most [`WORKERS_MAX`], none where
-/// threads cannot run.
+/// usable CPU (`nabir_common::cpu`) beyond the collector's; at most
+/// [`WORKERS_MAX`], none where threads cannot run.
 fn workers() -> usize {
     let n = COUNT.load(Ordering::Acquire);
     if n != usize::MAX {
@@ -222,7 +209,7 @@ fn workers() -> usize {
         0
     } else {
         env_num(c"NABIR_GC_WORKERS", false)
-            .map_or_else(|| cpus() - 1, |n| n as usize)
+            .map_or_else(|| nabir_common::cpu::available() - 1, |n| n as usize)
             .min(WORKERS_MAX)
     };
     let mut started = 0;
