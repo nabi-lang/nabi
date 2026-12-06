@@ -7,9 +7,12 @@
 //! does not touch the position.
 
 mod actions;
+mod calls;
 mod definition;
 mod diagnostics;
+mod hints;
 mod signature;
+mod symbols;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -419,8 +422,30 @@ impl<W: Write> Server<W> {
                 });
                 Json::Arr(found.unwrap_or_default())
             }
+            "textDocument/inlayHint" => {
+                self.wait_check(&uri);
+                if self
+                    .docs
+                    .get(&uri)
+                    .is_some_and(|d| d.dirty || d.moved.is_some())
+                {
+                    self.refresh(&uri);
+                }
+                self.inlay_hints(&uri, params.get("range"))
+            }
+            "workspace/symbol" => {
+                self.flush();
+                self.workspace_symbols(params.get("query").as_str().unwrap_or(""))
+            }
+            "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls" => {
+                self.flush();
+                self.calls(method, params.get("item"))
+            }
             "textDocument/hover"
             | "textDocument/definition"
+            | "textDocument/typeDefinition"
+            | "textDocument/implementation"
+            | "textDocument/prepareCallHierarchy"
             | "textDocument/documentSymbol"
             | "textDocument/completion"
             | "textDocument/signatureHelp"
@@ -504,6 +529,11 @@ impl<W: Write> Server<W> {
                     ("hoverProvider", Json::Bool(true)),
                     ("definitionProvider", Json::Bool(true)),
                     ("referencesProvider", Json::Bool(true)),
+                    ("implementationProvider", Json::Bool(true)),
+                    ("typeDefinitionProvider", Json::Bool(true)),
+                    ("callHierarchyProvider", Json::Bool(true)),
+                    ("workspaceSymbolProvider", Json::Bool(true)),
+                    ("inlayHintProvider", Json::Bool(true)),
                     (
                         "renameProvider",
                         Json::obj([("prepareProvider", Json::Bool(true))]),
@@ -835,10 +865,14 @@ impl<W: Write> Server<W> {
             return false;
         }
         match method {
-            "textDocument/references" | "textDocument/rename" | "textDocument/prepareRename" => {
-                true
-            }
-            "textDocument/hover" | "textDocument/definition" => {
+            "textDocument/references"
+            | "textDocument/rename"
+            | "textDocument/prepareRename"
+            | "textDocument/prepareCallHierarchy" => true,
+            "textDocument/hover"
+            | "textDocument/definition"
+            | "textDocument/typeDefinition"
+            | "textDocument/implementation" => {
                 let key = uri_path(uri).display().to_string();
                 let off = offset(&doc.text, line, col);
                 doc.good
@@ -1136,6 +1170,15 @@ impl<W: Write> Server<W> {
                     (d.to_new(from)?, d.to_new(to)?)
                 };
                 Some(location_at(uri, text, from, to))
+            }
+            "textDocument/typeDefinition" => self.type_definition(doc, &key, off),
+            "textDocument/implementation" => self.implementation(doc, &key, off),
+            "textDocument/prepareCallHierarchy" => {
+                let a = doc.good.as_ref()?;
+                let (vtext, voff) = view(a, &key, text, off)?;
+                let f = calls::fn_at(a, &key, vtext, voff)?;
+                let item = calls::prepare(a, &key, f)?;
+                Some(Json::Arr(vec![item]))
             }
             "textDocument/references" => {
                 let refs = references(doc, &key, off)?;
