@@ -828,7 +828,9 @@ watched. Ctrl-C stops it.",
         about: "\
 The language server, on standard input and output. Editors start it;
 `nabils` is the same server. `--stdio`, which many editors pass, is
-accepted and changes nothing.",
+accepted and changes nothing. In nabi.nabion and nabi.lock it completes
+keys, and package names, versions and features from the cached index
+(what `nabi search --offline` reads); it never fetches.",
         examples: &[("{tool} lsp", "serve on stdio")],
         ..CmdHelp::EMPTY
     },

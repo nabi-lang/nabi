@@ -76,7 +76,8 @@ pub const EMPTY: &str = "Package {\n    deps: {},\n}\n";
 /// `keywords` and `categories` hold at most this many.
 pub const MAX_KEYWORDS: usize = 5;
 
-const FIELDS: [&str; 31] = [
+/// The fields of `Package { .. }`.
+pub const FIELDS: [&str; 31] = [
     "name",
     "version",
     "nabi_version",
@@ -111,10 +112,10 @@ const FIELDS: [&str; 31] = [
 ];
 
 /// The build profiles `profile` may set.
-const PROFILES: [&str; 2] = ["debug", "release"];
+pub const PROFILES: [&str; 2] = ["debug", "release"];
 
 /// A dependency's feature arguments (`Dep::..(.., optional: true)`).
-const DEP_FLAGS: [&str; 7] = [
+pub const DEP_FLAGS: [&str; 7] = [
     "optional",
     "features",
     "default_features",

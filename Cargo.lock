@@ -422,6 +422,7 @@ dependencies = [
 name = "nabils"
 version = "0.1.13"
 dependencies = [
+ "nabi_manifest",
  "nabic_ast",
  "nabic_core",
  "nabic_diagnostic",

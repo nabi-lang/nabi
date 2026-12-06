@@ -26,9 +26,11 @@ mod inline;
 mod lens;
 mod lines;
 mod links;
+mod manifest;
 mod members;
 mod pull;
 mod references;
+mod registry;
 mod scope;
 mod selection;
 mod settings;
@@ -43,6 +45,7 @@ mod tokens;
 pub(crate) use crate::definition::*;
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::diagnostics::*;
+pub use crate::registry::{Host, Index, Package, Release};
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::tokens::*;
 pub use nabils_protocol::path_to_uri;
@@ -171,6 +174,8 @@ struct Server<W> {
     /// For a buffer no resolved directory covers.
     externs: Vec<(String, PathBuf)>,
     deps: Option<Deps>,
+    /// The cached package index, for manifests.
+    index: Option<Box<dyn Index>>,
     /// `deps` by directory, until a manifest or lock changes.
     resolved: HashMap<PathBuf, Externs>,
     /// The editor's workspace folders.
@@ -224,19 +229,22 @@ pub fn serve(
     externs: Vec<(String, PathBuf)>,
     levels: impl Into<Levels>,
 ) -> i32 {
-    serve_with(input, out, bootstrap, externs, levels, None)
+    serve_with(input, out, bootstrap, externs, levels, Host::default())
 }
 
-/// `serve`, each buffer checked with the dependencies `deps` gives for
+/// `serve` with what `nabi` gives: `host.deps`, `host.index`.
+///
+/// Each buffer is checked with the dependencies `host.deps` gives for
 /// its package, resolved again when a manifest or lock changes;
-/// `externs` serve the buffers outside every package.
+/// `externs` serve the buffers outside every package. `host.index`
+/// completes manifests.
 pub fn serve_with(
     input: impl BufRead + Send + 'static,
     out: impl Write,
     bootstrap: Vec<PathBuf>,
     externs: Vec<(String, PathBuf)>,
     levels: impl Into<Levels>,
-    deps: Option<Deps>,
+    host: Host,
 ) -> i32 {
     if std::io::stdin().is_terminal() {
         eprintln!(
@@ -261,7 +269,8 @@ pub fn serve_with(
         out,
         bootstrap,
         externs,
-        deps,
+        deps: host.deps,
+        index: host.index,
         resolved: HashMap::default(),
         folders: Vec::new(),
         client: Client::default(),
@@ -604,6 +613,15 @@ impl<W: Write> Server<W> {
                 self.flush();
                 self.calls(method, params.get("item"))
             }
+            "textDocument/completion" | "textDocument/hover" if is_manifest(&uri_path(&uri)) => {
+                self.manifest_query(method, &uri, params.get("position"))
+            }
+            "textDocument/completion"
+                if params.get("context").get("triggerCharacter").as_str() == Some("\"") =>
+            {
+                // `"` completes only in a manifest.
+                Json::Null
+            }
             "textDocument/hover"
             | "textDocument/definition"
             | "textDocument/typeDefinition"
@@ -731,7 +749,7 @@ impl<W: Write> Server<W> {
                 Json::obj([
                     (
                         "triggerCharacters",
-                        Json::Arr(vec![Json::str("."), Json::str(":")]),
+                        Json::Arr(vec![Json::str("."), Json::str(":"), Json::str("\"")]),
                     ),
                     ("resolveProvider", Json::Bool(true)),
                 ]),
@@ -1523,6 +1541,30 @@ impl<W: Write> Server<W> {
     }
 
     /// `ops`: the operator tokens of `formatting`.
+    /// Completion or hover in a manifest or lock buffer, from its text and
+    /// the cached index.
+    fn manifest_query(&mut self, method: &str, uri: &str, pos: &Json) -> Json {
+        // Its syntax check is quick: published first, as for any query.
+        if self.docs.get(uri).is_some_and(|d| d.dirty) {
+            self.refresh(uri);
+        }
+        let Some(doc) = self.docs.get(uri) else {
+            return Json::Null;
+        };
+        let path = uri_path(uri);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let line = pos.get("line").as_u32().unwrap_or(0);
+        let col = pos.get("character").as_u32().unwrap_or(0);
+        let off = offset(&doc.text, line, col);
+        let index = self.index.as_deref_mut();
+        let found = if method == "textDocument/hover" {
+            manifest::hover(name, &doc.text, off, index)
+        } else {
+            manifest::complete(name, &doc.text, off, index)
+        };
+        found.unwrap_or(Json::Null)
+    }
+
     fn query(&self, method: &str, uri: &str, line: u32, col: u32, ops: &[String]) -> Option<Json> {
         let doc = self.docs.get(uri)?;
         let text = doc.text.as_str();
