@@ -1,5 +1,5 @@
 //! std::os::windows::process: Windows-only parts of `process`.
-//! The trait is in the prelude on Windows targets.
+//! The traits are in the prelude on Windows targets.
 
 use core::io::IoError;
 use std::process::install_handler;
@@ -14,11 +14,21 @@ pub fn on_ctrl_break(handler: fn() + Send + Sync) throws (IoError) {
     try install_handler(CTRL_BREAK, handler);
 }
 
+/// Windows-only `Command` settings.
+pub trait CommandExt {
+    /// Start the child in a new console process group
+    /// (`CREATE_NEW_PROCESS_GROUP`) and in a job object that holds it
+    /// and every process it starts: `Child::signal_group` then reaches
+    /// them all (`Kill` and `Terminate` end the job, `Interrupt` is
+    /// Ctrl-C to the group), and `ChildExt::send_ctrl_break` works.
+    fn new_process_group(self) -> Self;
+}
+
 /// Windows-only `Child` access.
 pub trait ChildExt {
     /// Send Ctrl-Break to the child's console process group
     /// (`GenerateConsoleCtrlEvent`): the child must lead one
-    /// (`Command::process_group(0)`, else `InvalidInput`) and share this
+    /// (`CommandExt::new_process_group`, else `InvalidInput`) and share this
     /// process's console. Unlike Ctrl-C, a new group never ignores it.
     /// A no-op once the child is being reaped.
     fn send_ctrl_break(self) throws (IoError);

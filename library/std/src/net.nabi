@@ -1,6 +1,6 @@
 //! std::net: TCP / UDP sockets, addresses, DNS, the host name. Unix
-//! domain sockets are `net::unix` (Unix and Windows), the Linux kernel
-//! copies `os::linux::net::TcpStreamExt`.
+//! sockets are `os::unix::net`, the Linux kernel copies
+//! `os::linux::net::TcpStreamExt`.
 //!
 //! Three layers: `Socket` (domain, type, protocol and options, each call
 //! one system call), the typed `TcpStream::connect` / `TcpListener::bind` /
@@ -19,8 +19,6 @@
 //! any `AsBytes`. No IPv6 multicast. TLS 1.3 is `tls`.
 
 pub mod tls;
-#[cfg(any(target_family = "unix", target_os = "windows"))]
-pub mod unix;
 
 mod addr;
 mod socket;

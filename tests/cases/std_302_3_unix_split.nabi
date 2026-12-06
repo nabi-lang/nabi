@@ -8,7 +8,7 @@
 // `UnixStream::split`, as `TcpStream::split`: the write half on another
 // thread while the read half reads, then `unsplit`.
 use std::net::WriteHalf;
-use std::net::unix::UnixStream;
+use std::os::unix::net::UnixStream;
 use std::thread;
 use core::io::IoError;
 

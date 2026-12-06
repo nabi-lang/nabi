@@ -18,7 +18,8 @@
 //! `Signal::Terminate`, both as `TerminateProcess` (exit code 1);
 //! `on_signal` routes console events: Ctrl-C (`Interrupt`) and close
 //! (`Hangup`); Ctrl-Break goes through
-//! `os::windows::process::on_ctrl_break`. `process_group(0)` starts the
+//! `os::windows::process::on_ctrl_break`.
+//! `os::windows::process::CommandExt::new_process_group` starts the
 //! child in a new console process group and in a job object that holds
 //! every process it starts, so `Child::signal_group` reaches the whole
 //! tree. A pty is a pseudo console (Windows 10 1809 and later).
@@ -50,7 +51,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt, Resource, limit_word};
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawHandle, IntoRawHandle, RawHandle, raw_handle};
 #[cfg(target_os = "windows")]
-use std::os::windows::process::ChildExt;
+use std::os::windows::process::{ChildExt, CommandExt};
 use std::path::AsPath;
 use std::path::Path;
 use std::sys::{byte_buf, check, read_more, take_handle, use_begin, use_close, use_end, word_at};
@@ -717,13 +718,6 @@ impl Command {
     /// or its `using` block ends).
     pub const fn kill_on_drop(self, on: bool) -> Command { self.kill_on_drop = on; self }
 
-    /// Put the child in process group `pgid`; 0: a new group it leads,
-    /// which `Child::signal_group` signals as a whole. Windows: only 0,
-    /// a new console process group plus a job object holding the child
-    /// and everything it starts; another `pgid` makes the spawn throw
-    /// `Unsupported`.
-    pub const fn process_group(self, pgid: i32) -> Command { self.process_group = pgid; self }
-
     /// Run the child on a new pseudo-terminal of `size`: its standard
     /// input, output and error are the terminal (the `stdin` / `stdout`
     /// / `stderr` settings are ignored), and `Child::take_pty` gives the
@@ -1085,8 +1079,9 @@ impl Child {
     /// Send `sig` to the child's whole process group: the child and
     /// every process it started that stayed in the group (Unix:
     /// `kill(-pgid)`). The child must lead or have joined a group of its
-    /// own (`Command::process_group`, a session or a pty), else
-    /// `InvalidInput`. Windows (`process_group(0)`): `Kill` and
+    /// own (Unix: `CommandExt::process_group`, a session or a pty;
+    /// Windows: `CommandExt::new_process_group`), else `InvalidInput`.
+    /// Windows: `Kill` and
     /// `Terminate` end every process in the child's job; `Interrupt` is
     /// Ctrl-C to the group, which a new group ignores unless the program
     /// turns it back on (a Nabi program does with
@@ -1178,7 +1173,7 @@ fn signal_group(pid: i32, group: i32, state: GcBuf<i32>, sig: Signal) throws (Io
 /// Signal number `sig` to `group`, unless reaping has begun.
 fn raw_group(pid: i32, group: i32, state: GcBuf<i32>, sig: i32) throws (IoError) {
     if group < 0 {
-        throw IoError::new(IoErrorKind::InvalidInput, f"signal_group: child {pid} has no process group of its own; start it with `Command::process_group(0)`");
+        throw IoError::new(IoErrorKind::InvalidInput, f"signal_group: child {pid} has no process group of its own; start it with {GROUP_HOW}");
     }
     if !use_begin(state, 3) { return; }
     let r = unsafe { nabi_os_killpg(group, sig) };
@@ -1290,8 +1285,12 @@ impl Display for ExitStatus {
     }
 }
 
+/// How a child gets a group of its own, for `raw_group`'s error.
+const GROUP_HOW: str = if WINDOWS { "`new_process_group()`" } else { "`process_group(0)`" };
+
 #[cfg(target_family = "unix")]
 impl CommandExt for Command {
+    const fn process_group(self, pgid: i32) -> Command { self.process_group = pgid; self }
     const fn uid(self, id: u32) -> Command { self.uid = id as i64; self }
     const fn gid(self, id: u32) -> Command { self.gid = id as i64; self }
     const fn setsid(self, on: bool) -> Command { self.setsid = on; self }
@@ -1322,6 +1321,11 @@ impl CommandExt for Command {
 #[cfg(target_family = "unix")]
 impl ExitStatusExt for ExitStatus {
     const fn signal(self) -> Signal | none { Signal::from_number(self.signal_number()?) }
+}
+
+#[cfg(target_os = "windows")]
+impl CommandExt for Command {
+    const fn new_process_group(self) -> Command { self.process_group = 0; self }
 }
 
 #[cfg(target_os = "windows")]

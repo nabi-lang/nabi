@@ -72,7 +72,6 @@ pub const WSAEOPNOTSUPP: i32 = 10045;
 pub const WSAEAFNOSUPPORT: i32 = 10047;
 pub const WSAEADDRINUSE: i32 = 10048;
 pub const WSAECONNABORTED: i32 = 10053;
-pub const WSAENOTCONN: i32 = 10057;
 pub const WSAECONNRESET: i32 = 10054;
 pub const WSAESHUTDOWN: i32 = 10058;
 pub const WSAETIMEDOUT: i32 = 10060;
@@ -344,7 +343,6 @@ pub const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
 pub const PROC_THREAD_ATTRIBUTE_JOB_LIST: usize = 0x0002_000D;
 pub const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
 pub const WT_EXECUTEONLYONCE: DWORD = 0x8;
-pub const ERROR_MORE_DATA: i32 = 234;
 /// `COMPUTER_NAME_FORMAT::ComputerNameDnsHostname`.
 pub const COMPUTER_NAME_DNS_HOSTNAME: i32 = 1;
 pub const PROCESS_TERMINATE: DWORD = 0x1;
@@ -735,7 +733,6 @@ unsafe extern "system" {
     ) -> BOOL;
     pub fn UnregisterWaitEx(wait: HANDLE, event: HANDLE) -> BOOL;
     pub fn GetComputerNameExW(format: i32, buf: *mut u16, n: *mut DWORD) -> BOOL;
-    pub fn GetTempPathW(n: DWORD, buf: *mut u16) -> DWORD;
     pub fn GetModuleHandleW(name: *const u16) -> HANDLE;
 
     pub fn CreateIoCompletionPort(h: HANDLE, port: HANDLE, key: usize, threads: DWORD) -> HANDLE;
