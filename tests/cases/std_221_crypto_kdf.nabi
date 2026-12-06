@@ -1,0 +1,81 @@
+// expect-exit: 0
+// expect-stdout:
+// pbkdf2 rfc7914 1 55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783
+// pbkdf2 rfc7914 2 4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d
+// pbkdf2 sha256 1 120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b
+// pbkdf2 sha256 2 ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43
+// pbkdf2 sha256 4096 c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a
+// pbkdf2 sha256 long 348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9
+// pbkdf2 sha512 1 867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252c02d470a285a0501bad999bfe943c08f050235d7d68b1da55e63f73b60a57fce
+// pbkdf2 sha512 4096 d197b1b33db0143e018b12f3d1d1479e6cdebdcc97c5c0f87f6902e072f457b5143f30602641b3d55cd335988cb36b84376060ecd532e039b742a239434af2d5
+// pbkdf2 sha384 2 54f775c6d790f21930459162fc535dbf04a939185127016a04176a0730c6f1f4fb48832ad1261baadd2cedd50814b1c8
+// pbkdf2 sha3-256 2 4c915baedd1773383e77fcfe38114ca7514010adec24b47290ec170208423f76
+// pbkdf2 long key 256 219c68bb88f1010f4a763b7c8fd58639c2280baf6820814c6d404891fcd85c3d19af9f11e8544f706d60a2c0a33eeca0b531a9b66b76636312434826f41291ebd47e61ed1d58
+// pbkdf2 long key 512 35af7cebd2e1c297550a8cdeae79788b876bbd859d95d49da98b89812d99542e35fe4c71ab53970bf637721774594169913c31b29e3a1f03b3d601d30215647f3598fddd65d8
+// pbkdf2 error: PBKDF2 iterations must be at least 1
+// argon2id rfc9106 0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659
+// argon2id m=256 t=2 p=1 9dfeb910e80bad0311fee20f9c0e2b12c17987b4cac90c2ef54d5b3021c68bfe
+// argon2id m=256 t=2 p=2 6d093c501fd5999645e0ea3bf620d7b8be7fd2db59c20d9fff9539da2bf57037
+// argon2id m=65536 t=2 p=1 09316115d5cf24ed5a15a31a3ba326e5cf32edc24702987c02b6566f61913cf7
+// argon2id len 4 100 true
+// argon2 params 65536 3 4 Params { memory_kib: 64, iterations: 1, parallelism: 8 }
+// argon2 error: Argon2 parallelism must be 1 to 2^24 - 1
+// argon2 error: Argon2 iterations must be at least 1
+// argon2 error: Argon2 memory must be at least 8 KiB per lane
+// argon2 error: Argon2 salt must be at least 8 bytes
+// argon2 error: Argon2 output must be 4 to 2^32 - 1 bytes
+
+// PBKDF2: RFC 7914 section 11 (PBKDF2-HMAC-SHA256), the RFC 6070
+// inputs with SHA-256 / SHA-512, other cases from Python's hashlib and
+// hmac. Argon2id: RFC 9106 section 5.3, and the reference
+// implementation's test.c cases ("password", "somesalt", 32 bytes).
+use core::crypto::{HashAlgorithm, Secret, pbkdf2, argon2};
+
+fn hex(s: Secret) -> str { encoding::hex::encode(s.as_bytes()) }
+
+fn rep(b: u8, n: usize) -> List<u8> {
+    let l: List<u8> = [];
+    for _ in 0..n { l.push(b); }
+    l
+}
+
+fn main() {
+    let sha256 = HashAlgorithm::Sha256;
+    println(f"pbkdf2 rfc7914 1 {hex(try! pbkdf2::derive(sha256, "passwd", "salt", 1u32, 64))}");
+    println(f"pbkdf2 rfc7914 2 {hex(try! pbkdf2::derive(sha256, "Password", "NaCl", 80000u32, 64))}");
+    for c in [1u32, 2u32, 4096u32] {
+        println(f"pbkdf2 sha256 {c} {hex(try! pbkdf2::derive(sha256, "password", "salt", c, 32))}");
+    }
+    let lp = "passwordPASSWORDpassword";
+    let ls = "saltSALTsaltSALTsaltSALTsaltSALTsalt";
+    println(f"pbkdf2 sha256 long {hex(try! pbkdf2::derive(sha256, lp, ls, 4096u32, 40))}");
+    for c in [1u32, 4096u32] {
+        println(f"pbkdf2 sha512 {c} {hex(try! pbkdf2::derive(HashAlgorithm::Sha512, "password", "salt", c, 64))}");
+    }
+    println(f"pbkdf2 sha384 2 {hex(try! pbkdf2::derive(HashAlgorithm::Sha384, "password", "salt", 2u32, 48))}");
+    println(f"pbkdf2 sha3-256 2 {hex(try! pbkdf2::derive(HashAlgorithm::Sha3_256, "password", "salt", 2u32, 32))}");
+    // Keys longer than the block are hashed first.
+    println(f"pbkdf2 long key 256 {hex(try! pbkdf2::derive(sha256, "k".repeat(100), "salt", 3u32, 70))}");
+    println(f"pbkdf2 long key 512 {hex(try! pbkdf2::derive(HashAlgorithm::Sha512, "k".repeat(200), "salt", 3u32, 70))}");
+    try pbkdf2::derive(sha256, "p", "s", 0u32, 32) catch e { println(f"pbkdf2 error: {e}"); };
+
+    let p = try! argon2::Params::new(32u32, 3u32, 4u32);
+    let tag = try! argon2::derive_keyed(rep(1u8, 32), rep(2u8, 16), rep(3u8, 8), rep(4u8, 12), p, 32);
+    println(f"argon2id rfc9106 {hex(tag)}");
+    for (m, t, l) in [(256u32, 2u32, 1u32), (256u32, 2u32, 2u32), (65536u32, 2u32, 1u32)] {
+        let k = try! argon2::derive("password", "somesalt", try! argon2::Params::new(m, t, l), 32);
+        println(f"argon2id m={m} t={t} p={l} {hex(k)}");
+    }
+    let small = try! argon2::Params::new(64u32, 1u32, 8u32);
+    let a = try! argon2::derive("pw", "saltsalt", small, 4);
+    let b = try! argon2::derive("pw", "saltsalt", small, 100);
+    // The output length is hashed in: a longer output does not extend a shorter.
+    println(f"argon2id len {a.len()} {b.len()} {a.as_bytes() != b.as_bytes()[0:4]}");
+    let r = argon2::Params::recommended();
+    println(f"argon2 params {r.memory_kib()} {r.iterations()} {r.parallelism()} {small:?}");
+    try argon2::Params::new(64u32, 1u32, 0u32) catch e { println(f"argon2 error: {e}"); };
+    try argon2::Params::new(64u32, 0u32, 1u32) catch e { println(f"argon2 error: {e}"); };
+    try argon2::Params::new(31u32, 1u32, 4u32) catch e { println(f"argon2 error: {e}"); };
+    try argon2::derive("pw", "short", small, 32) catch e { println(f"argon2 error: {e}"); };
+    try argon2::derive("pw", "saltsalt", small, 3) catch e { println(f"argon2 error: {e}"); };
+}

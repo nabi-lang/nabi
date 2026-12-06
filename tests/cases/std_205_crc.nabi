@@ -1,0 +1,70 @@
+// expect-exit: 0
+// expect-stdout:
+// crc32 check cbf43926 00000000
+// crc32c check e3069283 00000000
+// crc32 fox 414fa339 crc32c fox 22620404
+// crc32c rfc3720 8a9136aa 62a8ab43 46dd794e
+// crc32 1000 721746a6 crc32c 1000 11f66220
+// split true true
+// fork true true Crc32 { .. }
+
+// core::hash::crc: the catalogue check values (the CRC of "123456789"),
+// RFC 3720 B.4's CRC-32C examples, and longer inputs against zlib.crc32
+// and a bitwise CRC-32C; every split of an input gives the same CRC.
+use core::hash::{Crc32, Crc32c};
+
+fn input(n: usize) -> List<u8> {
+    let l: List<u8> = [];
+    for i in 0..n { l.push((i % 251) as u8); }
+    l
+}
+
+fn main() {
+    println(f"crc32 check {Crc32::checksum("123456789"):08x} {Crc32::checksum(""):08x}");
+    println(f"crc32c check {Crc32c::checksum("123456789"):08x} {Crc32c::checksum(""):08x}");
+    let fox = "The quick brown fox jumps over the lazy dog";
+    println(f"crc32 fox {Crc32::checksum(fox):08x} crc32c fox {Crc32c::checksum(fox):08x}");
+    let zeros: List<u8> = [];
+    let ones: List<u8> = [];
+    let inc: List<u8> = [];
+    for i in 0..32 {
+        zeros.push(0u8);
+        ones.push(0xffu8);
+        inc.push(i as u8);
+    }
+    println(f"crc32c rfc3720 {Crc32c::checksum(zeros):08x} {Crc32c::checksum(ones):08x} {Crc32c::checksum(inc):08x}");
+    let d = input(1000);
+    println(f"crc32 1000 {Crc32::checksum(d):08x} crc32c 1000 {Crc32c::checksum(d):08x}");
+    // Every cut and a run of odd pieces: the 8-byte steps and the byte
+    // tail must agree.
+    let a = true;
+    let b = true;
+    for cut in 0..40 {
+        let x = Crc32::new();
+        x.update(d[0:cut]);
+        x.update(d[cut:1000]);
+        a = a && x.finish() == Crc32::checksum(d);
+        let y = Crc32c::new();
+        y.update(d[0:cut]);
+        y.update(d[cut:1000]);
+        b = b && y.finish() == Crc32c::checksum(d);
+    }
+    let x = Crc32::new();
+    let y = Crc32c::new();
+    let at = 0usize;
+    let step = 1usize;
+    while at < 1000 {
+        let to = if at + step > 1000 { 1000 } else { at + step };
+        x.update(d[at:to]);
+        y.update(d[at:to]);
+        at = to;
+        step = step * 5 % 37 + 1;
+    }
+    println(f"split {a && x.finish() == Crc32::checksum(d)} {b && y.finish() == Crc32c::checksum(d)}");
+    let c = Crc32::new();
+    c.update("1234");
+    let fork = c;
+    c.update("56789");
+    fork.update("56789");
+    println(f"fork {c.finish() == 0xcbf43926u32} {fork == c} {Crc32::new():?}");
+}

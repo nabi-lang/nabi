@@ -1,0 +1,312 @@
+//! BLAKE3: a hash, a keyed hash (MAC) and a key derivation function in
+//! one, with output of any length. Inputs are split into 1024-byte
+//! chunks hashed into a binary tree; this form walks the tree on one
+//! thread, with no SIMD, and gives the same output as every other.
+
+use core::crypto::Secret;
+
+const IV: [u32; 8] = [
+    0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+    0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+];
+
+// The message word order of each of the 7 rounds: round 0's order
+// permuted once per round.
+const SCHEDULE: [usize; 112] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8,
+    3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1,
+    10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6,
+    12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4,
+    9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7,
+    11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13,
+];
+
+const CHUNK_START: u32 = 1u32;
+const CHUNK_END: u32 = 2u32;
+const PARENT: u32 = 4u32;
+const ROOT: u32 = 8u32;
+const KEYED_HASH: u32 = 16u32;
+const DERIVE_KEY_CONTEXT: u32 = 32u32;
+const DERIVE_KEY_MATERIAL: u32 = 64u32;
+
+/// The mixing function G.
+const fn g(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32) -> (u32, u32, u32, u32) {
+    a = a.wrapping_add(b).wrapping_add(x);
+    d = (d ^ a).rotate_right(16u32);
+    c = c.wrapping_add(d);
+    b = (b ^ c).rotate_right(12u32);
+    a = a.wrapping_add(b).wrapping_add(y);
+    d = (d ^ a).rotate_right(8u32);
+    c = c.wrapping_add(d);
+    b = (b ^ c).rotate_right(7u32);
+    (a, b, c, d)
+}
+
+/// The compression function: the full 16-word output, whose first 8
+/// words are the next chaining value.
+const fn compress(cv: [u32; 8], m: [u32; 16], counter: u64, len: u32, flags: u32) -> [u32; 16] {
+    // In locals, not an array: an array would be copied at each step.
+    let v0 = cv[0];
+    let v1 = cv[1];
+    let v2 = cv[2];
+    let v3 = cv[3];
+    let v4 = cv[4];
+    let v5 = cv[5];
+    let v6 = cv[6];
+    let v7 = cv[7];
+    let v8 = IV[0];
+    let v9 = IV[1];
+    let v10 = IV[2];
+    let v11 = IV[3];
+    let v12 = counter as u32;
+    let v13 = (counter >> 32u64) as u32;
+    let v14 = len;
+    let v15 = flags;
+    for r in 0..7 {
+        let s = 16 * r;
+        (v0, v4, v8, v12) = g(v0, v4, v8, v12, m[SCHEDULE[s]], m[SCHEDULE[s + 1]]);
+        (v1, v5, v9, v13) = g(v1, v5, v9, v13, m[SCHEDULE[s + 2]], m[SCHEDULE[s + 3]]);
+        (v2, v6, v10, v14) = g(v2, v6, v10, v14, m[SCHEDULE[s + 4]], m[SCHEDULE[s + 5]]);
+        (v3, v7, v11, v15) = g(v3, v7, v11, v15, m[SCHEDULE[s + 6]], m[SCHEDULE[s + 7]]);
+        (v0, v5, v10, v15) = g(v0, v5, v10, v15, m[SCHEDULE[s + 8]], m[SCHEDULE[s + 9]]);
+        (v1, v6, v11, v12) = g(v1, v6, v11, v12, m[SCHEDULE[s + 10]], m[SCHEDULE[s + 11]]);
+        (v2, v7, v8, v13) = g(v2, v7, v8, v13, m[SCHEDULE[s + 12]], m[SCHEDULE[s + 13]]);
+        (v3, v4, v9, v14) = g(v3, v4, v9, v14, m[SCHEDULE[s + 14]], m[SCHEDULE[s + 15]]);
+    }
+    [
+        v0 ^ v8, v1 ^ v9, v2 ^ v10, v3 ^ v11, v4 ^ v12, v5 ^ v13, v6 ^ v14, v7 ^ v15,
+        v8 ^ cv[0], v9 ^ cv[1], v10 ^ cv[2], v11 ^ cv[3], v12 ^ cv[4], v13 ^ cv[5], v14 ^ cv[6], v15 ^ cv[7],
+    ]
+}
+
+/// The first 8 words.
+const fn first8(v: [u32; 16]) -> [u32; 8] {
+    [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]
+}
+
+/// A 64-byte block as little-endian words.
+const fn words(b: [u8; 64]) -> [u32; 16] {
+    let m: [u32; 16] = [0u32; 16];
+    for i in 0..16 {
+        m[i] = (b[4 * i] as u32) | ((b[4 * i + 1] as u32) << 8)
+            | ((b[4 * i + 2] as u32) << 16) | ((b[4 * i + 3] as u32) << 24);
+    }
+    m
+}
+
+/// Two chaining values as one parent block.
+const fn parent_block(l: [u32; 8], r: [u32; 8]) -> [u32; 16] {
+    [l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]]
+}
+
+/// A node not yet compressed: the root's output is its compression
+/// with `ROOT` at output block counters 0, 1, ...
+struct Node {
+    cv: [u32; 8];
+    m: [u32; 16];
+    counter: u64;
+    len: u32;
+    flags: u32;
+}
+
+impl Node {
+    const fn chaining_value(self) -> [u32; 8] {
+        first8(compress(self.cv, self.m, self.counter, self.len, self.flags))
+    }
+
+    /// Output block `i` (64 bytes) of the root.
+    const fn root_block(self, i: u64) -> [u8; 64] {
+        let w = compress(self.cv, self.m, i, self.len, self.flags | ROOT);
+        let out: [u8; 64] = [0u8; 64];
+        for j in 0..64 {
+            out[j] = (w[j / 4] >> (8 * (j % 4)) as u32) as u8;
+        }
+        out
+    }
+}
+
+/// BLAKE3, a running hash: plain (`new`), keyed (`new_keyed`) or
+/// deriving a key (`new_derive_key`). A value: copying it forks the
+/// running hash.
+pub struct Blake3 {
+    key: [u32; 8];
+    flags: u32;
+    // The chunk being hashed: its chaining value, the block not yet
+    // compressed (`len` bytes) and the blocks before it.
+    cv: [u32; 8];
+    chunk: u64;
+    block: [u8; 64];
+    len: usize;
+    blocks: usize;
+    // The chaining values of complete subtrees still waiting for a
+    // sibling, at most one per level: 54 levels cover 2^64 bytes.
+    stack: [u32; 432];
+    depth: usize;
+}
+
+impl Debug for Blake3 {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Blake3 { .. }") }
+}
+
+impl Blake3 {
+    /// The default digest length in bytes; `finish_xof` gives any.
+    pub const OUTPUT_LEN: usize = 32;
+
+    /// An empty running hash.
+    pub const fn new() -> Blake3 { Blake3::with_key(IV, 0u32) }
+
+    /// A running keyed hash (a MAC) under a 32-byte `key`.
+    pub fn new_keyed<K: AsBytes>(key: K) throws (ValueError) -> Blake3 {
+        let k = key.byte_slice();
+        if k.len() != 32 {
+            throw ValueError::new("BLAKE3 key must be 32 bytes");
+        }
+        let b: [u8; 64] = [0u8; 64];
+        for i in 0..32 { b[i] = k[i]; }
+        Blake3::with_key(first8(words(b)), KEYED_HASH)
+    }
+
+    /// A running key derivation for `context`: feed it the key material,
+    /// then `finish` or `finish_xof` is the derived key. `context` names
+    /// the application and the use, fixed at compile time and unique,
+    /// such as "example.com 2026-12-07 session tokens v1"; never a
+    /// secret or per-call value.
+    pub fn new_derive_key(context: str) -> Blake3 {
+        let c = Blake3::with_key(IV, DERIVE_KEY_CONTEXT);
+        c.update(context);
+        let k = c.root().root_block(0u64);
+        Blake3::with_key(first8(words(k)), DERIVE_KEY_MATERIAL)
+    }
+
+    /// The 32-byte BLAKE3 digest of `data`, in one call.
+    pub fn digest<B: AsBytes>(data: B) -> List<u8> {
+        let h = Blake3::new();
+        h.update(data);
+        h.finish()
+    }
+
+    /// The 32-byte keyed hash of `data` under a 32-byte `key`. Compare
+    /// tags with `crypto::constant_time_eq`.
+    pub fn keyed_hash<K: AsBytes, D: AsBytes>(key: K, data: D) throws (ValueError) -> List<u8> {
+        let h = try Blake3::new_keyed(key);
+        h.update(data);
+        h.finish()
+    }
+
+    /// `len` bytes of key derived from `material` for `context`
+    /// (`new_derive_key`).
+    pub fn derive_key<M: AsBytes>(context: str, material: M, len: usize) -> Secret {
+        let h = Blake3::new_derive_key(context);
+        h.update(material);
+        let out = Secret::zeroed(len);
+        let r = h.root();
+        let at = 0usize;
+        let i = 0u64;
+        while at < len {
+            let b = r.root_block(i);
+            for j in 0..64 {
+                if at < len {
+                    out[at] = b[j];
+                    at += 1;
+                }
+            }
+            i += 1u64;
+        }
+        out
+    }
+
+    /// Feed `data` into the hash; call `finish` for the digest.
+    pub fn update<B: AsBytes>(ref self, data: B) {
+        // Locals, written back once: per-byte field access is slow. A
+        // full block is compressed only once more input follows: the
+        // chunk's last block is compressed differently.
+        let cv = self.cv;
+        let block = self.block;
+        let len = self.len;
+        let blocks = self.blocks;
+        for x in data.byte_slice() {
+            if len == 64 {
+                let start = if blocks == 0 { CHUNK_START } else { 0u32 };
+                if blocks == 15 {
+                    let n = Node { cv, m: words(block), counter: self.chunk, len: 64u32, flags: self.flags | start | CHUNK_END };
+                    self.push_chunk(n.chaining_value());
+                    cv = self.key;
+                    blocks = 0;
+                } else {
+                    cv = first8(compress(cv, words(block), self.chunk, 64u32, self.flags | start));
+                    blocks += 1;
+                }
+                block = [0u8; 64];
+                len = 0;
+            }
+            block[len] = x;
+            len += 1;
+        }
+        self.cv = cv;
+        self.block = block;
+        self.len = len;
+        self.blocks = blocks;
+    }
+
+    /// The 32-byte digest (or tag, or key) of everything fed so far.
+    pub const fn finish(self) -> List<u8> { self.finish_xof(32) }
+
+    /// The first `len` bytes of the extendable output: `finish` is its
+    /// first 32, and a longer output starts with every shorter one.
+    pub const fn finish_xof(self, len: usize) -> List<u8> {
+        let r = self.root();
+        let out: List<u8> = List::with_capacity(len);
+        let i = 0u64;
+        while out.len() < len {
+            let b = r.root_block(i);
+            for j in 0..64 {
+                if out.len() < len { out.push(b[j]); }
+            }
+            i += 1u64;
+        }
+        out
+    }
+
+    const fn with_key(key: [u32; 8], flags: u32) -> Blake3 {
+        Blake3 {
+            key, flags, cv: key, chunk: 0u64, block: [0u8; 64], len: 0, blocks: 0,
+            stack: [0u32; 432], depth: 0,
+        }
+    }
+
+    /// Close the current chunk with chaining value `c`, merge it with
+    /// the completed subtrees it pairs with, and start the next chunk.
+    const fn push_chunk(ref self, c: [u32; 8]) {
+        let total = self.chunk + 1u64;
+        // One merge per trailing zero bit of the chunk count.
+        while (total & 1u64) == 0u64 {
+            self.depth -= 1;
+            let l: [u32; 8] = [0u32; 8];
+            for i in 0..8 { l[i] = self.stack[8 * self.depth + i]; }
+            let p = Node { cv: self.key, m: parent_block(l, c), counter: 0u64, len: 64u32, flags: self.flags | PARENT };
+            c = p.chaining_value();
+            total = total >> 1u64;
+        }
+        for i in 0..8 { self.stack[8 * self.depth + i] = c[i]; }
+        self.depth += 1;
+        self.chunk += 1u64;
+    }
+
+    /// The root node: the current chunk merged up the stack.
+    const fn root(self) -> Node {
+        let start = if self.blocks == 0 { CHUNK_START } else { 0u32 };
+        let n = Node {
+            cv: self.cv, m: words(self.block), counter: self.chunk, len: self.len as u32,
+            flags: self.flags | start | CHUNK_END,
+        };
+        let d = self.depth;
+        while d > 0 {
+            d -= 1;
+            let l: [u32; 8] = [0u32; 8];
+            for i in 0..8 { l[i] = self.stack[8 * d + i]; }
+            n = Node { cv: self.key, m: parent_block(l, n.chaining_value()), counter: 0u64, len: 64u32, flags: self.flags | PARENT };
+        }
+        n
+    }
+}
