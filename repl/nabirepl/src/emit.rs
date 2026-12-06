@@ -293,6 +293,14 @@ fn chunks(text: &str, kind: EmitKind) -> Vec<(String, String)> {
         // this one's.
         for (_, chunk) in &mut out {
             let mut lines: Vec<&str> = chunk.lines().collect();
+            // ELF puts the next function's `.section`, `.type` and `.size`
+            // after this one's end: cut at the end of its frame.
+            if let Some(end) = lines.iter().rposition(|l| {
+                let t = l.trim();
+                t.starts_with(".cfi_endproc") || t.starts_with(".seh_endproc")
+            }) {
+                lines.truncate(end + 1);
+            }
             while lines.last().is_some_and(|l| trailer(l)) {
                 lines.pop();
             }
@@ -383,6 +391,20 @@ mod tests {
         let s = Pick::Scope("P".to_owned());
         assert!(s.takes("P::dbl") && s.takes("<P as Display>::fmt"));
         assert!(!s.takes("Q::dbl") && !s.takes("PP::dbl"));
+    }
+
+    #[test]
+    fn elf_asm_drops_the_next_functions_header() {
+        let asm = "\t.section\t.text._Yab12cd34__sq_,\"ax\",@progbits\n\t.globl\t_Yab12cd34__sq_\n\
+                   _Yab12cd34__sq_:\n\t.cfi_startproc\n\tret\n\t.cfi_endproc\n\n\
+                   \t.section\t.text._Yab12cd34__main_,\"ax\",@progbits\n\t.p2align\t4\n\
+                   \t.globl\t_Yab12cd34__main_\n\t.type\t_Yab12cd34__main_,@function\n\
+                   \t.size\t_Yab12cd34__main_, 63\n_Yab12cd34__main_:\n\tret\n";
+        let got = chunks(asm, EmitKind::Asm);
+        assert_eq!(
+            got[0].1,
+            "_Yab12cd34__sq_:\n\t.cfi_startproc\n\tret\n\t.cfi_endproc\n"
+        );
     }
 
     #[test]
