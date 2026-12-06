@@ -6,7 +6,8 @@
 // compare that must show a leak, so a quiet result means something.
 //   timing [scale=1]
 use core::crypto::{constant_time_eq, HashAlgorithm, Hmac, Aead, AeadAlgorithm, EcCurve, Secret};
-use core::crypto::{x25519, ed25519, ecdsa};
+use core::crypto::{Blake2b, Blake3};
+use core::crypto::{x25519, ed25519, ecdsa, pbkdf2};
 use core::crypto::mlkem::DecapsulationKey768;
 use std::random;
 use std::env;
@@ -157,6 +158,24 @@ fn main() {
         let kk = if c { rand_keys[i % n_keys] } else { zero_key };
         let ae = try! Aead::new(AeadAlgorithm::Aes256Gcm, kk);
         (try! ae.seal(nonce12, "", pt)).len() > 0
+    });
+
+    // Keyed hashes and PBKDF2: an all-zero key or password vs random
+    // ones. (Argon2id's second half reads memory at password-dependent
+    // addresses by design: no probe.)
+    probe("blake3_keyed", 100000 * k, none_prep, |c, i| {
+        let kk = if c { rand_keys[i % n_keys] } else { zero_key };
+        (try! Blake3::keyed_hash(kk, msg)).len() > 0
+    });
+    probe("blake2b_keyed", 100000 * k, none_prep, |c, i| {
+        let kk = if c { rand_keys[i % n_keys] } else { zero_key };
+        let h = try! Blake2b::new_keyed(kk, 32);
+        h.update(msg);
+        h.finish().len() > 0
+    });
+    probe("pbkdf2_sha256", 20000 * k, none_prep, |c, i| {
+        let kk = if c { rand_keys[i % n_keys] } else { zero_key };
+        (try! pbkdf2::derive(HashAlgorithm::Sha256, kk, msg, 4u32, 32)).len() > 0
     });
 
     // Scalar multiplication: a low-weight scalar vs random scalars.

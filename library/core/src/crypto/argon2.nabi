@@ -1,0 +1,321 @@
+//! Argon2id (RFC 9106, version 0x13): the memory-hard password hash and
+//! key derivation function RFC 9106 recommends. Each guess must fill
+//! and reread `memory_kib` KiB, which makes guessing on GPUs and custom
+//! hardware expensive. Argon2d and Argon2i are not offered.
+//!
+//! The constant-time rule has one exception here, by design: after
+//! the first half of the first pass, which memory block is read next
+//! depends on the password (Argon2id's data-dependent half, the price
+//! of its resistance to trading memory for time). Lanes are filled one
+//! after another on the calling thread; the output is the same as with
+//! threads.
+
+use core::crypto::Secret;
+use core::crypto::blake2::Blake2b;
+use core::crypto::secret::SecretBlocks;
+
+/// Argon2id costs: memory in KiB, passes over it, and lanes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Params {
+    memory_kib: u32;
+    iterations: u32;
+    parallelism: u32;
+}
+
+impl Params {
+    /// Checked costs: `parallelism` lanes, 1 to 2^24 - 1;
+    /// `iterations` passes, at least 1; `memory_kib` at least
+    /// `8 * parallelism` (it is rounded down to a multiple of
+    /// `4 * parallelism`).
+    pub fn new(memory_kib: u32, iterations: u32, parallelism: u32) throws (ValueError) -> Params {
+        if parallelism == 0u32 || parallelism > 0xffffffu32 {
+            throw ValueError::new("Argon2 parallelism must be 1 to 2^24 - 1");
+        }
+        if iterations == 0u32 {
+            throw ValueError::new("Argon2 iterations must be at least 1");
+        }
+        if (memory_kib as u64) < 8u64 * (parallelism as u64) {
+            throw ValueError::new("Argon2 memory must be at least 8 KiB per lane");
+        }
+        Params { memory_kib, iterations, parallelism }
+    }
+
+    /// RFC 9106's second recommended option, for when 2 GiB per guess
+    /// is too much: 64 MiB, 3 passes, 4 lanes.
+    pub const fn recommended() -> Params {
+        Params { memory_kib: 65536u32, iterations: 3u32, parallelism: 4u32 }
+    }
+
+    /// The memory in KiB.
+    pub const fn memory_kib(self) -> u32 { self.memory_kib }
+
+    /// The number of passes.
+    pub const fn iterations(self) -> u32 { self.iterations }
+
+    /// The number of lanes.
+    pub const fn parallelism(self) -> u32 { self.parallelism }
+}
+
+/// `len` bytes (at least 4) of Argon2id hash of `password` with `salt`
+/// (at least 8 bytes; 16 random bytes, unique per password, is the
+/// recommended form).
+pub fn derive<P: AsBytes, S: AsBytes>(password: P, salt: S, params: Params, len: usize) throws (ValueError) -> Secret {
+    try derive_keyed(password, salt, "", "", params, len)
+}
+
+/// `derive` with RFC 9106's optional inputs: `secret`, a key kept apart
+/// from the stored hashes (a pepper), and `data`, associated data.
+pub fn derive_keyed<P: AsBytes, S: AsBytes, K: AsBytes, D: AsBytes>(
+    password: P, salt: S, secret: K, data: D, params: Params, len: usize,
+) throws (ValueError) -> Secret {
+    let pw = password.byte_slice();
+    let sa = salt.byte_slice();
+    let k = secret.byte_slice();
+    let x = data.byte_slice();
+    if len < 4 || (len as u64) > 0xffffffffu64 {
+        throw ValueError::new("Argon2 output must be 4 to 2^32 - 1 bytes");
+    }
+    if sa.len() < 8 {
+        throw ValueError::new("Argon2 salt must be at least 8 bytes");
+    }
+    let max = 0xffffffffu64;
+    if (pw.len() as u64) > max || (sa.len() as u64) > max || (k.len() as u64) > max || (x.len() as u64) > max {
+        throw ValueError::new("Argon2 input longer than 2^32 - 1 bytes");
+    }
+    let p = params.parallelism as usize;
+    let t = params.iterations as usize;
+    let q = (params.memory_kib as usize) / (4 * p) * 4;
+    let seg = q / 4;
+    let blocks = p * q;
+
+    let h = Blake2b::with_len(64, 0);
+    put32(ref h, params.parallelism);
+    put32(ref h, len as u32);
+    put32(ref h, params.memory_kib);
+    put32(ref h, params.iterations);
+    put32(ref h, 0x13u32);
+    put32(ref h, 2u32);
+    put32(ref h, pw.len() as u32);
+    h.update(pw);
+    put32(ref h, sa.len() as u32);
+    h.update(sa);
+    put32(ref h, k.len() as u32);
+    h.update(k);
+    put32(ref h, x.len() as u32);
+    h.update(x);
+    let h0 = h.finish_raw();
+
+    let mem = SecretBlocks::new(blocks);
+    for l in 0..p {
+        for j in 0usize..2 {
+            let b = Blake2b::with_len(64, 0);
+            put32(ref b, 1024u32);
+            let a: [u8; 128] = [0u8; 128];
+            for i in 0..64 { a[i] = h0[i]; }
+            b.update_raw(a, 64);
+            put32(ref b, j as u32);
+            put32(ref b, l as u32);
+            let s = hprime(b, 1024);
+            let w: [u64; 128] = [0u64; 128];
+            for i in 0..1024 {
+                w[i / 8] = w[i / 8] | ((s[i] as u64) << (8 * (i % 8)) as u64);
+            }
+            s.wipe();
+            mem.store(l * q + j, w);
+        }
+    }
+
+    for pass in 0..t {
+        for slice in 0usize..4 {
+            for l in 0..p {
+                fill_segment(mem, pass, slice, l, p, q, seg, t);
+            }
+        }
+    }
+
+    let c = mem.load(q - 1);
+    for l in 1..p {
+        let b = mem.load(l * q + q - 1);
+        for i in 0..128 { c[i] = c[i] ^ b[i]; }
+    }
+    mem.wipe();
+    let b = Blake2b::with_len(if len < 64 { len } else { 64 }, 0);
+    put32(ref b, len as u32);
+    for part in 0..8 {
+        let a: [u8; 128] = [0u8; 128];
+        for i in 0..128 {
+            a[i] = (c[16 * part + i / 8] >> (8 * (i % 8)) as u64) as u8;
+        }
+        b.update_raw(a, 128);
+    }
+    hprime(b, len)
+}
+
+/// `x` into `h` as 4 little-endian bytes.
+const fn put32(ref h: Blake2b, x: u32) {
+    let a: [u8; 128] = [0u8; 128];
+    for i in 0..4 { a[i] = (x >> (8 * i) as u32) as u8; }
+    h.update_raw(a, 4);
+}
+
+/// H', the variable-length hash: `b` is BLAKE2b with `min(t, 64)`-byte
+/// output already fed `LE32(t) || X`.
+fn hprime(b: Blake2b, t: usize) -> Secret {
+    let out = Secret::zeroed(t);
+    let v = b.finish_raw();
+    if t <= 64 {
+        for i in 0..t { out[i] = v[i]; }
+        return out;
+    }
+    // V_1 .. V_r give 32 bytes each, V_(r + 1) the last 33 to 64.
+    let r = (t + 31) / 32 - 2;
+    let a: [u8; 128] = [0u8; 128];
+    for i in 0..32 { out[i] = v[i]; }
+    let at = 32usize;
+    for _ in 1..r {
+        for i in 0..64 { a[i] = v[i]; }
+        let n = Blake2b::with_len(64, 0);
+        n.update_raw(a, 64);
+        v = n.finish_raw();
+        for i in 0..32 { out[at + i] = v[i]; }
+        at += 32;
+    }
+    let last = t - 32 * r;
+    for i in 0..64 { a[i] = v[i]; }
+    let n = Blake2b::with_len(last, 0);
+    n.update_raw(a, 64);
+    v = n.finish_raw();
+    for i in 0..last { out[at + i] = v[i]; }
+    out
+}
+
+/// Fill segment `slice` of lane `l` in pass `pass`.
+fn fill_segment(mem: SecretBlocks, pass: usize, slice: usize, l: usize, p: usize, q: usize, seg: usize, t: usize) {
+    // Argon2id: the first half of the first pass takes its reference
+    // blocks from a counter (as Argon2i), the rest from the data (as
+    // Argon2d).
+    let independent = pass == 0 && slice < 2;
+    let zero: [u64; 128] = [0u64; 128];
+    let input: [u64; 128] = [0u64; 128];
+    let addr: [u64; 128] = [0u64; 128];
+    if independent {
+        input[0] = pass as u64;
+        input[1] = l as u64;
+        input[2] = slice as u64;
+        input[3] = (p * q) as u64;
+        input[4] = t as u64;
+        input[5] = 2u64;
+    }
+    let start = 0usize;
+    if pass == 0 && slice == 0 {
+        start = 2;
+        if independent {
+            input[6] = input[6] + 1u64;
+            addr = mix(zero, mix(zero, input, zero, false), zero, false);
+        }
+    }
+    let col = slice * seg + start;
+    let prev = mem.load(l * q + if col == 0 { q - 1 } else { col - 1 });
+    for i in start..seg {
+        let col = slice * seg + i;
+        let rnd = 0u64;
+        if independent {
+            if i % 128 == 0 {
+                input[6] = input[6] + 1u64;
+                addr = mix(zero, mix(zero, input, zero, false), zero, false);
+            }
+            rnd = addr[i % 128];
+        } else {
+            rnd = prev[0];
+        }
+        let rl = if pass == 0 && slice == 0 { l } else { ((rnd >> 32u64) % (p as u64)) as usize };
+        let same = rl == l;
+        // The blocks it may reference, and which of them, biased
+        // toward the most recent.
+        let area = 0u64;
+        if pass == 0 {
+            if slice == 0 {
+                area = (i - 1) as u64;
+            } else if same {
+                area = (slice * seg + i - 1) as u64;
+            } else {
+                area = (slice * seg) as u64 - (if i == 0 { 1u64 } else { 0u64 });
+            }
+        } else if same {
+            area = (q - seg + i - 1) as u64;
+        } else {
+            area = (q - seg) as u64 - (if i == 0 { 1u64 } else { 0u64 });
+        }
+        let j1 = rnd & 0xffffffffu64;
+        let x = (j1 * j1) >> 32u64;
+        let y = (area * x) >> 32u64;
+        let rel = area - 1u64 - y;
+        let from = if pass == 0 || slice == 3 { 0u64 } else { ((slice + 1) * seg) as u64 };
+        let ri = ((from + rel) % (q as u64)) as usize;
+        let rb = mem.load(rl * q + ri);
+        let next = if pass == 0 { mix(prev, rb, zero, false) } else { mix(prev, rb, mem.load(l * q + col), true) };
+        mem.store(l * q + col, next);
+        prev = next;
+    }
+}
+
+/// The compression function G of `x` and `y`, xored into `old` when
+/// `xor` (passes after the first).
+const fn mix(x: [u64; 128], y: [u64; 128], old: [u64; 128], xor: bool) -> [u64; 128] {
+    let r: [u64; 128] = [0u64; 128];
+    for i in 0..128 { r[i] = x[i] ^ y[i]; }
+    let z = r;
+    // Rows of 16 words, then columns of 2-word pairs.
+    for i in 0..8 {
+        let b = 16 * i;
+        let o = permute([z[b], z[b + 1], z[b + 2], z[b + 3], z[b + 4], z[b + 5], z[b + 6], z[b + 7],
+            z[b + 8], z[b + 9], z[b + 10], z[b + 11], z[b + 12], z[b + 13], z[b + 14], z[b + 15]]);
+        for k in 0..16 { z[b + k] = o[k]; }
+    }
+    for i in 0..8 {
+        let b = 2 * i;
+        let o = permute([z[b], z[b + 1], z[b + 16], z[b + 17], z[b + 32], z[b + 33], z[b + 48], z[b + 49],
+            z[b + 64], z[b + 65], z[b + 80], z[b + 81], z[b + 96], z[b + 97], z[b + 112], z[b + 113]]);
+        for k in 0..8 {
+            z[b + 16 * k] = o[2 * k];
+            z[b + 16 * k + 1] = o[2 * k + 1];
+        }
+    }
+    for i in 0..128 {
+        z[i] = z[i] ^ r[i];
+        if xor { z[i] = z[i] ^ old[i]; }
+    }
+    z
+}
+
+/// The permutation P: BLAKE2b's round with the BlaMka multiply. In
+/// locals, not an array: an array would be copied at each step.
+const fn permute(v: [u64; 16]) -> [u64; 16] {
+    let (v0, v4, v8, v12) = gb(v[0], v[4], v[8], v[12]);
+    let (v1, v5, v9, v13) = gb(v[1], v[5], v[9], v[13]);
+    let (v2, v6, v10, v14) = gb(v[2], v[6], v[10], v[14]);
+    let (v3, v7, v11, v15) = gb(v[3], v[7], v[11], v[15]);
+    let (w0, w5, w10, w15) = gb(v0, v5, v10, v15);
+    let (w1, w6, w11, w12) = gb(v1, v6, v11, v12);
+    let (w2, w7, w8, w13) = gb(v2, v7, v8, v13);
+    let (w3, w4, w9, w14) = gb(v3, v4, v9, v14);
+    [w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15]
+}
+
+/// `x + y + 2 * lo32(x) * lo32(y)`, wrapping.
+const fn bla(x: u64, y: u64) -> u64 {
+    let m = (x & 0xffffffffu64).wrapping_mul(y & 0xffffffffu64);
+    x.wrapping_add(y).wrapping_add(m.wrapping_add(m))
+}
+
+const fn gb(a: u64, b: u64, c: u64, d: u64) -> (u64, u64, u64, u64) {
+    a = bla(a, b);
+    d = (d ^ a).rotate_right(32u32);
+    c = bla(c, d);
+    b = (b ^ c).rotate_right(24u32);
+    a = bla(a, b);
+    d = (d ^ a).rotate_right(16u32);
+    c = bla(c, d);
+    b = (b ^ c).rotate_right(63u32);
+    (a, b, c, d)
+}
