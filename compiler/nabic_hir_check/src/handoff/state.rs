@@ -1098,6 +1098,220 @@ impl<'s> SameEnds<'s> {
         out
     }
 
+    /// The places of [`Self::whole`] from each of `starts` that `keep`
+    /// takes, joined: each once, in no particular order.
+    ///
+    /// A step that adds nothing to `sub` steps back the same way, so those
+    /// steps split the places into classes, and a walk finds places of its
+    /// start's class only. When no step that adds to `sub` leads back into
+    /// the class, a walk finds all of it: the class is walked once.
+    /// Otherwise (a recursive value's) the first visit of a place decides,
+    /// and each start takes its own walk, but only through the places that
+    /// lead to a kept one, and only until it has met the kept places no
+    /// walk found yet: nothing else changes what the join holds.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn whole_union<'p>(
+        &mut self,
+        starts: impl IntoIterator<Item = &'p Place>,
+        keep: impl Fn(&Place) -> bool,
+    ) -> Vec<Place> {
+        let mut out = Vec::new();
+        // Place id -> its class + 1 (0: none yet); kept.
+        let mut class: Vec<u32> = Vec::new();
+        let mut kept: Vec<bool> = Vec::new();
+        // Per class: its kept places and, when a walk may meet the class
+        // again past a step that adds to `sub`, what leads to them.
+        let mut classes: Vec<(Vec<usize>, Option<Vec<bool>>)> = Vec::new();
+        let mut found: Vec<bool> = Vec::new();
+        let mut ids = Vec::new();
+        for d in starts {
+            let c = self.id(d.clone());
+            if self.deep[c] {
+                continue;
+            }
+            class.resize(self.places.len(), 0);
+            let fresh = class[c] == 0;
+            if fresh {
+                let k = classes.len() as u32 + 1;
+                let members = self.class_of(c, k, &mut class);
+                let mine: Vec<usize> = members
+                    .iter()
+                    .copied()
+                    .filter(|&u| keep(&self.places[u]))
+                    .collect();
+                kept.resize(self.places.len(), false);
+                for &u in &mine {
+                    kept[u] = true;
+                }
+                let mut into = None;
+                if !mine.is_empty() {
+                    let past = self.past(&members);
+                    if past.iter().any(|&y| class.get(y) == Some(&k)) {
+                        into = Some(self.leads_to(&members, &past, &mine));
+                    }
+                }
+                classes.push((mine, into));
+            }
+            let k = class[c];
+            match &classes[k as usize - 1] {
+                (mine, None) if fresh => ids.clone_from(mine),
+                (_, None) => continue,
+                (mine, Some(into)) => {
+                    found.resize(self.places.len(), false);
+                    let left = mine.iter().filter(|&&m| !found[m]).count();
+                    // A place with a newer id is not kept.
+                    let mark = |x: usize| {
+                        kept.get(x) == Some(&true)
+                            && found.get(x) == Some(&false)
+                            && class.get(x) == Some(&k)
+                    };
+                    self.whole_in(c, left, mark, into, &mut ids);
+                }
+            }
+            found.resize(self.places.len(), false);
+            for &x in &ids {
+                if !std::mem::replace(&mut found[x], true) {
+                    out.push(self.places[x].clone());
+                }
+            }
+            ids.clear();
+        }
+        out
+    }
+
+    /// The places one or more steps that add nothing to `sub` away from
+    /// `c` (`c` among them), marked class `k` in `class`.
+    #[allow(clippy::cast_possible_truncation)]
+    fn class_of(&mut self, c: usize, k: u32, class: &mut Vec<u32>) -> Vec<usize> {
+        class[c] = k;
+        let mut members = vec![c];
+        let mut done = 0;
+        while let Some(&u) = members.get(done) {
+            done += 1;
+            let (lo, n) = self.lens_of(u);
+            class.resize(self.places.len(), 0);
+            for &(x, more) in &self.lens[lo..lo + n] {
+                let x = x as usize;
+                if more == 0 && !self.deep[x] && class[x] == 0 {
+                    class[x] = k;
+                    members.push(x);
+                }
+            }
+        }
+        members
+    }
+
+    /// The places a walk from one of `members` may meet past a step that
+    /// adds to `sub`: those a path adding at most `MAX_DEPTH` reaches.
+    #[allow(clippy::cast_possible_truncation)]
+    fn past(&mut self, members: &[usize]) -> Vec<usize> {
+        // Place id -> the least `sub` it was reached with (`FAR`: not
+        // reached, `DONE`: taken).
+        const FAR: u8 = u8::MAX;
+        const DONE: u8 = 0;
+        let mut least: Vec<u8> = Vec::new();
+        let mut at: Vec<Vec<usize>> = vec![Vec::new(); MAX_DEPTH + 1];
+        let mut out = Vec::new();
+        let mut from: Vec<(usize, usize)> = members.iter().map(|&u| (u, 0)).collect();
+        let mut d = 0;
+        loop {
+            for (y, base) in std::mem::take(&mut from) {
+                let (lo, n) = self.lens_of(y);
+                least.resize(self.places.len(), FAR);
+                for &(x, more) in &self.lens[lo..lo + n] {
+                    let (x, to) = (x as usize, base + more as usize);
+                    if to == 0 || to > MAX_DEPTH || self.deep[x] || usize::from(least[x]) <= to {
+                        continue;
+                    }
+                    least[x] = to as u8;
+                    at[to].push(x);
+                }
+            }
+            match at[d].pop() {
+                Some(y) => {
+                    if usize::from(least[y]) == d {
+                        least[y] = DONE;
+                        out.push(y);
+                        from.push((y, d));
+                    }
+                }
+                None if d == MAX_DEPTH => return out,
+                None => d += 1,
+            }
+        }
+    }
+
+    /// By place id: some steps from among `members` and the places `past`
+    /// them lead from it to one of `mine`.
+    #[allow(clippy::cast_possible_truncation)]
+    fn leads_to(&mut self, members: &[usize], past: &[usize], mine: &[usize]) -> Vec<bool> {
+        let mut back: Vec<Vec<u32>> = Vec::new();
+        for &y in members.iter().chain(past) {
+            let (lo, n) = self.lens_of(y);
+            back.resize(self.places.len(), Vec::new());
+            for &(x, _) in &self.lens[lo..lo + n] {
+                back[x as usize].push(y as u32);
+            }
+        }
+        let mut into = vec![false; self.places.len()];
+        let mut work = mine.to_vec();
+        while let Some(y) = work.pop() {
+            if !std::mem::replace(&mut into[y], true) {
+                work.extend(back.get(y).into_iter().flatten().map(|&z| z as usize));
+            }
+        }
+        into
+    }
+
+    /// A [`Self::whole`] walk from `first`, through the places that
+    /// lead `into` the `left` places `mark` takes and until it has met
+    /// them all: those of them it finds.
+    fn whole_in(
+        &mut self,
+        first: usize,
+        mut left: usize,
+        mark: impl Fn(usize) -> bool,
+        into: &[bool],
+        out: &mut Vec<usize>,
+    ) {
+        if left == 0 {
+            return;
+        }
+        self.walk += 1;
+        let walk = self.walk;
+        #[allow(clippy::cast_possible_truncation)]
+        let mut work: Vec<(u32, u32)> = vec![(0, first as u32)];
+        while let Some((sub, c)) = work.pop() {
+            let c = c as usize;
+            if self.deep[c] || sub as usize > MAX_DEPTH || self.seen[c] == walk {
+                continue;
+            }
+            self.seen[c] = walk;
+            if mark(c) {
+                if sub == 0 {
+                    out.push(c);
+                }
+                left -= 1;
+                if left == 0 {
+                    return;
+                }
+            }
+            let (lo, n) = self.lens_of(c);
+            for &(x, more) in &self.lens[lo..lo + n] {
+                let (x, sub) = (x as usize, sub + more);
+                if !into.get(x).copied().unwrap_or(false)
+                    || self.deep[x]
+                    || sub as usize > MAX_DEPTH
+                    || self.seen[x] == walk
+                {
+                    continue;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                work.push((sub, x as u32));
+            }
+        }
+    }
+
     /// Where place `c`'s steps are in `lens`: (place id, length added to
     /// `sub`) each.
     #[allow(clippy::cast_possible_truncation)]
