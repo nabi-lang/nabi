@@ -45,9 +45,15 @@ fn format_source(src: &str) -> Result<String, String> {
 fn format_source_with(src: &str, file: &str, ops: &[String]) -> Result<String, String> {
     let out = layout(src, &lex(src, file, ops)?);
     // The same tokens, so the relayout lexes.
-    let mut tokens = lex(&out, file, ops)?;
-    let sorted = group::sort(&out, &tokens);
-    if sorted != out {
+    sort_uses(&out, file, ops)
+}
+
+/// The one reordering of `format_file` alone: headers regrouped and
+/// sorted, `use` groups sorted; the rest of `src` as written.
+pub fn sort_uses(src: &str, file: &str, ops: &[String]) -> Result<String, String> {
+    let mut tokens = lex(src, file, ops)?;
+    let sorted = group::sort(src, &tokens);
+    if sorted != src {
         tokens = lex(&sorted, file, ops)?;
     }
     Ok(header::reorder(&sorted, &tokens))

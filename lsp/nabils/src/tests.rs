@@ -10,6 +10,7 @@ mod hover;
 mod lexical;
 mod navigate;
 mod packages;
+mod refactor;
 mod rename;
 mod signature;
 mod stale;
@@ -359,7 +360,17 @@ fn initialize_advertises_new_capabilities() {
     let caps = caps.get("capabilities");
     assert_eq!(
         caps.get("codeActionProvider").get("codeActionKinds"),
-        &Json::Arr(vec![Json::str("quickfix")])
+        &Json::Arr(
+            [
+                "quickfix",
+                "refactor.extract",
+                "refactor.inline",
+                "refactor.rewrite",
+                "source.organizeImports"
+            ]
+            .map(Json::str)
+            .to_vec()
+        )
     );
     assert_eq!(
         caps.get("signatureHelpProvider").get("triggerCharacters"),
