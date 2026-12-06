@@ -8,6 +8,7 @@ mod hover;
 mod lexical;
 mod navigate;
 mod packages;
+mod rename;
 mod signature;
 mod stale;
 mod tokens;

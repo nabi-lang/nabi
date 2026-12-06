@@ -9,6 +9,7 @@
 mod actions;
 mod definition;
 mod diagnostics;
+mod references;
 mod signature;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,7 @@ pub(crate) use crate::diagnostics::*;
 pub(crate) use crate::tokens::*;
 pub use nabils_protocol::path_to_uri;
 
+use crate::references::Uses;
 use nabic_ast::{Expr, ExprKind, ImplItem, Item, TraitItem};
 use nabic_core::HashMap;
 use nabic_diagnostic::{Code, Json, NabiDiagnostic, Span};
@@ -1020,12 +1022,15 @@ impl<W: Write> Server<W> {
         ]));
     }
 
-    /// `textDocument/rename`: every reference in the buffer (see
-    /// `references`), when the name is declared in it.
+    /// `textDocument/rename`: an item of the package in every file of it
+    /// (`uses`), else every reference in the buffer (`references`) when
+    /// the name is declared in it.
     fn rename(&self, uri: &str, line: u32, col: u32, new_name: &str) -> Result<Json, String> {
+        if nabic_lexer::token::keyword_kind(new_name).is_some() {
+            return Err(format!("`{new_name}` is a keyword, not a valid name"));
+        }
         let ident = new_name.starts_with(|c: char| c == '_' || c.is_alphabetic())
-            && new_name.chars().all(is_ident_char)
-            && nabic_lexer::token::keyword_kind(new_name).is_none();
+            && new_name.chars().all(is_ident_char);
         if !ident {
             return Err(format!("`{new_name}` is not a valid name"));
         }
@@ -1033,6 +1038,28 @@ impl<W: Write> Server<W> {
         let text = doc.text.as_str();
         let key = uri_path(uri).display().to_string();
         let off = offset(text, line, col);
+        if let Some(uses) = self.uses(uri, off)? {
+            if let Some(why) = uses.foreign {
+                return Err(format!("cannot rename `{}`: {why}", uses.name));
+            }
+            let changes = uses
+                .files
+                .into_iter()
+                .map(|(u, t, refs)| {
+                    let edits = refs
+                        .into_iter()
+                        .map(|(s, e)| {
+                            Json::obj([
+                                ("range", range(&t, s, e)),
+                                ("newText", Json::str(new_name)),
+                            ])
+                        })
+                        .collect();
+                    (u, Json::Arr(edits))
+                })
+                .collect();
+            return Ok(Json::obj([("changes", Json::Obj(changes))]));
+        }
         let refs = renamable(doc, &key, off)?.ok_or("nothing to rename here")?;
         let edits = refs
             .into_iter()
@@ -1056,10 +1083,25 @@ impl<W: Write> Server<W> {
         let text = doc.text.as_str();
         let key = uri_path(uri).display().to_string();
         let off = offset(text, line, col);
-        if renamable(doc, &key, off)?.is_none() {
-            return Ok(Json::Null);
+        if let Some((name, _)) = ident_at(text, off) {
+            if nabic_lexer::token::keyword_kind(name).is_some() {
+                return Err(format!("`{name}` is a keyword"));
+            }
         }
-        let (name, start) = ident_at(text, off).expect("renamable found it");
+        match self.uses(uri, off)? {
+            Some(Uses {
+                name,
+                foreign: Some(why),
+                ..
+            }) => return Err(format!("cannot rename `{name}`: {why}")),
+            Some(_) => {}
+            None => {
+                if renamable(doc, &key, off)?.is_none() {
+                    return Ok(Json::Null);
+                }
+            }
+        }
+        let (name, start) = ident_at(text, off).expect("uses or renamable found it");
         Ok(Json::obj([
             ("range", range(text, start, start + name.len())),
             ("placeholder", Json::str(name)),
@@ -1138,6 +1180,16 @@ impl<W: Write> Server<W> {
                 Some(location_at(uri, text, from, to))
             }
             "textDocument/references" => {
+                if let Some(uses) = self.uses(uri, off).ok().flatten() {
+                    return Some(Json::Arr(
+                        uses.files
+                            .iter()
+                            .flat_map(|(u, t, refs)| {
+                                refs.iter().map(|&(s, e)| location_at(u, t, s, e))
+                            })
+                            .collect(),
+                    ));
+                }
                 let refs = references(doc, &key, off)?;
                 Some(Json::Arr(
                     refs.into_iter()
@@ -1206,6 +1258,17 @@ fn definition_in<'a>(
     text: &'a str,
     off: usize,
 ) -> Option<(String, &'a str, usize, usize)> {
+    definition_with(good, key, text, &parse_doc(text, key), off)
+}
+
+/// `definition_in` with the buffer's AST `program` at hand.
+pub(crate) fn definition_with<'a>(
+    good: Option<&'a Analysis>,
+    key: &str,
+    text: &'a str,
+    program: &nabic_ast::Program,
+    off: usize,
+) -> Option<(String, &'a str, usize, usize)> {
     let (ident, start) = ident_at(text, off)?;
     if let Some(m) = good.and_then(|a| member_at(a, key, text, ident, start)) {
         let (file, def_text) = good?.file(m.def_span())?;
@@ -1219,8 +1282,7 @@ fn definition_in<'a>(
         return Some((file.clone(), def_text, from, to));
     }
     // A local: resolve through the scopes of the buffer's AST.
-    let program = parse_doc(text, key);
-    if let Some(span) = resolve_local(&program, off) {
+    if let Some(span) = resolve_local(program, off) {
         let (from, to) = name_range(text, span.start as usize, ident)
             .unwrap_or((span.start as usize, span.end as usize));
         return Some((key.to_owned(), text, from, to));
