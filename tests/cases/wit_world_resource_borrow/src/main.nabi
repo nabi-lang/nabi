@@ -1,0 +1,20 @@
+// only-target: wasm32-wasip2
+// wasm-reactor
+// expect-exit: 0
+
+// Exports taking a world resource the component imports: a borrowed
+// handle is dropped before the export returns (sync and async), an
+// owned one goes back. Built only: the host would have to define
+// `counter`.
+ffi::wit::import { "borrow.wit" }
+
+use test::wborrow::borrowing::Counter;
+
+#[wit::export]
+fn peek(c: Counter) -> u32 { c.get() }
+
+#[wit::export]
+async fn peek_later(c: Counter) -> u32 { c.get() + 1 }
+
+#[wit::export]
+fn keep(c: Counter) -> Counter { c }

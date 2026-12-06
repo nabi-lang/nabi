@@ -371,7 +371,10 @@ impl Fx<'_, '_> {
                 self.let_(&ty, &format!("{table}.get({h})"))
             }
         } else {
-            self.g.resource_fns(res);
+            let (_, _, drop, _) = self.g.resource_fns(res);
+            if !own {
+                self.g.borrows.push(format!("{drop}({h});"));
+            }
             let how = if own { "own" } else { "borrowed" };
             self.let_(&ty, &format!("{ty} {{ handle: {W}::Handle::{how}({h}) }}"))
         }

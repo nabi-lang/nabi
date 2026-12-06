@@ -60,7 +60,13 @@ pub fn componentize(
     let mut m = Model::default();
     let unit = [m.ty(Def::Stream(None)), m.ty(Def::Future(None))];
     read_worlds(&mut m, &main, "core module")?;
-    let program = wit.map(|d| load_world(&mut m, d)).transpose()?;
+    let mut program = wit.map(|d| load_world(&mut m, d)).transpose()?;
+    // World resources the program defines (its `[dtor]` says so) are
+    // exported, their functions with them.
+    let own = own_resources(&main, &m);
+    if let Some(w) = &mut program {
+        w.root_exports.extend(take_resource_funcs(&mut m, &own));
+    }
     if !reactor && main.export_func("_start").is_none() {
         return Err("a command's core module must export `_start`".to_owned());
     }
@@ -100,6 +106,7 @@ pub fn componentize(
 
     let root_exports = program.map(|w| w.root_exports).unwrap_or_default();
     let mut e = Enc::new(&m, &groups, unit, exported, root_exports);
+    e.root_own = own;
     e.main_exports = main.exports.iter().map(|x| x.name.clone()).collect();
     if let Some(a) = &gc_mod {
         e.adapter_exports = a.exports.iter().map(|x| x.name.clone()).collect();
@@ -119,6 +126,50 @@ pub fn componentize(
         e.b.export(&f.name, FUNC, lifted, None);
     }
     Ok(e.b.finish())
+}
+
+/// The resource `f` (`[method]r.f`, `[static]r.f`, `[constructor]r`)
+/// is a function of.
+fn func_resource(f: &str) -> Option<&str> {
+    if let Some(r) = f.strip_prefix("[constructor]") {
+        return Some(r);
+    }
+    let rest = f
+        .strip_prefix("[method]")
+        .or_else(|| f.strip_prefix("[static]"))?;
+    Some(rest.split_once('.')?.0)
+}
+
+/// The world-level resources `main` defines: those it exports a
+/// `$root#[dtor]` of.
+fn own_resources(main: &Module<'_>, m: &Model) -> HashSet<String> {
+    m.ifaces
+        .iter()
+        .filter(|f| f.key == ROOT)
+        .flat_map(|f| &f.types)
+        .filter(|(n, t)| {
+            matches!(m.tys[*t].def, Def::Resource)
+                && main.export_func(&format!("{ROOT}#[dtor]{n}")).is_some()
+        })
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The functions of resources `own`, out of the world imports.
+fn take_resource_funcs(m: &mut Model, own: &HashSet<String>) -> Vec<Func> {
+    let mut out: Vec<Func> = Vec::new();
+    for f in m.ifaces.iter_mut().filter(|f| f.key == ROOT) {
+        let (mine, rest): (Vec<Func>, Vec<Func>) = std::mem::take(&mut f.funcs)
+            .into_iter()
+            .partition(|x| func_resource(&x.name).is_some_and(|r| own.contains(r)));
+        f.funcs = rest;
+        for x in mine {
+            if !out.iter().any(|y| y.name == x.name) {
+                out.push(x);
+            }
+        }
+    }
+    out
 }
 
 /// The worlds of `md`'s `component-type:*` sections, into `m`.
@@ -323,6 +374,8 @@ struct Enc<'a> {
     unit: [Tid; 2],
     exported: HashSet<usize>,
     root_exports: Vec<Func>,
+    /// The world resources the component defines and exports.
+    root_own: HashSet<String>,
     live_funcs: BTreeMap<usize, BTreeSet<String>>,
     live_types: BTreeMap<usize, BTreeSet<String>>,
     b: Builder,
@@ -472,6 +525,7 @@ impl<'a> Enc<'a> {
             unit,
             exported,
             root_exports,
+            root_own: HashSet::default(),
             live_funcs: BTreeMap::new(),
             live_types: BTreeMap::new(),
             b: Builder::default(),
@@ -571,6 +625,18 @@ impl<'a> Enc<'a> {
         for f in self.root_exports.clone() {
             self.mark_func(&f);
         }
+        if let Some(r) = self.root {
+            let mut own: Vec<String> = self.root_own.iter().cloned().collect();
+            own.sort();
+            for name in own {
+                let dtor = format!("{ROOT}#[dtor]{name}");
+                let f = main.export_func(&dtor).ok_or("bad export")?;
+                let ty = main.func_type(f).cloned().ok_or("bad export")?;
+                self.slots
+                    .push((ty, Op::Export(Inst::Main, dtor), Inst::Main));
+                self.dtors.insert((r, name), self.slots.len() - 1);
+            }
+        }
         Ok(())
     }
 
@@ -585,7 +651,12 @@ impl<'a> Enc<'a> {
             }
         }
         if let Some(r) = self.root {
+            // The component's own resources are defined once the shim
+            // holds their destructors.
             for name in self.live_types.get(&r).cloned().unwrap_or_default() {
+                if self.root_own.contains(&name) {
+                    continue;
+                }
                 let t = groups.ty(self.m, r, &name).ok_or("lost world type")?;
                 self.named(&mut Space::Outer, t)?;
             }
@@ -695,7 +766,7 @@ impl<'a> Enc<'a> {
             if key == ROOT {
                 let funcs = self.root_exports.clone();
                 let find = |f: &str| funcs.iter().find(|x| x.name == f).cloned();
-                return self.export_builtin(name, &find, None);
+                return self.export_builtin(name, &find, self.root);
             }
             let g = self
                 .g

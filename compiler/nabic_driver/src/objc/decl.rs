@@ -19,6 +19,7 @@ pub(crate) enum Kind {
 }
 
 /// One method of a block.
+#[allow(clippy::struct_excessive_bools)] // independent facts, not a state
 pub(crate) struct Method {
     pub(crate) def: FnDef,
     pub(crate) sel: String,
@@ -30,6 +31,9 @@ pub(crate) struct Method {
     pub(crate) throws: bool,
     /// ARC's method family of the selector (`""`: none).
     pub(crate) family: &'static str,
+    /// C variadic (`stringWithFormat:`): `...` after the selector's
+    /// arguments.
+    pub(crate) variadic: bool,
 }
 
 impl Method {
@@ -114,12 +118,27 @@ pub(crate) fn cross(t: &Ty) -> Cross {
                 _ => Cross::Plain,
             }
         }
-        TyKind::Fn(params, ret, _) => Cross::Block(
+        // A C function pointer (`extern "C" fn`) crosses as is.
+        TyKind::Fn(params, ret, b) if !b.c_abi => Cross::Block(
             params.clone(),
             (!matches!(&ret.kind, TyKind::Tuple(xs) if xs.is_empty())).then(|| (**ret).clone()),
         ),
         _ => Cross::Plain,
     }
+}
+
+/// The closure type of `(fn(..) -> R) | none`: a block that may be nil.
+pub(crate) fn null_block(t: &Ty) -> Option<(Vec<Ty>, Option<Ty>)> {
+    let TyKind::Sum(members) = &t.kind else {
+        return None;
+    };
+    if members.len() != 2 || !members.iter().any(|x| matches!(x.kind, TyKind::None)) {
+        return None;
+    }
+    members.iter().find_map(|x| match cross(x) {
+        Cross::Block(ps, r) => Some((ps, r)),
+        _ => None,
+    })
 }
 
 pub(crate) fn raw_pointer(t: &Ty) -> bool {
@@ -316,18 +335,31 @@ fn method(f: FnDef, class: &str, diags: &mut Vec<NabiDiagnostic>) -> Option<Meth
         return None;
     }
     let args: Vec<_> = f.params.iter().skip(usize::from(instance)).collect();
-    if let Some(p) = args.iter().find(|p| p.variadic || p.default.is_some()) {
+    if let Some(p) = args.iter().find(|p| p.variadic) {
         err(
             diags,
             p.span,
             format!(
-                "`{}`: variadic Objective-C methods and default arguments are not supported; \
-                 declare one method per argument list",
+                "`{}`: an Objective-C variadic method takes C's `...`, not `{}: ...T`: write \
+                 `...` last (`fn stringWithFormat(format: Id<NSString>, ...)`)",
+                f.name, p.name
+            ),
+        );
+        return None;
+    }
+    if let Some(p) = args.iter().find(|p| p.default.is_some()) {
+        err(
+            diags,
+            p.span,
+            format!(
+                "`{}`: an Objective-C method has no default arguments; declare one method per \
+                 argument list, with `#[selector(\"..\")]`",
                 f.name
             ),
         );
         return None;
     }
+    let variadic = has_attr(&f, nabic_ast::C_VARIADIC_ATTR);
     if let Some(p) = args.iter().find(|p| p.ty.is_none()) {
         err(
             diags,
@@ -337,6 +369,18 @@ fn method(f: FnDef, class: &str, diags: &mut Vec<NabiDiagnostic>) -> Option<Meth
         return None;
     }
     let throws = throws(&f, diags)?;
+    if variadic && throws {
+        err(
+            diags,
+            f.span,
+            format!(
+                "`{}`: a variadic method has no `NSError **` after its `...`; drop the \
+                 `throws` and pass the `NSError **` yourself among the arguments",
+                f.name
+            ),
+        );
+        return None;
+    }
     let sel = selector(&f, args.len() + usize::from(throws), throws, diags)?;
     let family = family(&sel);
     if !instance && family == "init" {
@@ -359,6 +403,7 @@ fn method(f: FnDef, class: &str, diags: &mut Vec<NabiDiagnostic>) -> Option<Meth
         retained,
         throws,
         family,
+        variadic,
     })
 }
 

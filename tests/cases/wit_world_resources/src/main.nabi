@@ -1,0 +1,41 @@
+// only-target: wasm32-wasip2
+// wasm-plug: plug/main.nabi
+// expect-exit: 0
+// expect-stdout:
+// inc 8
+// dropped 0
+// dropped 18
+// merged 18 read 18
+// take 118
+// dropped 18
+// moved 18
+// done 22
+
+// A resource declared in a world, not an interface: constructor,
+// methods, a static and drop, imported from the component that defines
+// and exports it.
+ffi::wit::import { "../plug/wit/consumer.wit" }
+
+use test::wres::consumer;
+use test::wres::consumer::Counter;
+
+fn main() {
+    let c = Counter::new(5);
+    println(f"inc {c.inc(3)}");
+    let d = consumer::make(10);
+    let m = Counter::merge(c, d);
+    println(f"dropped {consumer::dropped()}");
+    using a = c {}
+    using b = d {}
+    println(f"dropped {consumer::dropped()}");
+    println(f"merged {m.get()} read {consumer::read(m)}");
+    println(f"take {consumer::take(Counter::new(18))}");
+    println(f"dropped {consumer::dropped()}");
+    let moved = Counter::new(1);
+    consumer::take(moved);
+    println(if moved.handle.release() is none { f"moved {consumer::dropped()}" } else { "kept" });
+    using x = consumer::make(3) {
+        x.inc(1);
+    }
+    println(f"done {consumer::dropped()}");
+}

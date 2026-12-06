@@ -1,0 +1,117 @@
+//! bare::ffi::objc::vararg - the arguments of a variadic Objective-C
+//! method, past its selector's own (`stringWithFormat:`).
+//!
+//! On arm64 Apple targets (every one Nabi builds for), a C variadic
+//! argument takes one 8-byte stack slot of its own, in order, whatever
+//! its type: integers as C's promotions make them, `float` as a
+//! `double`, pointers and objects as their address. The method's
+//! wrapper writes each argument's slot and sends the message through
+//! `objc_msgSend` declared variadic, as clang calls it.
+
+use bare::ffi::objc::{Class, Id, Object, Sel};
+use bare::mem::transmute_unchecked;
+use bare::ptr::CPtr;
+
+/// A value a variadic method takes past its fixed arguments: numbers,
+/// `bool`, `char`, `Id<T>`, `Sel`, `Class` and C pointers. For a nil
+/// object pass `CPtr::<u8>::null()` (or `raw_or_nil(x)`).
+pub trait VarArg {
+    /// The argument's stack slot.
+    fn slot(self) -> u64;
+}
+
+impl VarArg for i8 {
+    fn slot(self) -> u64 { self as i64 as u64 }
+}
+
+impl VarArg for i16 {
+    fn slot(self) -> u64 { self as i64 as u64 }
+}
+
+impl VarArg for i32 {
+    fn slot(self) -> u64 { self as i64 as u64 }
+}
+
+impl VarArg for i64 {
+    fn slot(self) -> u64 { self as u64 }
+}
+
+impl VarArg for isize {
+    fn slot(self) -> u64 { self as i64 as u64 }
+}
+
+impl VarArg for u8 {
+    fn slot(self) -> u64 { self as u64 }
+}
+
+impl VarArg for u16 {
+    fn slot(self) -> u64 { self as u64 }
+}
+
+impl VarArg for u32 {
+    fn slot(self) -> u64 { self as u64 }
+}
+
+impl VarArg for u64 {
+    fn slot(self) -> u64 { self }
+}
+
+impl VarArg for usize {
+    fn slot(self) -> u64 { self as u64 }
+}
+
+impl VarArg for bool {
+    fn slot(self) -> u64 { if self { 1 } else { 0 } }
+}
+
+impl VarArg for char {
+    fn slot(self) -> u64 { self as u32 as u64 }
+}
+
+// C promotes a `float` argument to `double`.
+impl VarArg for f32 {
+    fn slot(self) -> u64 { (self as f64).to_bits() }
+}
+
+impl VarArg for f64 {
+    fn slot(self) -> u64 { self.to_bits() }
+}
+
+impl<T> VarArg for CPtr<T> {
+    fn slot(self) -> u64 { self.addr() as u64 }
+}
+
+impl VarArg for Sel {
+    // One `SEL` pointer, as `objc_msgSend` takes it.
+    fn slot(self) -> u64 { unsafe { transmute_unchecked::<Sel, usize>(self) } as u64 }
+}
+
+impl VarArg for Class {
+    fn slot(self) -> u64 { self.as_raw().addr() as u64 }
+}
+
+// The object at +0: the caller's `Id` keeps it alive through the send.
+impl<T: Object> VarArg for Id<T> {
+    fn slot(self) -> u64 { self.as_raw().addr() as u64 }
+}
+
+/// The most variadic arguments a send passes, as the wrappers emit
+/// them.
+const MOST: usize = 16;
+
+/// The slots of `args`.
+#[doc(hidden)]
+pub fn slots(args: Slice<any VarArg>) -> List<u64> {
+    let out: List<u64> = List::new();
+    for a in args {
+        out.push(a.slot());
+    }
+    out
+}
+
+/// Panic for a send of `what` given more than [`MOST`] variadic
+/// arguments.
+#[doc(hidden)]
+pub fn too_many(what: str, n: usize) -> ! {
+    panic(f"`{what}` was passed {n} variadic arguments, but a send passes at most {MOST}: pass the rest in an `NSArray`, or send it more than once")
+}

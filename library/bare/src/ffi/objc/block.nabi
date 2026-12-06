@@ -129,6 +129,30 @@ pub unsafe fn closure<F>(b: CPtr<u8>) -> F {
 #[doc(hidden)]
 pub fn release(b: CPtr<u8>) { unsafe { _Block_release(b) } }
 
+/// A block a method returned, kept: `_Block_copy` (a retain of a heap
+/// block, a copy of a stack one), released by the collector.
+///
+/// Safety: `b` is a block calling an `F`.
+#[doc(hidden)]
+pub unsafe fn kept<F>(b: CPtr<u8>) -> Block<F> { unsafe { Block::<F>::from_raw(_Block_copy(b)) } }
+
+/// Panic for a method declared to return a closure that returned a nil
+/// block.
+#[doc(hidden)]
+pub fn nil_block(method: str) -> ! {
+    panic(f"`{method}` returned a nil block, but its declaration returns a closure: declare the result `(fn(..) -> R) | none`")
+}
+
+/// The address of block `b`'s `invoke`, which takes the block first and
+/// then the block's arguments.
+///
+/// Safety: `b` is a block.
+#[doc(hidden)]
+pub unsafe fn invoke_of(b: CPtr<u8>) -> usize {
+    let at = ConstPtr::<usize>::dangling().with_addr(b.addr() + 16);
+    unsafe { at.read() }
+}
+
 /// The descriptor of one `fn()` block, freed with its last copy: a
 /// `static` would run its initializer in every program.
 fn unit_descriptor() -> Ptr<Descriptor> {

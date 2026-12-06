@@ -7,10 +7,13 @@
 // error NSCocoaErrorDomain 260
 // domain NSCocoaErrorDomain
 // number 42 true
+// format n=7 x
+// comparator -1 1
 
 // Foundation through `ffi::objc::import`: classes and categories from
 // the SDK's headers, nullable and `instancetype` results, `NS_OPTIONS`,
-// a last `NSError **` as `throws`, and an extern `NSString *` constant.
+// a last `NSError **` as `throws`, an extern `NSString *` constant, a
+// variadic method and a method returning a block.
 mod ns {
     ffi::objc::import { "Foundation/Foundation.h" }
 }
@@ -35,4 +38,10 @@ fn main() {
     println(f"domain {NSCocoaErrorDomain().to_str()}");
     let n = NSNumber::numberWithInteger(42);
     println(f"number {n.integerValue()} {n.isEqualToNumber(NSNumber::numberWithLong(42))}");
+    println(f"format {NSString::stringWithFormat(ns("n=%ld %@"), 7, ns("x"))}");
+    let d = NSSortDescriptor::sortDescriptorWithKey_ascending_comparator(ns("self"), true, |a, b| {
+        NSComparisonResult(if a is none { -1 } else if b is none { 1 } else { 0 })
+    });
+    let cmp = d.comparator();
+    println(f"comparator {cmp(none, ns("b").as_object()).0} {cmp(ns("a").as_object(), none).0}");
 }

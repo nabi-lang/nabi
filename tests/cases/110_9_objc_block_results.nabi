@@ -1,0 +1,139 @@
+// needs: objc
+// expect-exit: 0
+// gc-stress: 50
+// expect-stdout:
+// -1 1 0
+// reversed -1 1
+// retains 1
+// 20 42
+// 2 [ab]
+// kept 7
+// no block
+// completion ran 2
+
+// A method that returns a block gives a closure: the block is kept
+// (`_Block_copy`), calling the closure calls its `invoke`, and the
+// collector releases it once the closure is gone. Blocks Nabi made,
+// kept by Foundation and read back; `reversedSortDescriptor` shares one.
+use bare::ffi::objc::{Id, NSObject, NSString, ns};
+use bare::ptr::ConstPtr;
+
+#[link(name = "Foundation", kind = "framework")]
+#[objc::class(NSSortDescriptor)]
+extern "objc" {
+    fn sortDescriptorWithKey_ascending_comparator(
+        key: Id<NSString> | none,
+        ascending: bool,
+        cmp: fn(Id<NSObject>, Id<NSObject>) -> isize,
+    ) -> Id<Self>;
+    fn reversedSortDescriptor(self) -> Id<NSSortDescriptor>;
+    fn comparator(self) -> fn(Id<NSObject>, Id<NSObject>) -> isize;
+}
+
+#[objc::class(NSOperation)]
+extern "objc" {
+    fn new() -> Id<Self>;
+    fn completionBlock(self) -> (fn()) | none;
+    fn setCompletionBlock(self, f: fn());
+}
+
+#[objc::class(NSExpression)]
+extern "objc" {
+    fn expressionForBlock_arguments(
+        f: fn(Id<NSObject> | none, Id<NSObject>, Id<NSObject> | none) -> Id<NSObject>,
+        args: Id<NSObject> | none,
+    ) -> Id<Self>;
+    fn expressionBlock(self) -> fn(Id<NSObject> | none, Id<NSObject>, Id<NSObject> | none) -> Id<NSObject>;
+    #[selector("expressionBlock")]
+    fn expression_block_object(self) -> Id<NSObject>;
+}
+
+#[objc::category(NSString)]
+extern "objc" {
+    fn compare(self, other: Id<NSString>) -> isize;
+    fn length(self) -> usize;
+}
+
+#[objc::class(NSNumber)]
+extern "objc" {
+    fn numberWithLong(n: i64) -> Id<Self>;
+    fn longValue(self) -> i64;
+}
+
+fn text(o: Id<NSObject>) -> Id<NSString> { o.downcast::<NSString>() ?? panic("not a string") }
+
+/// A heap block's reference count: bits 1-15 of its `flags`, at 8.
+fn block_refs(b: Id<NSObject>) -> i32 {
+    let at = ConstPtr::<i32>::dangling().with_addr(b.as_raw().addr() + 8);
+    (unsafe { at.read() } & 0xfffe) >> 1
+}
+
+fn descriptor() -> Id<NSSortDescriptor> {
+    NSSortDescriptor::sortDescriptorWithKey_ascending_comparator(
+        ns("self"),
+        true,
+        |x, y| text(x).compare(text(y)),
+    )
+}
+
+fn main() {
+    let (a, b) = (ns("a").as_object(), ns("b").as_object());
+    let up = descriptor().comparator();
+    println(f"{up(a, b)} {up(b, a)} {up(a, a)}");
+    let down = descriptor().reversedSortDescriptor().comparator();
+    println(f"reversed {down(a, b)} {down(b, a)}");
+
+    let calls = 0;
+    let e = NSExpression::expressionForBlock_arguments(
+        [ref calls] |_obj, _args, _ctx| {
+            calls += 1;
+            NSNumber::numberWithLong(42).as_object()
+        },
+        none,
+    );
+    // The closure holds one retain of the block, the `_Block_copy`.
+    let blk = e.expression_block_object();
+    let before = block_refs(blk);
+    let f = e.expressionBlock();
+    println(f"retains {block_refs(blk) - before}");
+    let r = f(none, ns("unused").as_object(), none);
+    let n = r.downcast::<NSNumber>() ?? panic("not a number");
+    println(f"{calls * 20} {n.longValue()}");
+
+    let len = ns("ab").as_object();
+    let g = NSExpression::expressionForBlock_arguments(
+        |_obj, _args, _ctx| NSNumber::numberWithLong(text(len).length() as i64).as_object(),
+        none,
+    ).expressionBlock();
+    let m = g(none, len, none).downcast::<NSNumber>() ?? panic("not a number");
+    println(f"{m.longValue()} [{len}]");
+
+    // The closure keeps the block after the object that made it is gone.
+    let keep = comparator_alone();
+    let s = 0;
+    for _ in 0..7 {
+        s += keep(ns("y").as_object(), ns("x").as_object());
+    }
+    println(f"kept {s}");
+
+    // A block that may be nil: `(fn()) | none`.
+    let op = NSOperation::new();
+    println(if op.completionBlock() is none { "no block" } else { "a block" });
+    let done = 0;
+    op.setCompletionBlock([ref done] || { done += 1; });
+    match op.completionBlock() {
+        f: fn() => {
+            f();
+            f();
+        }
+        none => println("lost"),
+    }
+    println(f"completion ran {done}");
+}
+
+fn comparator_alone() -> fn(Id<NSObject>, Id<NSObject>) -> isize {
+    let d = descriptor().reversedSortDescriptor();
+    let c = d.comparator();
+    d.release_now();
+    c
+}

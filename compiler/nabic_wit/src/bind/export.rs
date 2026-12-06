@@ -33,6 +33,7 @@ impl Gen<'_> {
         };
         fx.line(&format!("let w_b = {W}::Blocks::new();"));
         let names: Vec<String> = (0..cparams.len()).map(|i| format!("a{i}")).collect();
+        fx.g.borrows.clear();
         let vals = fx.lift_params(f, pmem, names.clone())?;
         let call = user_call(f, call, &vals);
         let result = f.result.clone();
@@ -47,6 +48,9 @@ impl Gen<'_> {
                 None
             }
         };
+        for d in std::mem::take(&mut fx.g.borrows) {
+            fx.line(&d);
+        }
         let tail = match (&result, v) {
             (Some(rt), Some(v)) if rmem => {
                 let ra = fx.let_(
@@ -127,7 +131,9 @@ impl Gen<'_> {
         };
         fx.line(&format!("{A}::async_enter();"));
         let names: Vec<String> = (0..cparams.len()).map(|i| format!("a{i}")).collect();
+        fx.g.borrows.clear();
         let vals = fx.lift_params(f, pmem, names.clone())?;
+        let borrows = std::mem::take(&mut fx.g.borrows);
         let mut fut = user_call(f, call, &vals);
         if throwing(f.result.as_ref()).is_some() {
             fut = format!("{A}::catching_async({fut})");
@@ -160,6 +166,10 @@ impl Gen<'_> {
             }
             None => "()".to_owned(),
         };
+        // The borrows end before the task returns.
+        for d in borrows {
+            gx.line(&d);
+        }
         gx.line(&format!("{task_return}({});", args.join(", ")));
         gx.line("w_b.free();");
         let ret_body = gx.out;
@@ -224,30 +234,34 @@ impl Gen<'_> {
         }
         for (_, t) in self.r.interfaces[i].types.clone() {
             if matches!(self.r.types[t].kind, TypeKind::Resource) {
-                let (.., table) = self.resource_fns(t);
-                let name = &self.r.types[t].name;
-                let export = format!("{key}#[dtor]{name}");
-                let id = ident("dtor", &export, "");
-                // The value leaves the table; the user's `Drop` runs.
-                let body = if self.drops.contains(&pascal(name)) {
-                    format!(
-                        "    if let w_v: {}::{} = {table}.take(a0) {{\n        using w_u = w_v {{}}\n    }}\n",
-                        self.base,
-                        pascal(name)
-                    )
-                } else {
-                    format!("    {table}.take(a0);\n")
-                };
-                self.push(
-                    &m,
-                    &format!(
-                        "#[export_name(\"{export}\")]\nextern \"C\" fn {id}(a0: i32) {{\n{body}}}\n"
-                    ),
-                );
-                self.exports.push(export);
+                self.dtor(&m, &key, t);
             }
         }
         Ok(())
+    }
+
+    /// The `[dtor]` export of resource `t`, which the component defines
+    /// (`key`: its interface's, or `$root`).
+    pub(crate) fn dtor(&mut self, m: &[String], key: &str, t: TypeId) {
+        let (.., table) = self.resource_fns(t);
+        let name = &self.r.types[t].name;
+        let export = format!("{key}#[dtor]{name}");
+        let id = ident("dtor", &export, "");
+        // The value leaves the table; the user's `Drop` runs.
+        let body = if self.drops.contains(&pascal(name)) {
+            format!(
+                "    if let w_v: {}::{} = {table}.take(a0) {{\n        using w_u = w_v {{}}\n    }}\n",
+                self.base,
+                pascal(name)
+            )
+        } else {
+            format!("    {table}.take(a0);\n")
+        };
+        self.push(
+            m,
+            &format!("#[export_name(\"{export}\")]\nextern \"C\" fn {id}(a0: i32) {{\n{body}}}\n"),
+        );
+        self.exports.push(export);
     }
 
     /// Every type `t` refers to, added to `out`.
