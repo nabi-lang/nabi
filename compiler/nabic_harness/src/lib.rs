@@ -5,7 +5,9 @@
 //! of the compiler because it needs none of it: only a path and some
 //! names. Output goes to an injected writer so a caller can capture it.
 
+pub mod baseline;
 pub mod bench;
+pub mod junit;
 pub mod test;
 
 use nabic_core::term::{self, Role, Stream};
@@ -51,8 +53,9 @@ pub const TEST_OPTIONS: &[(&str, &str)] = &[
     ),
     ("--show-output", "the output of passing tests too"),
     (
-        "--format=human|json",
-        "json: one JSON line per test and a summary on stdout, the human text on stderr",
+        "--format=human|json|junit",
+        "json: one JSON line per test and a summary on stdout; junit: a JUnit XML report on \
+         stdout; the human text goes to stderr",
     ),
     (
         "--list",
@@ -91,13 +94,25 @@ pub const BENCH_OPTIONS: &[(&str, &str)] = &[
         "--list",
         "print the benchmarks' names (those the filter keeps) instead of running them",
     ),
+    (
+        "--save-baseline=NAME",
+        "keep the results as baseline NAME (under the target directory), over its old ones",
+    ),
+    (
+        "--baseline=NAME",
+        "compare each result with baseline NAME's and print the change",
+    ),
+    (
+        "--noise-threshold=PCT",
+        "a change under PCT percent (default 2), or within the two results' spread, is noise",
+    ),
 ];
 
 /// The runner's own options, which `nabi test` / `nabi bench` take and
 /// `nabic` never sees.
 // One flag per runner switch, as `nabic`'s `Args`.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunOptions {
     /// `test --threads=N`; `None`: `NABI_TEST_THREADS`, else the CPU count.
     pub threads: Option<usize>,
@@ -111,6 +126,14 @@ pub struct RunOptions {
     pub json: bool,
     /// `bench --format=nabibench`.
     pub nabibench: bool,
+    /// `test --format=junit`.
+    pub junit: bool,
+    /// `bench --save-baseline=NAME`.
+    pub save_baseline: Option<String>,
+    /// `bench --baseline=NAME`.
+    pub baseline: Option<String>,
+    /// `bench --noise-threshold=PCT`; `None`: `baseline::NOISE`.
+    pub noise: Option<f64>,
     /// `--list`: the cases' names, not their runs.
     pub list: bool,
     /// `test --exact`.
@@ -186,10 +209,40 @@ pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<Stri
                     o.samples = Some(n);
                 }
             }
+            ("bench", "--save-baseline" | "--baseline") => {
+                let v = value()?;
+                baseline::check_name(name, &v)?;
+                if name == "--baseline" {
+                    o.baseline = Some(v);
+                } else {
+                    o.save_baseline = Some(v);
+                }
+            }
+            ("bench", "--noise-threshold") => {
+                let v = value()?;
+                o.noise = Some(
+                    v.parse()
+                        .ok()
+                        .filter(|n: &f64| n.is_finite() && *n >= 0.0)
+                        .ok_or_else(|| {
+                            format!(
+                                "`--noise-threshold` takes a percentage, not `{v}`: \
+                                 `--noise-threshold=5`"
+                            )
+                        })?,
+                );
+            }
             (_, "--format") => match (kind, value()?.as_str()) {
-                (_, "human") => (o.json, o.nabibench) = (false, false),
-                (_, "json") => (o.json, o.nabibench) = (true, false),
-                ("bench", "nabibench") => (o.json, o.nabibench) = (false, true),
+                (_, "human") => (o.json, o.nabibench, o.junit) = (false, false, false),
+                (_, "json") => (o.json, o.nabibench, o.junit) = (true, false, false),
+                ("bench", "nabibench") => (o.json, o.nabibench, o.junit) = (false, true, false),
+                ("test", "junit") => (o.json, o.nabibench, o.junit) = (false, false, true),
+                ("bench", "junit") => {
+                    return Err(
+                        "`--format` takes human, json or nabibench for bench; `junit` is for test"
+                            .to_owned(),
+                    );
+                }
                 ("bench", v) => {
                     return Err(format!(
                         "`--format` takes human, json or nabibench, not `{v}`"
@@ -197,11 +250,13 @@ pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<Stri
                 }
                 (_, "nabibench") => {
                     return Err(
-                        "`--format` takes human or json for test; `nabibench` is for bench"
+                        "`--format` takes human, json or junit for test; `nabibench` is for bench"
                             .to_owned(),
                     );
                 }
-                (_, v) => return Err(format!("`--format` takes human or json, not `{v}`")),
+                (_, v) => {
+                    return Err(format!("`--format` takes human, json or junit, not `{v}`"));
+                }
             },
             _ => rest.push(a.clone()),
         }
@@ -282,6 +337,7 @@ pub fn run_manifest_to(
     let mut filter: Option<String> = None;
     let mut runner: Vec<String> = Vec::new();
     let mut no_runner: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
     let mut harnesses: Vec<(PathBuf, Vec<test::Case>)> = Vec::new();
     for line in text.lines() {
         let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -290,6 +346,7 @@ pub fn run_manifest_to(
             "filter" => filter = Some(rest.to_owned()),
             "runner" => runner.push(rest.to_owned()),
             "norunner" => no_runner = Some(rest.to_owned()),
+            "outdir" => out_dir = Some(PathBuf::from(rest)),
             "exe" => harnesses.push((PathBuf::from(rest), Vec::new())),
             "case" => {
                 if let Some((_, cases)) = harnesses.last_mut() {
@@ -356,14 +413,34 @@ pub fn run_manifest_to(
         );
         return 1;
     }
-    let threads = if kind == "test" { test_threads(o) } else { 1 };
-    let (text_out, mut records): (&mut dyn Write, Option<&mut dyn Write>) = if o.json {
-        (human, Some(out))
-    } else {
-        (out, None)
+    let baselines = kind == "bench" && (o.baseline.is_some() || o.save_baseline.is_some());
+    let against = match against(o, baselines, out_dir.as_deref()) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(
+                human,
+                "nabi: {} {e}",
+                term::label(Stream::Stderr, Role::Error)
+            );
+            return 1;
+        }
     };
+    let mut measured = baseline::Baseline::default();
+    let threads = if kind == "test" { test_threads(o) } else { 1 };
+    let (text_out, mut records, xml): (&mut dyn Write, Sink<'_>, Sink<'_>) = if o.json {
+        (human, Some(out), None)
+    } else if o.junit && kind == "test" {
+        (human, None, Some(out))
+    } else {
+        (out, None, None)
+    };
+    let mut suites: Vec<junit::Suite> = Vec::new();
     let mut ok = true;
     for (exe, cases) in &harnesses {
+        // Its unit: the executable's name, or `doc` for settled doc tests.
+        let unit = exe
+            .file_stem()
+            .map_or_else(|| "doc".to_owned(), |s| s.to_string_lossy().into_owned());
         let passed = if kind == "bench" {
             let names: Vec<String> = cases.iter().map(|c| c.name.clone()).collect();
             let opts = bench::Options {
@@ -373,7 +450,22 @@ pub fn run_manifest_to(
                 nabibench: o.nabibench,
                 runner: &runner,
             };
-            bench::run_to(exe, &names, &opts, text_out, records.as_deref_mut())
+            let mut cmp = bench::Compare {
+                unit,
+                against: against.as_ref(),
+                noise: o.noise.unwrap_or(baseline::NOISE),
+                measured: baseline::Baseline::default(),
+            };
+            let passed = bench::run_compare(
+                exe,
+                &names,
+                &opts,
+                text_out,
+                records.as_deref_mut(),
+                baselines.then_some(&mut cmp),
+            );
+            measured.stats.append(&mut cmp.measured.stats);
+            passed
         } else {
             let opts = test::Options {
                 threads,
@@ -382,7 +474,22 @@ pub fn run_manifest_to(
                 runner: &runner,
                 ..select
             };
-            test::run_to(exe, cases, &opts, text_out, records.as_deref_mut())
+            let mut suite = junit::Suite {
+                name: unit,
+                ..junit::Suite::default()
+            };
+            let passed = test::run_with(
+                exe,
+                cases,
+                &opts,
+                text_out,
+                records.as_deref_mut(),
+                xml.is_some().then_some(&mut suite),
+            );
+            if xml.is_some() {
+                suites.push(suite);
+            }
+            passed
         };
         let _ = text_out.flush();
         if let Some(r) = records.as_deref_mut() {
@@ -394,7 +501,71 @@ pub fn run_manifest_to(
             break;
         }
     }
+    if let Some(xml) = xml {
+        if let Err(e) = junit::write(xml, &suites) {
+            let _ = writeln!(
+                text_out,
+                "nabi: {} cannot write the JUnit report: {e}",
+                term::label(Stream::Stderr, Role::Error)
+            );
+            return 1;
+        }
+    }
+    if let (Some(name), Some(dir)) = (&o.save_baseline, out_dir.as_deref()) {
+        let path = baseline::path(dir, name);
+        match measured.save(&path) {
+            Ok(()) => {
+                let _ = writeln!(
+                    text_out,
+                    "saved baseline `{name}`: {} results in {}",
+                    measured.stats.len(),
+                    path.display()
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    text_out,
+                    "nabi: {} cannot save baseline `{name}`: {e}",
+                    term::label(Stream::Stderr, Role::Error)
+                );
+                return 1;
+            }
+        }
+    }
     i32::from(!ok)
+}
+
+/// Where a run's output goes besides its human text, if anywhere.
+type Sink<'a> = Option<&'a mut dyn Write>;
+
+/// `--baseline`'s saved results, when `baselines` are in use, from the
+/// harness's output directory `dir`.
+fn against(
+    o: &RunOptions,
+    baselines: bool,
+    dir: Option<&Path>,
+) -> Result<Option<baseline::Baseline>, String> {
+    if !baselines {
+        return Ok(None);
+    }
+    let Some(dir) = dir else {
+        return Err(
+            "the harness names no target directory to keep baselines in; build it \
+                    with this toolchain's nabic"
+                .to_owned(),
+        );
+    };
+    let Some(name) = &o.baseline else {
+        return Ok(None);
+    };
+    let path = baseline::path(dir, name);
+    if !path.is_file() {
+        return Err(format!(
+            "no baseline `{name}` in {}: save one first with `nabi bench --save-baseline={name}`",
+            dir.join("baselines").display()
+        ));
+    }
+    baseline::Baseline::load(&path).map(Some)
 }
 
 /// A manifest value with its `\\` and `\n` escapes read back.

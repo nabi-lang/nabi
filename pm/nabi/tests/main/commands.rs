@@ -799,6 +799,87 @@ fn bench_output_is_human_when_piped() {
     );
 }
 
+/// `nabi test --format=junit`: the `JUnit` report alone on stdout, the
+/// human text on stderr.
+#[test]
+fn test_format_junit() {
+    let root = scratch("test-junit");
+    let home = root.join("home");
+    ok(&nabi(&home, &root, &["new", "j"]));
+    let dir = root.join("j");
+    write(
+        &dir.join("src/main.nabi"),
+        "fn main() {}\n#[test]\nfn one() {}\n\
+         #[test]\nfn two() { println(\"a < b\"); panic(\"no\"); }\n",
+    );
+    let out = nabi(&home, &dir, &["-q", "test", "--format=junit"]);
+    assert_eq!(out.status.code(), Some(1));
+    let xml = text(&out.stdout);
+    assert!(
+        xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites "),
+        "{xml}"
+    );
+    assert!(xml.trim_end().ends_with("</testsuites>"), "{xml}");
+    assert!(xml.contains("tests=\"2\" failures=\"1\""), "{xml}");
+    assert!(
+        xml.contains("<testcase name=\"one\" classname=\"j-test\""),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<system-out>") && xml.contains("a &lt; b\n"),
+        "{xml}"
+    );
+    let err = text(&out.stderr);
+    assert!(err.contains("test two ... FAILED"), "{err}");
+    let out = nabi(&home, &dir, &["bench", "--format=junit"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("`junit` is for test"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// `nabi bench --save-baseline` / `--baseline`: kept in the package's
+/// target directory, compared run to run.
+#[test]
+fn bench_baselines() {
+    let root = scratch("bench-baseline");
+    let home = root.join("home");
+    ok(&nabi(&home, &root, &["new", "b"]));
+    let dir = root.join("b");
+    write(
+        &dir.join("src/main.nabi"),
+        "use core::bench::Bench;\nuse core::hint::black_box;\n\
+         #[bench]\nfn sum(b: Bench) { b.iter(|| black_box(1i64 + 2i64)); }\n",
+    );
+    let args = ["-q", "bench", "--iters=3", "--samples=2"];
+    let run = |more: &[&str]| nabi(&home, &dir, &[&args[..], more].concat());
+    let out = run(&["--baseline=base"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("no baseline `base`"),
+        "{}",
+        text(&out.stderr)
+    );
+    let s = ok(&run(&["--save-baseline", "base"]));
+    assert!(s.contains("saved baseline `base`: 1 results in"), "{s}");
+    assert!(dir.join("target/release/baselines/base").is_file());
+    let s = ok(&run(&["--baseline=base", "--noise-threshold=50"]));
+    let line = s
+        .lines()
+        .find(|l| l.starts_with("  sum  "))
+        .unwrap_or_default();
+    assert!(line.contains(" +/- ") && line.contains('%'), "{s}");
+    let out = nabi(&home, &dir, &["bench", "--save-baseline=a/b"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("`--save-baseline` takes a name of letters, digits"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 /// `nabi cache` names the toolchain's cache and prunes it; a bad value
 /// says what to write.
 #[test]
