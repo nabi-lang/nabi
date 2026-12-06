@@ -314,8 +314,11 @@ packages are not copied. After `nabi update` or `nabi add`, run it again.",
         usage: &["search [--native] [--registry <url>] <query>.."],
         about: "\
 The packages (or native packages) whose name, description or keywords
-contain every word of <query>, any case; name matches first. Descriptions
-and keywords come from the registry API (not with --offline).",
+contain every word of <query>, any case, `-` and `_` alike, as the
+registry's search API (GET /api/v1/search) lists them: name matches first,
+then the rest, at most 100. A query is at most 16 words and 256 bytes.
+With --offline, or a registry without that API, only names are matched,
+from the index.",
         examples: &[
             ("nabi search json", ""),
             ("nabi search parse csv", "every word must match"),

@@ -1207,6 +1207,39 @@ fn check_source(url: &str) -> Result<(), String> {
 /// given; the reply on 2xx, else its `Error { message }`. The token goes
 /// to curl on stdin, never argv, and is stripped from errors.
 fn call(api: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Result<String, String> {
+    let url = format!("{api}{path}");
+    let hide = |e: String| match token {
+        Some(t) => e.replace(t, "***"),
+        None => e,
+    };
+    let (code, text) = send(&url, token, body).map_err(hide)?;
+    if (200..300).contains(&code) {
+        return Ok(text);
+    }
+    if code == 401 {
+        return Err(format!(
+            "{api} refused the token: create one at {api}/me, then run `nabi login`"
+        ));
+    }
+    let message = Doc::parse(&text, &url).ok().and_then(|d| {
+        let r = d.root().record("Error").ok()?;
+        r.req("message").and_then(|m| m.string()).ok()
+    });
+    Err(hide(match message {
+        Some(m) => format!("{api}: {m}"),
+        None => format!("{url}: HTTP status {code}"),
+    }))
+}
+
+/// A public `GET {api}{path}`: the status and the reply, whatever the
+/// status; `Err` only when the API cannot be reached.
+pub fn get_any(api: &str, path: &str) -> Result<(u16, String), String> {
+    send(&format!("{api}{path}"), None, None)
+}
+
+/// `url` through curl: the status and the reply. The token goes on
+/// stdin, never argv.
+fn send(url: &str, token: Option<&str>, body: Option<&str>) -> Result<(u16, String), String> {
     // A curl config file: values quoted, `\` and `"` escaped.
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut config = String::new();
@@ -1217,17 +1250,12 @@ fn call(api: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Resul
         config += "header = \"Content-Type: application/nabion; charset=utf-8\"\n";
         config += &format!("data-raw = {}\n", q(b));
     }
-    let url = format!("{api}{path}");
-    let hide = |e: String| match token {
-        Some(t) => e.replace(t, "***"),
-        None => e,
-    };
     let mut child = Command::new("curl")
         .arg("-sS")
-        .args(curl_flags(&url))
+        .args(curl_flags(url))
         .args(["-w", "\n%{http_code}"])
         .args(["--config", "-"])
-        .arg(&url)
+        .arg(url)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1240,30 +1268,14 @@ fn call(api: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Resul
         .map(|mut i| i.write_all(config.as_bytes()));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() || !matches!(sent, Some(Ok(()))) {
-        return Err(hide(format!(
+        return Err(format!(
             "cannot reach {url}: {}",
             String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        ));
     }
     let all = String::from_utf8_lossy(&out.stdout);
     let (text, code) = all.rsplit_once('\n').unwrap_or(("", &all));
-    let code: u16 = code.trim().parse().unwrap_or(0);
-    if (200..300).contains(&code) {
-        return Ok(text.to_owned());
-    }
-    if code == 401 {
-        return Err(format!(
-            "{api} refused the token: create one at {api}/me, then run `nabi login`"
-        ));
-    }
-    let message = Doc::parse(text, &url).ok().and_then(|d| {
-        let r = d.root().record("Error").ok()?;
-        r.req("message").and_then(|m| m.string()).ok()
-    });
-    Err(hide(match message {
-        Some(m) => format!("{api}: {m}"),
-        None => format!("{url}: HTTP status {code}"),
-    }))
+    Ok((code.trim().parse().unwrap_or(0), text.to_owned()))
 }
 
 /// A public `GET {api}{path}`: the reply on 2xx.
