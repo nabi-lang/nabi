@@ -1,25 +1,143 @@
 //! `textDocument/codeAction`: quick fixes from a diagnostic's fixes, else
-//! from its help lines (add `;`, add `use a::b;`, `nabi add x`).
+//! from its help lines (add `;`, add `use a::b;`, `nabi add x`), stubs
+//! for missing trait methods and a missing derive; at the range, extract
+//! and inline refactors; organize imports.
 //! `workspace/executeCommand` runs the `nabi.add` they name.
 
+use crate::Doc;
+use crate::scope::Scopes;
 use nabic_diagnostic::{Json, NabiDiagnostic};
-use nabils_protocol::{range, uri_path};
+use nabic_tools::cursor::parse_doc;
+use nabils_protocol::{offset, range, uri_path};
 use std::path::Path;
 use std::process::Command;
 
 /// The command a `nabi add` quick fix runs.
 pub(crate) const NABI_ADD: &str = "nabi.add";
 
-/// Quick fixes for the diagnostics of `context` (the published ones in
-/// `diags`, matched by range and first line), or with none given, for
-/// those overlapping `at`.
-pub(crate) fn code_actions(
-    uri: &str,
-    text: &str,
-    diags: &[(Json, NabiDiagnostic)],
+/// The code action kinds the server returns.
+pub(crate) const KINDS: [&str; 4] = [
+    "quickfix",
+    "refactor.extract",
+    "refactor.inline",
+    "source.organizeImports",
+];
+
+/// A buffer an action edits.
+pub(crate) struct Buf<'a> {
+    pub(crate) uri: &'a str,
+    pub(crate) text: &'a str,
+    /// Its path, as the check names its file.
+    pub(crate) key: &'a str,
+}
+
+/// A byte range of the buffer and its new text.
+pub(crate) type Edit = (usize, usize, String);
+
+/// The actions for `context` and range `at` of `doc`: quick fixes for
+/// the diagnostics of `context` (the published ones, matched by range
+/// and first line), or with none given, for those overlapping `at`;
+/// then the refactors at `at`. `context.only` filters by kind.
+pub(crate) fn code_actions(uri: &str, doc: &Doc, context: &Json, at: &Json) -> Vec<Json> {
+    let text = doc.text.as_str();
+    let key = uri_path(uri).display().to_string();
+    let b = Buf {
+        uri,
+        text,
+        key: &key,
+    };
+    let diags = &doc.diags;
+    let mut out = quick_fixes(uri, text, diags, context, at);
+    let program = parse_doc(text, &key);
+    // The last check, of this text or not: trait definitions.
+    let any = doc.partial.as_ref().or(doc.good.as_ref());
+    let mut impls = Vec::new();
+    for (j, d) in chosen(diags, context, at) {
+        let span = d.primary.as_ref().map(|l| l.span);
+        if !impls.contains(&span) {
+            if let Some(a) = crate::members::stubs(&b, &program.items, any, diags, d) {
+                impls.push(span);
+                out.push(a);
+            }
+        }
+        out.extend(crate::derive::derive(&b, &program.items, j, d));
+    }
+    let point = |p: &Json| {
+        offset(
+            text,
+            p.get("line").as_u32().unwrap_or(0),
+            p.get("character").as_u32().unwrap_or(0),
+        )
+    };
+    let (from, to) = (point(at.get("start")), point(at.get("end")));
+    let sc = Scopes::of(&program, text);
+    // The check of this very text that type-checked: the types of an
+    // extracted function.
+    let good = doc.good.as_ref().filter(|a| a.text_of(&key) == Some(text));
+    if from < to {
+        out.extend(crate::extract::variable(&b, &sc, from, to));
+        if let Some(a) = good {
+            out.extend(crate::extract::function(&b, &program, &sc, a, from, to));
+        }
+    }
+    out.extend(crate::inline::inline(&b, &sc, from));
+    out.extend(crate::imports::organize(&b, &program.items, diags));
+    let only: Vec<&str> = match context.get("only") {
+        Json::Arr(v) => v.iter().filter_map(Json::as_str).collect(),
+        _ => Vec::new(),
+    };
+    if !only.is_empty() {
+        out.retain(|a| {
+            let kind = a.get("kind").as_str().unwrap_or("");
+            only.iter()
+                .any(|o| kind == *o || kind.strip_prefix(o).is_some_and(|r| r.starts_with('.')))
+        });
+    }
+    out
+}
+
+/// A code action of `kind` making `edits` (not overlapping) to the
+/// buffer, for `diags`.
+pub(crate) fn action(
+    b: &Buf<'_>,
+    title: &str,
+    kind: &str,
+    diags: Vec<Json>,
+    edits: Vec<Edit>,
+) -> Json {
+    let edits = edits
+        .into_iter()
+        .map(|(s, e, new)| text_edit(b.text, s, e, &new))
+        .collect();
+    let mut fields = vec![("title", Json::str(title)), ("kind", Json::str(kind))];
+    if !diags.is_empty() {
+        fields.push(("diagnostics", Json::Arr(diags)));
+    }
+    fields.push((
+        "edit",
+        Json::obj([("changes", Json::obj([(b.uri, Json::Arr(edits))]))]),
+    ));
+    Json::Obj(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+/// The removal of `start..end`: its whole line when nothing else is on
+/// it, else with the blanks after it.
+pub(crate) fn line_cut(text: &str, start: usize, end: usize) -> Edit {
+    let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let eol = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+    if text[line..start].trim().is_empty() && text[end..eol].trim().is_empty() {
+        return (line, eol, String::new());
+    }
+    let blanks = text[end..].len() - text[end..].trim_start_matches([' ', '\t']).len();
+    (start, end + blanks, String::new())
+}
+
+/// The published diagnostics an action request is about.
+fn chosen<'d>(
+    diags: &'d [(Json, NabiDiagnostic)],
     context: &Json,
     at: &Json,
-) -> Vec<Json> {
+) -> Vec<&'d (Json, NabiDiagnostic)> {
     let first = |j: &Json| {
         j.get("message")
             .as_str()
@@ -33,17 +151,30 @@ pub(crate) fn code_actions(
         Json::Arr(v) if !v.is_empty() => v.iter().collect(),
         _ => Vec::new(),
     };
-    let chosen = diags.iter().filter(|(j, _)| {
-        if asked.is_empty() {
-            overlaps(j.get("range"), at)
-        } else {
-            asked
-                .iter()
-                .any(|c| c.get("range") == j.get("range") && first(c) == first(j))
-        }
-    });
+    diags
+        .iter()
+        .filter(|(j, _)| {
+            if asked.is_empty() {
+                overlaps(j.get("range"), at)
+            } else {
+                asked
+                    .iter()
+                    .any(|c| c.get("range") == j.get("range") && first(c) == first(j))
+            }
+        })
+        .collect()
+}
+
+/// The quick fixes of the diagnostics asked about.
+fn quick_fixes(
+    uri: &str,
+    text: &str,
+    diags: &[(Json, NabiDiagnostic)],
+    context: &Json,
+    at: &Json,
+) -> Vec<Json> {
     let mut out = Vec::new();
-    for (j, d) in chosen {
+    for (j, d) in chosen(diags, context, at) {
         out.extend(fixes(uri, text, j, d));
     }
     out

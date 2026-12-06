@@ -631,6 +631,8 @@ pub(crate) fn check_match_exhaustiveness(
     // nested witness is one of maybe several, so it gets no fix.
     let arms_to_add = arms_to_add.filter(|a| !a.is_empty());
     let complete = arms_to_add.is_some() || *scrut_ty == HirTy::Prim(PrimTy::Bool);
+    // Past three cases the help says `_`; spelling each out is a fix still.
+    let every = arms_to_add.clone().filter(|a| a.len() > 3);
     let arms = arms_to_add.unwrap_or_else(|| {
         missing
             .iter()
@@ -653,6 +655,9 @@ pub(crate) fn check_match_exhaustiveness(
     ctx.help_last(Some(help));
     if complete {
         add_arms_fix(ctx, &arms);
+    }
+    if let Some(every) = every {
+        add_arms_fix(ctx, &every);
     }
 }
 
@@ -725,8 +730,13 @@ pub(crate) fn add_arms_fix(ctx: &LowerCtx<'_>, arms: &[String]) {
     for a in arms {
         body.push_str(&format!("    {a} => panic(\"todo\"),\n{indent}"));
     }
+    let title = if arms == ["_"] {
+        "add a `_` arm"
+    } else {
+        "fill match arms"
+    };
     if let Some(span) = ctx.sub_span(at, close, close) {
-        ctx.fix_last(span, body, "add the missing arms");
+        ctx.fix_last(span, body, title);
     }
 }
 

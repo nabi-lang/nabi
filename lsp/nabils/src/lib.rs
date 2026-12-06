@@ -9,14 +9,20 @@
 mod actions;
 mod calls;
 mod definition;
+mod derive;
 mod diagnostics;
+mod extract;
 mod folding;
 mod highlight;
 mod hints;
+mod imports;
+mod inline;
 mod lens;
 mod lines;
 mod links;
+mod members;
 mod references;
+mod scope;
 mod selection;
 mod signature;
 mod symbols;
@@ -472,7 +478,7 @@ impl<W: Write> Server<W> {
                 }
                 let found = self.docs.get(&uri).map(|d| {
                     let (ctx, at) = (params.get("context"), params.get("range"));
-                    actions::code_actions(&uri, &d.text, &d.diags, ctx, at)
+                    actions::code_actions(&uri, d, ctx, at)
                 });
                 Json::Arr(found.unwrap_or_default())
             }
@@ -598,7 +604,10 @@ impl<W: Write> Server<W> {
             ),
             (
                 "codeActionProvider",
-                Json::obj([("codeActionKinds", Json::Arr(vec![Json::str("quickfix")]))]),
+                Json::obj([(
+                    "codeActionKinds",
+                    Json::Arr(actions::KINDS.iter().map(|k| Json::str(*k)).collect()),
+                )]),
             ),
             (
                 "signatureHelpProvider",
