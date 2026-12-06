@@ -237,47 +237,169 @@ pub(crate) fn deps_json(g: &Global, graph: &resolve::Graph) -> Result<i32, Strin
     Ok(0)
 }
 
-/// `nabi search [--native] <query>`: `name newest - description` for each
-/// name containing the query (any case).
-pub(crate) fn cmd_search(g: &Global, args: &[String]) -> Result<i32, String> {
-    let (q, native) = match args {
-        [q] if !q.starts_with('-') => (q, false),
-        [f, q] if f == "--native" => (q, true),
-        _ => return Err("usage: nabi search [--native] <query>".into()),
+/// The longest search query the registry takes, in bytes, and the most
+/// words in it.
+const MAX_QUERY: usize = 256;
+const MAX_WORDS: usize = 16;
+
+/// `s` percent-encoded for a URL query: unreserved bytes kept, the rest
+/// `%XX`.
+fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out += &format!("%{b:02X}");
+        }
+    }
+    out
+}
+
+/// A search result: name, version and description.
+type Row = (String, String, String);
+
+/// `GET <api>/api/v1/search?q=<q>[&native=1]`: the rows in the
+/// registry's order (`native`: native packages only); `None` when the
+/// registry has no such endpoint (404).
+fn search_api(api: &str, q: &str, native: bool) -> Result<Option<Vec<Row>>, String> {
+    let mut path = format!("/api/v1/search?q={}", encode(q));
+    if native {
+        path += "&native=1";
+    }
+    let (code, text) = registry::get_any(api, &path).map_err(|e| {
+        format!(
+            "{e}: check the connection, or run `nabi --offline search <query>` to match \
+             package names only"
+        )
+    })?;
+    if code == 404 {
+        return Ok(None);
+    }
+    if code != 200 {
+        let m = Json::parse(&text)
+            .ok()
+            .and_then(|j| j.get("message").as_str().map(str::to_owned))
+            .unwrap_or_else(|| format!("HTTP status {code}"));
+        return Err(match code {
+            400 => format!("{api} refused the search: {m}"),
+            429 => format!(
+                "{api} is limiting requests ({m}): run `nabi search` again later, or \
+                 `nabi --offline search <query>` to match package names only"
+            ),
+            503 => format!(
+                "{api} cannot search yet ({m}): run `nabi search` again in a moment, or \
+                 `nabi --offline search <query>` to match package names only"
+            ),
+            _ => format!("{api}{path}: HTTP status {code}: {m}"),
+        });
+    }
+    let bad = || format!("{api}{path}: the reply is not a list of packages");
+    let Json::Arr(rows) = Json::parse(&text).map_err(|_| bad())? else {
+        return Err(bad());
     };
-    let url = registry::DEFAULT.to_owned();
-    let index = registry::open(&home(), &url, g.offline, g.quiet)?;
-    // `-` and `_` are one; file names are lowercase.
-    let q = q.to_ascii_lowercase().replace('_', "-");
-    let mut names: Vec<String> = registry::names(&index, &url, native)?
-        .into_iter()
-        .filter(|n| n.replace('_', "-").contains(&q))
-        .collect();
+    let mut out = Vec::new();
+    for r in &rows {
+        let (Some(name), Some(version)) = (r.get("name").as_str(), r.get("version").as_str())
+        else {
+            return Err(bad());
+        };
+        if native && !matches!(r.get("native"), Json::Bool(true)) {
+            continue;
+        }
+        let desc = r.get("description").as_str().unwrap_or("");
+        out.push((name.to_owned(), version.to_owned(), desc.to_owned()));
+    }
+    Ok(Some(out))
+}
+
+/// Without the search API (`--offline`, or a registry that has none):
+/// the index's packages (`native`: native packages) whose name holds
+/// every word, by name; descriptions from `GET /api/v1/packages/<name>`
+/// when online.
+fn search_names(
+    index: &git::Cache,
+    url: &str,
+    api: Option<&str>,
+    words: &[&str],
+    native: bool,
+) -> Result<Vec<Row>, String> {
+    // As the registry compares: any case, `-` and `_` alike.
+    let fold = |s: &str| s.to_lowercase().replace('_', "-");
+    let terms: Vec<String> = words.iter().map(|w| fold(w)).collect();
+    let mut names = registry::names(index, url, native)?;
+    names.retain(|n| {
+        let n = fold(n);
+        terms.iter().all(|t| n.contains(t.as_str()))
+    });
     names.sort();
     let star = semver::Req::parse("*")?;
-    // Descriptions live in the registry API, not the index.
+    let mut out = Vec::new();
+    for n in names {
+        let newest = if native {
+            native::best(&native::entries(index, url, &n)?, &star)
+                .map(|e| (e.name.clone(), e.version.clone()))
+        } else {
+            registry::best(&registry::entries(index, url, &n)?, &star)
+                .map(|e| (e.name.clone(), e.version.clone()))
+        };
+        if let Some((name, version)) = newest {
+            let v = version.to_string();
+            let desc = api
+                .and_then(|a| registry::description(a, &name, &v, native))
+                .unwrap_or_default();
+            out.push((name, v, desc));
+        }
+    }
+    Ok(out)
+}
+
+/// `nabi search [--native] [--registry <url>] <query>..`: `name version -
+/// description` for each package whose name, description or a keyword
+/// holds every word of the query, as the registry's search API orders
+/// them; by name alone with --offline or a registry without that API.
+pub(crate) fn cmd_search(g: &Global, args: &[String]) -> Result<i32, String> {
+    let (vals, sw, args) = flags(args, &["--registry"], &["--native"])?;
+    let words: Vec<&str> = args.iter().flat_map(|w| w.split_whitespace()).collect();
+    if words.is_empty() {
+        return Err("usage: nabi search [--native] [--registry <url>] <query>..".into());
+    }
+    let q = words.join(" ");
+    if words.len() > MAX_WORDS {
+        return Err(format!(
+            "the query has {} words, and a search takes at most {MAX_WORDS}: keep the words \
+             that matter, as `nabi search json parser`",
+            words.len()
+        ));
+    }
+    if q.len() > MAX_QUERY {
+        return Err(format!(
+            "the query is {} bytes, and a search takes at most {MAX_QUERY}: use fewer or \
+             shorter words, as `nabi search json parser`",
+            q.len()
+        ));
+    }
+    let native = sw.iter().any(|s| s == "--native");
+    let url = index_url(val(&vals, "--registry"));
+    let index = registry::open(&home(), &url, g.offline, g.quiet)?;
     let api = if g.offline {
         None
     } else {
         registry::api(&home(), &url, true).ok()
     };
-    for n in names {
-        let newest = if native {
-            native::best(&native::entries(&index, &url, &n)?, &star)
-                .map(|e| (e.name.clone(), e.version.clone()))
+    let found = match api.as_deref().map(|a| search_api(a, &q, native)) {
+        Some(r) => r?,
+        None => None,
+    };
+    let rows = match found {
+        Some(rows) => rows,
+        None => search_names(&index, &url, api.as_deref(), &words, native)?,
+    };
+    for (name, v, d) in rows {
+        if d.is_empty() {
+            println!("{name} {v}");
         } else {
-            registry::best(&registry::entries(&index, &url, &n)?, &star)
-                .map(|e| (e.name.clone(), e.version.clone()))
-        };
-        if let Some((name, version)) = newest {
-            let v = version.to_string();
-            match api
-                .as_deref()
-                .and_then(|a| registry::description(a, &name, &v, native))
-            {
-                Some(d) => println!("{name} {v} - {d}"),
-                None => println!("{name} {v}"),
-            }
+            println!("{name} {v} - {d}");
         }
     }
     Ok(0)

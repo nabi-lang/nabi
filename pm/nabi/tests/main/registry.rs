@@ -454,6 +454,13 @@ pub(crate) fn fake_api(log: Arc<Mutex<Vec<String>>>) -> u16 {
                      meta: Meta { description: \"Numbers\" }, downloads: 3 }] }"
                         .to_owned(),
                 ),
+                // The search API: rows in its own order; `native=1`
+                // adds native packages; a few queries answer errors.
+                (_, p) if p.starts_with("/api/v1/search?") => search_reply(p),
+                // Another registry, with no search API.
+                (_, p) if p.starts_with("/other/") => {
+                    (404, "{\"message\":\"no such route\"}".to_owned())
+                }
                 // An `org` or `org/team` is added, an account invited.
                 ("Bearer rks_ok", "/api/v1/owners") => {
                     let (p, l) = (field("package"), field("login"));
@@ -486,6 +493,55 @@ pub(crate) fn fake_api(log: Arc<Mutex<Vec<String>>>) -> u16 {
         }
     });
     port
+}
+
+/// `nabi search <args>` against an index whose API does not answer: an
+/// error that names --offline (the index fetched all the same), then
+/// `--offline`, which matches the index's names.
+pub(crate) fn search_names(home: &Path, root: &Path, args: &[&str]) -> String {
+    fails(
+        &nabi(home, root, &[&["search"][..], args].concat()),
+        "check the connection, or run `nabi --offline search <query>` to match package names only",
+    );
+    ok(&nabi(
+        home,
+        root,
+        &[&["--offline", "search"][..], args].concat(),
+    ))
+}
+
+/// `fake_api`'s answer to `GET <path>` on `/api/v1/search`.
+fn search_reply(path: &str) -> (u16, String) {
+    let error = |code, m: &str| (code, format!("{{\"message\":\"{m}\"}}"));
+    let row = |n: &str, v: &str, d: &str, native: bool| {
+        format!(
+            "{{\"name\":\"{n}\",\"version\":\"{v}\",\"description\":\"{d}\",\
+             \"keywords\":[],\"native\":{native}}}"
+        )
+    };
+    let q = path
+        .split("q=")
+        .nth(1)
+        .unwrap_or("")
+        .split('&')
+        .next()
+        .unwrap();
+    let rows = match q {
+        "busy" => return error(429, "too many reads"),
+        "early" => return error(503, "the package list is being built"),
+        "bad" => return error(400, "`q` has at most 16 words"),
+        "broken" => return error(500, "data: unreadable"),
+        _ if path.ends_with("&native=1") => vec![
+            row("num", "1.0.0", "Numbers", false),
+            row("zlib", "1.3.1", "Compression", true),
+        ],
+        _ => vec![
+            row("num", "1.0.0", "Numbers and Arithmetic", false),
+            row("num-traits", "0.2.0-rc.1", "", false),
+            row("calc", "2.0.0", "A calculator for num_style input", false),
+        ],
+    };
+    (200, format!("[{}]\n", rows.join(",\n")))
 }
 
 /// `login` / `logout`, and `publish` / `yank` without --index: through
@@ -594,10 +650,9 @@ fn login_publish_yank_api() {
         &format!("{api}: num 1.0.0 is already in the index"),
     );
 
-    // `search` reads descriptions from the API.
+    // `search` asks the registry's search API (`search_api`).
     commit(&index, &[("3/n/num", &line)]);
-    assert_eq!(ok(&run(&["search", "nu"])), "num 1.0.0 - Numbers\n");
-    assert_eq!(last(), "GET /api/v1/packages/num [] ");
+    assert!(ok(&run(&["search", "nu"])).starts_with("num 1.0.0 - Numbers and Arithmetic\n"));
 
     // Yank with the environment's token (the default index), no file; a
     // bad one is refused.
@@ -839,6 +894,216 @@ fn add_several_packages() {
     );
 }
 
+/// `search` asks the registry's search API (`fake_api`) and prints its
+/// rows in its order; by name alone without that API or --offline.
+#[test]
+fn search_api() {
+    let root = scratch("search");
+    let home = root.join("home");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let api = format!("http://127.0.0.1:{}", fake_api(log.clone()));
+    let last = || log.lock().unwrap().last().cloned().unwrap_or_default();
+    let index = root.join("index");
+    commit(
+        &index,
+        &[("config.nabion", &format!("Config {{ api: \"{api}\" }}\n"))],
+    );
+    let reg = index.display().to_string();
+    mirror(&home, &reg);
+    let num = root.join("num");
+    package(&num, "num", "1.0.0", "", &[("src/lib.nabi", ONE)]);
+    let line = ok(&nabi(&home, &num, &["publish", "--dry-run"]));
+    commit(&index, &[("3/n/num", &line)]);
+    let run = |args: &[&str]| nabi(&home, &root, args);
+
+    // The server's order, not re-sorted; one request; the words joined
+    // by spaces, encoded.
+    let n = log.lock().unwrap().len();
+    assert_eq!(
+        ok(&run(&["search", "num"])),
+        "num 1.0.0 - Numbers and Arithmetic\nnum-traits 0.2.0-rc.1\n\
+         calc 2.0.0 - A calculator for num_style input\n"
+    );
+    assert_eq!(log.lock().unwrap().len(), n + 1);
+    assert_eq!(last(), "GET /api/v1/search?q=num [] ");
+    ok(&run(&["search", "json  parser", "c++"]));
+    assert_eq!(last(), "GET /api/v1/search?q=json%20parser%20c%2B%2B [] ");
+    // --native: native=1, the native rows only.
+    assert_eq!(
+        ok(&run(&["search", "--native", "z"])),
+        "zlib 1.3.1 - Compression\n"
+    );
+    assert_eq!(last(), "GET /api/v1/search?q=z&native=1 [] ");
+
+    // The registry's errors, said plainly.
+    fails(
+        &run(&["search", "busy"]),
+        &format!("{api} is limiting requests (too many reads): run `nabi search` again later"),
+    );
+    fails(
+        &run(&["search", "early"]),
+        &format!(
+            "{api} cannot search yet (the package list is being built): run `nabi search` \
+             again in a moment"
+        ),
+    );
+    fails(
+        &run(&["search", "bad"]),
+        &format!("{api} refused the search: `q` has at most 16 words"),
+    );
+    fails(
+        &run(&["search", "broken"]),
+        "HTTP status 500: data: unreadable",
+    );
+    // Over the limits: nothing sent.
+    let n = log.lock().unwrap().len();
+    let many = vec!["w"; 17];
+    fails(
+        &run(&[&["search"][..], &many].concat()),
+        "the query has 17 words, and a search takes at most 16: keep the words that matter, \
+         as `nabi search json parser`",
+    );
+    let long = "x".repeat(257);
+    fails(
+        &run(&["search", &long]),
+        "the query is 257 bytes, and a search takes at most 256: use fewer or shorter words",
+    );
+    assert_eq!(log.lock().unwrap().len(), n);
+
+    // A registry without the search API (404): the index's names, every
+    // word, `-` and `_` alike; descriptions from its package API.
+    let other = root.join("other");
+    commit(
+        &other,
+        &[
+            (
+                "config.nabion",
+                &format!("Config {{ api: \"{api}/other\" }}\n"),
+            ),
+            ("nu/m_/num_x", &line.replace("\"num\"", "\"num_x\"")),
+            ("3/n/num", &line),
+        ],
+    );
+    let other = other.display().to_string();
+    assert_eq!(
+        ok(&run(&["search", "--registry", &other, "NUM-x"])),
+        "num_x 1.0.0\n"
+    );
+    assert_eq!(last(), "GET /other/api/v1/packages/num_x [] ");
+    assert_eq!(
+        ok(&run(&["search", "--registry", &other, "nu"])),
+        "num 1.0.0\nnum_x 1.0.0\n"
+    );
+    assert_eq!(ok(&run(&["search", "--registry", &other, "x", "q"])), "");
+    // Offline: names only, nothing sent.
+    let n = log.lock().unwrap().len();
+    assert_eq!(ok(&run(&["--offline", "search", "arith"])), "");
+    assert_eq!(ok(&run(&["--offline", "search", "nu"])), "num 1.0.0\n");
+    assert_eq!(log.lock().unwrap().len(), n);
+    fails(&run(&["search"]), "usage: nabi search");
+    fails(&run(&["search", " "]), "usage: nabi search");
+    fails(
+        &run(&["search", "--registry"]),
+        "`--registry` needs a value",
+    );
+}
+
+/// A package below its repository's root is published with its `path`
+/// and that directory's tree; builds take it from there.
+#[test]
+fn publish_subdirectory() {
+    let root = scratch("subdir");
+    let home = root.join("home");
+    let index = root.join("index");
+    commit(
+        &index,
+        &[("config.nabion", "Config { api: \"http://127.0.0.1:1\" }\n")],
+    );
+    for kv in [
+        ["user.name", "t"],
+        ["user.email", "t@t"],
+        ["commit.gpgsign", "false"],
+    ] {
+        git(&index, &["config", kv[0], kv[1]]);
+    }
+    let reg = index.display().to_string();
+    mirror(&home, &reg);
+    let mono = root.join("mono");
+    let manifest = format!(
+        "Package {{ name: \"sub\", version: \"0.1.0\", nabi_version: \"{}\", deps: {{}} }}\n",
+        nabi_version()
+    );
+    let c = commit(
+        &mono,
+        &[
+            ("README.md", "the repository\n"),
+            ("pkgs/sub/nabi.nabion", &manifest),
+            ("pkgs/sub/src/lib.nabi", ONE),
+        ],
+    );
+    git(&mono, &["remote", "add", "origin", &origin(&mono)]);
+    let sub = mono.join("pkgs").join("sub");
+    let tree = git(&mono, &["rev-parse", "HEAD:pkgs/sub"]);
+    assert_ne!(tree, git(&mono, &["rev-parse", "HEAD^{tree}"]));
+    let line = format!(
+        "Package {{ name: \"sub\", version: \"0.1.0\", deps: [], source: Dep::git({}, rev: \
+         \"{c}\"), path: \"pkgs/sub\", tree: \"{tree}\", yanked: false, nabi_version: \"{}\" }}\n",
+        q(origin(&mono)),
+        nabi_version()
+    );
+    assert_eq!(ok(&nabi(&home, &sub, &["publish", "--dry-run"])), line);
+    // Changes outside the package's directory are not in it; inside, they
+    // must be committed.
+    write(&mono.join("notes.txt"), "elsewhere\n");
+    assert_eq!(ok(&nabi(&home, &sub, &["publish", "--dry-run"])), line);
+    write(&sub.join("src/more.nabi"), ONE);
+    fails(
+        &nabi(&home, &sub, &["publish", "--dry-run"]),
+        "the package's directory has uncommitted changes; commit them first",
+    );
+    fs::remove_file(sub.join("src/more.nabi")).unwrap();
+    ok(&nabi(&home, &sub, &["publish", "--index-dir", &reg]));
+    assert_eq!(read(&index.join("3/s/sub")), line);
+
+    // A user builds it from its directory in the checkout.
+    let app = root.join("app");
+    write(
+        &app.join("src/main.nabi"),
+        "use sub::one;\nprintln(f\"{one()}\");\n",
+    );
+    write(&app.join("nabi.nabion"), APP0);
+    ok(&nabi(&home, &app, &["add", "sub"]));
+    assert_eq!(ok(&nabi(&home, &app, &["-q", "run"])), "1\n");
+    let (_, dir) = deps(&home, &app, &[])
+        .into_iter()
+        .find(|(n, _)| n == "sub")
+        .unwrap();
+    let want: PathBuf = ["pkgs", "sub", "src", "lib.nabi"].iter().collect();
+    assert!(Path::new(&dir).ends_with(want), "{dir}");
+
+    // The tree is that of the package's directory, checked.
+    let at = "\"sub\", version: \"0.1.0\"";
+    let forged = line
+        .replace(&tree, &"0".repeat(40))
+        .replace(at, "\"sub\", version: \"0.1.1\"");
+    write(&index.join("3/s/sub"), &(line.clone() + &forged));
+    git(&index, &["commit", "-qam", "forged"]);
+    fails(
+        &nabi(&home, &app, &["add", "sub@=0.1.1"]),
+        "at pkgs/sub has tree",
+    );
+    // A `path` out of the repository is refused.
+    let out = line
+        .replace("pkgs/sub", "../sub")
+        .replace(at, "\"sub\", version: \"0.1.2\"");
+    write(&index.join("3/s/sub"), &(line + &out));
+    git(&index, &["commit", "-qam", "outside"]);
+    fails(
+        &nabi(&home, &app, &["add", "sub@=0.1.2"]),
+        "is not a directory in the repository",
+    );
+}
+
 /// Registry packages end to end on a local index: publish (dry run and commit),
 /// `add` / lock / `update`, conflicts, yank, cksum checks, search.
 #[test]
@@ -986,18 +1251,18 @@ fn registry_publish_add_update_yank() {
         "but the index says",
     );
 
-    // `search`, with the index from a mirror in a fresh NABI_HOME (the
-    // API, which has the descriptions, does not answer).
+    // `search`, with the index from a mirror in a fresh NABI_HOME: the
+    // API does not answer, and --offline matches the index's names.
     let home2 = root.join("home2");
     mirror(&home2, &reg);
-    assert_eq!(ok(&nabi(&home2, &root, &["search", "o"])), "geom 0.3.0\n");
-    assert_eq!(ok(&nabi(&home, &root, &["search", "NU"])), "num 2.0.0\n");
+    assert_eq!(search_names(&home2, &root, &["o"]), "geom 0.3.0\n");
+    assert_eq!(search_names(&home, &root, &["NU"]), "num 2.0.0\n");
     // Either spelling of `-` / `_` finds a package.
     let big = root.join("big-int");
     package(&big, "big-int", "0.1.0", "", &[("src/lib.nabi", ONE)]);
     ok(&nabi(&home, &big, &["publish", "--index-dir", &reg]));
     for q in ["big_int", "G-I", "big-int"] {
-        assert_eq!(ok(&nabi(&home, &root, &["search", q])), "big-int 0.1.0\n");
+        assert_eq!(search_names(&home, &root, &[q]), "big-int 0.1.0\n");
     }
 
     // A per-dependency index is an index of its own, even when it is the

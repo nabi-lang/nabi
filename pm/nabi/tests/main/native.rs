@@ -114,11 +114,8 @@ fn native_packages() {
         ),
         "native package yy 1.0.0 is already in the index",
     );
-    assert_eq!(
-        ok(&nabi(&home, &root, &["search", "--native", "y"])),
-        "yy 1.0.0\n"
-    );
-    assert_eq!(ok(&nabi(&home, &root, &["search", "y"])), "");
+    assert_eq!(search_names(&home, &root, &["--native", "y"]), "yy 1.0.0\n");
+    assert_eq!(search_names(&home, &root, &["y"]), "");
     native_yank(&home, &root, &index, &line);
     // No license, no publish.
     fs::remove_file(root.join("yy/pkg/LICENSE")).unwrap();
@@ -303,7 +300,7 @@ pub(crate) fn native_yank(home: &Path, root: &Path, index: &Path, line: &str) {
     ok(&nabi(home, root, &yank));
     assert!(read(&index.join("native/2/yy")).contains("yanked: true"));
     assert!(git(index, &["log", "--format=%s"]).starts_with("Yank native yy 1.0.0\n"));
-    assert_eq!(ok(&nabi(home, root, &["search", "--native", "y"])), "");
+    assert_eq!(search_names(home, root, &["--native", "y"]), "");
     ok(&nabi(home, root, &[&yank[..], &["--undo"]].concat()));
     assert_eq!(read(&index.join("native/2/yy")), line);
 }

@@ -1516,9 +1516,18 @@ impl<'a> Resolver<'a> {
             }
         }
         let (dir, tree) = self.cache.checkout(&e.url, &e.rev)?;
+        // A package below the repository's root: its own directory's tree.
+        let (dir, tree, at) = match &e.path {
+            Some(p) => (
+                dir.join(p),
+                self.cache.tree_at(&e.url, &e.rev, p)?,
+                format!(" at {p}"),
+            ),
+            None => (dir, tree, String::new()),
+        };
         if tree != e.tree {
             return Err(format!(
-                "package `{name}` {}: commit {} has tree {tree}, but the index says {}",
+                "package `{name}` {}: commit {}{at} has tree {tree}, but the index says {}",
                 e.version, e.rev, e.tree
             ));
         }

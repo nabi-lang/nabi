@@ -237,6 +237,15 @@ impl Cache {
             .is_ok()
     }
 
+    /// The hash of the tree at `path` (`/`-separated) in `commit`.
+    pub fn tree_at(&self, url: &str, commit: &str, path: &str) -> Result<String, String> {
+        git(
+            &self.db(url),
+            &["rev-parse", &format!("{commit}:{path}")],
+            None,
+        )
+    }
+
     /// `commit`'s files in `checkouts/<commit>/` (re-extracted if changed)
     /// and its tree hash.
     pub fn checkout(&self, url: &str, commit: &str) -> Result<(PathBuf, String), String> {
