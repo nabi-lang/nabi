@@ -8,6 +8,7 @@
 
 mod actions;
 mod calls;
+mod completion;
 mod definition;
 mod derive;
 mod diagnostics;
@@ -121,6 +122,15 @@ pub struct Externs {
 /// package, the environment's).
 pub type Deps = Box<dyn FnMut(&Path) -> Result<Externs, String> + Send>;
 
+/// What the client said it can do at `initialize`.
+#[derive(Default)]
+struct Client {
+    /// It registers file watchers on request.
+    watch: bool,
+    /// It takes snippets in completion items.
+    snippets: bool,
+}
+
 struct Server<W> {
     out: W,
     bootstrap: Vec<PathBuf>,
@@ -131,8 +141,7 @@ struct Server<W> {
     resolved: HashMap<PathBuf, Externs>,
     /// The editor's workspace folders.
     folders: Vec<PathBuf>,
-    /// The client registers file watchers on request.
-    watch: bool,
+    client: Client,
     levels: Levels,
     docs: HashMap<String, Doc>,
     /// Operator tokens by package directory (`operator_tokens`), until
@@ -206,7 +215,7 @@ pub fn serve_with(
         deps,
         resolved: HashMap::default(),
         folders: Vec::new(),
-        watch: false,
+        client: Client::default(),
         levels: levels.into(),
         docs: HashMap::default(),
         ops: HashMap::default(),
@@ -323,7 +332,7 @@ impl<W: Write> Server<W> {
                 self.initialize_result()
             }
             "initialized" => {
-                if self.watch {
+                if self.client.watch {
                     self.watch_manifests();
                 }
                 return None;
@@ -493,6 +502,11 @@ impl<W: Write> Server<W> {
                 }
                 self.inlay_hints(&uri, params.get("range"))
             }
+            "completionItem/resolve" => {
+                let uri = params.get("data").get("u").as_str().unwrap_or("");
+                let doc = self.docs.get(uri);
+                completion::resolve(params, doc)
+            }
             "workspace/symbol" => {
                 self.flush();
                 self.workspace_symbols(params.get("query").as_str().unwrap_or(""))
@@ -624,10 +638,13 @@ impl<W: Write> Server<W> {
             ("documentFormattingProvider", Json::Bool(true)),
             (
                 "completionProvider",
-                Json::obj([(
-                    "triggerCharacters",
-                    Json::Arr(vec![Json::str("."), Json::str(":")]),
-                )]),
+                Json::obj([
+                    (
+                        "triggerCharacters",
+                        Json::Arr(vec![Json::str("."), Json::str(":")]),
+                    ),
+                    ("resolveProvider", Json::Bool(true)),
+                ]),
             ),
             (
                 "semanticTokensProvider",
@@ -680,11 +697,18 @@ impl<W: Write> Server<W> {
             let root = root.or_else(|| params.get("rootPath").as_str().map(PathBuf::from));
             self.folders.extend(root);
         }
-        self.watch = params
+        self.client.watch = params
             .get("capabilities")
             .get("workspace")
             .get("didChangeWatchedFiles")
             .get("dynamicRegistration")
+            == &Json::Bool(true);
+        self.client.snippets = params
+            .get("capabilities")
+            .get("textDocument")
+            .get("completion")
+            .get("completionItem")
+            .get("snippetSupport")
             == &Json::Bool(true);
         self.commands = lens::client_commands(params);
     }
@@ -822,6 +846,31 @@ impl<W: Write> Server<W> {
             Some(e) => (&e.externs, &e.deps),
             None => (&self.externs, &[]),
         }
+    }
+
+    /// The packages a file of `path`'s package names by its own `use`:
+    /// its direct dependencies and its own library (by code name).
+    fn direct_deps(&self, path: &Path) -> Vec<String> {
+        let (externs, deps) = self.externs_of(path);
+        let pkg = nabic_interface::discover(path)
+            .ok()
+            .filter(|p| !p.anonymous);
+        let own = pkg.as_ref().map(|p| nabic_interface::code_name(&p.name));
+        let mut out: Vec<String> = externs
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| {
+                // Another package's dependency only: not ours to name.
+                let theirs = deps.iter().any(|(_, d)| d == *n);
+                let ours = deps.iter().any(|(p, d)| d == *n && Some(p) == own.as_ref());
+                ours || !theirs
+            })
+            .cloned()
+            .collect();
+        if pkg.as_ref().is_some_and(|p| p.library.is_some()) {
+            out.extend(own);
+        }
+        out
     }
 
     /// The operator tokens the files of `path`'s package lex: its own
@@ -1355,19 +1404,23 @@ impl<W: Write> Server<W> {
             "textDocument/completion" => {
                 let compile = |t: &str| self.compile(&path, t);
                 let good = doc.good.as_ref();
-                let (_, found) =
-                    nabic_tools::complete::complete(text, &key, off, compile, good, &[]);
-                Some(Json::Arr(
-                    found
-                        .into_iter()
-                        .map(|(label, kind, detail)| {
-                            Json::obj([
-                                ("label", Json::Str(label)),
-                                ("kind", Json::num(kind)),
-                                ("detail", Json::Str(detail)),
-                            ])
-                        })
-                        .collect(),
+                let direct = self.direct_deps(&path);
+                let open = |p: &str| nabic_core::in_toolchain(p) || direct.iter().any(|d| d == p);
+                let (_, found) = nabic_tools::complete::complete_with(
+                    text,
+                    &key,
+                    off,
+                    compile,
+                    good,
+                    &[],
+                    Some(&open),
+                );
+                Some(completion::items(
+                    uri,
+                    text,
+                    off,
+                    found,
+                    self.client.snippets,
                 ))
             }
             _ => None,

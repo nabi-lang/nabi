@@ -244,13 +244,7 @@ fn fixes(uri: &str, text: &str, diag: &Json, d: &NabiDiagnostic) -> Vec<Json> {
                 .iter()
                 .filter(|q| q.starts_with("use ") && q.ends_with(';'))
             {
-                let at = use_line(text);
-                let lead = if at == text.len() && !text.is_empty() && !text.ends_with('\n') {
-                    "\n"
-                } else {
-                    ""
-                };
-                let edit = text_edit(text, at, at, &format!("{lead}{u}\n"));
+                let edit = use_edit(text, u);
                 out.push(edit_action(uri, &format!("add `{u}`"), diag, vec![edit]));
             }
         }
@@ -290,6 +284,17 @@ fn fixes(uri: &str, text: &str, diag: &Json, d: &NabiDiagnostic) -> Vec<Json> {
         }
     }
     out
+}
+
+/// The edit adding line `u` (`use a::b;`) to `text` at `use_line`.
+pub(crate) fn use_edit(text: &str, u: &str) -> Json {
+    let at = use_line(text);
+    let lead = if at == text.len() && !text.is_empty() && !text.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    text_edit(text, at, at, &format!("{lead}{u}\n"))
 }
 
 /// Where a new `use` line goes: after the last top-level `use`, else
