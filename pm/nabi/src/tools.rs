@@ -12,7 +12,7 @@ mod inspect;
 mod repl;
 mod run;
 
-pub(crate) use crate::tools::dev::cmd_dev;
+pub(crate) use crate::tools::dev::{cmd_dev, watch};
 
 use crate::tools::bindgen::cmd_bindgen;
 use crate::tools::doc::cmd_doc;

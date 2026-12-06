@@ -38,9 +38,14 @@ mod install;
 mod members;
 mod new;
 mod official;
+mod outdated;
+mod owner;
 mod publish;
 mod system;
 mod tools;
+mod tree;
+mod vendor;
+mod watch;
 
 pub use crate::add::*;
 #[allow(clippy::wildcard_imports)]
@@ -453,6 +458,11 @@ fn run(g: &Global, cmd: &str, pre: &[String], post: &[String]) -> i32 {
         "uninstall" => cmd_uninstall(g, post),
         "update" => cmd_update(g, post),
         "deps" => cmd_deps(g, post),
+        "tree" => tree::cmd_tree(g, post),
+        "outdated" => outdated::cmd_outdated(g, post),
+        "vendor" => vendor::cmd_vendor(g, post),
+        "owner" => owner::cmd_owner(g, post),
+        "watch" => watch::cmd_watch(g, post),
         "search" => cmd_search(g, post),
         "audit" => audit::cmd_audit(g, post),
         "publish" => cmd_publish(g, post),

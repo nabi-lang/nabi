@@ -1304,6 +1304,67 @@ pub fn yank_api(
     call(api, "/api/v1/yank", Some(token), Some(&body)).map(drop)
 }
 
+/// The owners of package `name` from the public `GET
+/// /api/v1/packages/<name>`: the accounts' logins, then the
+/// organisations' and teams'.
+pub fn owners(api: &str, name: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let path = format!("/api/v1/packages/{name}");
+    let text = call(api, &path, None, None)?;
+    let file = format!("{api}{path}");
+    let doc = Doc::parse(&text, &file)?;
+    let r = doc.root().record("Package")?;
+    let logins = |field: &str| -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for d in r
+            .opt(field)
+            .map(|d| d.list())
+            .transpose()?
+            .unwrap_or_default()
+        {
+            out.push(d.record("Owner")?.req("login")?.string()?);
+        }
+        Ok(out)
+    };
+    Ok((logins("owners")?, logins("orgs")?))
+}
+
+/// A change to a package's owners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerChange {
+    /// Invite an account, or add an organisation or team.
+    Add,
+    Remove,
+    /// Accept the token's account's invitation.
+    Accept,
+}
+
+/// Make `change` to the owners of `name` through `api`: the body is
+/// `Owner { package, login }` (no `login` for `Accept`); the record name
+/// of the answer (`Invited`, `Added`, `Removed` or `Accepted`).
+pub fn owner_api(
+    api: &str,
+    token: &str,
+    name: &str,
+    login: &str,
+    change: OwnerChange,
+) -> Result<String, String> {
+    let path = match change {
+        OwnerChange::Add => "/api/v1/owners",
+        OwnerChange::Remove => "/api/v1/owners/remove",
+        OwnerChange::Accept => "/api/v1/owners/accept",
+    };
+    let mut fields = vec![("package", Value::str(name))];
+    if change != OwnerChange::Accept {
+        fields.push(("login", Value::str(login)));
+    }
+    let body = nabic_nabion::to_line(&Value::record(Some("Owner"), fields));
+    let text = call(api, path, Some(token), Some(&body))?;
+    match nabic_nabion::parse(&text).map(|v| v.kind) {
+        Ok(Kind::Struct { name: Some(n), .. }) => Ok(n),
+        _ => Err(format!("{api}{path}: an answer this nabi does not read")),
+    }
+}
+
 /// The description of package (`native`: native package) `name` at
 /// `version`, from the public `GET /api/v1/packages/<name>`; `None` when
 /// the API has none or does not answer.

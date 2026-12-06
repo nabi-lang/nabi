@@ -16,12 +16,17 @@ mod manifest;
 mod native;
 #[cfg(unix)]
 mod official;
+mod outdated;
+mod owner;
 mod packages;
 mod registry;
 mod scripts;
 mod system;
 mod toolchain;
 mod tools;
+mod tree;
+mod vendor;
+mod watch;
 mod workspace;
 
 pub(crate) use crate::commands::*;

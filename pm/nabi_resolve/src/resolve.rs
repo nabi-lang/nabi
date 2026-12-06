@@ -17,6 +17,9 @@
 //! A renamed dependency (`package`) is the same package under another
 //! name: dependents may call one package differently, and each name is
 //! one package in a build.
+//!
+//! With `vendor` in the root's manifest, git and registry packages come
+//! from `nabi vendor`'s copies (`vendor`) as the lock pins them.
 
 mod solve;
 
@@ -27,6 +30,7 @@ use crate::manifest::{
     self, Dep, Enables, Features, GitRef, Manifest, NativeDep, NativeSource, Source,
 };
 use crate::semver::{Req, Version};
+use crate::vendor::Vendor;
 use crate::{archive, native, registry};
 use nabic_core::{HashMap, HashSet};
 use std::collections::BTreeSet;
@@ -52,6 +56,9 @@ pub struct Options {
     /// The build's target, for dependencies with `target` (`None`: the
     /// host).
     pub target: Option<nabic_target::TargetSpec>,
+    /// Fetch as if the manifest named no `vendor` directory (`nabi
+    /// vendor` itself; `update` always does).
+    pub no_vendor: bool,
 }
 
 /// What a command works on: a project (a directory with `nabi.nabion`), a
@@ -114,6 +121,20 @@ pub struct Graph {
     pub features: Vec<String>,
     /// What the root calls its dependencies in the build, sorted.
     pub deps: Vec<String>,
+    /// Every package of the whole graph, optional ones and other
+    /// targets' too.
+    pub all: Vec<Placed>,
+}
+
+/// A package of the whole graph and where its files are.
+pub struct Placed {
+    pub name: String,
+    pub dir: PathBuf,
+    /// As in `Resolved`.
+    pub source: String,
+    pub version: Option<String>,
+    /// A registry package's index entry.
+    pub entry: Option<registry::Entry>,
 }
 
 /// A native package's identity.
@@ -180,6 +201,10 @@ struct Resolver<'a> {
     entries: HashMap<(String, String), Vec<registry::Entry>>,
     /// The official packages this toolchain carries.
     bundle: Option<Bundle>,
+    /// Where git and registry packages come from instead (`vendor`).
+    vendor: Option<Vendor>,
+    /// The index entries of the registry packages placed.
+    placed: Vec<registry::Entry>,
 }
 
 pub fn resolve(home: &Path, ctx: &Context, opts: &Options) -> Result<Graph, String> {
@@ -207,7 +232,10 @@ pub fn resolve(home: &Path, ctx: &Context, opts: &Options) -> Result<Graph, Stri
         let lock = resolve_workspace(home, ws, ctx.lock_path.as_deref(), opts, old)?;
         // The member alone, from the shared lock, written nowhere.
         let member = Context {
-            manifest: ctx.manifest.clone(),
+            manifest: Manifest {
+                vendor: None,
+                ..ctx.manifest.clone()
+            },
             base: ctx.base.clone(),
             lock_path: None,
             script: false,
@@ -279,6 +307,7 @@ fn write_lock(path: &Path, new: &Lock, opts: &Options) -> Result<(), String> {
 /// The graph of `ctx` with lock `old`.
 fn graph_of(home: &Path, ctx: &Context, opts: &Options, old: Lock) -> Result<Graph, String> {
     let mut r = Resolver::new(home, &ctx.base, opts, old)?;
+    r.vendor = vendor_of(ctx, opts)?;
     let base = ctx.base.display().to_string();
     r.natives.extend(ctx.manifest.native.iter().map(|d| {
         let by = "the root package".to_owned();
@@ -303,6 +332,27 @@ fn graph_of(home: &Path, ctx: &Context, opts: &Options, old: Lock) -> Result<Gra
     if let Some(path) = &ctx.lock_path {
         write_lock(path, &r.new, opts)?;
     }
+    let all = r
+        .out
+        .iter()
+        .map(|n| Placed {
+            name: n.name.clone(),
+            dir: n
+                .root
+                .parent()
+                .and_then(Path::parent)
+                .unwrap_or(&n.root)
+                .to_path_buf(),
+            source: n.source.clone(),
+            version: n.version.clone(),
+            entry: (r.placed.iter())
+                .find(|e| {
+                    manifest::same(&e.name, &n.name)
+                        && n.version.as_deref() == Some(e.version.to_string().as_str())
+                })
+                .cloned(),
+        })
+        .collect();
     let nodes = order(
         r.out,
         |p| &p.name,
@@ -381,7 +431,19 @@ fn graph_of(home: &Path, ctx: &Context, opts: &Options, old: Lock) -> Result<Gra
         natives,
         system,
         features: root_features,
+        all,
     })
+}
+
+/// The vendored sources `ctx` builds from: its manifest's `vendor`,
+/// unless `opts` updates or asks for fresh ones.
+fn vendor_of(ctx: &Context, opts: &Options) -> Result<Option<Vendor>, String> {
+    match &ctx.manifest.vendor {
+        Some(dir) if !ctx.script && !opts.no_vendor && opts.update.is_none() => {
+            Vendor::load(&ctx.base.join(dir)).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The features `opts` asks of the root (with `deps` and `features`):
@@ -689,6 +751,8 @@ impl<'a> Resolver<'a> {
             wanted: Vec::new(),
             entries: HashMap::default(),
             bundle: Bundle::here(),
+            vendor: None,
+            placed: Vec::new(),
         })
     }
 
@@ -886,6 +950,9 @@ impl<'a> Resolver<'a> {
                 return self.locate_registry(&dep.name, req, &url);
             }
         };
+        if self.vendor.is_some() {
+            return self.vendored_git(dep, url, reference);
+        }
         let updating = self.updating(&dep.name);
         let pinned = self
             .old
@@ -951,6 +1018,43 @@ impl<'a> Resolver<'a> {
             Id::Git {
                 url: url.clone(),
                 commit,
+            },
+            None,
+        ))
+    }
+
+    /// Git package `dep` from the vendored copy of its locked commit.
+    fn vendored_git(
+        &mut self,
+        dep: &Dep,
+        url: &str,
+        reference: &GitRef,
+    ) -> Result<(PathBuf, Id, Option<IndexDeps>), String> {
+        let l = (self.old.find(&dep.name))
+            .filter(|l| l.version.is_none() && l.url == url && l.reference == *reference)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "`{}` is not in nabi.lock (or its source changed); a vendored build takes \
+                     the locked commits: run `nabi vendor` to lock and copy it",
+                    dep.name
+                )
+            })?;
+        let v = self.vendor.as_ref().ok_or("no vendor directory")?;
+        let dir = v.git_dir(url, &dep.name, &l.commit)?;
+        if !self
+            .new
+            .packages
+            .iter()
+            .any(|p| manifest::same(&p.name, &dep.name))
+        {
+            self.new.packages.push(l.clone());
+        }
+        Ok((
+            dir,
+            Id::Git {
+                url: url.to_owned(),
+                commit: l.commit,
             },
             None,
         ))
@@ -1101,6 +1205,13 @@ impl<'a> Resolver<'a> {
             .cloned()
             .unwrap_or_default();
         let mut e = registry::no_match(&self.index, &all, name, req, url);
+        if let Some(v) = &self.vendor {
+            return format!(
+                "{e}\nhelp: these are the versions vendored in {}; after changing the \
+                 dependencies, run `nabi vendor` to copy them again",
+                v.root.display()
+            );
+        }
         if let Ok(r) = Req::parse(req) {
             if let (_, Some(s)) = registry::best_here(&all, &r) {
                 e = format!("{e}\nhelp: {s}");
@@ -1124,14 +1235,22 @@ impl<'a> Resolver<'a> {
     /// that are not yanked, newest first.
     fn versions(&mut self, url: &str, name: &str) -> Result<Vec<solve::Cand>, String> {
         let updating = self.updating(name);
-        let bundled = self.bundled(url, name);
+        let vendored = self.vendor.as_ref().map(|v| v.entries(url, name));
+        let bundled = if vendored.is_some() {
+            Vec::new()
+        } else {
+            self.bundled(url, name)
+        };
         // The toolchain's own versions need no index; when none fits, the
         // search fetches it and tries again.
         let bundle_only = !updating && !self.index.has(url) && !bundled.is_empty();
-        if (updating || !self.index.has(url)) && !bundle_only {
+        if (updating || !self.index.has(url)) && !bundle_only && vendored.is_none() {
             self.fetch_index(url, name)?;
         }
-        let mut all = self.indexed(url, name, &bundled)?;
+        let mut all = match vendored {
+            Some(v) => v?,
+            None => self.indexed(url, name, &bundled)?,
+        };
         let pinned = self
             .old
             .find(name)
@@ -1141,11 +1260,18 @@ impl<'a> Resolver<'a> {
             if !all.iter().any(|e| e.version == *v)
                 && !self.fetched.iter().any(|u| u == url)
                 && !self.opts.offline
+                && self.vendor.is_none()
             {
                 self.fetch_index(url, name)?;
                 all = self.indexed(url, name, &bundled)?;
             }
             if !all.iter().any(|e| e.version == *v) {
+                if let Some(vendor) = &self.vendor {
+                    return Err(format!(
+                        "`{name}` {v} (in nabi.lock) is not vendored in {}: run `nabi vendor`",
+                        vendor.root.display()
+                    ));
+                }
                 return Err(format!(
                     "`{name}` {v} (in nabi.lock) is not in the index {url} (run `nabi update {name}`)"
                 ));
@@ -1282,6 +1408,7 @@ impl<'a> Resolver<'a> {
         }
         let dir = self.source_dir(name, e, url)?;
         check_index_features(&dir, name, e)?;
+        self.placed.push(e.clone());
         if !self
             .new
             .packages
@@ -1336,6 +1463,9 @@ impl<'a> Resolver<'a> {
         e: &registry::Entry,
         url: &str,
     ) -> Result<PathBuf, String> {
+        if let Some(v) = &self.vendor {
+            return v.registry_dir(url, name, &e.version.to_string());
+        }
         if registry::same_index(url, registry::DEFAULT) {
             if let Some(dir) = self.bundle.as_ref().and_then(|b| b.src(e)) {
                 return Ok(dir);
