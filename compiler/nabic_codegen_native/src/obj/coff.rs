@@ -22,6 +22,8 @@ const SCN_MEM_WRITE: u32 = 0x8000_0000;
 const SCN_MEM_DISCARDABLE: u32 = 0x0200_0000;
 const SCN_LNK_NRELOC_OVFL: u32 = 0x0100_0000;
 const SCN_LNK_COMDAT: u32 = 0x1000;
+const SCN_LNK_INFO: u32 = 0x200;
+const SCN_LNK_REMOVE: u32 = 0x800;
 const SELECT_NODUPLICATES: u8 = 1;
 const SELECT_ANY: u8 = 2;
 const SELECT_ASSOCIATIVE: u8 = 5;
@@ -342,6 +344,16 @@ pub fn write(obj: &Obj, cv: Option<&Cv>) -> Vec<u8> {
             name: ".debug$T",
             flags: debug_flags,
             data: cv.types.clone(),
+            align: 0,
+            relocs: Vec::new(),
+        });
+    }
+    // Read by the linker, never in the image.
+    if let Some(data) = &obj.lines {
+        outs.push(Out {
+            name: ".nabilin",
+            flags: SCN_LNK_INFO | SCN_LNK_REMOVE,
+            data: data.clone(),
             align: 0,
             relocs: Vec::new(),
         });

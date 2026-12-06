@@ -29,6 +29,7 @@ const SHF_ALLOC: u64 = 2;
 const SHF_EXECINSTR: u64 = 4;
 const SHF_INFO_LINK: u64 = 0x40;
 const SHF_LINK_ORDER: u64 = 0x80;
+const SHF_EXCLUDE: u64 = 0x8000_0000;
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
 const STB_WEAK: u8 = 2;
@@ -667,6 +668,19 @@ pub fn write(obj: &Obj) -> Vec<u8> {
             ty: SHT_RISCV_ATTRIBUTES,
             flags: 0,
             data: riscv_attributes(obj.rv32, obj.zbb),
+            align: 1,
+            link: 0,
+            info: 0,
+            entsize: 0,
+        });
+    }
+    // Read by the linker, never in the image.
+    if let Some(data) = &obj.lines {
+        outs.push(Out {
+            name: ".nabi_lines".to_owned(),
+            ty: SHT_PROGBITS,
+            flags: SHF_EXCLUDE,
+            data: data.clone(),
             align: 1,
             link: 0,
             info: 0,

@@ -16,6 +16,7 @@ mod cc;
 mod debug;
 mod frame;
 mod isa;
+mod lines;
 mod lir;
 mod lower;
 mod module;

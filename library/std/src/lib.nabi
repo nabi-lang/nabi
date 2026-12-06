@@ -1,9 +1,11 @@
 //! std: the target-dependent tier. fs, net, time, thread (OS), env,
+//! backtrace (the call stack, captured),
 //! process, path, panic (the panic hook), random (the OS random source),
 //! nabion (the NABION data format), plugin (loading plugins), reload
 //! (hot reload under `nabi dev`), wit (the component model's async ABI
 //! under WIT bindings).
 
+pub mod backtrace;
 pub mod env;
 pub mod fs;
 pub mod nabion;

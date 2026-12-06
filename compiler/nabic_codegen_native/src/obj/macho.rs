@@ -241,6 +241,18 @@ pub fn write(obj: &Obj) -> Vec<u8> {
             addr: 0,
         });
     }
+    // Read by the linker, never in the image.
+    if let Some(data) = &obj.lines {
+        outs.push(Out {
+            seg: "__LD",
+            name: "__nabi_lines",
+            flags: S_ATTR_DEBUG,
+            data: data.clone(),
+            align: 0,
+            relocs: Vec::new(),
+            addr: 0,
+        });
+    }
     // Addresses within the one segment.
     let mut addr = 0u64;
     for o in &mut outs {

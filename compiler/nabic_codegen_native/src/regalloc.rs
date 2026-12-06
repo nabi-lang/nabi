@@ -611,7 +611,7 @@ pub fn prepare_with(f: &Func, regs: &Regs, kill: &dyn Fn(&Inst) -> u64) -> (Func
             )
         });
     let (mut g, a) = prepare_code(lineless.as_ref().unwrap_or(f), regs, kill);
-    if f.track {
+    if f.track || f.lines {
         g.rows = anchor(f, &g);
     }
     (g, a)
@@ -711,7 +711,7 @@ pub fn prepare_locals(f: &Func, regs: &Regs) -> Func {
             )
         });
     let mut g = prepare_locals_code(lineless.as_ref().unwrap_or(f), regs);
-    if f.track {
+    if f.track || f.lines {
         g.rows = anchor(f, &g);
     }
     g
