@@ -169,7 +169,7 @@ impl Watcher {
             if p.len() == 0 { try await self.wait(p); }
             if self.is_closed() { throw self.closed_error(); }
             if self.debounce > Duration::ZERO { await task::sleep(self.debounce); }
-            try self.read_now(p);
+            _ = try self.read_now(p);
             if p.len() > 0 {
                 let out: List<WatchEvent> = List::with_capacity(p.len());
                 for e in p { out.push(e); }
