@@ -55,6 +55,8 @@ mod session;
 mod stack;
 mod stdio;
 mod str;
+#[cfg(not(target_os = "none"))]
+mod term;
 mod thread;
 mod types;
 #[cfg(any(windows, test))]

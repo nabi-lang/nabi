@@ -453,6 +453,7 @@ const ENDS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
 #[cfg(unix)]
 extern "C" fn on_end(sig: libc::c_int) {
     crate::stdio::flush_in_signal();
+    crate::term::restore_in_signal();
     // SAFETY: async-signal-safe calls on locals.
     unsafe {
         let mut sa: libc::sigaction = core::mem::zeroed();

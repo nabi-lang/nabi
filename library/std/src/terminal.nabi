@@ -1,0 +1,68 @@
+//! std::terminal: the terminal the program runs in: its size and raw
+//! mode. Whether a stream is a terminal at all is its own question:
+//! `io::stdin().is_terminal()`, `io::stdout().is_terminal()`.
+//!
+//! WASI and the browser have no terminal: `size()` is `none` and
+//! `raw_mode()` throws `Unsupported`.
+
+use core::io::{IoError, IoErrorKind};
+
+/// A terminal's size in character cells.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Size {
+    /// Columns: characters per line.
+    pub cols: u16;
+    /// Rows: lines on the screen.
+    pub rows: u16;
+}
+
+/// The size of the terminal standard output is on, else standard error,
+/// else standard input (Windows: the console window, not its scrollback
+/// buffer); `none` when none of them is a terminal. It changes when the
+/// window does: ask again, or on Unix listen for
+/// `process::Signal::WindowChange`.
+pub fn size() -> Size | none {
+    let r = unsafe { nabi_term_size() };
+    if r < 0 { return none; }
+    Size { cols: (r & 65535) as u16, rows: ((r >> 16) & 65535) as u16 }
+}
+
+/// Raw mode while alive: keys reach standard input one at a time as
+/// they are typed, without echo, line editing or the signal keys (Ctrl-C
+/// is the byte 3); on Windows, keys arrive as VT sequences and standard
+/// output interprets them. Output is not changed: `\n` still starts a new
+/// line. Dropping the last guard puts the terminal back as it was, and so
+/// does the process ending, by a panic or a termination signal too.
+/// Guards nest: raw mode lasts until the last one is dropped.
+///
+/// Standard output is flushed at each newline on a terminal: `flush()`
+/// after a write without one, so it shows at once.
+#[must_use("raw mode ends when the guard is dropped: bind it, `let _raw = try terminal::raw_mode();`")]
+pub struct RawMode {
+    on: bool;
+}
+
+impl Debug for RawMode {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("RawMode") }
+}
+
+impl Drop for RawMode {
+    fn drop(ref self) {
+        if self.on { _ = unsafe { nabi_term_raw(0) }; }
+    }
+}
+
+/// Switch the terminal on standard input to raw mode until the returned
+/// guard is dropped. Throws `InvalidInput` when standard input is not a
+/// terminal, `Unsupported` where there is none (WASI, the browser).
+pub fn raw_mode() throws (IoError) -> RawMode {
+    if unsafe { nabi_is_terminal(0) } == 0 {
+        let kind = if WASM { IoErrorKind::Unsupported } else { IoErrorKind::InvalidInput };
+        throw IoError::new(kind, "raw mode: standard input is not a terminal");
+    }
+    let r = unsafe { nabi_term_raw(1) };
+    if r < 0 { throw IoError::from_os_code(0 - r, "raw mode"); }
+    RawMode { on: true }
+}
+
+const WASM: bool = cfg!(target_arch = "wasm32");

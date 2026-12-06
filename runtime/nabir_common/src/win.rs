@@ -85,6 +85,29 @@ pub struct SECURITY_ATTRIBUTES {
 }
 
 #[repr(C)]
+pub struct COORD {
+    pub X: i16,
+    pub Y: i16,
+}
+
+#[repr(C)]
+pub struct SMALL_RECT {
+    pub Left: i16,
+    pub Top: i16,
+    pub Right: i16,
+    pub Bottom: i16,
+}
+
+#[repr(C)]
+pub struct CONSOLE_SCREEN_BUFFER_INFO {
+    pub dwSize: COORD,
+    pub dwCursorPosition: COORD,
+    pub wAttributes: u16,
+    pub srWindow: SMALL_RECT,
+    pub dwMaximumWindowSize: COORD,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FILETIME {
     pub lo: DWORD,
@@ -245,6 +268,10 @@ pub const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
 pub const STD_OUTPUT_HANDLE: DWORD = -11i32 as DWORD;
 pub const STD_ERROR_HANDLE: DWORD = -12i32 as DWORD;
 pub const ENABLE_VIRTUAL_TERMINAL_PROCESSING: DWORD = 0x0004;
+pub const ENABLE_PROCESSED_INPUT: DWORD = 0x0001;
+pub const ENABLE_LINE_INPUT: DWORD = 0x0002;
+pub const ENABLE_ECHO_INPUT: DWORD = 0x0004;
+pub const ENABLE_VIRTUAL_TERMINAL_INPUT: DWORD = 0x0200;
 
 pub const MEM_COMMIT: DWORD = 0x1000;
 pub const MEM_RESERVE: DWORD = 0x2000;
@@ -390,6 +417,7 @@ unsafe extern "system" {
     pub fn GetFileType(h: HANDLE) -> DWORD;
     pub fn GetConsoleMode(h: HANDLE, mode: *mut DWORD) -> BOOL;
     pub fn SetConsoleMode(h: HANDLE, mode: DWORD) -> BOOL;
+    pub fn GetConsoleScreenBufferInfo(h: HANDLE, info: *mut CONSOLE_SCREEN_BUFFER_INFO) -> BOOL;
     pub fn WriteConsoleW(
         h: HANDLE,
         buf: *const u16,

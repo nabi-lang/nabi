@@ -155,8 +155,10 @@ pub fn write_all(fd: i32, parts: &[&[u8]]) -> i32 {
 }
 
 /// One read of stdin into `dst` (`len` bytes): the count (0 at the
-/// end) or `-error`. A console reads UTF-16 and hands out UTF-8; a
-/// line starting with Ctrl-Z ends the input.
+/// end) or `-error`.
+///
+/// A console reads UTF-16 and hands out UTF-8; in line mode a line
+/// starting with Ctrl-Z ends the input (raw mode reads it as byte 26).
 ///
 /// # Safety
 /// `dst` must be writable for `len` bytes.
@@ -188,7 +190,11 @@ pub unsafe fn read_stdin(dst: *mut u8, len: usize) -> isize {
     }
     let wide = &wide[..n as usize];
     if wide.first() == Some(&0x1A) {
-        return 0;
+        let mut mode = 0;
+        // SAFETY: a console handle; valid out-pointer.
+        if unsafe { win::GetConsoleMode(h, &mut mode) } == 0 || mode & win::ENABLE_LINE_INPUT != 0 {
+            return 0;
+        }
     }
     let mut out = 0;
     for c in (Utf16 { s: wide, i: 0 }) {
