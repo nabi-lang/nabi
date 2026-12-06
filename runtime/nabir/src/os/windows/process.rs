@@ -1,5 +1,7 @@
 //! Processes, child pipes and console signals.
 
+use crate::os::launch::{Launch, PTY, put_pty};
+use crate::os::windows::pty::{Pty, watch};
 #[allow(clippy::wildcard_imports)]
 use crate::os::windows::*;
 
@@ -71,10 +73,10 @@ pub(crate) fn output_pipe() -> Result<(HANDLE, HANDLE), i32> {
     }
 }
 
-/// Children not reaped yet: `(pid, process handle)`.
+/// Children not reaped yet: `(pid, process handle, job or 0)`.
 pub(crate) struct Children {
     lock: sys::Lock,
-    list: UnsafeCell<MBuf<(u32, HANDLE)>>,
+    list: UnsafeCell<MBuf<(u32, HANDLE, HANDLE)>>,
 }
 
 // SAFETY: `list` is only touched with `lock` held.
@@ -86,7 +88,7 @@ pub(crate) static CHILDREN: Children = Children {
 };
 
 /// With the children lock held: `f` on the list.
-pub(crate) fn children<R>(f: impl FnOnce(&mut MBuf<(u32, HANDLE)>) -> R) -> R {
+pub(crate) fn children<R>(f: impl FnOnce(&mut MBuf<(u32, HANDLE, HANDLE)>) -> R) -> R {
     CHILDREN.lock.lock();
     // SAFETY: the lock is held.
     let r = f(unsafe { &mut *CHILDREN.list.get() });
@@ -97,6 +99,17 @@ pub(crate) fn children<R>(f: impl FnOnce(&mut MBuf<(u32, HANDLE)>) -> R) -> R {
 /// The handle of child `pid`, if it has not been reaped.
 pub(crate) fn child(pid: u32) -> Option<HANDLE> {
     children(|l| l.as_slice().iter().find(|c| c.0 == pid).map(|c| c.1))
+}
+
+/// The job holding child `pid` and its descendants (a child started in
+/// a new process group), if it has not been reaped.
+pub(crate) fn job(pid: u32) -> Option<HANDLE> {
+    children(|l| {
+        l.as_slice()
+            .iter()
+            .find(|c| c.0 == pid && c.2 != 0)
+            .map(|c| c.2)
+    })
 }
 
 /// The bytes of `s` for the length of a call (the caller roots `s`).
@@ -169,10 +182,13 @@ pub(crate) fn inheritable(hd: HANDLE) -> Result<HANDLE, i32> {
 
 /// `CreateProcessW`. `argv` / `envs` hold `argc` / `envc` NUL-terminated
 /// pieces (`envc < 0`: inherit the environment); `cwd` empty = inherit;
-/// `pgid` 0 starts a new process group (other values: unsupported).
+/// `pgid` 0 starts a new process group, and a job object that holds the
+/// child and every process it starts (other values: unsupported).
 /// Stdio modes: `-1` inherit, `-2` null, `-3` piped, `>= 0` that fd. The
 /// pipe ends (or -1) go to `out[0..3]` (stdin write end, stdout / stderr
-/// read ends). Returns the pid or `-error`.
+/// read ends). `ext` (`launch`): only the pty is honoured; it replaces
+/// the stdio modes, and our pipe ends and the console's id go back in
+/// `ext`. Returns the pid or `-error`.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn nabi_os_spawn(
@@ -185,6 +201,7 @@ pub extern "C" fn nabi_os_spawn(
     stdio_out: i32,
     stdio_err: i32,
     pgid: i32,
+    ext: *mut u8,
     out: *mut u8,
 ) -> i32 {
     for i in 0..3 {
@@ -194,6 +211,8 @@ pub extern "C" fn nabi_os_spawn(
     if pgid > 0 {
         return -win::ERROR_NOT_SUPPORTED;
     }
+    // SAFETY: the library passes a live settings buffer.
+    let l = unsafe { Launch::read(ext) };
     let pieces = |s: &'static [u8], n: usize| s.split(|&b| b == 0).take(n);
     // SAFETY: the library keeps the blobs alive across the call.
     let (argv, envs) = unsafe { (statics(argv), statics(envs)) };
@@ -232,7 +251,23 @@ pub extern "C" fn nabi_os_spawn(
 
     // [child end, parent end] per stream; the child ends are inheritable.
     let mut ends = [[0 as HANDLE; 2]; 3];
-    let r = setup_stdio([stdio_in, stdio_out, stdio_err], &mut ends);
+    let mut job = 0;
+    let mut pty: Option<Pty> = None;
+    let r = if pgid == 0 {
+        // SAFETY: plain call.
+        job = unsafe { win::CreateJobObjectW(ptr::null_mut(), ptr::null()) };
+        if job == 0 { Err(fail()) } else { Ok(()) }
+    } else {
+        Ok(())
+    };
+    let r = r.and_then(|()| {
+        if l.has(PTY) {
+            pty = Some(Pty::open(l.cols, l.rows)?);
+            Ok(())
+        } else {
+            setup_stdio([stdio_in, stdio_out, stdio_err], &mut ends)
+        }
+    });
     let r = r.and_then(|()| {
         // SAFETY: the buffers above outlive the call; the attribute list
         // is sized by the first call.
@@ -246,9 +281,27 @@ pub extern "C" fn nabi_os_spawn(
                 cwd.len > 0,
                 pgid == 0,
                 &ends,
+                job,
+                pty.as_ref().map_or(0, |p| p.hpc),
             )
         }
     });
+    if r.is_err() && job != 0 {
+        // SAFETY: ours; no process is in it.
+        unsafe { win::CloseHandle(job) };
+    }
+    if let Some(p) = &pty {
+        match r {
+            Ok(pid) => {
+                p.release();
+                let con = watch(p.hpc, child(pid).unwrap_or(0));
+                let fd = |h: HANDLE| i64::from(h as i32);
+                // SAFETY: the library passes a live settings buffer.
+                unsafe { put_pty(ext, fd(p.ours[1]), fd(p.ours[0]), con) };
+            }
+            Err(_) => p.discard(),
+        }
+    }
     for (i, e) in ends.iter().enumerate() {
         // SAFETY: our own handles.
         unsafe {
@@ -333,7 +386,9 @@ pub(crate) fn setup_stdio(modes: [i32; 3], ends: &mut [[HANDLE; 2]; 3]) -> Resul
     Ok(())
 }
 
-/// `CreateProcessW` with exactly the `ends` child handles inherited.
+/// `CreateProcessW` with exactly the `ends` child handles inherited, in
+/// `job` (0: none) and on pseudo console `hpc` (0: none; with one, no
+/// handle is inherited and the console supplies the standard ones).
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(crate) unsafe fn create(
     app: &mut Wide,
@@ -344,6 +399,8 @@ pub(crate) unsafe fn create(
     own_dir: bool,
     new_group: bool,
     ends: &[[HANDLE; 2]; 3],
+    job: HANDLE,
+    hpc: isize,
 ) -> Result<u32, i32> {
     let mut list = [0 as HANDLE; 3];
     let mut n = 0;
@@ -353,36 +410,69 @@ pub(crate) unsafe fn create(
             n += 1;
         }
     }
+    let jobs = [job];
+    // (attribute, value, size): a pseudo console's value is the handle
+    // itself, the others point at their handles.
+    let mut set: [(usize, *const c_void, usize); 3] = [(0, ptr::null(), 0); 3];
+    let mut k = 0;
+    if n > 0 {
+        set[k] = (
+            win::PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            list.as_ptr().cast(),
+            n * size_of::<HANDLE>(),
+        );
+        k += 1;
+    }
+    if job != 0 {
+        set[k] = (
+            win::PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            jobs.as_ptr().cast(),
+            size_of::<HANDLE>(),
+        );
+        k += 1;
+    }
+    if hpc != 0 {
+        set[k] = (
+            win::PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+            hpc as *const c_void,
+            size_of::<isize>(),
+        );
+        k += 1;
+    }
     // SAFETY: the attribute list is sized by the first call, built in a
-    // malloc block, deleted and freed before returning.
+    // malloc block, deleted and freed before returning; the values it
+    // points at outlive it.
     unsafe {
         let mut size = 0;
-        win::InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size);
+        let count = k.max(1) as DWORD;
+        win::InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
         let attrs = libc::malloc(size);
         if attrs.is_null() {
             nabir_common::oom();
         }
-        let r = if win::InitializeProcThreadAttributeList(attrs, 1, 0, &mut size) == 0 {
+        let r = if win::InitializeProcThreadAttributeList(attrs, count, 0, &mut size) == 0 {
             Err(fail())
         } else {
-            let r = if n == 0
-                || win::UpdateProcThreadAttribute(
-                    attrs,
-                    0,
-                    win::PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                    list.as_ptr().cast(),
-                    n * size_of::<HANDLE>(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                ) != 0
-            {
+            let r = if set[..k].iter().all(|&(a, v, z)| {
+                win::UpdateProcThreadAttribute(attrs, 0, a, v, z, ptr::null_mut(), ptr::null_mut())
+                    != 0
+            }) {
                 let mut si: win::STARTUPINFOEXW = zeroed();
                 si.StartupInfo.cb = size_of::<win::STARTUPINFOEXW>() as DWORD;
                 si.StartupInfo.dwFlags = win::STARTF_USESTDHANDLES;
-                si.StartupInfo.hStdInput = ends[0][0];
-                si.StartupInfo.hStdOutput = ends[1][0];
-                si.StartupInfo.hStdError = ends[2][0];
-                si.lpAttributeList = if n == 0 { ptr::null_mut() } else { attrs };
+                if hpc == 0 {
+                    si.StartupInfo.hStdInput = ends[0][0];
+                    si.StartupInfo.hStdOutput = ends[1][0];
+                    si.StartupInfo.hStdError = ends[2][0];
+                } else {
+                    // Not this process's standard handles, which a console
+                    // child would keep where they are redirected: the
+                    // console's.
+                    si.StartupInfo.hStdInput = win::INVALID_HANDLE_VALUE;
+                    si.StartupInfo.hStdOutput = win::INVALID_HANDLE_VALUE;
+                    si.StartupInfo.hStdError = win::INVALID_HANDLE_VALUE;
+                }
+                si.lpAttributeList = if k == 0 { ptr::null_mut() } else { attrs };
                 let mut flags = win::CREATE_UNICODE_ENVIRONMENT | win::EXTENDED_STARTUPINFO_PRESENT;
                 if new_group {
                     flags |= win::CREATE_NEW_PROCESS_GROUP;
@@ -414,7 +504,7 @@ pub(crate) unsafe fn create(
                     Err(-e)
                 } else {
                     win::CloseHandle(pi.hThread);
-                    children(|l| l.push((pi.dwProcessId, pi.hProcess)));
+                    children(|l| l.push((pi.dwProcessId, pi.hProcess, job)));
                     Ok(pi.dwProcessId)
                 }
             } else {
@@ -457,10 +547,16 @@ pub extern "C" fn nabi_os_waitpid(pid: i32, nohang: i32, out: *mut u8) -> i32 {
     children(|l| {
         if let Some(i) = l.as_slice().iter().position(|c| c.0 == pid as u32) {
             let last = l.len() - 1;
+            let job = l.as_slice()[i].2;
             l.as_mut_slice().swap(i, last);
             l.truncate(last);
-            // SAFETY: the handle leaves the list here, once.
-            unsafe { win::CloseHandle(hd) };
+            // SAFETY: the handles leave the list here, once.
+            unsafe {
+                win::CloseHandle(hd);
+                if job != 0 {
+                    win::CloseHandle(job);
+                }
+            }
         }
     });
     // SAFETY: a live one-element `GcBuf<i32>`.
@@ -535,6 +631,12 @@ pub extern "C" fn nabi_os_signal_install(sig: i32, read_end: *mut u8) -> i32 {
     unsafe { *cell(read_end, 0) = -1 };
     if !matches!(sig, 1 | 2 | 21) {
         return -win::ERROR_NOT_SUPPORTED;
+    }
+    if sig == 2 {
+        // A process started in a new group ignores Ctrl-C until it is
+        // turned back on; a handler for it asks for it.
+        // SAFETY: plain call.
+        unsafe { win::SetConsoleCtrlHandler(None, 0) };
     }
     if SIGNAL_PIPE.load(Ordering::Acquire) == 0 {
         let (mut r, mut w) = (0, 0);
@@ -621,6 +723,36 @@ pub extern "C" fn nabi_os_kill(pid: i32, sig: i32) -> i32 {
         unsafe { win::CloseHandle(hd) };
     }
     r
+}
+
+/// `sig` to the process group child `pgid` leads: 2 (`SIGINT`) Ctrl-C
+/// and 21 (`SIGBREAK`) Ctrl-Break to the group on this console; 0 only
+/// checks for the group's job; anything else ends every process in the
+/// job (`TerminateJobObject`, exit code 1). 0 or `-error`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_killpg(pgid: i32, sig: i32) -> i32 {
+    if matches!(sig, 2 | 21) {
+        let ev = if sig == 2 {
+            win::CTRL_C_EVENT
+        } else {
+            win::CTRL_BREAK_EVENT
+        };
+        // SAFETY: plain call.
+        return if unsafe { win::GenerateConsoleCtrlEvent(ev, pgid as DWORD) } == 0 {
+            fail()
+        } else {
+            0
+        };
+    }
+    let Some(job) = job(pgid as u32) else {
+        return -win::ERROR_INVALID_PARAMETER;
+    };
+    // SAFETY: a live job handle (the library holds off reaping).
+    if sig == 0 || unsafe { win::TerminateJobObject(job, 1) } != 0 {
+        0
+    } else {
+        fail()
+    }
 }
 
 /// No pidfds on Windows: `-ERROR_NOT_SUPPORTED` (`Child` falls back to

@@ -1,4 +1,4 @@
-//! std::net: TCP / UDP sockets, addresses, DNS. Unix
+//! std::net: TCP / UDP sockets, addresses, DNS, the host name. Unix
 //! sockets are `os::unix::net`, the Linux kernel copies
 //! `os::linux::net::TcpStreamExt`.
 //!
@@ -38,6 +38,7 @@ pub(pkg) use std::net::tcp::{Duplex, rejoin};
 pub use std::net::tcp::{ReadHalf, TcpListener, TcpStream, WriteHalf};
 pub use std::net::udp::UdpSocket;
 
+use bare::mem::GcBuf;
 use core::io::IoError;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::fs::File;
@@ -47,7 +48,7 @@ use std::os::linux::net::TcpStreamExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, RawSocket, raw_socket, socket_fd};
-use std::sys::{check, region, would_block};
+use std::sys::{check, fetch, region, text_of, would_block};
 
 /// `TcpListener::incoming`: a view of the listener.
 #[must_use("iterator is lazy and does nothing unless consumed: walk it with `try for`, or call `try {}.collect()`")]
@@ -256,4 +257,10 @@ pub fn tcp_listen<A: ToSocketAddrs>(addr: A) throws (IoError) -> TcpListener {
 /// `UdpSocket::bind(addr)`.
 pub fn udp_bind<A: ToSocketAddrs>(addr: A) throws (IoError) -> UdpSocket {
     try UdpSocket::bind(addr)
+}
+
+/// This machine's host name (`gethostname`; Windows: the DNS host name,
+/// without the domain). Throws `Unsupported` on WASI and in the browser.
+pub fn hostname() throws (IoError) -> str {
+    try text_of(try fetch(|b: GcBuf<u8>, at: usize, n: usize| unsafe { nabi_os_hostname(b, at, n) }, "hostname"))
 }

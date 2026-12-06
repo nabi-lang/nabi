@@ -1,0 +1,61 @@
+// needs: process
+// only-os: macos linux
+// expect-exit: 0
+// expect-stdout:
+// no group: InvalidInput
+// leader: Terminate
+// grandchild gone: true
+// session group: Kill
+
+// `Child::signal_group` signals the whole process group the child
+// leads: its own children too, which `send_signal` would miss. A child
+// in this process's group has none of its own to signal.
+use std::process::{Command, Signal, Stdio};
+use std::thread;
+use core::io::IoError;
+use core::time::Duration;
+
+/// Whether process `pid` still runs: `ps` lists it, and not as a
+/// zombie (one nobody reaps, where no init does).
+fn alive(pid: str) throws (IoError) -> bool {
+    let script = "ps -o stat= -p $1 | grep -qv Z";
+    try Command::new("sh").args(["-c", script, "sh", pid]).stderr(Stdio::Null).status().success()
+}
+
+fn main() throws (IoError) {
+    let c = try Command::new("sleep").arg("30").spawn();
+    let kind = try { c.signal_group(Signal::Terminate); "sent" } catch e { f"{e.kind():?}" };
+    println(f"no group: {kind}");
+    try c.kill();
+    _ = try c.wait();
+
+    // The shell starts a grandchild and prints its pid.
+    let c = try Command::new("sh")
+        .args(["-c", "sleep 30 & echo $!; wait"])
+        .process_group(0)
+        .stdout(Stdio::Piped)
+        .spawn();
+    let out = c.take_stdout() ?? panic("no stdout");
+    let line: List<u8> = List::new();
+    let one: List<u8> = List::filled(1, 0u8);
+    while (try out.read(one)) == 1usize && one[0] != 10u8 { line.push(one[0]); }
+    try out.close();
+    let pid = try str::from_utf8(line);
+    try c.signal_group(Signal::Terminate);
+    let sig = (try c.wait()).signal();
+    println(f"leader: {sig:?}");
+    // The signal reached it too: it ends shortly.
+    let gone = false;
+    for _ in 0..500 {
+        if !(try alive(pid)) { gone = true; break; }
+        thread::sleep(Duration::ms(10));
+    }
+    println(f"grandchild gone: {gone}");
+
+    // A session leader leads a group too.
+    let c = try Command::new("sleep").arg("30").setsid(true).spawn();
+    let h = c.handle();
+    try h.signal_group(Signal::Kill);
+    let sig = (try c.wait()).signal();
+    println(f"session group: {sig:?}");
+}

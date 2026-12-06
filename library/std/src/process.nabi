@@ -6,17 +6,27 @@
 //! as the `IoError`. On Linux each child also has a pidfd, so a signal
 //! never hits a recycled pid.
 //!
+//! With a session, ids, a umask, limits or a pty
+//! (`os::unix::process::CommandExt`, `Command::pty`) the child is
+//! started by `fork` and `execve` instead: between the two it makes only
+//! async-signal-safe calls, with no handler of this program installed.
+//!
 //! Windows: `CreateProcessW` with arguments quoted for the MSVC CRT
 //! (`.exe` added when there is no extension); the child inherits only its
 //! standard handles; batch files refuse arguments holding `"`, `%` or a
-//! line break. `send_signal` sends only `Signal::Kill`, as
-//! `TerminateProcess`; `on_signal` routes console events: Ctrl-C
-//! (`Interrupt`) and close (`Hangup`); Ctrl-Break goes through
+//! line break. `send_signal` sends `Signal::Kill` and
+//! `Signal::Terminate`, both as `TerminateProcess` (exit code 1);
+//! `on_signal` routes console events: Ctrl-C (`Interrupt`) and close
+//! (`Hangup`); Ctrl-Break goes through
 //! `os::windows::process::on_ctrl_break`.
+//! `os::windows::process::CommandExt::new_process_group` starts the
+//! child in a new console process group and in a job object that holds
+//! every process it starts, so `Child::signal_group` reaches the whole
+//! tree. A pty is a pseudo console (Windows 10 1809 and later).
 //!
 //! The OS-only parts are trait impls under `#[cfg]` here
-//! (`os::unix::process`, `os::linux::process`), so a call on another
-//! target names the cfg it needs.
+//! (`os::unix::process`, `os::linux::process`, `os::windows::process`),
+//! so a call on another target names the cfg it needs.
 //!
 //! `output()` drains stdout and stderr together. The `_async` twins
 //! (`wait_async`, `output_async`, `status_async`, the pipes' async io)
@@ -37,12 +47,15 @@ use std::os::linux::process::ChildExt;
 #[cfg(target_family = "unix")]
 use std::os::unix::io::{AsRawFd, IntoRawFd, RawFd};
 #[cfg(target_family = "unix")]
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::{CommandExt, ExitStatusExt, Resource, limit_word};
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawHandle, IntoRawHandle, RawHandle, raw_handle};
+#[cfg(target_os = "windows")]
+use std::os::windows::process::{ChildExt, CommandExt};
 use std::path::AsPath;
 use std::path::Path;
 use std::sys::{byte_buf, check, read_more, take_handle, use_begin, use_close, use_end, word_at};
+use std::terminal::Size;
 use std::thread;
 
 /// Abnormal termination (`SIGABRT`); nothing is cleaned up.
@@ -63,10 +76,10 @@ pub fn id() -> u32 { unsafe { nabi_os_getpid() } }
 #[track_caller]
 pub fn id() -> u32 { panic("process::id: wasm32 has no process ids") }
 
-/// A signal to send or handle. Windows: only `Kill` can be sent
-/// (`TerminateProcess`), and only `Interrupt` (Ctrl-C) and `Hangup`
-/// (console closed) handled; Ctrl-Break is
-/// `os::windows::process::on_ctrl_break`.
+/// A signal to send or handle. Windows: only `Kill` and `Terminate` can
+/// be sent (`TerminateProcess`), `Interrupt` (Ctrl-C) too with
+/// `Child::signal_group`; only `Interrupt` and `Hangup` (console closed)
+/// handled; Ctrl-Break is `os::windows::process`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Signal {
@@ -187,11 +200,12 @@ impl Signal {
         none
     }
 
-    /// Windows: what the OS can do with it (`Kill` to send; `Interrupt`,
-    /// `Hangup` to handle).
+    /// Windows: what the OS can do with it (`Kill`, `Terminate` to send;
+    /// `Interrupt`, `Hangup` to handle).
     const fn on_windows(self, handle: bool) -> bool {
         match self {
             Signal::Kill => !handle,
+            Signal::Terminate => !handle,
             Signal::Interrupt => handle,
             Signal::Hangup => handle,
             _ => false,
@@ -238,11 +252,12 @@ impl Debug for Signal {
 /// `sig` cannot be sent on Windows.
 fn unsent(sig: Signal) throws (IoError) {
     if WINDOWS && !sig.on_windows(false) {
-        throw IoError::new(IoErrorKind::Unsupported, f"send_signal: Windows can send only Signal::Kill, not Signal::{sig:?}");
+        throw IoError::new(IoErrorKind::Unsupported, f"send_signal: Windows can send only Signal::Kill and Signal::Terminate, not Signal::{sig:?}");
     }
 }
 
-/// Send `sig` to process `pid`.
+/// Send `sig` to process `pid` (Windows: `Kill` and `Terminate` end it,
+/// as `TerminateProcess` with exit code 1).
 pub fn send_signal(pid: u32, sig: Signal) throws (IoError) {
     try unsent(sig);
     try check(unsafe { nabi_os_kill(pid as i32, sig.number()) } as i64, "kill");
@@ -608,6 +623,14 @@ pub struct Command {
     cwd: Path | none;
     kill_on_drop: bool;
     process_group: i32 | none;
+    pty: Size | none;
+    setsid: bool;
+    /// The child's user, group and umask; -1: this process's.
+    uid: i64;
+    gid: i64;
+    umask: i64;
+    /// `(resource, soft, hard)` per limit; -1: unlimited.
+    limits: List<i64>;
 }
 
 impl Debug for Command {
@@ -629,6 +652,12 @@ impl Command {
             cwd: none,
             kill_on_drop: false,
             process_group: none,
+            pty: none,
+            setsid: false,
+            uid: -1,
+            gid: -1,
+            umask: -1,
+            limits: List::new(),
         }
     }
 
@@ -688,6 +717,16 @@ impl Command {
     /// Kill the child when its `Child` is released (its owner leaves scope
     /// or its `using` block ends).
     pub const fn kill_on_drop(self, on: bool) -> Command { self.kill_on_drop = on; self }
+
+    /// Run the child on a new pseudo-terminal of `size`: its standard
+    /// input, output and error are the terminal (the `stdin` / `stdout`
+    /// / `stderr` settings are ignored), and `Child::take_pty` gives the
+    /// other end. Unix: the child leads a new session with the terminal
+    /// as its controlling one, so it also leads a process group. Windows:
+    /// a pseudo console (10 1809 and later; older ones throw
+    /// `Unsupported`). Use `spawn`: `output` and `status` would close the
+    /// terminal at once.
+    pub const fn pty(self, size: Size) -> Command { self.pty = size; self }
 
     /// Start the child.
     pub fn spawn(self) throws (IoError) -> Child {
@@ -763,48 +802,112 @@ impl Command {
             cwd: self.cwd,
             kill_on_drop: self.kill_on_drop,
             process_group: self.process_group,
+            pty: self.pty,
+            setsid: self.setsid,
+            uid: self.uid,
+            gid: self.gid,
+            umask: self.umask,
+            limits: self.limits.clone(),
+        }
+    }
+
+    /// The runtime's settings buffer (`launch.rs`): flags, uid, gid,
+    /// umask, columns, rows, the pty's three words written back, the
+    /// limit count, then the limits.
+    fn launch(self) -> GcBuf<i64> {
+        let n = self.limits.len() / 3usize;
+        let ext: GcBuf<i64> = unsafe { buf_new(10usize + 3usize * n) };
+        let flags = 0i64;
+        if self.setsid { flags = flags | 1i64; }
+        if self.uid >= 0 { flags = flags | 2i64; }
+        if self.gid >= 0 { flags = flags | 4i64; }
+        if self.umask >= 0 { flags = flags | 8i64; }
+        unsafe {
+            if let s: Size = self.pty {
+                flags = flags | 16i64;
+                ext[4] = s.cols as i64;
+                ext[5] = s.rows as i64;
+            }
+            ext[0] = flags;
+            ext[1] = self.uid;
+            ext[2] = self.gid;
+            ext[3] = self.umask;
+            ext[6] = -1;
+            ext[7] = -1;
+            ext[8] = 0;
+            ext[9] = n as i64;
+            for i in 0..(3usize * n) { ext[10usize + i] = self.limits[i]; }
+        }
+        ext
+    }
+
+    /// The program and arguments, and the environment (`envc` -1:
+    /// inherited), as NUL-terminated pieces.
+    unsafe fn blobs(self) -> (StrBuf, StrBuf, isize) {
+        let argv = StrBuf::new();
+        argv.push_str(self.program.as_str());
+        argv.push_byte(0u8);
+        for a in self.args {
+            argv.push_str(a);
+            argv.push_byte(0u8);
+        }
+        let envs = StrBuf::new();
+        let envc: isize = -1;
+        if self.env_clear || self.envs.len() > 0 {
+            envc = 0;
+            if !self.env_clear {
+                for (k, v) in env::vars() {
+                    if !self.envs.contains_key(k) {
+                        envs.push_str(f"{k}={v}");
+                        envs.push_byte(0u8);
+                        envc += 1;
+                    }
+                }
+            }
+            for (k, v) in self.envs.iter() {
+                envs.push_str(f"{k}={v}");
+                envs.push_byte(0u8);
+                envc += 1;
+            }
+        }
+        (argv, envs, envc)
+    }
+
+    /// The group the child leads or joins (-1: this process's).
+    const fn group(self, pid: i32) -> i32 {
+        if self.setsid || (!WINDOWS && self.pty is Size) { return pid; }
+        match self.process_group {
+            g: i32 => if g == 0 { pid } else { g },
+            none => -1,
         }
     }
 
     fn start(self) throws (IoError) -> Child {
         unsafe {
-            let argv = StrBuf::new();
-            argv.push_str(self.program.as_str());
-            argv.push_byte(0u8);
-            for a in self.args {
-                argv.push_str(a);
-                argv.push_byte(0u8);
-            }
-            let envs = StrBuf::new();
-            let envc: isize = -1;
-            if self.env_clear || self.envs.len() > 0 {
-                envc = 0;
-                if !self.env_clear {
-                    for (k, v) in env::vars() {
-                        if !self.envs.contains_key(k) {
-                            envs.push_str(f"{k}={v}");
-                            envs.push_byte(0u8);
-                            envc += 1;
-                        }
-                    }
-                }
-                for (k, v) in self.envs.iter() {
-                    envs.push_str(f"{k}={v}");
-                    envs.push_byte(0u8);
-                    envc += 1;
-                }
-            }
+            let (argv, envs, envc) = self.blobs();
+            let ext = self.launch();
             let fds: GcBuf<i32> = buf_new(3);
-            let pid = try self.spawn_raw(argv, envs, envc, fds) catch e {
+            let pid = try self.spawn_raw(argv, envs, envc, ext, fds) catch e {
                 throw self.release_stdio(e) ?? e;
             };
             let state: GcBuf<i32> = buf_new(4);
             state[2] = nabi_os_pidfd_open(pid);
+            let pty: Pty | none = none;
+            if self.pty is Size {
+                let con: GcBuf<i64> = buf_new(1);
+                con[0] = ext[8];
+                let ends: List<File> = List::new();
+                ends.push(file_of(ext[6] as i32, "pty"));
+                ends.push(file_of(ext[7] as i32, "pty"));
+                pty = Pty { ends: ends, console: con };
+            }
             let child = Child {
                 pid: pid,
                 stdin: if fds[0] < 0 { none } else { ChildStdin { file: file_of(fds[0], "child stdin") } },
                 stdout: if fds[1] < 0 { none } else { ChildStdout { file: file_of(fds[1], "child stdout") } },
                 stderr: if fds[2] < 0 { none } else { ChildStderr { file: file_of(fds[2], "child stderr") } },
+                pty: pty,
+                group: self.group(pid),
                 state: state,
                 kill_on_drop: self.kill_on_drop,
             };
@@ -818,23 +921,55 @@ impl Command {
         }
     }
 
-    unsafe fn spawn_raw(self, argv: StrBuf, envs: StrBuf, envc: isize, fds: GcBuf<i32>) throws (IoError) -> i32 {
+    unsafe fn spawn_raw(self, argv: StrBuf, envs: StrBuf, envc: isize, ext: GcBuf<i64>, fds: GcBuf<i32>) throws (IoError) -> i32 {
         let prog = self.program.as_str();
         // The app sandbox refuses posix_spawn; say so before it does.
         if IOS_DEVICE {
             throw IoError::new(IoErrorKind::Unsupported, f"{prog}: an iOS app cannot start processes (the simulator, `aarch64-apple-ios-sim`, can)");
         }
+        // A pty replaces the three streams.
+        let tty = self.pty is Size;
         let pid = nabi_os_spawn(
             argv.to_str(), self.args.len() + 1, envs.to_str(), envc,
             if let d: Path = self.cwd { d.as_str() } else { "" },
-            try stdio_mode(self.stdin, prog),
-            try stdio_mode(self.stdout, prog),
-            try stdio_mode(self.stderr, prog),
+            if tty { -1 } else { try stdio_mode(self.stdin, prog) },
+            if tty { -1 } else { try stdio_mode(self.stdout, prog) },
+            if tty { -1 } else { try stdio_mode(self.stderr, prog) },
             self.process_group ?? -1,
+            ext,
             fds,
         );
         try check(pid as i64, prog);
         pid
+    }
+
+    /// Replace this process with the command (`os::unix::process::CommandExt::exec`).
+    #[cfg(target_family = "unix")]
+    fn exec_raw(self) -> IoError {
+        let prog = self.program.as_str();
+        if self.pty is Size {
+            return IoError::new(IoErrorKind::InvalidInput, f"{prog}: exec cannot use a pty (it needs a parent to hold the other end)");
+        }
+        if self.stdin is Stdio::Piped || self.stdout is Stdio::Piped || self.stderr is Stdio::Piped {
+            return IoError::new(IoErrorKind::InvalidInput, f"{prog}: exec cannot pipe a stream (no parent is left to read or write it)");
+        }
+        let modes: List<i32> = List::new();
+        for s in [self.stdin, self.stdout, self.stderr] {
+            modes.push(try stdio_mode(s, prog) catch e { return e; });
+        }
+        // Buffered output would be lost with this process.
+        try io::stdout().flush() catch _ {};
+        let (argv, envs, envc) = unsafe { self.blobs() };
+        let r = unsafe {
+            nabi_os_exec(
+                argv.to_str(), self.args.len() + 1, envs.to_str(), envc,
+                if let d: Path = self.cwd { d.as_str() } else { "" },
+                modes[0], modes[1], modes[2], self.process_group ?? -1, self.launch(),
+            )
+        };
+        // The files moved into the streams are this process's to close now.
+        let e = IoError::from_os_code(0 - r, prog);
+        self.release_stdio(e) ?? e
     }
 
     /// Close the files moved into the streams; `first`, else the first
@@ -879,6 +1014,9 @@ pub struct Child {
     /// pid or pidfd that was reused.
     state: GcBuf<i32>;
     kill_on_drop: bool;
+    pty: Pty | none;
+    /// The process group it leads or joined (-1: ours).
+    group: i32;
 }
 
 impl Debug for Child {
@@ -902,11 +1040,17 @@ impl Child {
     /// `Stdio::Piped`, or once taken). The taker closes it.
     pub fn take_stderr(ref self) -> ChildStderr | none { replace(ref self.stderr, none) }
 
-    /// Close the pipes not taken; closing cannot report to anyone here.
+    /// Take the terminal the child runs on (`none` without
+    /// `Command::pty`, or once taken). The taker closes it.
+    pub fn take_pty(ref self) -> Pty | none { replace(ref self.pty, none) }
+
+    /// Close the pipes and the pty not taken; closing cannot report to
+    /// anyone here.
     fn close_pipes(ref self) {
         if let si: ChildStdin = self.take_stdin() { try si.close() catch _ {}; }
         if let so: ChildStdout = self.take_stdout() { try so.close() catch _ {}; }
         if let se: ChildStderr = self.take_stderr() { try se.close() catch _ {}; }
+        if let t: Pty = self.take_pty() { try t.close() catch _ {}; }
     }
 
     /// Kill the child, close its pipes and reap it, for an error path;
@@ -919,7 +1063,7 @@ impl Child {
 
     /// A handle that signals the child while this `Child` is owned (and
     /// waited on) elsewhere: another thread or task can kill it.
-    pub fn handle(self) -> ChildHandle { ChildHandle { pid: self.pid, state: self.state } }
+    pub fn handle(self) -> ChildHandle { ChildHandle { pid: self.pid, state: self.state, group: self.group } }
 
     /// `SIGKILL`.
     pub fn kill(self) throws (IoError) { try self.raw_signal(9); }
@@ -931,6 +1075,19 @@ impl Child {
     }
 
     fn raw_signal(self, sig: i32) throws (IoError) { try signal_child(self.pid, self.state, sig); }
+
+    /// Send `sig` to the child's whole process group: the child and
+    /// every process it started that stayed in the group (Unix:
+    /// `kill(-pgid)`). The child must lead or have joined a group of its
+    /// own (Unix: `CommandExt::process_group`, a session or a pty;
+    /// Windows: `CommandExt::new_process_group`), else `InvalidInput`.
+    /// Windows: `Kill` and
+    /// `Terminate` end every process in the child's job; `Interrupt` is
+    /// Ctrl-C to the group, which a new group ignores unless the program
+    /// turns it back on (a Nabi program does with
+    /// `on_signal(Signal::Interrupt, ..)`). A no-op once the child is
+    /// being reaped.
+    pub fn signal_group(self, sig: Signal) throws (IoError) { try signal_group(self.pid, self.group, self.state, sig); }
 
     /// Reap the child once it has ended (`block`: wait for that):
     /// `false` if `!block` and it is still running. Of copies reaping at
@@ -1005,6 +1162,25 @@ unsafe fn reaped(state: GcBuf<i32>, raw: i32) {
     take_handle(state, 0, 1);
 }
 
+/// `sig` to `group` (-1: none of its own), as `Child::signal_group`.
+fn signal_group(pid: i32, group: i32, state: GcBuf<i32>, sig: Signal) throws (IoError) {
+    if WINDOWS && !sig.on_windows(false) && sig != Signal::Interrupt {
+        throw IoError::new(IoErrorKind::Unsupported, f"signal_group: Windows can send only Signal::Kill, Signal::Terminate and Signal::Interrupt, not Signal::{sig:?}");
+    }
+    try raw_group(pid, group, state, sig.number());
+}
+
+/// Signal number `sig` to `group`, unless reaping has begun.
+fn raw_group(pid: i32, group: i32, state: GcBuf<i32>, sig: i32) throws (IoError) {
+    if group < 0 {
+        throw IoError::new(IoErrorKind::InvalidInput, f"signal_group: child {pid} has no process group of its own; start it with {GROUP_HOW}");
+    }
+    if !use_begin(state, 3) { return; }
+    let r = unsafe { nabi_os_killpg(group, sig) };
+    _ = use_end(state, 3);
+    try check(r as i64, "killpg");
+}
+
 /// Signal number `sig` to the child `pid`, unless reaping has begun:
 /// the call holds the pid (`use_begin`), so it never reaches a reused
 /// pid or pidfd.
@@ -1025,6 +1201,7 @@ fn signal_child(pid: i32, state: GcBuf<i32>, sig: i32) throws (IoError) {
 pub struct ChildHandle {
     pid: i32;
     state: GcBuf<i32>;
+    group: i32;
 }
 
 impl Debug for ChildHandle {
@@ -1043,6 +1220,10 @@ impl ChildHandle {
         try unsent(sig);
         try signal_child(self.pid, self.state, sig.number());
     }
+
+    /// Send `sig` to the child's process group, as
+    /// `Child::signal_group`.
+    pub fn signal_group(self, sig: Signal) throws (IoError) { try signal_group(self.pid, self.group, self.state, sig); }
 }
 
 /// Closes the pipes not taken; with `kill_on_drop`, also kills and
@@ -1104,15 +1285,57 @@ impl Display for ExitStatus {
     }
 }
 
+/// How a child gets a group of its own, for `raw_group`'s error.
+const GROUP_HOW: str = if WINDOWS { "`new_process_group()`" } else { "`process_group(0)`" };
+
 #[cfg(target_family = "unix")]
 impl CommandExt for Command {
     const fn process_group(self, pgid: i32) -> Command { self.process_group = pgid; self }
+    const fn uid(self, id: u32) -> Command { self.uid = id as i64; self }
+    const fn gid(self, id: u32) -> Command { self.gid = id as i64; self }
+    const fn setsid(self, on: bool) -> Command { self.setsid = on; self }
+    const fn umask(self, mask: u32) -> Command { self.umask = (mask & 0o777u32) as i64; self }
+
+    fn rlimit(self, resource: Resource, soft: u64 | none, hard: u64 | none) -> Command {
+        let r = resource.index() as i64;
+        let next: List<i64> = List::new();
+        let i = 0usize;
+        while i < self.limits.len() {
+            if self.limits[i] != r {
+                next.push(self.limits[i]);
+                next.push(self.limits[i + 1usize]);
+                next.push(self.limits[i + 2usize]);
+            }
+            i += 3usize;
+        }
+        next.push(r);
+        next.push(limit_word(soft));
+        next.push(limit_word(hard));
+        self.limits = next;
+        self
+    }
+
+    fn exec(self) -> IoError { self.exec_raw() }
 }
 
 #[cfg(target_family = "unix")]
 impl ExitStatusExt for ExitStatus {
     const fn signal(self) -> Signal | none { Signal::from_number(self.signal_number()?) }
 }
+
+#[cfg(target_os = "windows")]
+impl CommandExt for Command {
+    const fn new_process_group(self) -> Command { self.process_group = 0; self }
+}
+
+#[cfg(target_os = "windows")]
+impl ChildExt for Child {
+    fn send_ctrl_break(self) throws (IoError) { try raw_group(self.pid, self.group, self.state, CTRL_BREAK); }
+}
+
+/// `SIGBREAK` in the CRT numbering the runtime routes by.
+#[cfg(target_os = "windows")]
+const CTRL_BREAK: i32 = 21;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl ChildExt for Child {
@@ -1121,6 +1344,105 @@ impl ChildExt for Child {
         try check(fd as i64, "pidfd");
         fd
     }
+}
+
+/// The terminal a child runs on (`Command::pty`, `Child::take_pty`):
+/// what is written to it is the child's input as typed, and what is read
+/// from it is the terminal's output, escape sequences included. It ends
+/// (a read gives 0) once the child and everything else on the terminal
+/// has closed it. One owner; close it with `try p.close()` or `using`.
+///
+/// Unix: the master of a pty (`posix_openpt`); a child that exits
+/// leaves no writer, so reads end. Windows: a pseudo console's two pipes;
+/// the console closes when the child ends, then reads end once its last
+/// output is read. Its output is a rendering: cursor moves and redraws
+/// rather than the child's bytes.
+pub struct Pty {
+    /// The read end, then the write end (Unix: two fds of the master).
+    ends: List<File>;
+    /// The Windows console's id for the runtime (0: none).
+    console: GcBuf<i64>;
+}
+
+impl Debug for Pty {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Pty") }
+}
+
+/// Close `f`; `first`, else its close error.
+fn close_file(f: File, first: IoError | none) -> IoError | none {
+    try f.close() catch e { return first ?? e; };
+    first
+}
+
+/// Linux reports a pty whose other side has closed as `EIO`: the end.
+const fn hung_up(e: IoError) -> bool {
+    if WINDOWS { return false; }
+    match e.os_code() {
+        c: i32 => c == 5,
+        none => false,
+    }
+}
+
+impl Pty {
+    /// Tell the child the terminal is now `size` (Unix: `SIGWINCH`
+    /// reaches the terminal's foreground process group). Windows: a
+    /// no-op once the child has ended.
+    pub fn resize(self, size: Size) throws (IoError) {
+        let r = unsafe { nabi_os_pty_resize(self.ends[0].fd(), self.console[0], size.cols, size.rows) };
+        try check(r as i64, "pty resize");
+    }
+
+    /// Close the terminal: the child, if it still runs, sees it hang up
+    /// (Unix: `SIGHUP` to its session).
+    pub fn close(self) throws (IoError) { try self.shut(); }
+
+    fn shut(self) throws (IoError) {
+        let first: IoError | none = none;
+        for f in self.ends { first = close_file(f, first); }
+        let con = take_handle(self.console, 0, 0i64);
+        if con != 0 { _ = unsafe { nabi_os_pty_close(con) }; }
+        if let e: IoError = first { throw e; }
+    }
+}
+
+impl Read for Pty {
+    fn read(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let f = self.ends[0];
+        let n = try f.read(buf) catch e {
+            if hung_up(e) { return 0usize; }
+            throw e;
+        };
+        n
+    }
+}
+
+impl Write for Pty {
+    fn write<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize { try self.ends[1].write(buf) }
+    const fn flush(ref self) throws (IoError) {}
+}
+
+impl AsyncRead for Pty {
+    async fn read_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let f = self.ends[0];
+        let n = try await f.read_async(buf) catch e {
+            if hung_up(e) { return 0usize; }
+            throw e;
+        };
+        n
+    }
+}
+
+impl AsyncWrite for Pty {
+    async fn write_async<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize { try await self.ends[1].write_async(buf) }
+    async fn flush_async(ref self) throws (IoError) {}
+}
+
+impl Close for Pty {
+    fn close(self) throws (IoError) { try self.shut(); }
+}
+
+impl Drop for Pty {
+    fn drop(ref self) { try self.shut() catch _ {}; }
 }
 
 /// What `output()` collected.

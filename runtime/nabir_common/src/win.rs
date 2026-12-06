@@ -368,6 +368,11 @@ pub const CREATE_UNICODE_ENVIRONMENT: DWORD = 0x400;
 pub const EXTENDED_STARTUPINFO_PRESENT: DWORD = 0x0008_0000;
 pub const STARTF_USESTDHANDLES: DWORD = 0x100;
 pub const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
+pub const PROC_THREAD_ATTRIBUTE_JOB_LIST: usize = 0x0002_000D;
+pub const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+pub const WT_EXECUTEONLYONCE: DWORD = 0x8;
+/// `COMPUTER_NAME_FORMAT::ComputerNameDnsHostname`.
+pub const COMPUTER_NAME_DNS_HOSTNAME: i32 = 1;
 pub const PROCESS_TERMINATE: DWORD = 0x1;
 pub const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
 pub const STILL_ACTIVE: DWORD = 259;
@@ -744,6 +749,20 @@ unsafe extern "system" {
     pub fn GetExitCodeProcess(h: HANDLE, code: *mut DWORD) -> BOOL;
     pub fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
     pub fn TerminateProcess(h: HANDLE, code: u32) -> BOOL;
+    pub fn CreateJobObjectW(sa: *mut SECURITY_ATTRIBUTES, name: *const u16) -> HANDLE;
+    pub fn TerminateJobObject(job: HANDLE, code: u32) -> BOOL;
+    pub fn GenerateConsoleCtrlEvent(event: DWORD, group: DWORD) -> BOOL;
+    pub fn RegisterWaitForSingleObject(
+        wait: *mut HANDLE,
+        h: HANDLE,
+        callback: unsafe extern "system" fn(*mut c_void, u8),
+        ctx: *mut c_void,
+        ms: DWORD,
+        flags: DWORD,
+    ) -> BOOL;
+    pub fn UnregisterWaitEx(wait: HANDLE, event: HANDLE) -> BOOL;
+    pub fn GetComputerNameExW(format: i32, buf: *mut u16, n: *mut DWORD) -> BOOL;
+    pub fn GetModuleHandleW(name: *const u16) -> HANDLE;
 
     pub fn CreateIoCompletionPort(h: HANDLE, port: HANDLE, key: usize, threads: DWORD) -> HANDLE;
     pub fn GetQueuedCompletionStatusEx(
