@@ -17,6 +17,7 @@ mod cells;
 mod commands;
 mod complete;
 mod display;
+mod emit;
 mod eval;
 mod host;
 mod load;
@@ -28,6 +29,8 @@ pub use crate::cells::{chain_line, incomplete, open_brackets, split_cells};
 pub(crate) use crate::commands::*;
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::display::*;
+#[allow(clippy::wildcard_imports)]
+pub(crate) use crate::emit::*;
 pub use crate::host::*;
 
 use nabic_core::{HashMap, HashSet};
@@ -71,6 +74,17 @@ const HELP: &str = "  <expr>         evaluate and print its value (`Display`, el
   :doc <name>    print its signature and doc comment; a package's or
                  module's doc and items (`:doc json`)
   :time <expr>   evaluate it; print the time of each phase and the total
+  :bench [--iters=<n>] [--samples=<n>] <expr>
+                 run it again and again, as `nabi bench` does (warm-up,
+                 then samples); print the median time per run +/- its
+                 median absolute deviation
+  :mir [<fn>]    print the MIR of a function (`twice`, `P::area`, every
+                 method of `P`, an instance `id::<i64>`), else of the last
+                 cell, at the `:opt` level
+  :asm [<fn>]    print its assembly the same way
+  :emit <form> [<fn>]
+                 print another form: mir, asm or listing (each
+                 instruction with its offset and bytes)
   :vars          list the bindings (`name: type`) and items
   :load <file>   load a program into the session (as `nabi repl <file>`)
   :reload        load the last loaded program again
@@ -154,6 +168,19 @@ impl Item {
     /// How messages name it: `fn f`, `impl Display for P`.
     fn name(&self) -> String {
         self.key.clone().unwrap_or_else(|| impl_header(&self.text))
+    }
+
+    /// What `:emit` looks its code up by: `f` of `fn f`, `P` of `struct
+    /// P`, `impl P` or `impl Tr for P`.
+    fn code_name(&self) -> String {
+        let name = self.name();
+        let word = match name.split_once(' ') {
+            Some(("impl", _)) => name.rsplit(' ').next(),
+            Some((_, n)) => Some(n),
+            None => None,
+        };
+        let word = word.unwrap_or(&name);
+        word.split('<').next().unwrap_or(word).to_owned()
     }
 }
 
@@ -297,6 +324,8 @@ pub struct Repl {
     loaded: Option<(PathBuf, bool)>,
     /// The cells that ran, for `:save`.
     history: Vec<Saved>,
+    /// The last cell that ran or defined items (`:emit`).
+    last: Option<Last>,
     /// The source directory of the package the session runs in without
     /// loading it: names it defines get a hint.
     pub package: Option<PathBuf>,
@@ -419,6 +448,7 @@ impl Repl {
             timing: false,
             loaded: None,
             history: Vec::new(),
+            last: None,
             package: None,
             stdin: CellStdin::Null,
             live: None,
@@ -1441,6 +1471,85 @@ a;
             r.session(&state, "f();", None)
                 .ends_with("}\n{\nf();\n};\n")
         );
+    }
+
+    #[test]
+    fn commands_and_their_arguments_complete() {
+        let mut r = repl();
+        let texts = |r: &Repl, code: &str| {
+            let (start, found) = r.complete(code, code.len());
+            let found: Vec<String> = found.into_iter().map(|c| c.text).collect();
+            (start, found)
+        };
+        assert_eq!(
+            texts(&r, ":e"),
+            (0, vec![":edit".into(), ":emit".into(), ":exit".into()])
+        );
+        assert_eq!(texts(&r, ":b"), (0, vec![":bench".into()]));
+        assert_eq!(texts(&r, ":emit l"), (6, vec!["listing".into()]));
+        assert_eq!(texts(&r, ":emit "), (6, FORMS.map(String::from).to_vec()));
+        r.state.items.push(Item::new(
+            Some("fn twice".to_owned()),
+            "fn twice(x: i32) -> i32 { x * 2 }".to_owned(),
+        ));
+        r.state.items.push(Item::new(
+            Some("struct P".to_owned()),
+            "struct P { x: i32 }".to_owned(),
+        ));
+        r.state.items.push(Item::new(
+            None,
+            "impl P { fn get(self) -> i32 { self.x } }".to_owned(),
+        ));
+        assert_eq!(texts(&r, ":asm "), (5, vec!["P".into(), "twice".into()]));
+        assert_eq!(texts(&r, ":emit mir tw"), (10, vec!["twice".into()]));
+        assert_eq!(texts(&r, ":mir twice "), (11, Vec::new()));
+        let (_, found) = r.complete(":asm P", 6);
+        assert_eq!(found, [Candidate::new("P", Kind::Struct)]);
+    }
+
+    #[test]
+    fn emit_builds_what_it_names() {
+        let mut r = repl();
+        for (key, text) in [
+            (Some("fn twice"), "fn twice(x: i32) -> i32 { x * 2 }"),
+            (Some("fn id"), "fn id<T>(x: T) -> T { x }"),
+            (Some("struct P"), "struct P { x: i32 }"),
+            (
+                None,
+                "impl P { fn get(self) -> i32 { self.x } fn map<F>(self, f: F) {} }",
+            ),
+            (
+                Some("impl Display for P"),
+                "impl Display for P { fn fmt(self, ref f: Formatter) throws (FmtError) {} }",
+            ),
+        ] {
+            r.state
+                .items
+                .push(Item::new(key.map(str::to_owned), text.to_owned()));
+        }
+        let body = |r: &Repl, name: &str| r.picks(&[name.to_owned()], ":asm").map(|(b, _)| b);
+        assert_eq!(
+            body(&r, "twice").as_deref(),
+            Some("let __nabi_repl_e0 = twice;")
+        );
+        assert_eq!(
+            body(&r, "P").as_deref(),
+            Some("let __nabi_repl_e0 = P::get;let __nabi_repl_e1 = P::fmt;")
+        );
+        assert_eq!(
+            body(&r, "id::<i64>").as_deref(),
+            Some("let __nabi_repl_e0 = id::<i64>;")
+        );
+        assert_eq!(
+            body(&r, "P::get").as_deref(),
+            Some("let __nabi_repl_e0 = P::get;")
+        );
+        // Generic without an instance, or not the session's.
+        assert_eq!(body(&r, "id"), None);
+        assert_eq!(body(&r, "nope"), None);
+        // Nothing has run: no last cell.
+        assert!(r.cell(":asm") && r.cell(":emit") && r.cell(":emit obj twice"));
+        assert!(r.cell(":bench") && r.cell(":bench --frob 1"));
     }
 
     fn classify_key(t: &str) -> Option<String> {
