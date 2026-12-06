@@ -5,16 +5,22 @@
 mod actions;
 mod calls;
 mod completion;
+mod folding;
+mod highlight;
 mod hints;
 mod hover;
+mod lens;
 mod lexical;
+mod links;
 mod navigate;
 mod packages;
 mod refactor;
 mod rename;
+mod selection;
 mod signature;
 mod stale;
 mod symbols;
+mod sync;
 mod tokens;
 
 pub(crate) use crate::tests::completion::*;
@@ -113,6 +119,59 @@ fn change(uri: &str, text: &str) -> Json {
             ),
         ]),
     )
+}
+
+/// Open `text` as file `file` of a fresh directory (no library, no
+/// check needed), the client sending `caps`, then send `steps(uri, dir)`:
+/// the server's messages.
+fn bare_session(
+    name: &str,
+    file: &str,
+    text: &str,
+    caps: Json,
+    steps: impl FnOnce(&str, &Path) -> Vec<Json>,
+) -> Vec<Json> {
+    let dir = nabic_core::tmp::test_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(file);
+    std::fs::write(&path, text).unwrap();
+    let uri = path_to_uri(&path.display().to_string(), cfg!(windows));
+    let mut script = vec![
+        request(1000, "initialize", Json::obj([("capabilities", caps)])),
+        notify("initialized", Json::obj([])),
+        notify(
+            "textDocument/didOpen",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::str(&uri)),
+                    ("languageId", Json::str("nabi")),
+                    ("version", Json::num(1)),
+                    ("text", Json::str(text)),
+                ]),
+            )]),
+        ),
+    ];
+    script.extend(steps(&uri, &dir));
+    script.push(request(1001, "shutdown", Json::Null));
+    script.push(notify("exit", Json::Null));
+    let input: String = script.iter().map(frame).collect();
+    let mut out = Vec::new();
+    let code = serve(
+        Cursor::new(input.into_bytes()),
+        &mut out,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(code, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+    messages(&out)
+}
+
+/// A request on the whole buffer `uri`.
+fn on_doc(id: u32, method: &str, uri: &str) -> Json {
+    request(id, method, Json::obj([("textDocument", doc(uri))]))
 }
 
 /// Every framed message of the server's output.

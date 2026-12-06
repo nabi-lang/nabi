@@ -1,0 +1,216 @@
+//! BLAKE2b (RFC 7693): a hash of 1 to 64 bytes over 64-bit words, with
+//! an optional key of up to 64 bytes that makes it a MAC. Argon2 is
+//! built on it (`argon2`). Not a `HashAlgorithm`: its output length is
+//! a parameter, and a keyed BLAKE2b needs no HMAC around it.
+
+const IV: [u64; 8] = [
+    0x6a09e667f3bcc908u64, 0xbb67ae8584caa73bu64, 0x3c6ef372fe94f82bu64, 0xa54ff53a5f1d36f1u64,
+    0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64, 0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64,
+];
+
+// The message schedule: rounds 10 and 11 repeat rounds 0 and 1.
+const SIGMA: [usize; 160] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+    11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+    7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+    9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+    2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+    12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+    13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+    6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+    10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
+];
+
+/// One BLAKE2b compression of `buf`; `t` counts every byte so far,
+/// `last` marks the final block.
+const fn compress(h: [u64; 8], buf: [u8; 128], t: u64, last: bool) -> [u64; 8] {
+    let m: [u64; 16] = [0u64; 16];
+    for i in 0..16 {
+        let w = 0u64;
+        for j in 0..8 {
+            w = w | ((buf[8 * i + j] as u64) << (8 * j) as u64);
+        }
+        m[i] = w;
+    }
+    // In locals, not an array: an array would be copied at each step.
+    let v0 = h[0];
+    let v1 = h[1];
+    let v2 = h[2];
+    let v3 = h[3];
+    let v4 = h[4];
+    let v5 = h[5];
+    let v6 = h[6];
+    let v7 = h[7];
+    let v8 = IV[0];
+    let v9 = IV[1];
+    let v10 = IV[2];
+    let v11 = IV[3];
+    let v12 = IV[4] ^ t;
+    let v13 = IV[5];
+    let v14 = if last { ~IV[6] } else { IV[6] };
+    let v15 = IV[7];
+    for r in 0..12 {
+        let s = 16 * (r % 10);
+        (v0, v4, v8, v12) = g(v0, v4, v8, v12, m[SIGMA[s]], m[SIGMA[s + 1]]);
+        (v1, v5, v9, v13) = g(v1, v5, v9, v13, m[SIGMA[s + 2]], m[SIGMA[s + 3]]);
+        (v2, v6, v10, v14) = g(v2, v6, v10, v14, m[SIGMA[s + 4]], m[SIGMA[s + 5]]);
+        (v3, v7, v11, v15) = g(v3, v7, v11, v15, m[SIGMA[s + 6]], m[SIGMA[s + 7]]);
+        (v0, v5, v10, v15) = g(v0, v5, v10, v15, m[SIGMA[s + 8]], m[SIGMA[s + 9]]);
+        (v1, v6, v11, v12) = g(v1, v6, v11, v12, m[SIGMA[s + 10]], m[SIGMA[s + 11]]);
+        (v2, v7, v8, v13) = g(v2, v7, v8, v13, m[SIGMA[s + 12]], m[SIGMA[s + 13]]);
+        (v3, v4, v9, v14) = g(v3, v4, v9, v14, m[SIGMA[s + 14]], m[SIGMA[s + 15]]);
+    }
+    h[0] = h[0] ^ v0 ^ v8;
+    h[1] = h[1] ^ v1 ^ v9;
+    h[2] = h[2] ^ v2 ^ v10;
+    h[3] = h[3] ^ v3 ^ v11;
+    h[4] = h[4] ^ v4 ^ v12;
+    h[5] = h[5] ^ v5 ^ v13;
+    h[6] = h[6] ^ v6 ^ v14;
+    h[7] = h[7] ^ v7 ^ v15;
+    h
+}
+
+/// The mixing function G.
+const fn g(a: u64, b: u64, c: u64, d: u64, x: u64, y: u64) -> (u64, u64, u64, u64) {
+    a = a.wrapping_add(b).wrapping_add(x);
+    d = (d ^ a).rotate_right(32u32);
+    c = c.wrapping_add(d);
+    b = (b ^ c).rotate_right(24u32);
+    a = a.wrapping_add(b).wrapping_add(y);
+    d = (d ^ a).rotate_right(16u32);
+    c = c.wrapping_add(d);
+    b = (b ^ c).rotate_right(63u32);
+    (a, b, c, d)
+}
+
+/// BLAKE2b, a running hash of 1 to 64 bytes, keyed or not. A value:
+/// copying it forks the running hash.
+pub struct Blake2b {
+    h: [u64; 8];
+    buf: [u8; 128];
+    n: usize;
+    t: u64;
+    out_len: usize;
+}
+
+impl Debug for Blake2b {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(f"Blake2b {{ output_len: {self.out_len}, .. }}") }
+}
+
+impl Blake2b {
+    /// The longest digest, and the longest key, in bytes.
+    pub const OUTPUT_LEN: usize = 64;
+
+    /// An empty running hash with `out_len`-byte digests, 1 to 64.
+    pub fn new(out_len: usize) throws (ValueError) -> Blake2b {
+        if out_len == 0 || out_len > 64 {
+            throw ValueError::new("BLAKE2b output length must be 1 to 64 bytes");
+        }
+        Blake2b::with_len(out_len, 0)
+    }
+
+    /// A running MAC with `key` (up to 64 bytes; empty is `new`) and
+    /// `out_len`-byte tags, 1 to 64.
+    pub fn new_keyed<K: AsBytes>(key: K, out_len: usize) throws (ValueError) -> Blake2b {
+        let k = key.byte_slice();
+        if out_len == 0 || out_len > 64 {
+            throw ValueError::new("BLAKE2b output length must be 1 to 64 bytes");
+        }
+        if k.len() > 64 {
+            throw ValueError::new("BLAKE2b key must be at most 64 bytes");
+        }
+        let b = Blake2b::with_len(out_len, k.len());
+        if k.len() > 0 {
+            // The key, zero-padded, is the first block; it stays in `buf`
+            // until more input or `finish` compresses it.
+            for i in 0..k.len() { b.buf[i] = k[i]; }
+            b.n = 128;
+        }
+        b
+    }
+
+    /// The 64-byte BLAKE2b-512 digest of `data`, in one call.
+    pub fn digest<B: AsBytes>(data: B) -> List<u8> {
+        let h = Blake2b::with_len(64, 0);
+        h.update(data);
+        h.finish()
+    }
+
+    /// The digest length it was made with.
+    pub const fn output_len(self) -> usize { self.out_len }
+
+    /// Feed `data` into the hash; call `finish` for the digest.
+    pub fn update<B: AsBytes>(ref self, data: B) {
+        // Locals, written back once: per-byte field access is slow. A
+        // full block is compressed only once more input follows: the
+        // last block is compressed differently.
+        let h = self.h;
+        let buf = self.buf;
+        let n = self.n;
+        let t = self.t;
+        for x in data.byte_slice() {
+            if n == 128 {
+                t = t.wrapping_add(128u64);
+                h = compress(h, buf, t, false);
+                n = 0;
+            }
+            buf[n] = x;
+            n += 1;
+        }
+        self.h = h;
+        self.buf = buf;
+        self.n = n;
+        self.t = t;
+    }
+
+    /// The digest of everything fed so far, `output_len` bytes.
+    pub const fn finish(self) -> List<u8> {
+        let d = self.finish_raw();
+        let out: List<u8> = List::with_capacity(self.out_len);
+        for i in 0..self.out_len { out.push(d[i]); }
+        out
+    }
+
+    /// An unkeyed state, or one for a key of `key_len` bytes (put in
+    /// `buf` by the caller); `out_len` is 1 to 64.
+    pub(pkg) const fn with_len(out_len: usize, key_len: usize) -> Blake2b {
+        let h = IV;
+        h[0] = h[0] ^ 0x01010000u64 ^ ((key_len as u64) << 8) ^ (out_len as u64);
+        Blake2b { h, buf: [0u8; 128], n: 0, t: 0u64, out_len }
+    }
+
+    /// `update` with `b[0:len]`: secret input that is in no list.
+    pub(pkg) const fn update_raw(ref self, b: [u8; 128], len: usize) {
+        let h = self.h;
+        let buf = self.buf;
+        let n = self.n;
+        let t = self.t;
+        for i in 0..len {
+            if n == 128 {
+                t = t.wrapping_add(128u64);
+                h = compress(h, buf, t, false);
+                n = 0;
+            }
+            buf[n] = b[i];
+            n += 1;
+        }
+        self.h = h;
+        self.buf = buf;
+        self.n = n;
+        self.t = t;
+    }
+
+    /// `finish` into the first `output_len` bytes of an array.
+    pub(pkg) const fn finish_raw(self) -> [u8; 64] {
+        let t = self.t.wrapping_add(self.n as u64);
+        for i in self.n..128 { self.buf[i] = 0u8; }
+        let h = compress(self.h, self.buf, t, true);
+        let out: [u8; 64] = [0u8; 64];
+        for i in 0..64 {
+            out[i] = (h[i / 8] >> (8 * (i % 8)) as u64) as u8;
+        }
+        out
+    }
+}

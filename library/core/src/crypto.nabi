@@ -1,18 +1,24 @@
 //! Cryptographic algorithms: pure computation, no OS (randomness is
 //! `std::random`). Secret data is handled in constant time:
-//! no branch or memory index depends on it.
+//! no branch or memory index depends on it (except where Argon2id's
+//! design requires it, see `argon2`).
 //!
 //! Experimental: tested against NIST CAVP and Wycheproof vectors, not
 //! independently audited.
 
 pub mod aead;
+pub mod argon2;
+pub mod blake2;
+pub mod blake3;
 pub mod ecdsa;
 pub mod ed25519;
 pub mod hkdf;
 pub mod hmac;
 pub mod mlkem;
+pub mod pbkdf2;
 pub mod rsa;
 pub mod secret;
+pub mod sha1;
 pub mod sha2;
 pub mod sha3;
 pub mod x25519;
@@ -24,9 +30,12 @@ mod curve25519;
 mod ecfield;
 
 pub use aead::{Aead, AeadAlgorithm};
+pub use blake2::Blake2b;
+pub use blake3::Blake3;
 pub use ecdsa::EcCurve;
 pub use hmac::Hmac;
 pub use secret::Secret;
+pub use sha1::Sha1;
 pub use sha2::Digest;
 pub use sha3::{Sha3_256, Sha3_512, Shake128, Shake256};
 
