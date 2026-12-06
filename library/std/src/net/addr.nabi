@@ -3,6 +3,7 @@
 
 use bare::mem::{GcBuf, buf_new};
 use core::io::{IoError, IoErrorKind};
+use core::task::Task;
 
 /// An IPv4 address.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -480,10 +481,12 @@ pub(pkg) const fn addr_at(w: GcBuf<i64>, at: usize) -> SocketAddr {
 
 const MAX_ADDRS: usize = 32;
 
-fn resolve_raw(host: str, port: u16) throws (IoError) -> List<SocketAddr> {
+/// The addresses of `host` (with `port`) in `family` (0: either, 4, 6);
+/// `ctl` lets `nabi_net_resolve_cancel` stop the lookup.
+fn lookup(host: str, port: u16, family: i32, ctl: GcBuf<i64>) throws (IoError) -> List<SocketAddr> {
     unsafe {
         let out: GcBuf<i64> = buf_new(ADDR_WORDS * MAX_ADDRS);
-        let n = nabi_net_resolve(host, port, out, MAX_ADDRS);
+        let n = nabi_net_resolve(host, port, family, out, MAX_ADDRS, ctl);
         if n < 0 { throw IoError::resolver(0 - n, host); }
         if n == 0 { throw IoError::new(IoErrorKind::NotFound, host + ": no addresses"); }
         let addrs: List<SocketAddr> = List::new();
@@ -492,12 +495,9 @@ fn resolve_raw(host: str, port: u16) throws (IoError) -> List<SocketAddr> {
     }
 }
 
-/// Addresses of `host`: `"name:port"`, `"[v6]:port"`, a socket address,
-/// or a bare name / IP (port 0). The addresses come in the system
-/// resolver's order (its preferred address first), at most 32; a name
-/// with none throws `NotFound`.
-pub fn resolve(host: str) throws (IoError) -> List<SocketAddr> {
-    if let a: SocketAddr = parse_socket_addr(host) { return [a]; }
+/// `host` split into the name to look up and its port: `"name:port"`,
+/// `"[v6]:port"`, or a bare name or IP (port 0).
+pub(pkg) const fn name_port(host: str) -> (str, u16) {
     let name = host;
     let port = 0u16;
     if let at: usize = host.rfind(":") {
@@ -512,7 +512,54 @@ pub fn resolve(host: str) throws (IoError) -> List<SocketAddr> {
     if name.starts_with("[") && name.ends_with("]") {
         name = name[1:name.len() - 1];
     }
-    try resolve_raw(name, port)
+    (name, port)
+}
+
+/// Addresses of `host`: `"name:port"`, `"[v6]:port"`, a socket address,
+/// or a bare name / IP (port 0). The addresses come in the system
+/// resolver's order (its preferred address first), at most 32; a name
+/// with none throws `NotFound`.
+pub fn resolve(host: str) throws (IoError) -> List<SocketAddr> {
+    if let a: SocketAddr = parse_socket_addr(host) { return [a]; }
+    let (name, port) = name_port(host);
+    try lookup(name, port, 0, unsafe { buf_new(2) })
+}
+
+/// `resolve` that suspends the task, not its worker: the system
+/// resolver runs on the blocking lane. Cancelling the task stops the
+/// lookup on Windows (`GetAddrInfoExCancel`); elsewhere `getaddrinfo`
+/// cannot be stopped, so it ends on its lane thread and its answer is
+/// dropped.
+pub async fn resolve_async(host: str) throws (IoError) -> List<SocketAddr> {
+    if let a: SocketAddr = parse_socket_addr(host) { return [a]; }
+    let (name, port) = name_port(host);
+    let l = Lookup::start(name, port, 0);
+    let r = { await l.task } finally { l.cancel(); };
+    try r.get()
+}
+
+/// A lookup of one family (0: either, 4, 6) on the blocking lane.
+pub(pkg) struct Lookup {
+    pub(pkg) family: i32;
+    pub(pkg) task: Task<Result<List<SocketAddr>, IoError>>;
+    /// The runtime's cell for `nabi_net_resolve_cancel`.
+    ctl: GcBuf<i64>;
+}
+
+impl Lookup {
+    pub(pkg) fn start(host: str, port: u16, family: i32) -> Lookup {
+        let ctl: GcBuf<i64> = unsafe { buf_new(2) };
+        let t = task::spawn_blocking(|| Result::catching(|| try lookup(host, port, family, ctl)));
+        Lookup { family: family, task: t, ctl: ctl }
+    }
+
+    /// Stop the lookup if it still runs: one the lane has not taken never
+    /// runs.
+    pub(pkg) fn cancel(self) {
+        if self.task.is_finished() { return; }
+        self.task.cancel();
+        unsafe { nabi_net_resolve_cancel(self.ctl) };
+    }
 }
 
 /// What names the socket addresses to try, in order: a `SocketAddr`,
@@ -521,6 +568,11 @@ pub fn resolve(host: str) throws (IoError) -> List<SocketAddr> {
 pub trait ToSocketAddrs {
     /// The addresses, in the order to try them.
     fn to_socket_addrs(self) throws (IoError) -> List<SocketAddr>;
+
+    /// The host to look up, when `self` names one (`"host:port"` that is
+    /// no address): `connect_async` resolves it off the executor.
+    #[internal]
+    fn lookup_name(self) -> str | none { none }
 }
 
 impl ToSocketAddrs for SocketAddr {
@@ -537,6 +589,13 @@ impl ToSocketAddrs for SocketAddrV6 {
 
 impl ToSocketAddrs for str {
     fn to_socket_addrs(self) throws (IoError) -> List<SocketAddr> { try resolve(self) }
+
+    fn lookup_name(self) -> str | none {
+        if parse_socket_addr(self) is SocketAddr { return none; }
+        let (name, _) = name_port(self);
+        if parse_v4(name) is Ipv4Addr || parse_v6(name) is Ipv6Addr { return none; }
+        self
+    }
 }
 
 impl ToSocketAddrs for (IpAddr, u16) {

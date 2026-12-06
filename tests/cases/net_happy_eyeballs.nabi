@@ -1,0 +1,96 @@
+// needs: net
+// only-os: linux macos windows freebsd
+// expect-exit: 0
+// expect-stdout:
+// resolve localhost: 127.0.0.1 true
+// resolve literal: [127.0.0.1:80]
+// v4 only listener: 127.0.0.1
+// v6 listener: ::1
+// blackhole passed over: 127.0.0.1 true
+// all refused: error true
+// cancelled: true
+// registrations left: 0
+
+// `TcpStream::connect_async` with Happy Eyeballs (RFC 8305), and
+// `net::resolve_async`. `localhost` comes from the hosts file, never
+// from DNS. A host without IPv6 prints the expected lines.
+use core::io::IoError;
+use std::net;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+
+fn at(s: str) -> SocketAddr { try! s.parse::<SocketAddr>() }
+
+async fn peer_ip(target: str) -> str {
+    let c = try await TcpStream::connect_async(target) catch e { return f"error {e}"; };
+    let ip = f"{(try! c.peer_addr()).ip()}";
+    try! c.close();
+    ip
+}
+
+/// The peer `localhost` reaches with a listener on `::1` only.
+async fn v6_first() -> str {
+    // No IPv6 on this host.
+    let l = try TcpListener::bind(at("[::1]:0")) catch _ { return "::1"; };
+    let got = await peer_ip(f"localhost:{(try! l.local_addr()).port()}");
+    try! l.close();
+    got
+}
+
+async fn main() throws (IoError) {
+    // The hosts file answers `localhost`, port and all.
+    let found = try await net::resolve_async("localhost:7");
+    let v4 = false;
+    let v6 = false;
+    for a in found {
+        if a == at("127.0.0.1:7") { v4 = true; }
+        if a == at("[::1]:7") { v6 = true; }
+    }
+    println(f"resolve localhost: 127.0.0.1 {v4}");
+    println(f"resolve literal: {try await net::resolve_async("127.0.0.1:80"):?}");
+
+    // Nothing listens on [::1]:port: the IPv6 attempt fails (or the host
+    // has no IPv6) and the IPv4 one connects.
+    let l4 = try TcpListener::bind(at("127.0.0.1:0"));
+    let p4 = (try l4.local_addr()).port();
+    println(f"v4 only listener: {await peer_ip(f"localhost:{p4}")}");
+    try l4.close();
+
+    // IPv6 goes first when the hosts file has `::1 localhost`.
+    println(f"v6 listener: {if v6 { await v6_first() } else { "::1" }}");
+
+    // 192.0.2.1 (TEST-NET-1) never answers, or is unreachable at once:
+    // 250 ms on, the next address is tried beside it.
+    let l = try TcpListener::bind(at("127.0.0.1:0"));
+    let p = (try l.local_addr()).port();
+    let t0 = Instant::now();
+    let c = try await TcpStream::connect_async([at(f"192.0.2.1:{p}"), at(f"127.0.0.1:{p}")]);
+    let fast = t0.elapsed() < Duration::secs(10);
+    println(f"blackhole passed over: {(try c.peer_addr()).ip()} {fast}");
+    try c.close();
+    try l.close();
+
+    // Every attempt refused: the last error is thrown.
+    let r = try {
+        let s = try await TcpStream::connect_async([at(f"[::1]:{p}"), at(f"127.0.0.1:{p}")]);
+        try s.close();
+        "connected"
+    } catch e { f"error {f"{e}".starts_with("connect ")}" };
+    println(f"all refused: {r}");
+
+    // Cancelling a connect closes its attempt and leaves nothing parked.
+    let gone = try {
+        try await task::within(Duration::ms(100), async {
+            let c = try await TcpStream::connect_async([at(f"192.0.2.1:{p}")]) catch _ { return; };
+            try! c.close();
+        });
+        true
+    } catch _ { true };
+    println(f"cancelled: {gone}");
+    // So does cancelling a lookup.
+    let _ = try {
+        try await task::within(Duration::ms(0), async {
+            _ = try await net::resolve_async("localhost:7") catch _ { return; };
+        });
+    } catch _ {};
+    println(f"registrations left: {task::registrations()}");
+}

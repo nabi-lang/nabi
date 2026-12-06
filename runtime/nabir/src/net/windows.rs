@@ -18,7 +18,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::mem::{size_of, zeroed};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, Ordering};
 use nabir_common::header::HEADER_SIZE;
 use nabir_common::sys;
 use nabir_common::win::{self, HANDLE, SOCKET};
@@ -81,8 +81,9 @@ struct SockaddrIn6 {
 #[repr(C, align(8))]
 struct SockaddrStorage([u8; 128]);
 
+/// `ADDRINFOEXW`.
 #[repr(C)]
-struct AddrInfoW {
+struct AddrInfoExW {
     flags: i32,
     family: i32,
     socktype: i32,
@@ -90,7 +91,10 @@ struct AddrInfoW {
     addrlen: usize,
     canonname: *mut u16,
     addr: *mut SockaddrStorage,
-    next: *mut AddrInfoW,
+    blob: *mut c_void,
+    bloblen: usize,
+    provider: *mut c_void,
+    next: *mut AddrInfoExW,
 }
 
 #[repr(C)]
@@ -171,13 +175,21 @@ unsafe extern "system" {
         fromlen: *mut i32,
     ) -> i32;
     fn shutdown(s: SOCKET, how: i32) -> i32;
-    fn GetAddrInfoW(
+    fn GetAddrInfoExW(
         node: *const u16,
         service: *const u16,
-        hints: *const AddrInfoW,
-        res: *mut *mut AddrInfoW,
+        namespace: u32,
+        nspid: *mut c_void,
+        hints: *const AddrInfoExW,
+        res: *mut *mut AddrInfoExW,
+        timeout: *mut c_void,
+        ov: *mut win::OVERLAPPED,
+        routine: *mut c_void,
+        handle: *mut HANDLE,
     ) -> i32;
-    fn FreeAddrInfoW(res: *mut AddrInfoW);
+    fn GetAddrInfoExOverlappedResult(ov: *mut win::OVERLAPPED) -> i32;
+    fn GetAddrInfoExCancel(handle: *mut HANDLE) -> i32;
+    fn FreeAddrInfoExW(res: *mut AddrInfoExW);
 }
 
 /// `-WSAGetLastError()`.
@@ -706,26 +718,118 @@ pub extern "C" fn nabi_net_wait(fd: i32, write: i32, timeout_ns: i64) -> i32 {
     i32::from(r > 0 && p.revents & (p.events | POLLERR | POLLHUP) != 0)
 }
 
+/// `ctl` word 0: the lookup's state. Word 1 holds its
+/// `GetAddrInfoExW` handle while it is `RUNNING`.
+const IDLE: i64 = 0;
+const RUNNING: i64 = 1;
+const CANCELLED: i64 = 2;
+const DONE: i64 = 3;
+/// A canceller is inside `GetAddrInfoExCancel`: the handle stays live.
+const CANCELLING: i64 = 4;
+const WSA_E_CANCELLED: i32 = 10111;
+
+/// Word 0 of `ctl` as an atomic.
+///
+/// # Safety
+/// `ctl` must be a live, pinned `GcBuf<i64>` of two words.
+#[allow(clippy::cast_ptr_alignment)] // GC payloads are 8-aligned
+const unsafe fn ctl_state<'a>(ctl: *mut u8) -> &'a AtomicI64 {
+    // SAFETY: caller contract; an i64 word is an `AtomicI64`.
+    unsafe { &*word(ctl, 0).cast::<AtomicI64>() }
+}
+
 /// Resolve `host` (a name or numeric address) with `port`: up to `max`
-/// addresses into `out` (`max * ADDR_WORDS` words), stream sockets only.
-/// The count or `-error` (a Winsock code).
+/// addresses of `family` (0: either, 4, 6) into `out` (`max * ADDR_WORDS`
+/// words), stream sockets only. The lookup is an overlapped
+/// `GetAddrInfoExW`: [`nabi_net_resolve_cancel`] on `ctl` (two words)
+/// stops it. The count or `-error` (a Winsock code; a cancelled lookup
+/// `-WSA_E_CANCELLED`).
 #[unsafe(no_mangle)]
-pub extern "C" fn nabi_net_resolve(host: NabiStr, port: u16, out: *mut u8, max: usize) -> i32 {
+pub extern "C" fn nabi_net_resolve(
+    host: NabiStr,
+    port: u16,
+    family: i32,
+    out: *mut u8,
+    max: usize,
+    ctl: *mut u8,
+) -> i32 {
     startup();
+    // SAFETY: the library passes a two-word `ctl` its frame keeps alive.
+    let state = unsafe { ctl_state(ctl) };
+    if state.load(Ordering::SeqCst) == CANCELLED {
+        return -WSA_E_CANCELLED;
+    }
     // SAFETY: zeroed hints are valid.
-    let mut hints: AddrInfoW = unsafe { zeroed() };
+    let mut hints: AddrInfoExW = unsafe { zeroed() };
     hints.socktype = SOCK_STREAM;
-    let mut res: *mut AddrInfoW = ptr::null_mut();
+    hints.family = match family {
+        4 => AF_INET,
+        6 => AF_INET6,
+        _ => 0,
+    };
+    // SAFETY: as above.
+    let mut ov: win::OVERLAPPED = unsafe { zeroed() };
+    // SAFETY: a manual-reset event, unnamed.
+    ov.hEvent = unsafe { win::CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) };
+    if ov.hEvent == 0 {
+        // SAFETY: no preconditions.
+        return -(unsafe { win::GetLastError() } as i32);
+    }
+    let mut res: *mut AddrInfoExW = ptr::null_mut();
+    let mut handle: HANDLE = 0;
     let mut name = sys::wide(host.bytes());
-    // SAFETY: a NUL-terminated name; valid hints / out-pointer.
-    let r = native(|| unsafe { GetAddrInfoW(name.ptr(), ptr::null(), &hints, &mut res) }).0;
+    // SAFETY: a NUL-terminated name; `hints`, `res`, `ov` and `handle`
+    // outlive the lookup, which ends before this frame does.
+    let mut r = unsafe {
+        GetAddrInfoExW(
+            name.ptr(),
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+            &hints,
+            &mut res,
+            ptr::null_mut(),
+            &mut ov,
+            ptr::null_mut(),
+            &mut handle,
+        )
+    };
+    if r == win::ERROR_IO_PENDING {
+        // SAFETY: word 1 of the live `ctl`.
+        unsafe { *word(ctl, 1) = handle as i64 };
+        if state
+            .compare_exchange(IDLE, RUNNING, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            // Cancelled before the handle was there to cancel.
+            // SAFETY: the handle of the lookup still running.
+            unsafe { GetAddrInfoExCancel(&mut handle) };
+        }
+        // SAFETY: the event signals once the lookup ended.
+        native(|| unsafe { win::WaitForSingleObject(ov.hEvent, win::INFINITE) });
+        // SAFETY: the ended lookup's OVERLAPPED.
+        r = unsafe { GetAddrInfoExOverlappedResult(&mut ov) };
+        // A canceller still holding the handle finishes first.
+        while state
+            .compare_exchange(RUNNING, DONE, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err_and(|s| s == CANCELLING)
+        {
+            core::hint::spin_loop();
+        }
+    }
+    // SAFETY: our own event.
+    unsafe { win::CloseHandle(ov.hEvent) };
     if r != 0 {
+        if !res.is_null() {
+            // SAFETY: from GetAddrInfoExW.
+            unsafe { FreeAddrInfoExW(res) };
+        }
         return -r;
     }
     let mut n = 0;
     let mut p = res;
     while !p.is_null() && n < max {
-        // SAFETY: a list from GetAddrInfoW; `out` has room for `max`.
+        // SAFETY: a list from GetAddrInfoExW; `out` has room for `max`.
         unsafe {
             let fam = (*p).family;
             if fam == AF_INET || fam == AF_INET6 {
@@ -737,9 +841,47 @@ pub extern "C" fn nabi_net_resolve(host: NabiStr, port: u16, out: *mut u8, max: 
             p = (*p).next;
         }
     }
-    // SAFETY: from GetAddrInfoW.
-    unsafe { FreeAddrInfoW(res) };
+    if !res.is_null() {
+        // SAFETY: from GetAddrInfoExW.
+        unsafe { FreeAddrInfoExW(res) };
+    }
     n as i32
+}
+
+/// Stop the lookup `ctl` belongs to (any thread): one not started yet
+/// never starts, one running ends with `WSA_E_CANCELLED`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_net_resolve_cancel(ctl: *mut u8) {
+    // SAFETY: the library passes the lookup's live `ctl`.
+    let state = unsafe { ctl_state(ctl) };
+    loop {
+        match state.load(Ordering::SeqCst) {
+            IDLE => {
+                if state
+                    .compare_exchange(IDLE, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+            RUNNING => {
+                if state
+                    .compare_exchange(RUNNING, CANCELLING, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    // SAFETY: the lookup waits for `CANCELLING` to end
+                    // before its handle goes.
+                    unsafe {
+                        let mut h = *word(ctl, 1) as HANDLE;
+                        GetAddrInfoExCancel(&mut h);
+                    }
+                    state.store(CANCELLED, Ordering::SeqCst);
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
 }
 
 /// A second socket for the same connection (`os::nabi_os_dup`).

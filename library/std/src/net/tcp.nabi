@@ -3,10 +3,11 @@
 
 use bare::mem::{GcBuf, buf_new, buf_same};
 use core::convert::AsBytes;
+use core::future::AsyncFuture;
 use core::io::{AsyncClose, AsyncRead, AsyncWrite, Close, IoError, IoErrorKind, Read, Write};
-use core::time::Duration;
+use core::time::{Duration, Instant};
 use std::net::Incoming;
-use std::net::addr::{SocketAddr, ToSocketAddrs, each_addr, words_of};
+use std::net::addr::{Lookup, SocketAddr, ToSocketAddrs, each_addr, name_port, words_of};
 use std::net::socket::{Shutdown, Sock, Socket, flag, new_sock, sock_of, timed_out};
 use std::net::tls;
 use std::sys::{clear_bits, set_bits, take_handle, word_at};
@@ -63,16 +64,125 @@ fn connect_wait(addr: SocketAddr, limit: i64) throws (IoError) -> TcpStream {
     try connect_finish(s, addr)
 }
 
-async fn connect_one_async(addr: SocketAddr) throws (IoError) -> TcpStream {
-    let (s, pending) = try connect_start(addr);
-    if pending {
-        await task::writable(try s.live());
-        // A spurious wake: wait until the connect resolved.
-        while unsafe { nabi_net_wait(try s.live(), 1, 0i64) } == 0 {
-            await task::writable(try s.live());
+/// RFC 8305: how long an A answer waits for the AAAA one, and how long
+/// a connection attempt runs alone before the next starts beside it.
+const RESOLUTION_DELAY_MS: i64 = 50i64;
+const ATTEMPT_DELAY_MS: i64 = 250i64;
+
+/// Happy Eyeballs (RFC 8305) over `v6` and `v4`, `six` the family to try
+/// first; `lookups` still running add to them as they answer. Attempts
+/// start one by one, each `ATTEMPT_DELAY_MS` after the last (at once
+/// when one fails), and race: the first connection wins and the rest
+/// are closed, as are the attempts and lookups in flight when the task
+/// is cancelled. Throws the last attempt's error, else the lookup's.
+async fn eyeballs(host: str, v6: List<SocketAddr>, v4: List<SocketAddr>, six: bool, lookups: List<Lookup>) throws (IoError) -> TcpStream {
+    let socks: List<Sock> = List::new();
+    let addrs: List<SocketAddr> = List::new();
+    let won: Sock | none = none;
+    let last: IoError | none = none;
+    let lookup_err: IoError | none = none;
+    let started = false;
+    let next_at = Instant::now();
+    // When the A answer came with the AAAA one still out.
+    let a_at = Instant::now();
+    let _ = {
+        loop {
+            // Fold in the lookups that answered.
+            let i = 0usize;
+            while i < lookups.len() {
+                if !lookups[i].task.is_finished() {
+                    i += 1;
+                    continue;
+                }
+                let l = lookups.remove(i);
+                match await l.task {
+                    Result::Ok(found) => {
+                        for a in found {
+                            if a.is_ipv6() { v6.push(a); } else { v4.push(a); }
+                        }
+                    }
+                    Result::Err(e) => lookup_err = e,
+                }
+                if l.family == 4 { a_at = Instant::now(); }
+            }
+            let aaaa_out = false;
+            for l in lookups {
+                if l.family == 6 { aaaa_out = true; }
+            }
+            let now = Instant::now();
+            let hold_until = a_at + Duration::ms(RESOLUTION_DELAY_MS);
+            let hold = !started && aaaa_out && v6.len() == 0 && now < hold_until;
+            let left = v6.len() + v4.len();
+            if !hold && left > 0 && (socks.len() == 0 || now >= next_at) {
+                let a = if (six && v6.len() > 0) || v4.len() == 0 { v6.remove(0) } else { v4.remove(0) };
+                six = !a.is_ipv6();
+                started = true;
+                let (s, pending) = try connect_start(a) catch e {
+                    last = e;
+                    continue;
+                };
+                if !pending {
+                    let e = unsafe { nabi_net_sock_error(s.fd()) };
+                    if e >= 0 {
+                        won = s;
+                        break;
+                    }
+                    s.discard();
+                    last = IoError::from_os_code(-e, f"connect {a}");
+                    continue;
+                }
+                socks.push(s);
+                addrs.push(a);
+                next_at = now + Duration::ms(ATTEMPT_DELAY_MS);
+                continue;
+            }
+            if socks.len() == 0 && left == 0 && lookups.len() == 0 { break; }
+            // Wait for an attempt, a lookup or the next start.
+            let arms: List<AsyncFuture<()>> = List::new();
+            for s in socks {
+                let fd = s.fd();
+                arms.push(async { await task::writable(fd); });
+            }
+            for l in lookups {
+                let t = l.task;
+                arms.push(async { _ = await t; });
+            }
+            if hold {
+                arms.push(async { await task::sleep_until(hold_until); });
+            } else if left > 0 {
+                let at = next_at;
+                arms.push(async { await task::sleep_until(at); });
+            }
+            _ = await task::select(arms);
+            // Settle the attempts that finished.
+            let j = socks.len();
+            while j > 0 {
+                j -= 1;
+                let fd = socks[j].fd();
+                let r = unsafe { nabi_net_wait(fd, 1, 0i64) };
+                if r == 0 { continue; }
+                let s = socks.remove(j);
+                let a = addrs.remove(j);
+                let e = if r < 0 { r } else { unsafe { nabi_net_sock_error(fd) } };
+                if e >= 0 {
+                    won = s;
+                    break;
+                }
+                s.discard();
+                last = IoError::from_os_code(-e, f"connect {a}");
+                // A failed attempt makes room for the next at once.
+                next_at = Instant::now();
+            }
+            if won is Sock { break; }
         }
-    }
-    try connect_finish(s, addr)
+    } finally {
+        for s in socks { s.discard(); }
+        for l in lookups { l.cancel(); }
+    };
+    if let s: Sock = won { return TcpStream { sock: s }; }
+    if let e: IoError = last { throw e; }
+    if let e: IoError = lookup_err { throw e; }
+    throw IoError::new(IoErrorKind::NotFound, host + ": no addresses");
 }
 
 impl TcpStream {
@@ -87,17 +197,29 @@ impl TcpStream {
         try connect_wait(addr, dur.as_ns())
     }
 
-    /// `connect` that suspends the task during each handshake.
+    /// `connect` that suspends the task, never its worker, with Happy
+    /// Eyeballs (RFC 8305). A host name is looked up on the blocking
+    /// lane, AAAA and A apart: an A answer waits 50 ms for the AAAA one,
+    /// and attempts start as answers come. Addresses alternate between
+    /// IPv6 and IPv4, IPv6 first (for a list, the first address's
+    /// family); each attempt runs 250 ms alone before the next joins it.
+    /// The first to connect wins and the others are closed; when all
+    /// fail, the last attempt's error is thrown. Cancelling the task
+    /// closes the attempts and stops the lookups.
     pub async fn connect_async<A: ToSocketAddrs>(addr: A) throws (IoError) -> TcpStream {
-        let last = IoError::new(IoErrorKind::InvalidInput, "no address to use");
-        for a in try addr.to_socket_addrs() {
-            let s = try await connect_one_async(a) catch e {
-                last = e;
-                continue;
-            };
-            return s;
+        if let h: str = addr.lookup_name() {
+            let (name, port) = name_port(h);
+            let lookups = [Lookup::start(name, port, 6), Lookup::start(name, port, 4)];
+            return try await eyeballs(h, List::new(), List::new(), true, lookups);
         }
-        throw last;
+        let all = try addr.to_socket_addrs();
+        if all.len() == 0 { throw IoError::new(IoErrorKind::InvalidInput, "no address to use"); }
+        let v6: List<SocketAddr> = List::new();
+        let v4: List<SocketAddr> = List::new();
+        for a in all {
+            if a.is_ipv6() { v6.push(a); } else { v4.push(a); }
+        }
+        try await eyeballs(f"{all[0]}", v6, v4, all[0].is_ipv6(), List::new())
     }
 
     /// The remote end's address.
