@@ -176,34 +176,42 @@ const METHOD_GROUPS: usize = 4;
 /// `items` (each as `write` writes it) in `n` groups, each its item
 /// count and bytes.
 fn enc_groups<T>(items: &[T], n: usize, e: &mut Enc, write: impl Fn(&T, &mut Enc)) {
-    let each: Vec<Enc> = items
+    // All in one buffer: each item's end and size, the groups slices of it.
+    let mut all = Enc::new(e.spans);
+    all.lazy = e.lazy;
+    let ends: Vec<(usize, usize)> = items
         .iter()
         .map(|item| {
-            let mut ie = Enc::new(e.spans);
-            ie.lazy = e.lazy;
-            write(item, &mut ie);
-            ie
+            let lazy = all.lazy_bytes;
+            let start = all.buf.len();
+            write(item, &mut all);
+            let end = all.buf.len();
+            // Sized by what a read decodes (not the lazy values).
+            (end, end - start - (all.lazy_bytes - lazy))
         })
         .collect();
-    // Sized by what a read decodes (not the lazy values).
-    let size = |ie: &Enc| ie.buf.len() - ie.lazy_bytes;
-    let total: usize = each.iter().map(size).sum();
+    merge_files(&all, e);
+    let total: usize = ends.iter().map(|&(_, size)| size).sum();
     let per = total.div_ceil(n).max(1);
-    let mut groups: Vec<(u64, Vec<u8>, usize)> = Vec::new();
-    for ie in each {
-        if groups.last().is_none_or(|g| g.2 >= per) {
-            groups.push((0, Vec::new(), 0));
+    // (items, end)
+    let mut groups: Vec<(u64, usize)> = Vec::new();
+    let mut size = 0;
+    for &(end, s) in &ends {
+        if groups.is_empty() || size >= per {
+            groups.push((0, 0));
+            size = 0;
         }
         let g = groups.last_mut().expect("a group");
         g.0 += 1;
-        g.1.extend_from_slice(&ie.buf);
-        g.2 += size(&ie);
-        merge_files(&ie, e);
+        g.1 = end;
+        size += s;
     }
     e.u(groups.len() as u64);
-    for (n, bytes, _) in &groups {
-        e.u(*n);
-        e.bytes(bytes);
+    let mut start = 0;
+    for &(n, end) in &groups {
+        e.u(n);
+        e.bytes(&all.buf[start..end]);
+        start = end;
     }
 }
 
