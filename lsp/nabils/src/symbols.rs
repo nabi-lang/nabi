@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
-
 use nabic_ast::{FnDef, ImplDef, TyKind};
 use nabic_hir::{HirModule, HirTy};
 

@@ -4,10 +4,9 @@
 //! An item is a function's declaration, by file and keyword offset
 //! (`data`); every generic instance of it counts as it.
 
+use crate::symbols::{Decl, decls, own_files};
 #[allow(clippy::wildcard_imports)]
 use crate::*;
-
-use crate::symbols::{Decl, decls, own_files};
 use nabic_hir::HirFunction;
 
 /// The function the identifier at `off` of `text` (buffer `key` as `a`

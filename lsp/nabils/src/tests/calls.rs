@@ -1,9 +1,8 @@
 //! Call hierarchy.
 
+use crate::tests::symbols::{SHAPES, starts};
 #[allow(clippy::wildcard_imports)]
 use crate::tests::*;
-
-use crate::tests::symbols::{SHAPES, starts};
 
 fn calls(id: u32, method: &str, item: &Json) -> Json {
     request(id, method, Json::obj([("item", item.clone())]))
