@@ -1,0 +1,19 @@
+// expect-exit: 0
+// only-os: wasi
+// run-env: TZ=
+// expect-stdout:
+// UTC +00:00
+// JST-9 +09:00
+
+// WASI names no local zone: `TimeZone::local()` is `$TZ`'s, else UTC.
+use std::env;
+use std::time::{SystemTime, TimeZone};
+
+fn main() throws {
+    let t = SystemTime::from_unix(1720000000, 0);
+    let utc = TimeZone::local();
+    println(f"{utc} {utc.offset_at(t)}");
+    unsafe { try env::set_var("TZ", "JST-9") };
+    let jst = TimeZone::local();
+    println(f"{jst} {jst.offset_at(t)}");
+}

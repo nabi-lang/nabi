@@ -1,0 +1,21 @@
+// expect-exit: 0
+// only-os: windows android unknown
+// run-env: TZ=
+// expect-stdout:
+// local ok
+
+// With `TZ` empty, `TimeZone::local()` takes the zone the platform's
+// settings name: Windows' system zone (CLDR's tz name, else its rules),
+// Android's `persist.sys.timezone`, the JS host's `Intl` zone. Whichever
+// it is, it has a name and an offset, and `Zoned::now` reads it.
+use std::time::{SystemTime, TimeZone, Zoned};
+
+fn main() {
+    let local = TimeZone::local();
+    let name = local.name();
+    let off = local.offset_at(SystemTime::now()).secs();
+    let now = Zoned::now(local);
+    let ok = name != "" && !name.contains("\n") && off >= -14 * 3600 && off <= 14 * 3600
+        && (now.offset().secs() - off).abs() <= 3600;
+    println(if ok { "local ok" } else { f"local {local:?} {off}" });
+}

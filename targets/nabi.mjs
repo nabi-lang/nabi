@@ -4,7 +4,9 @@
 // line at a time), stdin reads `stdin` (bytes or text; default: none,
 // so at its end at once), clocks to `Date.now` / `performance.now`, randomness
 // to `crypto.getRandomValues`; every other import fails with ENOSYS, so
-// files, sockets and the rest are `IoErrorKind::Unsupported`.
+// files, sockets and the rest are `IoErrorKind::Unsupported`. The
+// runtime's own `nabi` import `time_zone` gives `TimeZone::local()` the
+// zone `Intl` and `Date` report.
 //
 // The module is a reactor: `main` runs the program, and the runtime
 // stays up after it for the module's other exports, its
@@ -51,6 +53,77 @@ function sleep(ms) {
     const end = performance.now() + ms;
     while (performance.now() < end);
   }
+}
+
+// `<+09>`, `<-0330>`: a numeric abbreviation of `east` seconds.
+function abbr(east) {
+  const m = Math.round(Math.abs(east) / 60);
+  const hh = String(Math.floor(m / 60)).padStart(2, "0");
+  return `<${east < 0 ? "-" : "+"}${hh}${m % 60 ? String(m % 60).padStart(2, "0") : ""}>`;
+}
+
+// `[-]h[:mm[:ss]]` of `secs`.
+function hms(secs) {
+  const s = Math.abs(secs);
+  let t = `${secs < 0 ? "-" : ""}${Math.floor(s / 3600)}`;
+  if (s % 3600) t += `:${String(Math.floor(s / 60) % 60).padStart(2, "0")}`;
+  if (s % 60) t += `:${String(s % 60).padStart(2, "0")}`;
+  return t;
+}
+
+// `Mm.w.d/time` of the wall-clock reading `ms` (as UTC fields).
+function ruleDay(ms) {
+  const d = new Date(ms);
+  const day = d.getUTCDate();
+  const days = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  const week = day + 7 > days ? 5 : Math.ceil(day / 7);
+  const secs = Math.round((((ms % 86400000) + 86400000) % 86400000) / 1000);
+  return `M${d.getUTCMonth() + 1}.${week}.${d.getUTCDay()}/${hms(secs)}`;
+}
+
+/// The local zone as `name\nrule`: the tz database name `Intl` reports
+/// and a POSIX `TZ` rule of the offsets and transitions `Date` gives for
+/// the year of `now` (one rule for every year: no history).
+export function localZone(now = Date.now()) {
+  let name = "";
+  try {
+    name = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+  } catch {}
+  // ICU's name for a zone it could not tell.
+  if (name === "Etc/Unknown") name = "";
+  const DAY = 86400000;
+  const off = (ms) => -new Date(ms).getTimezoneOffset() * 60;
+  const year = new Date(now).getUTCFullYear();
+  const end = Date.UTC(year + 1, 0, 1);
+  const changes = [];
+  let prev = off(Date.UTC(year, 0, 1));
+  for (let t = Date.UTC(year, 0, 1) + DAY; t <= end; t += DAY) {
+    const o = off(t);
+    if (o === prev) continue;
+    // The first second with the new offset.
+    let [lo, hi] = [t - DAY, t];
+    while (hi - lo > 1000) {
+      const mid = lo + Math.floor((hi - lo) / 2000) * 1000;
+      if (off(mid) === prev) lo = mid;
+      else hi = mid;
+    }
+    changes.push({ at: hi, after: o });
+    prev = o;
+  }
+  if (changes.length !== 2 || changes[0].after === changes[1].after) {
+    const o = off(now);
+    return `${name}\n${abbr(o)}${hms(-o)}`;
+  }
+  const dst = Math.max(changes[0].after, changes[1].after);
+  const std = Math.min(changes[0].after, changes[1].after);
+  const start = changes.find((c) => c.after === dst);
+  const stop = changes.find((c) => c.after === std);
+  // POSIX: daylight time starts at a standard-time reading and ends at
+  // a daylight-time one.
+  return (
+    `${name}\n${abbr(std)}${hms(-std)}${abbr(dst)}${hms(-dst)}` +
+    `,${ruleDay(start.at + std * 1000)},${ruleDay(stop.at + dst * 1000)}`
+  );
 }
 
 /// Instantiate `wasm` (bytes, a `WebAssembly.Module`, or a `Response` /
@@ -190,10 +263,20 @@ export async function load(wasm, { args = ["main"], env = {}, write = consoleWri
       return 0;
     },
   };
+  let zone;
   const imports = {
     wasi_snapshot_preview1: new Proxy(wasi, {
       get: (target, name) => target[name] ?? (() => ENOSYS),
     }),
+    nabi: {
+      // `TimeZone::local()`'s zone: up to `len` bytes at `buf`, its
+      // full length.
+      time_zone(buf, len) {
+        zone ??= enc.encode(localZone());
+        bytes(buf, Math.min(len, zone.length)).set(zone.subarray(0, len));
+        return zone.length;
+      },
+    },
   };
   const source = await wasm;
   const module =

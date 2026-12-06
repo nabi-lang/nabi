@@ -1,8 +1,14 @@
 // std::time::zone: `TimeZone` (UTC, a fixed offset, a POSIX `TZ`
 // rule or a tz database zone) and `Disambiguation`.
 
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "unknown"))]
+use bare::mem::GcBuf;
+#[cfg(target_os = "android")]
+use core::io::IoErrorKind;
 use std::env;
 use std::fs;
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "unknown"))]
+use std::sys::fetch;
 use std::time::SystemTime;
 use std::time::date::{civil_from_days, fdiv};
 use std::time::iso::parse_offset;
@@ -50,6 +56,13 @@ impl Local {
 // Default tz database locations; `TZDIR` replaces them.
 const ZONE_DIRS: [str; 4] = ["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo"];
 
+// Android's tz database, one file of every zone, as errors name it (the
+// runtime tries the tzdata APEX's copy first).
+#[cfg(target_os = "android")]
+const TZDATA: str = "/system/usr/share/zoneinfo/tzdata";
+#[cfg(not(target_os = "android"))]
+const TZDATA: str = "";
+
 // Names that mean UTC even with no database.
 const UTC_NAMES: [str; 10] = ["UTC", "Etc/UTC", "GMT", "Etc/GMT", "UCT", "Etc/UCT", "Universal", "Etc/Universal", "Zulu", "Etc/Zulu"];
 
@@ -81,9 +94,11 @@ impl TimeZone {
     }
 
     /// The zone `name` from the tz database (`Asia/Seoul`,
-    /// `America/New_York`), read from `$TZDIR` or `/usr/share/zoneinfo`.
+    /// `America/New_York`), read from `$TZDIR` or `/usr/share/zoneinfo`;
+    /// on Android also from the system's packed `tzdata` file.
     /// `UTC` and fixed offsets (`+09:00`) work without a database
-    /// (Windows and the browser have none); any other name then throws.
+    /// (Windows, the browser and WASI have none); any other name then
+    /// throws.
     pub fn get(name: str) throws (ValueError) -> TimeZone {
         if name == "UTC" || name == "Z" { return TimeZone::utc(); }
         if name.starts_with("+") || name.starts_with("-") {
@@ -109,13 +124,19 @@ impl TimeZone {
                 throw ValueError::new(f"{path}: {e.message()}");
             };
         }
+        if let data = tzdata(name, ref found_db) {
+            return try TimeZone::from_tzif(name, data) catch e: ValueError {
+                throw ValueError::new(f"{TZDATA}: {e.message()}");
+            };
+        }
         for u in UTC_NAMES {
             if name == u { return TimeZone { name, fixed: 0, abbr: "UTC", table: none }; }
         }
+        let places = if TZDATA == "" { dirs_text(dirs) } else { f"{dirs_text(dirs)}, {TZDATA}" };
         if !found_db {
-            throw ValueError::new(f"unknown time zone `{name}`: this system has no tz database in {dirs_text(dirs)}; without one only `UTC` and offsets such as `+09:00` work (set TZDIR to a tz database)");
+            throw ValueError::new(f"unknown time zone `{name}`: this system has no tz database in {places}; without one only `UTC` and offsets such as `+09:00` work (set TZDIR to a tz database)");
         }
-        throw ValueError::new(f"unknown time zone `{name}`: no such zone in {dirs_text(dirs)}");
+        throw ValueError::new(f"unknown time zone `{name}`: no such zone in {places}");
     }
 
     /// The zone `data` (a TZif file, as in the tz database) describes,
@@ -135,8 +156,19 @@ impl TimeZone {
     }
 
     /// The system's local zone: `$TZ` (a database name, a path or a POSIX
-    /// rule), else `/etc/localtime`, else UTC. On Windows, which has no
-    /// tz database, only a POSIX rule in `$TZ` works; otherwise UTC.
+    /// rule) when set, else what the platform says, else UTC. A `$TZ`
+    /// name no database has is the platform's zone when that has the
+    /// name, else UTC. The platforms:
+    /// - Linux, macOS, the BSDs: `/etc/localtime`.
+    /// - Windows: the zone of the system settings, named by its tz
+    ///   database name (CLDR's mapping), from `$TZDIR` when that holds a
+    ///   database, else as its current rules (bias and yearly daylight
+    ///   saving dates) applied to every year.
+    /// - Android: `persist.sys.timezone`, from the system's `tzdata`.
+    /// - The browser: the JS host's zone (`Intl`), as this year's offsets
+    ///   and transitions applied to every year.
+    /// - WASI: UTC.
+    ///
     /// Reads files: keep the result rather than calling it per use.
     pub fn local() -> TimeZone {
         let v = try env::var("TZ") catch _ { "" };
@@ -146,9 +178,17 @@ impl TimeZone {
                 if let z = load_file(zone_name_of(s), s) { return z; }
                 return TimeZone::utc();
             }
-            let z = try TimeZone::get(s) catch _ { try TimeZone::from_posix(s) catch _ { TimeZone::utc() } };
-            return z;
+            if let z = try? TimeZone::get(s) { return z; }
+            if let z = try? TimeZone::from_posix(s) { return z; }
+            // A name no database here has, which the platform's own zone
+            // carries (node's `TZ` reaches the program too).
+            if let z = platform_local() {
+                if z.name() == s { return z; }
+            }
+            return TimeZone::utc();
         }
+        if let z = platform_local() { return z; }
+        if cfg!(target_os = "wasi") { return TimeZone::utc(); }
         if let z = load_file(localtime_name(), "/etc/localtime") { return z; }
         TimeZone::utc()
     }
@@ -345,3 +385,43 @@ fn localtime_name() -> str {
     }
     "localtime"
 }
+
+/// The zone the platform's settings name, as the runtime reports it:
+/// `name`, or `name\nrule` with a POSIX rule for when no tz database
+/// has the name (Windows, the browser). `none` when it reports none.
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "unknown"))]
+fn platform_local() -> TimeZone | none {
+    let raw = try fetch(|b: GcBuf<u8>, at: usize, n: usize| unsafe { nabi_time_zone_local(b, at, n) }, "local time zone")
+        catch _ { return none; };
+    let text = try str::from_utf8(raw) catch _ { return none; };
+    if text == "" { return none; }
+    let name = text;
+    let rule = "";
+    if let i = text.find("\n") {
+        name = text[0:i];
+        rule = text[i + 1:text.len()];
+    }
+    if valid_name(name) {
+        if let z = try? TimeZone::get(name) { return z; }
+    }
+    if rule == "" { return none; }
+    let z = try TimeZone::from_posix(rule) catch _ { return none; };
+    if name == "" { return z; }
+    TimeZone { name, fixed: z.fixed, abbr: z.abbr, table: z.table }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "unknown")))]
+const fn platform_local() -> TimeZone | none { none }
+
+/// Zone `name`'s TZif from Android's tz database; `none` when it has no
+/// such zone. Sets `found` when there is a database.
+#[cfg(target_os = "android")]
+fn tzdata(name: str, ref found: bool) -> List<u8> | none {
+    try fetch(|b: GcBuf<u8>, at: usize, n: usize| unsafe { nabi_time_tzdata(name, b, at, n) }, name) catch e {
+        if e.kind() != IoErrorKind::Unsupported { found = true; }
+        return none;
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+const fn tzdata(_name: str, ref _found: bool) -> List<u8> | none { none }

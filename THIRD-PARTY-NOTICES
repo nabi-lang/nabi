@@ -20,6 +20,13 @@ Unicode Character Database 18.0.0
   License: Unicode License V3
   Text:    licenses/unicode.txt
 
+Unicode CLDR 49 (windowsZones.xml)
+  Where:   runtime/nabir/cldr/ in the source; the Windows zone to tz
+           database name table built from it is compiled into
+           lib/libnabir.a for the Windows targets.
+  License: Unicode License V3
+  Text:    licenses/unicode.txt
+
 Geist and Geist Mono (Vercel, with basement.studio)
   Where:   bin/nabi and bin/nabic (`nabi doc` writes them, with their
            license, into every documentation output).
