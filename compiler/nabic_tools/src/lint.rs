@@ -470,6 +470,7 @@ impl<'a> Cx<'a> {
                 span: at,
                 text,
                 title,
+                sure: true,
             }));
         }
     }
@@ -903,6 +904,7 @@ impl<'a> Cx<'a> {
                     },
                     text: "f".to_owned(),
                     title: "add the `f` prefix".to_owned(),
+                    sure: true,
                 })
             }),
         });
@@ -1190,6 +1192,7 @@ impl AstVisitor for Cx<'_> {
                         },
                         text: "_".to_owned(),
                         title: format!("write `_{name}`"),
+                        sure: true,
                     })
                 });
                 self.findings.push(Finding {

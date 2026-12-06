@@ -1058,6 +1058,7 @@ fn finish<'a>(
         &names.unknown_spans.take(),
         &generics_of,
         &names,
+        sources,
     );
     check_static_cycles(&mut module);
     check_value_types(&mut module);

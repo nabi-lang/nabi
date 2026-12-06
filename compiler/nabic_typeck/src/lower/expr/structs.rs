@@ -322,12 +322,14 @@ pub(crate) fn lower_struct_init(
             );
         }
         let help = ctx.type_help(&segs);
-        return ctx.unknown_name(
+        let e = ctx.unknown_name(
             Code::UNRESOLVED_TYPE,
             span,
             format!("cannot find struct `{written}` in this scope"),
-            help,
+            help.clone(),
         );
+        ctx.name_fixes_last(span, &segs, help.as_deref());
+        return e;
     };
     // Values lowered before the struct is known (generic inference);
     // reused below so each field expression is evaluated exactly once.

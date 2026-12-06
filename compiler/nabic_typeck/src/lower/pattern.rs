@@ -591,7 +591,9 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     ty.span,
                     format!("cannot find type `{name}` in this scope"),
                 );
-                ctx.help_last(ctx.type_help(&segs));
+                let help = ctx.type_help(&segs);
+                ctx.help_last(help.clone());
+                ctx.name_fixes_last(ty.span, &segs, help.as_deref());
                 if let Some(name) = binder {
                     ctx.declare_bound(name, HirTy::Unknown, pat.span);
                 }
@@ -999,8 +1001,9 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     Code::UNRESOLVED_TYPE,
                     pat.span,
                     format!("cannot find struct `{}` in this scope", segs.join("::")),
-                    help,
+                    help.clone(),
                 );
+                ctx.name_fixes_last(pat.span, &segs, help.as_deref());
                 return HirPattern::Wildcard;
             };
             // `Q { .. }` (`type Q = P<f64>`) on a `P` of open arguments fixes them.
@@ -1571,7 +1574,7 @@ fn binds_const(ctx: &LowerCtx<'_>, name: &str, scrut_ty: &HirTy, at: nabic_diagn
         // Only a unit variant is a drop-in replacement for the name.
         if v.arity == 0 && ctx.src(at) == Some(name) {
             let text = format!("{base}::{}", v.name);
-            ctx.fix_last(at, text.clone(), format!("write `{text}`"));
+            ctx.sure_fix_last(at, text.clone(), format!("write `{text}`"));
         }
         return;
     };
