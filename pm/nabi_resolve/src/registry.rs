@@ -23,6 +23,9 @@
 //! API, checks it, and fetches the git source only when there is none. A
 //! dependency without `registry` is on the same index.
 //!
+//! An index `sparse+https://<host>/<path>` (or a mirror of that form) is
+//! the same files over HTTP, each fetched when first read (`sparse`).
+//!
 //! A bare requirement means [`DEFAULT`]. `$NABI_HOME/sources.nabion`
 //! fetches an index from a mirror instead (`Sources { replace: {
 //! "<index>": "<mirror>" } }`); the lock still names the index.

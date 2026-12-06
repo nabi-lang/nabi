@@ -384,6 +384,21 @@ fn self_dependency_is_rejected() {
 /// version publishes once. Every request goes to `log` as
 /// `<method> <path> [<Authorization>] <body>`.
 pub(crate) fn fake_api(log: Arc<Mutex<Vec<String>>>) -> u16 {
+    serve_api(log, None)
+}
+
+/// `fake_api`, also serving the files of `index` as a sparse index at
+/// `/index/`: config.nabion with a `Last-Modified`, the others with an
+/// `ETag`, each a 304 to a request that has it. A conditional request
+/// goes to the log with its header in the brackets.
+pub(crate) fn fake_api_index(log: Arc<Mutex<Vec<String>>>, index: PathBuf) -> u16 {
+    serve_api(log, Some(index))
+}
+
+/// The `Last-Modified` of `fake_api_index`'s config.nabion.
+const MODIFIED: &str = "Tue, 01 Dec 2026 00:00:00 GMT";
+
+fn serve_api(log: Arc<Mutex<Vec<String>>>, index: Option<PathBuf>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -394,6 +409,7 @@ pub(crate) fn fake_api(log: Arc<Mutex<Vec<String>>>) -> u16 {
             let mut start = String::new();
             reader.read_line(&mut start).unwrap();
             let (mut auth, mut len) = (String::new(), 0);
+            let (mut etag, mut since) = (String::new(), String::new());
             loop {
                 let mut header = String::new();
                 reader.read_line(&mut header).unwrap();
@@ -403,6 +419,8 @@ pub(crate) fn fake_api(log: Arc<Mutex<Vec<String>>>) -> u16 {
                 match key.to_ascii_lowercase().as_str() {
                     "authorization" => value.clone_into(&mut auth),
                     "content-length" => len = value.parse().unwrap(),
+                    "if-none-match" => value.clone_into(&mut etag),
+                    "if-modified-since" => value.clone_into(&mut since),
                     _ => {}
                 }
             }
@@ -411,6 +429,44 @@ pub(crate) fn fake_api(log: Arc<Mutex<Vec<String>>>) -> u16 {
             let body = String::from_utf8(body).unwrap();
             let mut words = start.split(' ');
             let (method, path) = (words.next().unwrap(), words.next().unwrap());
+            if let (Some(dir), Some(rel)) = (&index, path.strip_prefix("/index/")) {
+                let cond = match (etag.is_empty(), since.is_empty()) {
+                    (false, _) => format!("If-None-Match: {etag}"),
+                    (_, false) => format!("If-Modified-Since: {since}"),
+                    _ => String::new(),
+                };
+                log.lock()
+                    .unwrap()
+                    .push(format!("{method} {path} [{cond}]"));
+                let reply = match fs::read(dir.join(rel)) {
+                    Ok(body) if rel == "config.nabion" => {
+                        let head = format!("Last-Modified: {MODIFIED}\r\n");
+                        if since == MODIFIED {
+                            (304, head, Vec::new())
+                        } else {
+                            (200, head, body)
+                        }
+                    }
+                    Ok(body) => {
+                        let tag = format!("\"{}\"", sha256_hex(&body));
+                        let head = format!("ETag: {tag}\r\n");
+                        if etag == tag {
+                            (304, head, Vec::new())
+                        } else {
+                            (200, head, body)
+                        }
+                    }
+                    Err(_) => (404, String::new(), Vec::new()),
+                };
+                let (code, head, body) = reply;
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 {code} X\r\n{head}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = conn.write_all(&body);
+                continue;
+            }
             log.lock()
                 .unwrap()
                 .push(format!("{method} {path} [{auth}] {body}"));
@@ -1428,5 +1484,129 @@ pub(crate) fn serve_dir(dir: PathBuf) -> u16 {
 
 #[cfg(unix)]
 pub(crate) fn sha256_of(path: &Path) -> String {
-    nabic_core::hash::hex(&nabic_core::hash::sha256(&fs::read(path).unwrap()))
+    sha256_hex(&fs::read(path).unwrap())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    nabic_core::hash::hex(&nabic_core::hash::sha256(bytes))
+}
+
+/// A sparse index over HTTP (`fake_api_index`) as the default index's
+/// mirror: only the files resolution reads are fetched, later only
+/// conditionally; --offline reads the cached ones; the lock names the
+/// index.
+#[test]
+fn sparse_index() {
+    let root = scratch("sparse");
+    let home = root.join("home");
+    let index = local_index(&root, &home);
+    let reg = index.display().to_string();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let port = fake_api_index(log.clone(), index);
+    let url = format!("sparse+http://127.0.0.1:{port}/index");
+    let home2 = root.join("home2");
+    mirror(&home2, &url);
+    let taken = || std::mem::take(&mut *log.lock().unwrap());
+
+    let app = root.join("app");
+    write(
+        &app.join("src/main.nabi"),
+        "use geom::two;\nprintln(f\"{two()}\");\n",
+    );
+    write(&app.join("nabi.nabion"), APP0);
+    ok(&nabi(&home2, &app, &["add", "geom"]));
+    let lock = read(&app.join("nabi.lock"));
+    assert_eq!(locked_packages(&lock), ["geom@0.3.0", "num@1.1.0"]);
+    assert!(
+        lock.contains(&format!("source: Dep::registry({})", q(DEFAULT))) && !lock.contains(&url),
+        "{lock}"
+    );
+    // `add` and the resolution after it each fetch what they read: once
+    // in full, then conditionally.
+    let mut first: Vec<String> = taken()
+        .iter()
+        .map(|l| l.split(" [").next().unwrap().to_owned())
+        .collect();
+    first.sort();
+    first.dedup();
+    assert_eq!(
+        first,
+        [
+            "GET /index/3/n/num",
+            "GET /index/config.nabion",
+            "GET /index/ge/om/geom",
+        ]
+    );
+    let cache = home2.join("cache/registry/sparse");
+    assert!(cache.is_dir() && !home2.join("cache/registry/db").exists());
+
+    // Locked and cached: no request.
+    assert_eq!(ok(&nabi(&home2, &app, &["-q", "run"])), "2\n");
+    assert_eq!(taken(), Vec::<String>::new());
+
+    // `update` asks again with the validators: 304s.
+    ok(&nabi(&home2, &app, &["update"]));
+    let again = taken();
+    assert!(
+        again.contains(&format!(
+            "GET /index/config.nabion [If-Modified-Since: {MODIFIED}]"
+        )),
+        "{again:?}"
+    );
+    assert!(
+        again
+            .iter()
+            .any(|l| l.starts_with("GET /index/ge/om/geom [If-None-Match: \"")),
+        "{again:?}"
+    );
+
+    // A new version in the index: a 200, taken by `update`.
+    let num = root.join("num");
+    package(&num, "num", "1.1.5", "", &[("src/lib.nabi", ONE)]);
+    ok(&nabi(&home, &num, &["publish", "--index-dir", &reg]));
+    ok(&nabi(&home2, &app, &["update", "num"]));
+    assert!(locked_packages(&read(&app.join("nabi.lock"))).contains(&"num@1.1.5".to_owned()));
+    assert!(read(&cache.join(sparse_dir(&cache)).join("3/n/num")).contains("1.1.5"));
+    taken();
+
+    // --offline: the cached files, no request.
+    ok(&nabi(&home2, &app, &["--offline", "deps"]));
+    assert_eq!(taken(), Vec::<String>::new());
+
+    // A package the index lacks: a 404, no file.
+    fails(
+        &nabi(&home2, &app, &["add", "nope"]),
+        "no package named `nope`",
+    );
+    assert!(taken().contains(&"GET /index/no/pe/nope []".to_owned()));
+
+    // Not a sparse index; not https.
+    let other = format!("sparse+http://127.0.0.1:{port}/other");
+    fails(
+        &nabi(&home2, &app, &["add", "geom", "--registry", &other]),
+        "/other/config.nabion is not there (not a sparse index; check the url)",
+    );
+    fails(
+        &nabi(
+            &home2,
+            &app,
+            &[
+                "add",
+                "geom",
+                "--registry",
+                "sparse+http://example.com/index",
+            ],
+        ),
+        "a sparse index is `sparse+https://..`, not `sparse+http://example.com/index`",
+    );
+}
+
+/// The one index directory below `cache`.
+fn sparse_dir(cache: &Path) -> PathBuf {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(cache)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(dirs.len(), 1, "{dirs:?}");
+    dirs.remove(0)
 }
