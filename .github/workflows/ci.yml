@@ -769,10 +769,10 @@ jobs:
             echo "PR #$n: queued $c matches head $head"
           done
 
-  # bench/bench.py's gates, nightly on macos-arm64 (instructions retired
-  # without perf): a cold standard library build within its instruction
-  # budget and bench/threads.nabi's speedups on 1-8 threads
-  # (bench/budgets.json). The record is uploaded, not committed.
+  # bench/bench.py's gates, nightly on macos-arm64: bench/threads.nabi's
+  # speedups on 1-8 threads (bench/budgets.json). The hosted runner has
+  # no instruction counter, so the compile budgets are checked on a
+  # machine with one. The record is uploaded, not committed.
   bench:
     name: Bench instruction budgets (macos-arm64)
     needs: [plan, check]

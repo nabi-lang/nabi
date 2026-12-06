@@ -77,8 +77,10 @@ Each run appends one JSON line to `bench/history.jsonl`: the git commit
 (and whether the tree was dirty), commit subject, date, host, run count
 and the results by benchmark (`c/<name>` for the C programs). The table
 printed at the end compares against the previous line of the history:
-the change in instructions (user time when no instruction count is
-available) above the threshold is flagged `REGRESSION`; `vs C` is the
+the change in instructions above the threshold is flagged `REGRESSION`
+(user time when neither line has instruction counts; a line with them
+came from another machine, so user time against it is shown, not
+flagged); `vs C` is the
 Nabi / C instruction ratio. A Nabi program whose output differs from its C
 counterpart is flagged `OUTPUT MISMATCH`. Either makes the exit status 1.
 

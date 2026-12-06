@@ -9,16 +9,21 @@
 // next `await` like a `return`, running `finally` but never entering a
 // `catch` inside the task (cancellation is not a catchable error). The
 // awaiting side gets `CancellationError` from `try await t.join()`.
+// `main` cancels only once the task runs: one cancelled before its
+// first poll never runs at all (218_cancel_before_poll_never_runs).
 async fn forever() throws (task::CancellationError) -> i32 {
     while true { await task::sleep(Duration::ms(1)); }
     0
 }
 
 async fn main() {
+    let started = Atomic::new(0);
     let t = task::spawn(async {
+        started.store(1);
         let r = { try await forever() catch _ { println("caught inside (wrong)"); 1 } } finally { println("finally"); };
         r
     });
+    while started.load() == 0 { await task::sleep(Duration::ms(1)); }
     await task::sleep(Duration::ms(5));
     t.cancel();
     let c = t.is_cancelled();

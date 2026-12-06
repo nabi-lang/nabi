@@ -334,7 +334,9 @@ fn any_cast(
     span: nabic_diagnostic::Span,
 ) -> HirExpr {
     let out = HirTy::sum([t.clone(), HirTy::None]);
-    if !matches!(out, HirTy::Sum(_)) {
+    // An argument that failed to type (already reported) has no `any`
+    // to dispatch on.
+    if !matches!(out, HirTy::Sum(_)) || !matches!(v.ty, HirTy::AnyTrait(_)) {
         return poison(span);
     }
     let any = v.ty.clone();
