@@ -1,0 +1,57 @@
+// skip-target: powerpc64le-unknown-linux-gnu riscv32imac-unknown-none-elf wasm32-wasip2 wasm32-wasip1-threads wasm32-unknown-unknown
+// expect-exit: 0
+// expect-stdout:
+// Captured
+// leaf 35 true
+// mid 40 true
+// main 44 true
+// 3 frames
+// true true
+// Disabled 0
+// disabled backtrace (set NABI_BACKTRACE=1 to capture one)
+
+// `Backtrace::force_capture` lists the calls in progress, innermost
+// first, from its caller on, each with the line of its call;
+// `Backtrace::capture` takes nothing while `NABI_BACKTRACE` is unset.
+
+use std::backtrace::{Backtrace, BacktraceStatus};
+
+fn file_ok(f: str | none) -> bool {
+    match f {
+        p: str => p.ends_with("909_6_2_backtrace_capture.nabi"),
+        none => false,
+    }
+}
+
+fn shown(l: u32 | none) -> u32 {
+    match l {
+        n: u32 => n,
+        none => 0,
+    }
+}
+
+#[inline(never)]
+fn leaf() -> Backtrace {
+    Backtrace::force_capture()
+}
+
+#[inline(never)]
+fn mid() -> Backtrace {
+    leaf()
+}
+
+fn main() {
+    let bt = mid();
+    println(f"{bt.status():?}");
+    for f in bt.frames() {
+        println(f"{f.name} {shown(f.line)} {file_ok(f.file)}");
+    }
+    println(f"{bt.frames().len()} frames");
+    let text = f"{bt}";
+    let head = text.starts_with("   0: leaf\n             at ");
+    println(f"{head} {text.contains("909_6_2_backtrace_capture.nabi:40\n")}");
+    let off = Backtrace::capture();
+    assert(off.status() == BacktraceStatus::Disabled);
+    println(f"{off.status():?} {off.frames().len()}");
+    print(f"{off}");
+}

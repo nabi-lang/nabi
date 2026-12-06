@@ -4,6 +4,43 @@
 use crate::lower::*;
 
 impl FnLower<'_, '_> {
+    /// Where the line table puts the positions of each scope (`Func::files`):
+    /// `(scope, file, 0)`, or in an inlined body `(scope, file, line)` of
+    /// the outermost call in this function, so a frame's line is in the
+    /// function it names.
+    pub(crate) fn scope_places(&self) -> Vec<(u32, u32, u32)> {
+        let f = self.f;
+        let mut parent: HashMap<u32, u32> = HashMap::default();
+        let mut out: Vec<(u32, u32, u32)> = Vec::new();
+        for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+            if let Statement::Loc(sp, sc) = s {
+                if let std::collections::hash_map::Entry::Vacant(e) = parent.entry(sc.id) {
+                    e.insert(sc.parent);
+                    out.push((sc.id, sp.file, 0));
+                }
+            }
+        }
+        let sites: HashMap<u32, &nabic_mir::Inlined> =
+            f.dbg.inlined.iter().map(|i| (i.scope, i)).collect();
+        for i in &f.dbg.inlined {
+            parent.insert(i.scope, i.parent);
+        }
+        for x in &mut out {
+            let (mut s, mut site) = (x.0, None);
+            for _ in 0..=parent.len() {
+                if s == 0 {
+                    break;
+                }
+                site = sites.get(&s).copied().or(site);
+                s = parent.get(&s).copied().unwrap_or(0);
+            }
+            if let Some(i) = site.filter(|i| i.call.line != 0) {
+                (x.1, x.2) = (i.call.file, i.call.line);
+            }
+        }
+        out
+    }
+
     /// The `-g` description of this function: its scopes (by first
     /// position) and named locals; optimized, also the bodies inlined and
     /// the locals whose assignments went (`MirFunction::dbg`).

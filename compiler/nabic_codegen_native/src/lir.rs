@@ -433,6 +433,7 @@ pub enum Inst {
 
 /// One function of LIR.
 #[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Func {
     pub sym: SymId,
     /// `(size, align)` of each slot.
@@ -455,9 +456,17 @@ pub struct Func {
     /// Every slot keeps its own bytes: a hot build, whose frame info
     /// names one type per root word.
     pub fixed: bool,
-    /// With `track`, after `regalloc::prepare`: `(instruction, line,
-    /// column, scope)` positions, each before its instruction.
+    /// With `track` or `lines`, after `regalloc::prepare`:
+    /// `(instruction, line, column, scope)` positions, each before its
+    /// instruction.
     pub rows: Vec<(usize, u32, u32, u32)>,
+    /// Above `-O0`: positions come back as `rows` for the backtrace line
+    /// table (`FnRange::lines`), `-g` or not.
+    pub lines: bool,
+    /// Where the line table puts each scope's positions
+    /// (`FnLower::scope_places`): `(scope, file, line)`, `line` 0 for
+    /// the position's own.
+    pub files: Vec<(u32, u32, u32)>,
     /// The shadow-stack frame's slot and the slots it roots.
     pub gc_frame: Option<(Slot, Vec<Slot>)>,
     /// Labels of rarely run blocks (slow paths of polls, allocation,
@@ -596,6 +605,8 @@ impl Func {
             track: self.track,
             fixed: self.fixed,
             rows: self.rows.clone(),
+            lines: self.lines,
+            files: self.files.clone(),
             gc_frame: self.gc_frame.clone(),
             cold: self.cold.clone(),
             byref: self.byref.clone(),

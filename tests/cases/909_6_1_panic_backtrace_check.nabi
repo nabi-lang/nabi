@@ -1,0 +1,36 @@
+// run-env: NABI_BACKTRACE=1
+// skip-target: powerpc64le-unknown-linux-gnu riscv32imac-unknown-none-elf wasm32-wasip2 wasm32-wasip1-threads wasm32-unknown-unknown
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at *
+// expect-stderr: attempt to divide by zero
+// expect-stderr: stack backtrace:
+// expect-stderr: 0: share
+// expect-stderr: at *909_6_1_panic_backtrace_check.nabi:26
+// expect-stderr: 1: main
+// expect-stderr: at *909_6_1_panic_backtrace_check.nabi:35
+// expect-stderr: note: some details are omitted, run with `NABI_BACKTRACE=full` for a verbose backtrace.
+// expect-stdout:
+// 5
+
+// A failed runtime check names the line of the check in its frame, not
+// the last line before the code that reports it.
+
+#[inline(never)]
+fn share(total: i64, n: i64) -> i64 {
+    let base = total + 1;
+    if base < 0 {
+        return 0;
+    }
+    let more = base * 2;
+    let each = more - base - 1;
+    let q = each / n;
+    let r = q + base;
+    r - base
+}
+
+fn main() {
+    let total = 10;
+    println(f"{share(total, 2)}");
+    let n = total - 10;
+    println(f"{share(total, n)}");
+}

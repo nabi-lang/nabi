@@ -302,6 +302,8 @@ pub struct Obj {
     /// A hot build's shadow-frame functions, by symbol, with their
     /// `FrameInfo` when they have one (`roots::frame`).
     pub hot_frames: HashMap<SymId, Option<SymId>>,
+    /// The backtrace line table (`lines`), when a function has a row.
+    pub lines: Option<Vec<u8>>,
     /// Mach-O `LC_BUILD_VERSION`: platform and packed minimum OS;
     /// `None` is macOS 11.0.
     pub build_version: Option<(u32, u32)>,

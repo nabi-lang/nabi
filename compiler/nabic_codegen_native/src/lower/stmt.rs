@@ -343,6 +343,10 @@ impl FnLower<'_, '_> {
             }
             Statement::Loc(sp, scope) => {
                 self.at = *sp;
+                self.at_scope = scope.id;
+                if self.out.files.is_empty() {
+                    self.out.files = self.scope_places();
+                }
                 self.push(Inst::Line(sp.line, sp.col.max(1), scope.id));
             }
             Statement::RawStore {

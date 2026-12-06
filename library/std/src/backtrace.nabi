@@ -1,0 +1,171 @@
+//! std::backtrace - the calls in progress on this thread, captured where
+//! the program asks: each frame's function and, from the line table every
+//! native build carries, the `path:line` of the call.
+//!
+//! `Backtrace::capture` honours `NABI_BACKTRACE` as a panic's report
+//! does (unset or `0`: nothing is captured), so it costs nothing in a
+//! program that does not ask for backtraces; `Backtrace::force_capture`
+//! captures always. Only compiled Nabi frames are listed, innermost
+//! first; a target without a frame walk (wasm32, no OS) captures none
+//! and says `Unsupported`.
+
+use bare::mem::{GcBuf, buf_get, buf_new};
+
+extern "nabi" {
+    fn nabi_backtrace_mode() -> i32;
+    fn nabi_backtrace_capture(out: GcBuf<usize>, cap: usize) -> usize;
+    fn nabi_backtrace_name(pc: usize) -> str;
+    fn nabi_backtrace_file(pc: usize) -> str;
+    fn nabi_backtrace_line(pc: usize) -> u32;
+}
+
+/// The most frames a capture keeps.
+const MAX_FRAMES: usize = 256;
+
+/// One call in progress.
+#[derive(Clone)]
+pub struct Frame {
+    /// The return address into the function (where the call returns).
+    pub address: usize;
+    /// The function's path: `main`, `app::parse::{closure#0}`.
+    pub name: str;
+    /// The source path and line of the call, when the line table has a
+    /// row there.
+    pub file: str | none;
+    pub line: u32 | none;
+}
+
+/// `name`, then ` at path:line` when the position is known.
+impl Display for Frame {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(self.name);
+        if let p: str = self.file {
+            try f.write_str(f" at {p}");
+            if let l: u32 = self.line { try f.write_str(f":{l}"); }
+        }
+    }
+}
+
+impl Debug for Frame {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(f"Frame({self.name:?}, {self.file:?}, {self.line:?})")
+    }
+}
+
+/// Whether a `Backtrace` holds the stack.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BacktraceStatus {
+    /// The frames were captured.
+    Captured,
+    /// `NABI_BACKTRACE` is unset or `0` (`Backtrace::capture` only).
+    Disabled,
+    /// This target has no frame walk, or the program was not linked with
+    /// Nabi's function table.
+    Unsupported,
+}
+
+/// The calls in progress on a thread when it was captured, innermost
+/// first.
+///
+/// ```nabi
+/// use std::backtrace::{Backtrace, BacktraceStatus};
+///
+/// let bt = Backtrace::force_capture();
+/// if bt.status() == BacktraceStatus::Captured {
+///     assert(bt.frames()[0].name == "main");
+/// }
+/// ```
+#[derive(Clone)]
+pub struct Backtrace {
+    status: BacktraceStatus;
+    frames: List<Frame>;
+}
+
+impl Backtrace {
+    /// The current stack when `NABI_BACKTRACE` is `1` or `full`;
+    /// otherwise an empty, `Disabled` one.
+    pub fn capture() -> Backtrace {
+        if unsafe { nabi_backtrace_mode() } == 0 {
+            return Backtrace { status: BacktraceStatus::Disabled, frames: [] };
+        }
+        take()
+    }
+
+    /// The current stack, whatever `NABI_BACKTRACE` says.
+    pub fn force_capture() -> Backtrace { take() }
+
+    /// An empty backtrace, `Disabled`.
+    pub fn disabled() -> Backtrace {
+        Backtrace { status: BacktraceStatus::Disabled, frames: [] }
+    }
+
+    /// Whether the frames were captured.
+    pub const fn status(self) -> BacktraceStatus { self.status }
+
+    /// The frames, innermost first (the caller of `capture` is the
+    /// first).
+    pub const fn frames(self) -> List<Frame> { self.frames }
+}
+
+/// The stack as a panic's report prints it: a numbered line per frame,
+/// its position below it.
+impl Display for Backtrace {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        match self.status {
+            BacktraceStatus::Disabled => {
+                try f.write_str("disabled backtrace (set NABI_BACKTRACE=1 to capture one)\n");
+                return;
+            }
+            BacktraceStatus::Unsupported => {
+                try f.write_str("unsupported backtrace\n");
+                return;
+            }
+            BacktraceStatus::Captured => {}
+        }
+        let i = 0usize;
+        for fr in self.frames {
+            try f.write_str(f"{i:>4}: {fr.name}\n");
+            if let p: str = fr.file {
+                match fr.line {
+                    l: u32 => try f.write_str(f"             at {p}:{l}\n"),
+                    none => try f.write_str(f"             at {p}\n"),
+                }
+            }
+            i += 1;
+        }
+    }
+}
+
+impl Debug for Backtrace {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(f"Backtrace({self.status:?}, {self.frames.len()} frames)")
+    }
+}
+
+/// The calls in progress, `capture`'s own left out.
+#[inline(never)]
+fn take() -> Backtrace {
+    let buf: GcBuf<usize> = unsafe { buf_new(MAX_FRAMES) };
+    let n = unsafe { nabi_backtrace_capture(buf, MAX_FRAMES) };
+    if n == 0 {
+        return Backtrace { status: BacktraceStatus::Unsupported, frames: [] };
+    }
+    let frames: List<Frame> = List::with_capacity(n);
+    for i in 0..n {
+        let pc = unsafe { buf_get(buf, i) };
+        let name = unsafe { nabi_backtrace_name(pc) };
+        // This module's frames lead: the caller's comes first.
+        if frames.is_empty() && name.starts_with("std::backtrace::") { continue; }
+        let file = unsafe { nabi_backtrace_file(pc) };
+        // The C entry around `main` repeats its name, without a line.
+        if file.is_empty() && !frames.is_empty() && frames[frames.len() - 1].name == name { continue; }
+        let line = unsafe { nabi_backtrace_line(pc) };
+        frames.push(Frame {
+            address: pc,
+            name,
+            file: if file.is_empty() { none } else { file },
+            line: if line == 0 { none } else { line },
+        });
+    }
+    Backtrace { status: BacktraceStatus::Captured, frames }
+}

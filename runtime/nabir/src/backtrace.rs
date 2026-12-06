@@ -1,15 +1,19 @@
-//! Panic backtraces (`NABI_BACKTRACE=1` or `full`): the frame-pointer
-//! chain of compiled code from the panicking call, named by the
-//! function table the linker writes (`nabi_backtrace_symbols` says
-//! where it is).
+//! Backtraces: the frame-pointer chain of compiled code, named and
+//! placed (`path:line`) by the function table the linker writes
+//! (`nabi_backtrace_symbols` says where it is). A panic prints its own
+//! (`NABI_BACKTRACE=1` or `full`); `std::backtrace` captures one
+//! (`nabi_backtrace_capture`) and resolves its frames.
 //!
-//! The panic entry points compiled code calls are small assembly stubs
-//! that save the caller's frame pointer and return address before the
-//! Rust code runs (the runtime itself keeps no frame pointers). Every
-//! function nabic emits keeps one; the walk stops at the first return
-//! address outside the table, before reading a frame it cannot trust.
+//! The panic entry points and the capture compiled code calls are small
+//! assembly stubs that hand over the caller's frame pointer and return
+//! address before the Rust code runs (the runtime itself keeps no frame
+//! pointers). Every function nabic emits keeps one; the walk stops at
+//! the first return address outside the table, before reading a frame
+//! it cannot trust.
 
+use crate::str::{NabiStr, build};
 use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use nabir_common::header::HEADER_SIZE;
 
 /// The function table's address less this word's own, written by the
 /// linker; 1: no table (the link was not nabi's).
@@ -22,14 +26,20 @@ pub(crate) struct Frame([AtomicUsize; 2]);
 
 pub(crate) static FRAME: Frame = Frame([AtomicUsize::new(0), AtomicUsize::new(0)]);
 
-/// One table entry: start (from the table), size, name offset, length.
-#[derive(Clone, Copy)]
-struct Entry(i32, u32, u32, u32);
-
-/// The linker's table: entries and names.
+/// The linker's table (`nabild::trace` has the layout).
 struct Table {
     base: usize,
     n: usize,
+    files: usize,
+    nfiles: usize,
+}
+
+/// What the table says of a code address.
+struct Place {
+    name: &'static [u8],
+    /// Path and line, when the function has a line table and a row
+    /// covers the address.
+    at: Option<(&'static [u8], u32)>,
 }
 
 impl Table {
@@ -40,37 +50,123 @@ impl Table {
         }
         let base = (&raw const nabi_backtrace_symbols as usize).wrapping_add_signed(d);
         // SAFETY: the linker put the table's header at `base`.
-        let (n, version) = unsafe { (word(base), word(base + 4)) };
-        (version == 1).then_some(Self {
+        let (n, version, files, nfiles) =
+            unsafe { (word(base), word(base + 4), word(base + 8), word(base + 12)) };
+        (version == 2).then_some(Self {
             base,
             n: n as usize,
+            files: files as usize,
+            nfiles: nfiles as usize,
         })
     }
 
-    const fn entry(&self, i: usize) -> Entry {
-        let at = self.base + 8 + 16 * i;
+    /// Entry `i`'s word `k`: start (from the table), size, name offset,
+    /// name length, line table offset.
+    const fn field(&self, i: usize, k: usize) -> u32 {
         // SAFETY: `i < n`, inside the table.
-        unsafe { Entry(word(at) as i32, word(at + 4), word(at + 8), word(at + 12)) }
+        unsafe { word(self.base + 16 + 20 * i + 4 * k) }
     }
 
-    /// The name of the function holding `pc`.
-    fn name(&self, pc: usize) -> Option<&'static [u8]> {
+    /// `len` bytes at table offset `off`.
+    const fn bytes(&self, off: u32, len: u32) -> &'static [u8] {
+        // SAFETY: names and paths lie in the table, as the linker wrote
+        // them.
+        unsafe {
+            core::slice::from_raw_parts((self.base + off as usize) as *const u8, len as usize)
+        }
+    }
+
+    /// The function holding `pc`, and the source line there.
+    fn place(&self, pc: usize) -> Option<Place> {
         let rel = pc.wrapping_sub(self.base) as isize;
         let (mut lo, mut hi) = (0, self.n);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if self.entry(mid).0 as isize <= rel {
+            if self.field(mid, 0) as i32 as isize <= rel {
                 lo = mid + 1;
             } else {
                 hi = mid;
             }
         }
-        let e = self.entry(lo.checked_sub(1)?);
-        let off = rel - e.0 as isize;
-        // SAFETY: names lie in the table, as the linker wrote them.
-        (off >= 0 && (off as usize) < e.1 as usize).then(|| unsafe {
-            core::slice::from_raw_parts((self.base + e.2 as usize) as *const u8, e.3 as usize)
+        let i = lo.checked_sub(1)?;
+        let off = rel - self.field(i, 0) as i32 as isize;
+        if off < 0 || off as usize >= self.field(i, 1) as usize {
+            return None;
+        }
+        Some(Place {
+            name: self.bytes(self.field(i, 2), self.field(i, 3)),
+            at: self.line(self.field(i, 4), off as u64),
         })
+    }
+
+    /// The row of line table `lines` (a table offset; 0: none) covering
+    /// code offset `off`: path and line.
+    fn line(&self, lines: u32, off: u64) -> Option<(&'static [u8], u32)> {
+        if lines == 0 {
+            return None;
+        }
+        let mut at = self.base + lines as usize;
+        let n = uleb(&mut at);
+        let (mut pc, mut file, mut line) = (0u64, u64::MAX, 0i64);
+        let mut found = None;
+        for _ in 0..n {
+            let d = uleb(&mut at);
+            if d & 1 != 0 {
+                file = uleb(&mut at);
+            }
+            line += sleb(&mut at);
+            pc += d >> 1;
+            if pc > off {
+                break;
+            }
+            found = Some((file, line));
+        }
+        let (file, line) = found?;
+        let file = usize::try_from(file).ok().filter(|&f| f < self.nfiles)?;
+        let p = self.files + 8 * file;
+        // SAFETY: the file entries lie in the table.
+        let (o, len) = unsafe { (word(self.base + p), word(self.base + p + 4)) };
+        Some((self.bytes(o, len), u32::try_from(line).ok()?))
+    }
+}
+
+/// A ULEB128 of the table at `*at`, which it moves past.
+fn uleb(at: &mut usize) -> u64 {
+    let mut v = 0u64;
+    let mut shift = 0;
+    loop {
+        // SAFETY: the line tables lie in the table, as the linker wrote
+        // them.
+        let b = unsafe { (*at as *const u8).read() };
+        *at += 1;
+        if shift < 64 {
+            v |= u64::from(b & 0x7f) << shift;
+        }
+        shift += 7;
+        if b & 0x80 == 0 {
+            return v;
+        }
+    }
+}
+
+/// A SLEB128 of the table at `*at`, which it moves past.
+fn sleb(at: &mut usize) -> i64 {
+    let mut v = 0i64;
+    let mut shift = 0;
+    loop {
+        // SAFETY: as in `uleb`.
+        let b = unsafe { (*at as *const u8).read() };
+        *at += 1;
+        if shift < 64 {
+            v |= i64::from(b & 0x7f) << shift;
+        }
+        shift += 7;
+        if b & 0x80 == 0 {
+            if shift < 64 && b & 0x40 != 0 {
+                v |= -1 << shift;
+            }
+            return v;
+        }
     }
 }
 
@@ -113,6 +209,47 @@ unsafe fn read(at: usize) -> usize {
     unsafe { (at as *const usize).read_volatile() }
 }
 
+/// The frames from return address `pc` in the function whose frame
+/// pointer is `fp`, outward: each return address and what the table
+/// says of it. The last is the first outside compiled code (`None`).
+struct Walk<'t> {
+    table: &'t Table,
+    fp: usize,
+    pc: usize,
+    left: usize,
+}
+
+impl Iterator for Walk<'_> {
+    type Item = (usize, Option<Place>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        let pc = self.pc;
+        // A return address: the call is the instruction before it.
+        let place = self.table.place(pc.wrapping_sub(1));
+        // Outside compiled code the frame pointer means nothing.
+        if place.is_none() {
+            self.left = 0;
+            return Some((pc, None));
+        }
+        let fp = self.fp;
+        let next = (fp as isize + RECORD.0) as usize;
+        // SAFETY: `fp` is the frame pointer of a function nabic emitted
+        // (its `pc` is in the table), whose prologue saved both words at
+        // these offsets.
+        let (prev, ret) = unsafe { (read(next), read((fp as isize + RECORD.1) as usize)) };
+        // Stacks grow down: a caller's frame is above, and not far.
+        if prev <= fp || prev - fp > MAX_FRAME || prev % size_of::<usize>() != 0 || ret == 0 {
+            self.left = 0;
+        }
+        (self.fp, self.pc) = (prev, ret);
+        Some((pc, place))
+    }
+}
+
 /// What `NABI_BACKTRACE` asks for: 0 none, 1 short, 2 full.
 fn mode() -> u8 {
     match nabir_common::env_choice(c"NABI_BACKTRACE", "0|1|full") {
@@ -122,22 +259,19 @@ fn mode() -> u8 {
     }
 }
 
-/// `n` in decimal, right-aligned in 4 columns.
-fn decimal(mut n: usize, b: &mut [u8; 20]) -> &[u8] {
+/// `n` in decimal, at the end of `b` (10 bytes or more).
+// Out of line, over a slice: a loop the optimizer does not unroll.
+#[inline(never)]
+fn decimal(mut n: u32, b: &mut [u8]) -> &[u8] {
     let mut i = b.len();
     loop {
         i -= 1;
         b[i] = b'0' + (n % 10) as u8;
         n /= 10;
         if n == 0 {
-            break;
+            return &b[i..];
         }
     }
-    while i > b.len() - 4 {
-        i -= 1;
-        b[i] = b' ';
-    }
-    &b[i..]
 }
 
 fn hex(n: usize, b: &mut [u8; 18]) -> &[u8] {
@@ -160,7 +294,7 @@ pub(crate) fn report() {
     let out = |parts: &[&[u8]]| {
         nabir_common::write_all(2, parts);
     };
-    let (mut fp, mut pc) = (
+    let (fp, pc) = (
         FRAME.0[0].swap(0, Ordering::Relaxed),
         FRAME.0[1].swap(0, Ordering::Relaxed),
     );
@@ -172,51 +306,60 @@ pub(crate) fn report() {
         return;
     };
     out(&[b"stack backtrace:\n"]);
-    let mut shown = 0usize;
+    let mut shown = 0u32;
     let mut top = true;
     let mut last: Option<&[u8]> = None;
-    for _ in 0..1024 {
-        // A return address: the call is the instruction before it.
-        let name = table.name(pc.wrapping_sub(1));
+    let walk = Walk {
+        table: &table,
+        fp,
+        pc,
+        left: 1024,
+    };
+    for (pc, place) in walk {
+        let name = place.as_ref().map(|p| p.name);
         // The panic machinery's own frames lead the short form.
         let hidden = mode == 1 && top && name.is_some_and(|n| n.starts_with(b"core::panic::"));
         // The short form shows a name once in a row (a thunk and its
         // function, the C entry and the `main` it calls).
         let repeat = mode == 1 && name.is_some() && name == last;
-        if !hidden && !repeat {
-            top = false;
-            let (mut dec, mut hexbuf) = ([0u8; 20], [0u8; 18]);
-            let index = decimal(shown, &mut dec);
-            match (mode, name) {
-                (2, n) => out(&[
-                    index,
-                    b": ",
-                    hex(pc, &mut hexbuf),
-                    b" - ",
-                    n.unwrap_or(b"<unknown>"),
-                    b"\n",
-                ]),
-                (_, Some(n)) => out(&[index, b": ", n, b"\n"]),
-                (_, None) => {}
-            }
-            shown += 1;
-        }
         last = name;
-        // Outside compiled code the frame pointer means nothing.
-        if name.is_none() {
-            break;
+        if hidden || repeat || (mode == 1 && name.is_none()) {
+            continue;
         }
-        let next = (fp as isize + RECORD.0) as usize;
-        // SAFETY: `fp` is the frame pointer of a function nabic
-        // emitted (its `pc` is in the table), whose prologue saved both
-        // words at these offsets.
-        let (prev, ret) = unsafe { (read(next), read((fp as isize + RECORD.1) as usize)) };
-        // Stacks grow down: a caller's frame is above, and not far.
-        if prev <= fp || prev - fp > MAX_FRAME || prev % size_of::<usize>() != 0 || ret == 0 {
-            break;
+        top = false;
+        let (mut dec, mut hexbuf, mut lb) = ([0u8; 10], [0u8; 18], [0u8; 10]);
+        let (addr, dash): (&[u8], &[u8]) = if mode == 2 {
+            (hex(pc, &mut hexbuf), b" - ")
+        } else {
+            (b"", b"")
+        };
+        let empty: &[u8] = b"";
+        let mut at = [empty; 5];
+        if let Some((path, line)) = place.and_then(|p| p.at) {
+            at = [
+                b"             at ",
+                path,
+                b":",
+                decimal(line, &mut lb),
+                b"\n",
+            ];
         }
-        fp = prev;
-        pc = ret;
+        let index = decimal(shown, &mut dec);
+        out(&[
+            &b"   "[..4usize.saturating_sub(index.len())],
+            index,
+            b": ",
+            addr,
+            dash,
+            name.unwrap_or(b"<unknown>"),
+            b"\n",
+            at[0],
+            at[1],
+            at[2],
+            at[3],
+            at[4],
+        ]);
+        shown += 1;
     }
     if mode == 1 {
         out(&[
@@ -224,6 +367,73 @@ pub(crate) fn report() {
                  backtrace.\n",
         ]);
     }
+}
+
+/// `NABI_BACKTRACE` (`std::backtrace::Backtrace::capture`): 0 off, 1
+/// short, 2 full.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_backtrace_mode() -> i32 {
+    i32::from(mode())
+}
+
+/// The calling thread's frames in compiled code, innermost first: up to
+/// `cap` return addresses into the `GcBuf<usize>` `out`; how many. The
+/// stub of the same name passes the caller's frame pointer `fp` and
+/// return address `ra`; without one (no frame walk on this target)
+/// there are none.
+///
+/// # Safety
+/// `out` must be a live `GcBuf<usize>` of at least `cap` elements.
+#[cfg_attr(any(test, not(nabi_frames)), unsafe(no_mangle))]
+#[allow(clippy::cast_ptr_alignment)] // `GcBuf` elements start 8-aligned
+pub unsafe extern "C" fn nabi_backtrace_capture(
+    out: *mut u8,
+    cap: usize,
+    fp: usize,
+    ra: usize,
+) -> usize {
+    let Some(table) = Table::get().filter(|_| cfg!(nabi_frames) && !cfg!(test) && ra != 0) else {
+        return 0;
+    };
+    let walk = Walk {
+        table: &table,
+        fp,
+        pc: ra,
+        left: cap,
+    };
+    let mut n = 0;
+    for (pc, place) in walk {
+        if place.is_none() {
+            break;
+        }
+        // SAFETY: `n < cap`, inside `out`'s elements, as the caller
+        // promises.
+        unsafe { out.add(HEADER_SIZE).cast::<usize>().add(n).write(pc) };
+        n += 1;
+    }
+    n
+}
+
+/// The function name of return address `pc` (a frame
+/// `nabi_backtrace_capture` found); empty when unknown.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_backtrace_name(pc: usize) -> NabiStr {
+    let p = Table::get().and_then(|t| t.place(pc.wrapping_sub(1)));
+    build(&[p.map_or(&b""[..], |p| p.name)])
+}
+
+/// The source path of return address `pc`; empty when unknown.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_backtrace_file(pc: usize) -> NabiStr {
+    let p = Table::get().and_then(|t| t.place(pc.wrapping_sub(1)));
+    build(&[p.and_then(|p| p.at).map_or(&b""[..], |a| a.0)])
+}
+
+/// The source line of return address `pc`; 0 when unknown.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_backtrace_line(pc: usize) -> u32 {
+    let p = Table::get().and_then(|t| t.place(pc.wrapping_sub(1)));
+    p.and_then(|p| p.at).map_or(0, |a| a.1)
 }
 
 // The panic entry points compiled code calls: each saves its caller's
@@ -413,3 +623,78 @@ macro_rules! stubs {
 
 #[cfg(all(not(test), nabi_frames))]
 stubs!(nabi_panic, nabi_panic_at, nabi_panic_str, nabi_try_failed);
+
+// `nabi_backtrace_capture`'s stub: the caller's frame pointer and return
+// address become the third and fourth arguments.
+
+#[cfg(all(not(test), nabi_frames))]
+macro_rules! capture {
+    ($body:expr $(, $opt:ident)?) => {
+        core::arch::global_asm!(
+            concat!(".text\n", head!(nabi_backtrace_capture), $body),
+            imp = sym nabi_backtrace_capture,
+            $(options($opt))?
+        );
+    };
+}
+
+#[cfg(all(not(test), nabi_frames, target_arch = "x86_64", not(windows)))]
+capture!(
+    "mov rdx, rbp
+     mov rcx, qword ptr [rsp]
+     jmp {imp}\n"
+);
+
+#[cfg(all(not(test), nabi_frames, target_arch = "x86_64", windows))]
+capture!(
+    "mov r8, rbp
+     mov r9, qword ptr [rsp]
+     jmp {imp}\n"
+);
+
+// i386: arguments on the stack, so a frame of its own that passes all
+// four (16-byte aligned at the call).
+#[cfg(all(not(test), nabi_frames, target_arch = "x86"))]
+capture!(
+    "subl $12, %esp
+     pushl 12(%esp)
+     pushl %ebp
+     pushl 28(%esp)
+     pushl 28(%esp)
+     call {imp}
+     addl $28, %esp
+     ret\n",
+    att_syntax
+);
+
+#[cfg(all(not(test), nabi_frames, target_arch = "aarch64"))]
+capture!(
+    "mov x2, x29
+     mov x3, x30
+     b {imp}\n"
+);
+
+#[cfg(all(not(test), nabi_frames, target_arch = "arm"))]
+capture!(
+    "mov r2, r11
+     mov r3, lr
+     b {imp}\n"
+);
+
+#[cfg(all(
+    not(test),
+    nabi_frames,
+    any(target_arch = "riscv64", target_arch = "riscv32")
+))]
+capture!(
+    "mv a2, s0
+     mv a3, ra
+     tail {imp}\n"
+);
+
+#[cfg(all(not(test), nabi_frames, target_arch = "s390x"))]
+capture!(
+    "lgr %r4, %r11
+     lgr %r5, %r14
+     jg {imp}\n"
+);

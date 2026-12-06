@@ -589,7 +589,37 @@ fn trace_plan(l: &Link) -> Option<(crate::trace::Plan, (AtomId, u64))> {
         .files
         .iter()
         .flat_map(|f| f.locals.iter().map(|(n, a, off)| (n.as_str(), *a, *off)));
-    let p = crate::trace::Plan::new(crate::trace::globals(&l.syms).chain(locals), "_", canon);
+    let mut p = crate::trace::Plan::new(crate::trace::globals(&l.syms).chain(locals), "_", canon);
+    for f in &l.files {
+        let Some(s) = f
+            .sects
+            .iter()
+            .find(|s| s.seg == "__LD" && s.name == crate::trace::MACHO_LINES)
+        else {
+            continue;
+        };
+        let at = s.offset as usize;
+        let Some(data) = f.data.get(at..at + s.size as usize) else {
+            continue;
+        };
+        let locals: HashMap<&str, (AtomId, u64)> = f
+            .locals
+            .iter()
+            .map(|(n, a, off)| (n.as_str(), (*a, *off)))
+            .collect();
+        // A function of this object: its own local, else the global.
+        let place = |n: &str| {
+            let n = format!("_{n}");
+            let (atom, off) = locals.get(n.as_str()).copied().or_else(|| {
+                match l.syms.get(l.syms.find(&n)?).def {
+                    Def::Defined { atom, off } => Some((atom, off)),
+                    _ => None,
+                }
+            })?;
+            Some((canon(atom)?.0, off))
+        };
+        p.lines(data, place);
+    }
     (!p.is_empty()).then_some((p, anchor))
 }
 

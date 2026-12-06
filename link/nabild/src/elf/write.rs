@@ -625,7 +625,33 @@ fn trace_plan(l: &Link) -> Option<(crate::trace::Plan, (AtomId, u64))> {
             .filter(|s| s.ty == STT_FUNC)
             .map(|s| (crate::bytes::cstr(&f.data, s.name), s.atom, s.off))
     });
-    let p = crate::trace::Plan::new(globals.chain(locals), "", canon);
+    let mut p = crate::trace::Plan::new(globals.chain(locals), "", canon);
+    for f in &l.files {
+        let Some(s) = f.sects.iter().find(|s| s.name == crate::trace::ELF_LINES) else {
+            continue;
+        };
+        let Some(data) = f.data.get(s.off as usize..(s.off + s.size) as usize) else {
+            continue;
+        };
+        let locals: HashMap<&str, (AtomId, u64)> = f
+            .locals
+            .iter()
+            .map(|s| (crate::bytes::cstr(&f.data, s.name), (s.atom, s.off)))
+            .collect();
+        // A function of this object: its own local, else the global.
+        let place = |n: &str| {
+            let (atom, off) =
+                locals
+                    .get(n)
+                    .copied()
+                    .or_else(|| match l.syms.get(l.syms.find(n)?).def {
+                        Def::Defined { atom, off } => Some((atom, off)),
+                        _ => None,
+                    })?;
+            Some((canon(atom)?.0, off))
+        };
+        p.lines(data, place);
+    }
     (!p.is_empty()).then_some((p, anchor))
 }
 

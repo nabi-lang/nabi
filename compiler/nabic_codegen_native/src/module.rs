@@ -478,19 +478,27 @@ pub fn compile(
         let all: Vec<&Func> = funcs.iter().map(|f| &f.0).collect();
         std::sync::Arc::new(crate::frame::caps(&all, &byref, t.pointer_width / 8))
     });
+    // The line table backtraces read; not for wasm32 (no frame walk)
+    // nor a REPL cell (linked without the table).
+    let mut lines = (obj.wasm.is_none() && opts.repl.is_none()).then(crate::lines::Lines::default);
     for (f, global, weak) in &mut funcs {
         f.opt = opt;
         f.fixed = hot;
         f.caps.clone_from(&caps);
         f.track = track && f.debug.is_some();
+        f.lines = opt && lines.is_some();
         if let Some(d) = &mut f.debug {
             d.opt = f.track;
         }
         emit(&mut obj, f);
+        if let (Some(l), Some(r)) = (&mut lines, obj.fns.last().filter(|r| r.sym == f.sym)) {
+            l.add(&obj.syms[f.sym as usize].name, r, &f.files, sources);
+        }
         let s = &mut obj.syms[f.sym as usize];
         s.global = *global;
         s.weak = *weak;
     }
+    obj.lines = lines.and_then(crate::lines::Lines::finish);
     Compiled {
         obj,
         gc_types,

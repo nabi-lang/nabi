@@ -160,11 +160,13 @@ pub enum Val {
 }
 
 /// A panic site: message, location (a literal, or the `#[track_caller]`
-/// parameter).
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// parameter), and the first position it panics at (line, column,
+/// scope) for the line table.
+#[derive(Clone)]
 struct Panic {
     msg: &'static str,
     at: String,
+    pos: (u32, u32, u32),
 }
 
 pub struct FnLower<'c, 'a> {
@@ -185,6 +187,8 @@ pub struct FnLower<'c, 'a> {
     back_edges: HashSet<u32>,
     panics: Vec<(Panic, Label)>,
     at: nabic_diagnostic::Span,
+    /// The scope of `at`.
+    at_scope: u32,
     /// The hidden result pointer's slot.
     sret: Option<Slot>,
     ret_parts: Option<Vec<Part>>,
@@ -882,6 +886,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             back_edges,
             panics: Vec::new(),
             at: f.span,
+            at_scope: 0,
             sret: None,
             ret_parts: None,
             addressed,

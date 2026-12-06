@@ -264,6 +264,23 @@ impl SourceMap {
         }
     }
 
+    /// Path and line of `span` as `location` shows them (a backtrace's
+    /// line table); `None` for a span without a source position.
+    #[must_use]
+    pub fn place(&self, span: Span) -> Option<(String, u32)> {
+        if span.line == 0 {
+            return None;
+        }
+        let shown = |p: &str| self.remapped(p).unwrap_or_else(|| p.to_owned());
+        let mut of_file = self.views.iter().filter(|v| v.id == span.file).peekable();
+        if of_file.peek().is_some() {
+            let inside = |v: &&View| (v.from.0..=v.last).contains(&span.line);
+            let v = of_file.find(inside)?;
+            return Some((shown(&v.path), span.line - v.from.0 + v.at.0));
+        }
+        Some((shown(self.path(span.file)?), span.line))
+    }
+
     /// Line and code-point column where `span` ends, counted from its
     /// start as the lexer counts.
     #[must_use]

@@ -53,7 +53,7 @@ pub struct Track<'f> {
 impl<'f> Track<'f> {
     #[must_use]
     pub fn new(f: &'f Func, live: HashMap<Slot, Ranges>) -> Option<Self> {
-        f.track.then(|| Self {
+        (f.track || f.lines).then(|| Self {
             f,
             next: 0,
             pcs: Vec::with_capacity(f.insts.len() + 1),
@@ -96,7 +96,7 @@ impl<'f> Track<'f> {
     ) -> Vec<Spans> {
         let f = self.f;
         self.pcs.push(end);
-        let Some(d) = &f.debug else {
+        let Some(d) = f.debug.as_ref().filter(|_| f.track) else {
             return Vec::new();
         };
         // Slots some instruction reaches.
