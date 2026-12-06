@@ -1,8 +1,10 @@
 //! Shared runtime primitives: object header layout, mutator TLS block,
-//! the OS layer (`sys`), the raw fd writer and the fatal-error path.
+//! the OS layer (`sys`), the usable CPU count (`cpu`), the raw fd
+//! writer and the fatal-error path.
 
 #![no_std]
 
+pub mod cpu;
 pub mod header;
 pub mod sys;
 pub mod tls;
