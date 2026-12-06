@@ -775,7 +775,7 @@ jobs:
             exit 1
           fi
           if [ "$MODE" = release ]; then
-            gh issue comment "$ISSUE" --body "Run [$GITHUB_RUN_ID]($url): v$VERSION is public and installs on the three hosts (**SMOKED**). The fan-out is next (docs/releasing.md, After the release)."
+            gh issue comment "$ISSUE" --body "Run [$GITHUB_RUN_ID]($url): v$VERSION is public and installs on the three hosts (**SMOKED**). The fan-out is next: \`release-fanout.yml\` (docs/releasing.md, After the release)."
           else
             gh issue comment "$ISSUE" --body "Rehearsal run [$GITHUB_RUN_ID]($url) passed every stage; nothing was published."
           fi
@@ -791,6 +791,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ needs.plan.outputs.issue }}
         run: gh issue close "$ISSUE" --reason completed
+
+  # A final release that reached SMOKED starts release-fanout.yml, a run of
+  # its own: it waits on pull requests and its own approval, and must not
+  # hold the nabi-release concurrency group meanwhile.
+  fanout:
+    name: Start the fan-out
+    needs: [finish]
+    if: ${{ !cancelled() && inputs.mode == 'release' && needs.finish.result == 'success' && !contains(inputs.version, '-rc.') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch release-fanout.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run release-fanout.yml --ref main -f version="$VERSION"
+          echo "dispatched release-fanout.yml for $VERSION"
 
   # A passed rehearsal leaves no branch. Only the App creates or deletes
   # release/* and rehearse/* (ruleset).
