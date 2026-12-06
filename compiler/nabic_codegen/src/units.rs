@@ -566,6 +566,8 @@ impl Key<'_> {
         for (_, h) in &mut link.packages {
             h.clear();
         }
+        // Only descriptors read the full hashes, and units are off there.
+        link.sha256.clear();
         let _ = writeln!(self.b, "{link:?}");
         let by_symbol = |ids: &mut Vec<&MirFunction>| {
             ids.sort_by(|a, b| s.symbols[&a.id].cmp(&s.symbols[&b.id]));

@@ -142,6 +142,10 @@ pub fn compile_source(
             .find(|(n, _)| *n == lib)
             .map(|(_, h)| h.clone())
             .unwrap_or_default();
+        let sha256 = (m.mir.link.sha256.iter())
+            .find(|(n, _)| *n == lib)
+            .map(|(_, h)| h.clone())
+            .unwrap_or_default();
         // Its copies of other packages' code are not its interface. A
         // `#<kind>\u{1f}<function>` key is about that function.
         let subject = |f: &str| {
@@ -157,6 +161,7 @@ pub fn compile_source(
         m.interface = Some(nabihir::Nabihir {
             producer: nabihir::producer(),
             hash,
+            sha256,
             name: lib,
             src_dir: shown_dir(files, &dir),
             type_offset: m.mir.link.type_offset,
@@ -753,11 +758,16 @@ pub(crate) fn compile_unit_in(
         return Err(diags);
     }
     let mut mir = nabic_diagnostic::time("mir", || nabic_mir::lower(&hir, &config.target));
-    mir.link.packages = package_hashes(&root_dir, &roots, files, &lib_hashes);
+    let full = package_hashes(&root_dir, &roots, files, &lib_hashes);
+    (mir.link.packages, mir.link.sha256) = split_hashes(full);
     for p in prebuilt {
         let (name, hash) = (&p.nabihir.name, &p.nabihir.hash);
         if let Some(h) = mir.link.packages.iter_mut().find(|(n, _)| n == name) {
             hash.clone_into(&mut h.1);
+        }
+        mir.link.sha256.retain(|(n, _)| n != name);
+        if !p.nabihir.sha256.is_empty() {
+            (mir.link.sha256).push((name.clone(), p.nabihir.sha256.clone()));
         }
     }
     mir.link.native_libs = libs;
@@ -815,6 +825,14 @@ fn plugin_facts(mir: &mut nabic_mir::MirModule, config: &CompilerConfig, path: &
     // A test stands for a plugin of another toolchain build.
     mir.plugin.toolchain =
         std::env::var("NABI_TEST_PLUGIN_TOOLCHAIN").unwrap_or_else(|_| crate::nabihir::producer());
+    // A test stands for other sources of a package whose 8 digits are
+    // the same: the last digit of its full hash differs.
+    if let Ok(name) = std::env::var("NABI_TEST_PLUGIN_SHA256_FLIP") {
+        for (_, h) in mir.link.sha256.iter_mut().filter(|(p, _)| *p == name) {
+            let last = if h.ends_with('0') { "1" } else { "0" };
+            h.replace_range(h.len() - 1.., last);
+        }
+    }
     path.file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("main")
@@ -835,7 +853,7 @@ pub fn relower(m: &mut CompiledModule) {
     m.mir.link = link;
 }
 
-/// Each package's hash (a tier per library root, `""`
+/// Each package's full hash (a tier per library root, `""`
 /// for the user's) over its files; a file belongs to its closest package
 /// directory, longest prefix first. `known`: hashes already taken.
 pub(crate) fn package_hashes(
@@ -886,8 +904,23 @@ pub(crate) fn package_hashes(
     out
 }
 
+/// `(package prefix, hex hash)` pairs.
+pub(crate) type Hashes = Vec<(String, String)>;
+
+/// Full package hashes into the 8 digits symbols are mangled with and
+/// the full ones descriptors carry (a hash kept from an older build may
+/// be 8 digits only: no full one then).
+pub(crate) fn split_hashes(full: Hashes) -> (Hashes, Hashes) {
+    let short = (full.iter())
+        .map(|(p, h)| (p.clone(), h.get(..8).unwrap_or(h).to_owned()))
+        .collect();
+    let long = full.into_iter().filter(|(_, h)| h.len() == 64).collect();
+    (short, long)
+}
+
 /// SHA-256 over files in byte order of their package-relative
-/// `/` paths, each `path \0 content \0`; the first 8 hex digits. Cached
+/// `/` paths, each `path \0 content \0`, as 64 hex digits; symbols take
+/// the first 8 ([`split_hashes`]). Cached
 /// per process by a fast hash of the files (a REPL rehashes every cell).
 pub(crate) fn hash_package(files: &mut Vec<(String, &str)>) -> String {
     static DONE: std::sync::Mutex<Option<nabic_core::HashMap<u64, String>>> =
@@ -904,7 +937,7 @@ pub(crate) fn hash_package(files: &mut Vec<(String, &str)>) -> String {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     done.get_or_insert_with(nabic_core::HashMap::default)
         .entry(key)
-        .or_insert_with(|| nabic_codegen::pkg_hash(&blob))
+        .or_insert_with(|| nabic_codegen::pkg_sha256(&blob))
         .clone()
 }
 

@@ -342,17 +342,29 @@ fn check_needs(idx: usize) -> Result<(), Fail> {
     let mut missing = Fail::new(kind::MISSING_PACKAGES, b"");
     for need in items(&me.needs) {
         // A module that provides it, or has its code (a host's library,
-        // another plugin's or this one's own copies of its statics).
-        let ok = has_code(me, need.pkg8)
-            || providers(idx).as_slice().iter().any(|&p| {
-                // SAFETY: a loaded descriptor.
-                let d = unsafe { &*t.mods[p].desc };
-                items(&d.provides)
-                    .iter()
-                    .any(|q: &PkgDesc| q.pkg8 == need.pkg8 && q.sha256 == need.sha256)
-                    || has_code(d, need.pkg8)
-            });
-        if !ok {
+        // another plugin's or this one's own copies of its statics). A
+        // package provided under the same 8 digits with another full
+        // hash is other sources: their code is not this one's.
+        let mut code = has_code(me, need.pkg8);
+        let (mut same, mut other) = (false, false);
+        for &p in providers(idx).as_slice() {
+            // SAFETY: a loaded descriptor.
+            let d = unsafe { &*t.mods[p].desc };
+            let full = me.flags & d.flags & flags::FULL_HASH != 0;
+            for q in items(&d.provides) {
+                let q: &PkgDesc = q;
+                if q.pkg8 != need.pkg8 {
+                    continue;
+                }
+                if same_hash(full, need, q) {
+                    same = true;
+                } else {
+                    other |= full;
+                }
+            }
+            code = code || has_code(d, need.pkg8);
+        }
+        if !(same || code && !other) {
             let mut n: MBuf<u8> = MBuf::new();
             n.extend(bytes(&need.name));
             if need.version.len != 0 {
@@ -367,6 +379,13 @@ fn check_needs(idx: usize) -> Result<(), Fail> {
     } else {
         Err(missing)
     }
+}
+
+/// `p` and `q` hash the same content: all 32 bytes when both modules
+/// carry full hashes (`full`), else the 4 the 8 digits decode to.
+fn same_hash(full: bool, p: &PkgDesc, q: &PkgDesc) -> bool {
+    let n = if full { 32 } else { 4 };
+    p.sha256[..n] == q.sha256[..n]
 }
 
 /// `d` exports some symbol of package `p8`.
@@ -1069,11 +1088,15 @@ mod tests {
     }
 
     const fn pkg(name: &'static str, p8: [u8; 8], seed: u8) -> PkgDesc {
+        pkg_sha(name, p8, [seed; 32])
+    }
+
+    const fn pkg_sha(name: &'static str, p8: [u8; 8], sha256: [u8; 32]) -> PkgDesc {
         PkgDesc {
             name: s(name),
             version: s("1.0.0"),
             pkg8: p8,
-            sha256: [seed; 32],
+            sha256,
         }
     }
 
@@ -1337,6 +1360,8 @@ mod tests {
             (kind::MISSING_PACKAGES, &b"noise 1.0.0"[..])
         );
 
+        full_hashes();
+
         // A plugin that uses `enemies` holds it loaded.
         let (u1, us) = import("_Ybbbbbbbb_enemies_STATE");
         let b = module(Spec {
@@ -1372,6 +1397,46 @@ mod tests {
         assert_eq!(nabi_plugin_state(ha), 2);
         assert_eq!(nabi_plugin_count(), 0);
         loads_while_others_collect();
+    }
+
+    /// With full hashes on both sides a package matches by all 32
+    /// bytes, even where the 8 digits have its code; a module of 0.1.13
+    /// or earlier matches by the 4 bytes its 8 digits decode to.
+    fn full_hashes() {
+        let sha = [4u8; 32];
+        let mut high = sha;
+        high[31] ^= 0x80;
+        let relics = module(Spec {
+            flags: flags::PLUGIN | flags::FULL_HASH,
+            name: "relics",
+            provides: vec![pkg_sha("relics", *b"dddddddd", sha)],
+            exports: vec![export("_Ydddddddd_relics_LOOT", "", 0x7777, sym::DATA)],
+            ..Spec::default()
+        });
+        let hr = admit_locked(relics).unwrap_or_else(|_| panic!("relics"));
+        let needs = |flags: u16, sha: [u8; 32]| {
+            module(Spec {
+                flags,
+                name: "raid",
+                needs: vec![pkg_sha("relics", *b"dddddddd", sha)],
+                ..Spec::default()
+            })
+        };
+        let full = flags::PLUGIN | flags::FULL_HASH;
+        let h = admit_locked(needs(full, sha)).unwrap_or_else(|_| panic!("same hash"));
+        assert_eq!(unload(h).0, 0);
+        let f = admit_locked(needs(full, high)).expect_err("high bits differ");
+        assert_eq!(
+            (f.kind, list(&f)),
+            (kind::MISSING_PACKAGES, &b"relics 1.0.0"[..])
+        );
+        let mut low = sha;
+        low[0] ^= 1;
+        let f = admit_locked(needs(full, low)).expect_err("low bits differ");
+        assert_eq!(f.kind, kind::MISSING_PACKAGES);
+        let h = admit_locked(needs(flags::PLUGIN, high)).unwrap_or_else(|_| panic!("legacy"));
+        assert_eq!(unload(h).0, 0);
+        assert_eq!(unload(hr).0, 0);
     }
 
     /// Plugins come and go while other threads allocate objects of

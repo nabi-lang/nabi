@@ -308,7 +308,8 @@ pub fn emit(
     d.int(u64::from(abi::VERSION), 2);
     let kind = if plugin { flags::PLUGIN } else { flags::HOST };
     let hot_flag = if hot.is_some() { flags::HOT } else { 0 };
-    d.int(u64::from(kind | hot_flag), 2);
+    let full_flag = if pkgs.4 { flags::FULL_HASH } else { 0 };
+    d.int(u64::from(kind | hot_flag | full_flag), 2);
     d.int(p.hot.as_ref().map_or(0, |h| h.version), 8);
     let lo = ctx.sym(TEXT_LO);
     let hi = ctx.sym(TEXT_HI);
@@ -379,15 +380,16 @@ pub fn emit(
     Some(reg)
 }
 
-/// `(provides, n, needs, n)`: a plugin provides its package and the ones
-/// it bundles and needs the other dependencies; a host provides its
-/// dependencies.
+/// `(provides, n, needs, n, full)`: a plugin provides its package and
+/// the ones it bundles and needs the other dependencies; a host provides
+/// its dependencies. `full`: every entry's `sha256` is the full package
+/// hash (`flags::FULL_HASH`), else each holds the 8 digits decoded.
 fn packages(
     module: &MirModule,
     ctx: &mut Ctx<'_>,
     pw: u32,
     be: bool,
-) -> (Option<SymId>, usize, Option<SymId>, usize) {
+) -> (Option<SymId>, usize, Option<SymId>, usize, bool) {
     let link = &module.link;
     let p = &module.plugin;
     let mut provides: Vec<String> = Vec::new();
@@ -410,6 +412,8 @@ fn packages(
     } else {
         provides.extend(others.cloned());
     }
+    let full = |n: &String| sha256(link, n);
+    let all_full = provides.iter().chain(&needs).all(|n| full(n).is_some());
     let mut list = |names: &[String], what: &str| {
         if names.is_empty() {
             return None;
@@ -434,15 +438,13 @@ fn packages(
                 *d = s;
             }
             o.bytes.extend_from_slice(&pkg8);
-            // The full hash is not carried yet: the 8 digits, decoded.
-            let mut full = [0u8; 32];
-            for (i, b) in full.iter_mut().take(4).enumerate() {
-                *b = hash
-                    .get(2 * i..2 * i + 2)
-                    .and_then(|x| u8::from_str_radix(x, 16).ok())
-                    .unwrap_or(0);
-            }
-            o.bytes.extend_from_slice(&full);
+            // Without a full hash for every entry, the 8 digits decoded
+            // (what 0.1.13 and earlier carried).
+            let sha = match full(n).filter(|_| all_full) {
+                Some(h) => h,
+                None => decode(hash.get(..8).unwrap_or(&hash)),
+            };
+            o.bytes.extend_from_slice(&sha);
         }
         o.check(abi::PKG_DESC, names.len());
         let s = ctx.sym(what);
@@ -451,7 +453,25 @@ fn packages(
     };
     let ps = list(&provides, "nabi.module.provides");
     let ns = list(&needs, "nabi.module.needs");
-    (ps, provides.len(), ns, needs.len())
+    (ps, provides.len(), ns, needs.len(), all_full)
+}
+
+/// The full hash of package `name`, if `link` has all 64 digits.
+fn sha256(link: &Link, name: &str) -> Option<[u8; 32]> {
+    let (_, h) = link.sha256.iter().find(|(p, _)| p == name)?;
+    (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| decode(h))
+}
+
+/// Hex digits into bytes, the rest 0.
+fn decode(hex: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = hex
+            .get(2 * i..2 * i + 2)
+            .and_then(|x| u8::from_str_radix(x, 16).ok())
+            .unwrap_or(0);
+    }
+    out
 }
 
 /// A plugin's static roots: every reference word of the statics it

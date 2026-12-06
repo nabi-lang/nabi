@@ -8,7 +8,7 @@ pub mod mangle;
 pub mod repl;
 pub mod units;
 
-pub use mangle::{Demangled, demangle, pkg_hash};
+pub use mangle::{Demangled, demangle, pkg_hash, pkg_sha256};
 pub use repl::{ReplCell, ReplFn};
 
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
