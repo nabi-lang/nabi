@@ -243,6 +243,9 @@ impl Repl {
                 nabic_core::term::status("Compiling", n);
             }
         }
+        if self.interrupted() {
+            return Err(());
+        }
         let mut list = self.externs.clone();
         let count = list.len();
         list.extend(want.iter().cloned());
@@ -500,7 +503,7 @@ impl Repl {
         });
         // MIR lowering reads the front end's per-thread state: on the
         // compile thread too.
-        let code = nabic_tools::analysis::isolate(move || {
+        let code = nabic_tools::analysis::isolate_or_stop(self.stop.flag(), move || {
             if edited {
                 r.relower();
             }
@@ -508,7 +511,7 @@ impl Repl {
             (r, code)
         });
         let (r, code) = code.map_err(|e| {
-            SourceMap::new().report(&nabic_tools::analysis::ice(&e));
+            self.compile_failed(&e);
             Fail::Reported
         })?;
         let (ir, out) = match code {
@@ -526,7 +529,7 @@ impl Repl {
             ir.len()
         ));
         // A cell whose packages did not link would call what is not there.
-        if !self.link_archives(&r) {
+        if self.interrupted() || !self.link_archives(&r) {
             return Err(Fail::Reported);
         }
         let value = self.load(&ir);
@@ -763,11 +766,11 @@ impl Repl {
             );
         }
         let (text, at) = (src.to_owned(), path.clone());
-        let mut r = match nabic_tools::analysis::isolate(move || s.compile_source(&text, &at, map))
-        {
+        let compile = move || s.compile_source(&text, &at, map);
+        let mut r = match nabic_tools::analysis::isolate_or_stop(self.stop.flag(), compile) {
             Ok(r) => r,
             Err(e) => {
-                SourceMap::new().report(&nabic_tools::analysis::ice(&e));
+                self.compile_failed(&e);
                 return Err(false);
             }
         };
@@ -827,6 +830,16 @@ impl Repl {
                 "`{n}` is defined in this package; load this package: `nabi repl .`"
             )),
             _ => d,
+        }
+    }
+
+    /// Report a compile `isolate_or_stop` ended: interrupted, or an
+    /// internal compiler error.
+    pub(crate) fn compile_failed(&self, e: &str) {
+        if e == nabic_tools::analysis::INTERRUPTED {
+            self.interrupted();
+        } else {
+            SourceMap::new().report(&nabic_tools::analysis::ice(e));
         }
     }
 
