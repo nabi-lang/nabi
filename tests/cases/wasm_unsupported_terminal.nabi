@@ -1,0 +1,33 @@
+// only-target: wasm32-wasip2 wasm32-wasip1-threads wasm32-unknown-unknown
+// expect-exit: 0
+// expect-stdout:
+// size: none
+// raw: Unsupported
+// stdin async: 0
+// stdout async: 13
+// done
+
+// No terminal on WASI or in the browser: `terminal::size()` is none and
+// `raw_mode()` throws `Unsupported`. Async stdio still works, on the
+// blocking lane (inline without threads).
+use core::io::{IoError, IoErrorKind};
+use std::terminal;
+
+async fn run() throws (IoError) {
+    let k = try await io::stdin().read_async(List::filled(8, 0u8));
+    println(f"stdin async: {k}");
+    let w = try await io::stdout().write_async("stdout async:");
+    println(f" {w}");
+    try await io::stdout().flush_async();
+}
+
+fn main() throws (IoError) {
+    println(f"size: {terminal::size():?}");
+    let kind = try {
+        let _raw = try terminal::raw_mode();
+        "entered"
+    } catch e: IoError { f"{e.kind():?}" };
+    println(f"raw: {kind}");
+    try task::try_block_on(run());
+    println("done");
+}

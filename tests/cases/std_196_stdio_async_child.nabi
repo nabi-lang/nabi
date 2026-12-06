@@ -1,0 +1,134 @@
+// needs: process
+// expect-exit: 0
+// expect-stdout:
+// pipe: ready
+// pipe: tick cancelled
+// pipe: line "alpha\n"
+// pipe: line "beta\n"
+// pipe: rest "gamma"
+// pipe: eof 0
+// pipe stderr: async err
+// file: "from a file\n" eof 0
+// null: 0
+// stdout to file: "one two\n"
+
+// Async stdin, stdout and stderr in a child process: stdin a pipe (the
+// event loop on Unix, the blocking lane on Windows), a regular file and
+// the null device (the blocking lane); stdout a pipe and a regular file.
+// A pending stdin read leaves the executor free (the timer fires
+// first) and a cancelled one loses no input, lines and raw reads share
+// one buffer, and the end of input reads 0.
+use core::io::{AsyncBufRead, BufRead, BufReader, IoError};
+use std::env;
+use std::fs;
+use std::thread;
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+
+async fn pipe_child() throws (IoError) {
+    let out = io::stdout();
+    try await out.write_all_async("ready\n");
+    try await out.flush_async();
+    // Cancelled while it waits: the input it waited for stays.
+    let early = task::spawn(async {
+        _ = try! await io::stdin().read_async(List::filled(4, 0u8));
+        "read"
+    });
+    await task::sleep(Duration::ms(20));
+    early.cancel();
+    let r = try await early.join() catch _: task::CancellationError { "cancelled" };
+    try await out.write_all_async(f"tick {r}\n");
+    let reader = task::spawn(async {
+        let line = StrBuf::new();
+        _ = try! await io::stdin().read_line_async(line);
+        line.to_str()
+    });
+    let first = try! await reader.join();
+    try await out.write_all_async(f"line {first:?}\n");
+    let input = io::stdin();
+    let second = StrBuf::new();
+    _ = try await input.read_line_async(second);
+    try await out.write_all_async(f"line {second.to_str():?}\n");
+    let rest = try await input.read_to_str_async();
+    try await out.write_all_async(f"rest {rest:?}\n");
+    let buf = List::filled(8, 0u8);
+    let n = try await input.read_async(buf);
+    try await out.write_all_async(f"eof {n}\n");
+    try await out.flush_async();
+    try await io::stderr().write_all_async("async err\n");
+}
+
+async fn file_child() throws (IoError) {
+    let input = io::stdin();
+    let all = try await input.read_to_str_async();
+    let n = try await input.read_async(List::filled(4, 0u8));
+    println(f"{all:?} eof {n}");
+}
+
+async fn null_child() throws (IoError) {
+    println(f"{try await io::stdin().read_async(List::filled(16, 0u8))}");
+}
+
+async fn out_child() throws (IoError) {
+    let out = io::stdout();
+    try await out.write_all_async("one ");
+    try await out.write_all_async("two\n".as_bytes());
+    try await out.flush_async();
+}
+
+fn child(mode: str) throws (IoError) {
+    match mode {
+        "pipe" => try task::try_block_on(pipe_child()),
+        "file" => try task::try_block_on(file_child()),
+        "null" => try task::try_block_on(null_child()),
+        _ => try task::try_block_on(out_child()),
+    }
+}
+
+fn spawn(mode: str) throws (IoError) -> Command {
+    Command::new(try env::current_exe()).env("NABI_196_CHILD", mode)
+}
+
+fn main() throws (IoError) {
+    let mode = try env::var("NABI_196_CHILD") catch _ { "" };
+    if mode != "" {
+        try child(mode);
+        return;
+    }
+
+    let c = try (try spawn("pipe")).stdin(Stdio::Piped).stdout(Stdio::Piped).stderr(Stdio::Piped).spawn();
+    let input = match c.take_stdin() { s: ChildStdin => s, none => panic("stdin not piped") };
+    let lines = match c.take_stdout() { s: ChildStdout => BufReader::new(s), none => panic("stdout not piped") };
+    let ready = StrBuf::new();
+    _ = try lines.read_line(ready);
+    print(f"pipe: {ready.to_str()}");
+    // Long past the child's 20 ms timer: its read waits meanwhile.
+    thread::sleep(Duration::ms(300));
+    try input.write_all("alpha\nbeta\ngamma");
+    try input.close();
+    try for line in lines.lines() {
+        println(f"pipe: {line}");
+    }
+    try lines.into_inner().close();
+    let err = match c.take_stderr() { s: ChildStderr => {
+            let t = try s.read_to_str();
+            try s.close();
+            t
+        } none => panic("stderr not piped") };
+    print(f"pipe stderr: {err}");
+    _ = try c.wait();
+
+    let dir = env::temp_dir() / "nabi_196_stdio";
+    try fs::create_dir_all(dir);
+    let src = dir / "in.txt";
+    try fs::write(src, "from a file\n");
+    let o = try (try spawn("file")).stdin(Stdio::File(try fs::open(src))).output();
+    print(f"file: {try str::from_utf8(o.stdout)}");
+
+    let o = try (try spawn("null")).stdin(Stdio::Null).output();
+    print(f"null: {try str::from_utf8(o.stdout)}");
+
+    let dst = dir / "out.txt";
+    _ = try (try spawn("out")).stdout(Stdio::File(try fs::create(dst))).status();
+    println(f"stdout to file: {try fs::read_to_str(dst):?}");
+    try fs::remove_dir_all(dir);
+}

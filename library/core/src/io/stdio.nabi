@@ -1,11 +1,24 @@
 // core::io::stdio: the standard streams: `stdin`, `stdout` and
-// `stderr`.
+// `stderr`, blocking and async.
+//
+// The async twins wait on the event loop when the stream is a pipe, a
+// socket or a terminal the poller takes (`nabi_stdio_mode` 1), else on
+// the blocking lane: a regular file, `/dev/null`, every Windows console
+// and pipe (neither can be read overlapped, and a console's wait handle
+// also signals on mouse and focus events, so it cannot tell a read will
+// not block). The lane fills the runtime's shared stdin buffer, so a
+// read cancelled while the lane waits loses no input: the next read gets
+// it.
 
-use core::io::{BufRead, IoError, Read, Write, check, grow};
+use core::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufRead, IoError, IoErrorKind, Read, Write, append, check, grow};
+use core::task::{readable, spawn_blocking, writable};
 
 /// The process's standard input, read through the runtime's shared
 /// buffer. `fill_buf` holds at most the rest of one line in the handle,
-/// so lines a handle has not consumed stay with that handle.
+/// so lines a handle has not consumed stay with that handle. The async
+/// reads (`read_async`, `read_line_async`, ..) suspend the task, never
+/// the thread, and are cancel-safe: input a cancelled read was waiting
+/// for stays for the next.
 pub struct Stdin {
     line: List<u8>;
     at: List<usize>;
@@ -18,7 +31,10 @@ impl Debug for Stdin {
 /// Standard output, through the runtime's buffer shared with `print`:
 /// flushed at a newline on a terminal, when full, at exit, and when a
 /// `SIGTERM` / `SIGINT` / `SIGHUP` (Windows: Ctrl-C, Ctrl-Break, console
-/// close) the program does not handle ends the process.
+/// close) the program does not handle ends the process. `write_async`
+/// suspends the task while the stream cannot take bytes; a write made on
+/// the blocking lane (a file, a Windows console) still lands when its
+/// task is cancelled.
 pub struct Stdout {}
 
 impl Debug for Stdout {
@@ -45,6 +61,48 @@ pub const fn stderr() -> Stderr { Stderr {} }
 fn stdin_read(buf: SliceMut<u8>, delim: i32) throws (IoError) -> usize {
     let (b, at, n) = unsafe { buf.raw_parts() };
     (try check(unsafe { nabi_stdin_read(b, at, n, delim) } as i64, "stdin")) as usize
+}
+
+/// `f()` on the blocking lane, its error thrown here.
+async fn off<T: Send>(f: fn() throws (IoError) -> T + Send) throws (IoError) -> T {
+    let r = await spawn_blocking([move f] || Result::catching(f));
+    try r.get()
+}
+
+/// `stdin_read` that suspends the task, never the thread.
+async fn stdin_read_async(buf: SliceMut<u8>, delim: i32) throws (IoError) -> usize {
+    let (b, at, n) = unsafe { buf.raw_parts() };
+    loop {
+        let r = unsafe { nabi_stdin_try_read(b, at, n, delim) } as i64;
+        if r >= 0 { return r as usize; }
+        let kind = IoErrorKind::of_os((0 - r) as i32);
+        if kind == IoErrorKind::WouldBlock && unsafe { nabi_stdio_mode(0) } != 0 {
+            await readable(0);
+        } else if kind == IoErrorKind::WouldBlock || kind == IoErrorKind::ResourceBusy {
+            let held = try await off(|| try check(unsafe { nabi_stdin_fill() } as i64, "stdin"));
+            if held == 0 { return 0; }
+        } else {
+            try check(r, "stdin");
+        }
+    }
+}
+
+/// `buf` to fd 1 or 2 once the write will not block the thread: the
+/// event loop waits for the fd, else the blocking lane writes a copy.
+async fn write_async_to(fd: i32, buf: Slice<u8>, context: str) throws (IoError) -> usize {
+    let n = buf.len();
+    if unsafe { nabi_stdio_mode(fd) } != 0 {
+        await writable(fd);
+        let (src, from, k) = unsafe { buf.raw_parts() };
+        try check(unsafe { nabi_stdio_write_buf(fd, src, from, k) } as i64, context);
+        return n;
+    }
+    let own = buf.to_list();
+    _ = try await off([move own] || {
+        let (src, from, k) = unsafe { own[0:own.len()].raw_parts() };
+        try check(unsafe { nabi_stdio_write_buf(fd, src, from, k) } as i64, context)
+    });
+    n
 }
 
 impl Stdin {
@@ -103,6 +161,36 @@ impl BufRead for Stdin {
     }
 }
 
+impl AsyncRead for Stdin {
+    async fn read_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let h = self.held();
+        if h == 0 { return try await stdin_read_async(buf, -1); }
+        let n = if h < buf.len() { h } else { buf.len() };
+        let s = self.at[0];
+        buf[0:n].copy_from_slice(self.line[s:s + n]);
+        self.at[0] = s + n;
+        n
+    }
+}
+
+impl AsyncBufRead for Stdin {
+    async fn fill_buf_async(ref self) throws (IoError) -> Slice<u8> {
+        if self.held() == 0 {
+            // Into a list of its own: a cancel at the await leaves the
+            // handle as it was.
+            let got = List::filled(256, 0u8);
+            let k = try await stdin_read_async(got, 10);
+            self.line.clear();
+            self.at[0] = 0;
+            append(self.line, got[0:k]);
+        }
+        self.line[self.at[0]:self.line.len()]
+    }
+
+    #[track_caller]
+    fn consume(ref self, n: usize) { BufRead::consume(ref self, n); }
+}
+
 impl Write for Stdout {
     fn write<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize {
         let (src, from, n) = unsafe { buf.byte_slice().raw_parts() };
@@ -123,4 +211,28 @@ impl Write for Stderr {
     }
 
     const fn flush(ref self) throws (IoError) {}
+}
+
+// Not cancel-safe on the blocking lane: a cancelled write still runs.
+impl AsyncWrite for Stdout {
+    async fn write_async<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize {
+        try await write_async_to(1, buf.byte_slice(), "stdout")
+    }
+
+    async fn flush_async(ref self) throws (IoError) {
+        if unsafe { nabi_stdio_mode(1) } != 0 {
+            await writable(1);
+            try check(unsafe { nabi_stdio_flush() } as i64, "stdout");
+            return;
+        }
+        _ = try await off(|| try check(unsafe { nabi_stdio_flush() } as i64, "stdout"));
+    }
+}
+
+impl AsyncWrite for Stderr {
+    async fn write_async<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize {
+        try await write_async_to(2, buf.byte_slice(), "stderr")
+    }
+
+    async fn flush_async(ref self) throws (IoError) {}
 }

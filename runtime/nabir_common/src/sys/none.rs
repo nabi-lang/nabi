@@ -34,6 +34,8 @@ pub mod libc {
     pub use core::ffi::{c_char, c_int, c_void};
 
     pub const EINTR: c_int = 4;
+    pub const EAGAIN: c_int = 11;
+    pub const EBUSY: c_int = 16;
     pub const EBADF: c_int = 9;
     pub const ESRCH: c_int = 3;
 

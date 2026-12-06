@@ -122,6 +122,16 @@ extern "nabi" {
     // 1 when the fd is a terminal (a console on Windows), else 0.
     fn nabi_is_terminal(fd: i32) -> i32;
     fn nabi_stdin_read(buf: GcBuf<u8>, off: usize, len: usize, delim: i32) -> isize;
+    // Async stdio: 1 when the event loop waits for the fd, 0 when the
+    // blocking lane does; a read that never waits (`-EAGAIN` when it
+    // would, `-EBUSY` while another holds the buffer); a wait until the
+    // buffer holds bytes (their count, 0 at the end).
+    fn nabi_stdio_mode(fd: i32) -> i32;
+    fn nabi_stdin_try_read(buf: GcBuf<u8>, off: usize, len: usize, delim: i32) -> isize;
+    fn nabi_stdin_fill() -> isize;
+    // The terminal: `rows << 16 | columns` or `-errno`; raw mode on / off.
+    fn nabi_term_size() -> i64;
+    fn nabi_term_raw(on: i32) -> i32;
 
     // Files and directories.
     fn nabi_os_open(dir: i32, path: str, how: GcBuf<u32>) -> i32;

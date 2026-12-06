@@ -23,7 +23,7 @@ mod unix;
 mod zerocopy;
 
 #[cfg(not(target_os = "wasi"))]
-pub use crate::net::posix::poll::reset_poller;
+pub use crate::net::posix::poll::{nabi_io_watch, reset_poller};
 
 #[cfg(any(unix, target_env = "p2"))]
 use crate::os::{EAI_BASE, cs};
