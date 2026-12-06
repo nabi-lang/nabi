@@ -9,6 +9,7 @@
 //! json` it reads each child's stdout instead: the `#nabibench` line
 //! becomes a record, and the rest goes to `out` with the runner's lines.
 
+use crate::baseline::{self, Baseline, Change, Stats};
 use crate::{command, count, ms, re_match, record};
 use nabic_core::term::{self, Role, Stream};
 use nabic_diagnostic::Json;
@@ -46,7 +47,34 @@ pub fn run_to(
     benches: &[String],
     opts: &Options<'_>,
     out: &mut dyn Write,
+    records: Option<&mut (dyn Write + '_)>,
+) -> bool {
+    run_compare(exe, benches, opts, out, records, None)
+}
+
+/// A `--baseline` / `--save-baseline` run: what it compares with and
+/// what it measured.
+pub struct Compare<'a> {
+    /// The harness's unit, which keys its results.
+    pub unit: String,
+    /// `--baseline`'s results.
+    pub against: Option<&'a Baseline>,
+    /// `--noise-threshold`, in percent.
+    pub noise: f64,
+    /// This run's results.
+    pub measured: Baseline,
+}
+
+/// [`run_to`]; with `cmp`, each result is kept there and compared with
+/// its baseline. The library then prints the `#nabibench` line, which
+/// this reads, and the human line is this runner's.
+pub fn run_compare(
+    exe: &Path,
+    benches: &[String],
+    opts: &Options<'_>,
+    out: &mut dyn Write,
     mut records: Option<&mut (dyn Write + '_)>,
+    mut cmp: Option<&mut Compare<'_>>,
 ) -> bool {
     let started = Instant::now();
     let selected: Vec<&String> = benches
@@ -63,7 +91,7 @@ pub fn run_to(
     let iters = opts.iters.unwrap_or(0).to_string();
     let samples = opts.samples.to_string();
     let width_s = width.to_string();
-    let machine = opts.nabibench || records.is_some();
+    let machine = opts.nabibench || records.is_some() || cmp.is_some();
     // Where `out` goes, for its colour.
     let stream = if records.is_some() {
         Stream::Stderr
@@ -86,7 +114,7 @@ pub fn run_to(
             width_s.as_str(),
         ]);
         let mut line = None;
-        let status = if records.is_some() {
+        let status = if records.is_some() || cmp.is_some() {
             c.stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
                 .output()
@@ -97,6 +125,32 @@ pub fn run_to(
         } else {
             c.status()
         };
+        let mut change = None;
+        if let (Some(cmp), Some((raw, stats)), Ok(true)) = (
+            cmp.as_deref_mut(),
+            line.as_ref(),
+            status.as_ref().map(ExitStatus::success),
+        ) {
+            let now = Stats {
+                median_ns: stat(stats, "median_ns"),
+                mad_ns: stat(stats, "mad_ns"),
+            };
+            let key = (cmp.unit.clone(), (*name).clone());
+            let then = cmp.against.map(|b| b.stats.get(&key).copied());
+            let ch = then.map(|t| baseline::compare(now, t, cmp.noise));
+            cmp.measured.stats.insert(key, now);
+            if records.is_none() {
+                if opts.nabibench {
+                    let _ = writeln!(out, "{raw}");
+                    if let Some(ch) = ch {
+                        let _ = writeln!(out, "  {name:<width$}  {}", ch.shown());
+                    }
+                } else {
+                    let _ = writeln!(out, "{}", human(name, width, stats, ch));
+                }
+            }
+            change = ch;
+        }
         let result = match status {
             Ok(s) if s.success() => "ok",
             Ok(s) if s.code() == Some(MEASURED_NOTHING) => {
@@ -126,7 +180,14 @@ pub fn run_to(
                 ("ms", ms(t.elapsed())),
             ];
             if result == "ok" {
-                fields.extend(line.iter().flatten().map(|(k, v)| (*k, v.clone())));
+                let stats = line.iter().flat_map(|(_, s)| s);
+                fields.extend(stats.map(|(k, v)| (*k, Json::num(*v))));
+                if let Some(ch) = change {
+                    fields.push(("change", Json::str(ch.word())));
+                    if let Some(p) = ch.pct() {
+                        fields.push(("change_pct", Json::num((p * 100.0).round() / 100.0)));
+                    }
+                }
             }
             record(rec, "case", "bench", fields);
         }
@@ -180,9 +241,9 @@ const STATS: [&str; 7] = [
     "items",
 ];
 
-/// The statistics of a child's last `#nabibench` line; every other line
+/// A child's last `#nabibench` line and its statistics; every other line
 /// goes to `out`.
-fn protocol(stdout: &str, out: &mut dyn Write) -> Option<Vec<(&'static str, Json)>> {
+fn protocol(stdout: &str, out: &mut dyn Write) -> Option<(String, Vec<(&'static str, f64)>)> {
     let lines: Vec<&str> = stdout.lines().collect();
     let last = lines.iter().rposition(|l| l.starts_with("#nabibench "));
     for (i, l) in lines.iter().enumerate() {
@@ -197,8 +258,49 @@ fn protocol(stdout: &str, out: &mut dyn Write) -> Option<Vec<(&'static str, Json
             continue;
         };
         if let (Some(k), Ok(v)) = (STATS.iter().find(|s| **s == k), v.parse::<f64>()) {
-            stats.push((*k, Json::num(v)));
+            stats.push((*k, v));
         }
     }
-    Some(stats)
+    Some((line.to_owned(), stats))
+}
+
+fn stat(stats: &[(&str, f64)], key: &str) -> f64 {
+    stats
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or(0.0, |(_, v)| *v)
+}
+
+/// The library's human line (`core::bench`'s `print_human`), and the
+/// change from the baseline.
+fn human(name: &str, width: usize, stats: &[(&str, f64)], change: Option<Change>) -> String {
+    /// A time in a unit that reads naturally.
+    fn unit(ns: f64) -> (f64, &'static str) {
+        match ns {
+            n if n < 1e3 => (n, "ns"),
+            n if n < 1e6 => (n / 1e3, "us"),
+            n if n < 1e9 => (n / 1e6, "ms"),
+            n => (n / 1e9, "s"),
+        }
+    }
+    let median = stat(stats, "median_ns");
+    let (mv, mu) = unit(median);
+    let (dv, du) = unit(stat(stats, "mad_ns"));
+    let mut line = format!("  {name:<width$}  {mv:>9.2} {mu} +/- {dv:.2} {du}");
+    let (bytes, items) = (stat(stats, "bytes"), stat(stats, "items"));
+    if bytes > 0.0 {
+        let per_s = bytes / (median / 1e9);
+        line.push_str(&format!("   {:.0} MiB/s", per_s / 1_048_576.0));
+    } else if items > 0.0 {
+        let per_s = items / (median / 1e9);
+        line.push_str(&format!("   {:.1} Melem/s", per_s / 1e6));
+    }
+    let (outliers, gc) = (stat(stats, "outliers"), stat(stats, "gc"));
+    if outliers > 0.0 || gc > 0.0 {
+        line.push_str(&format!("   [{outliers} outliers, {gc} gc]"));
+    }
+    if let Some(ch) = change {
+        line.push_str(&format!("   {}", ch.shown()));
+    }
+    line
 }

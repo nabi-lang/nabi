@@ -840,6 +840,46 @@ fn test_format_junit() {
     );
 }
 
+/// `nabi bench --save-baseline` / `--baseline`: kept in the package's
+/// target directory, compared run to run.
+#[test]
+fn bench_baselines() {
+    let root = scratch("bench-baseline");
+    let home = root.join("home");
+    ok(&nabi(&home, &root, &["new", "b"]));
+    let dir = root.join("b");
+    write(
+        &dir.join("src/main.nabi"),
+        "use core::bench::Bench;\nuse core::hint::black_box;\n\
+         #[bench]\nfn sum(b: Bench) { b.iter(|| black_box(1i64 + 2i64)); }\n",
+    );
+    let args = ["-q", "bench", "--iters=3", "--samples=2"];
+    let run = |more: &[&str]| nabi(&home, &dir, &[&args[..], more].concat());
+    let out = run(&["--baseline=base"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("no baseline `base`"),
+        "{}",
+        text(&out.stderr)
+    );
+    let s = ok(&run(&["--save-baseline", "base"]));
+    assert!(s.contains("saved baseline `base`: 1 results in"), "{s}");
+    assert!(dir.join("target/release/baselines/base").is_file());
+    let s = ok(&run(&["--baseline=base", "--noise-threshold=50"]));
+    let line = s
+        .lines()
+        .find(|l| l.starts_with("  sum  "))
+        .unwrap_or_default();
+    assert!(line.contains(" +/- ") && line.contains('%'), "{s}");
+    let out = nabi(&home, &dir, &["bench", "--save-baseline=a/b"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("`--save-baseline` takes a name of letters, digits"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 /// `nabi cache` names the toolchain's cache and prunes it; a bad value
 /// says what to write.
 #[test]

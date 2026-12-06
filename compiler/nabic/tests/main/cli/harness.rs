@@ -300,6 +300,69 @@ fn test_format_junit() {
     assert!(e.contains("`junit` is for test"), "{e}");
 }
 
+/// `bench --save-baseline` keeps the results under the target directory;
+/// `--baseline` compares a run with them.
+#[test]
+fn bench_baselines() {
+    let env = setup();
+    let dir = scratch("bench-baseline");
+    let app = new_package(&dir, "bapp", false);
+    put(
+        app.join("src/main.nabi"),
+        "use core::bench::Bench;\nuse core::hint::black_box;\nfn main() {}\n\
+         #[bench]\nfn sum(b: Bench) { b.iter(|| black_box(1i64 + 2i64)); }\n",
+    )
+    .unwrap();
+    let opts = ["--iters=3", "--samples=2"];
+    let run = |more: &[&str]| harness_json(&env, &app, "bench", &[&opts[..], more].concat());
+    let (code, out, human, _) = run(&["--baseline=main"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(human.contains("no baseline `main` in"), "{human}");
+    assert!(
+        human.contains("`nabi bench --save-baseline=main`"),
+        "{human}"
+    );
+
+    let (code, out, _, err) = run(&["--save-baseline=main"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("  sum  ") && out.contains(" +/- "), "{out}");
+    assert!(!out.contains("#nabibench"), "{out}");
+    assert!(out.contains("saved baseline `main`: 1 results in"), "{out}");
+    let saved = app.join("target/release/baselines/main");
+    let text = fs::read_to_string(&saved).unwrap();
+    assert!(
+        text.starts_with("# nabi bench baseline 1\nbapp-bench\tsum\t"),
+        "{text}"
+    );
+
+    let (code, out, _, _) = run(&["--baseline", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("  sum  "))
+        .unwrap_or_default();
+    assert!(
+        ["within noise", "regressed", "improved"]
+            .iter()
+            .any(|w| line.ends_with(w))
+            && line.contains('%'),
+        "{out}"
+    );
+    let (code, out, _, _) = run(&["--baseline=main", "--format=json"]);
+    assert_eq!(code, 0, "{out}");
+    let recs = records(&out);
+    let change = recs[0].get("change").as_str().unwrap_or_default();
+    assert!(["none", "regressed", "improved"].contains(&change), "{out}");
+    assert!(
+        matches!(recs[0].get("change_pct"), nabic_diagnostic::Json::Num(_)),
+        "{out}"
+    );
+    // A bad name or threshold is a usage error.
+    let take = |a: &str| nabic_harness::take_options("bench", &[a.to_owned()]).unwrap_err();
+    assert!(take("--save-baseline=../x").contains("`--save-baseline` takes a name of"));
+    assert!(take("--noise-threshold=-1").contains("takes a percentage"));
+}
+
 /// `bench --format json`: the `#nabibench` line becomes a record; what the
 /// bench prints itself stays off stdout.
 #[test]
