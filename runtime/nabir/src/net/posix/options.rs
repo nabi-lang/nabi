@@ -27,6 +27,22 @@ pub(crate) fn getopt(fd: i32, level: libc::c_int, name: libc::c_int) -> Result<l
     if r < 0 { Err(-errno()) } else { Ok(v) }
 }
 
+/// The hop-limit option of `fd`: `IPV6_UNICAST_HOPS` on an IPv6
+/// socket, `IP_TTL` otherwise.
+#[cfg(unix)]
+fn ttl_opt(fd: i32) -> (libc::c_int, libc::c_int) {
+    // SAFETY: zeroed is a valid sockaddr_storage.
+    let mut ss: libc::sockaddr_storage = unsafe { zeroed() };
+    let mut n = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: valid out-pointers.
+    let r = unsafe { libc::getsockname(fd, (&raw mut ss).cast(), &raw mut n) };
+    if r == 0 && libc::c_int::from(ss.ss_family) == libc::AF_INET6 {
+        (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS)
+    } else {
+        (libc::IPPROTO_IP, libc::IP_TTL)
+    }
+}
+
 /// `SO_LINGER` in seconds (plain `SO_LINGER` counts ticks on Apple).
 #[cfg(target_vendor = "apple")]
 pub(crate) const LINGER: libc::c_int = libc::SO_LINGER_SEC;
@@ -57,7 +73,7 @@ pub(crate) fn set_linger(fd: i32, secs: libc::c_int) -> i32 {
 /// Socket options by library code: 1 `TCP_NODELAY`, 2 keepalive (`val`
 /// idle seconds, < 0 off), 3 `SO_BROADCAST`, 4 `IP_MULTICAST_LOOP`, 5
 /// `IP_MULTICAST_TTL`, 6 `UDP_SEGMENT` (Linux only), 7 `SO_REUSEADDR`, 8
-/// `SO_REUSEPORT`, 9 `SO_RCVBUF`, 10 `SO_SNDBUF`, 11 `IP_TTL`, 12
+/// `SO_REUSEPORT`, 9 `SO_RCVBUF`, 10 `SO_SNDBUF`, 11 `IP_TTL` (`IPV6_UNICAST_HOPS` on IPv6), 12
 /// `IPV6_V6ONLY`, 13 `SO_LINGER` (`val` seconds, < 0 off).
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_net_setopt(fd: i32, opt: i32, val: i64) -> i32 {
@@ -103,7 +119,10 @@ pub extern "C" fn nabi_net_setopt(fd: i32, opt: i32, val: i64) -> i32 {
         #[cfg(unix)]
         10 => setopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, v),
         #[cfg(unix)]
-        11 => setopt(fd, libc::IPPROTO_IP, libc::IP_TTL, v),
+        11 => {
+            let (level, name) = ttl_opt(fd);
+            setopt(fd, level, name, v)
+        }
         #[cfg(unix)]
         12 => setopt(fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, v),
         #[cfg(unix)]
@@ -129,7 +148,10 @@ pub extern "C" fn nabi_net_getopt(fd: i32, opt: i32, out: *mut u8) -> i32 {
         #[cfg(unix)]
         10 => getopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF),
         #[cfg(unix)]
-        11 => getopt(fd, libc::IPPROTO_IP, libc::IP_TTL),
+        11 => {
+            let (level, name) = ttl_opt(fd);
+            getopt(fd, level, name)
+        }
         #[cfg(unix)]
         12 => getopt(fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY),
         #[cfg(unix)]

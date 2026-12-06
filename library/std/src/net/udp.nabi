@@ -91,9 +91,9 @@ impl UdpSocket {
     /// `SO_BROADCAST`.
     pub fn broadcast(self) throws (IoError) -> bool { (try self.sock.getopt(3)) != 0i64 }
 
-    /// Set `IP_TTL`.
+    /// Set `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn set_ttl(self, ttl: u32) throws (IoError) { try self.sock.setopt(11, ttl as i64); }
-    /// `IP_TTL`.
+    /// `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn ttl(self) throws (IoError) -> u32 { (try self.sock.getopt(11)) as u32 }
 
     /// Join the multicast group `addr` on the interface whose address is

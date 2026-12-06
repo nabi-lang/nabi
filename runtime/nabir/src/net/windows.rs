@@ -43,6 +43,7 @@ const IPPROTO_TCP: i32 = 6;
 const IPPROTO_IPV6: i32 = 41;
 const IP_TTL: i32 = 4;
 const IPV6_V6ONLY: i32 = 27;
+const IPV6_UNICAST_HOPS: i32 = 4;
 const TCP_NODELAY: i32 = 1;
 const TCP_KEEPIDLE: i32 = 3;
 const IP_MULTICAST_TTL: i32 = 10;
@@ -533,6 +534,21 @@ pub extern "C" fn nabi_net_shutdown(fd: i32, how: i32) -> i32 {
     ok(unsafe { shutdown(sock(fd), how.clamp(0, 2)) })
 }
 
+/// The hop-limit option of `fd`: `IPV6_UNICAST_HOPS` on an IPv6
+/// socket, `IP_TTL` otherwise.
+fn ttl_opt(fd: i32) -> (i32, i32) {
+    // SAFETY: zeroed storage is a valid out-buffer.
+    let mut ss: SockaddrStorage = unsafe { zeroed() };
+    let mut len = size_of::<SockaddrStorage>() as i32;
+    // SAFETY: valid out-pointers.
+    let r = unsafe { getsockname(sock(fd), &mut ss, &mut len) };
+    if r == 0 && i32::from(u16::from_ne_bytes([ss.0[0], ss.0[1]])) == AF_INET6 {
+        (IPPROTO_IPV6, IPV6_UNICAST_HOPS)
+    } else {
+        (IPPROTO_IP, IP_TTL)
+    }
+}
+
 fn setopt(fd: i32, level: i32, name: i32, v: i32) -> i32 {
     // SAFETY: a valid 4-byte option.
     ok(unsafe { setsockopt(sock(fd), level, name, (&raw const v).cast(), 4) })
@@ -549,7 +565,7 @@ fn getopt(fd: i32, level: i32, name: i32) -> Result<i32, i32> {
 /// Socket options by library code: 1 `TCP_NODELAY`, 2 keepalive (`val`
 /// idle seconds, < 0 off), 3 `SO_BROADCAST`, 4 `IP_MULTICAST_LOOP`, 5
 /// `IP_MULTICAST_TTL`, 7 `SO_REUSEADDR`, 9 `SO_RCVBUF`, 10 `SO_SNDBUF`, 11
-/// `IP_TTL`, 12 `IPV6_V6ONLY`, 13 `SO_LINGER` (`val` seconds, < 0 off); 6
+/// `IP_TTL` (`IPV6_UNICAST_HOPS` on IPv6), 12 `IPV6_V6ONLY`, 13 `SO_LINGER` (`val` seconds, < 0 off); 6
 /// `UDP_SEGMENT` is Linux only, 8 `SO_REUSEPORT` Unix only.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_net_setopt(fd: i32, opt: i32, val: i64) -> i32 {
@@ -569,7 +585,10 @@ pub extern "C" fn nabi_net_setopt(fd: i32, opt: i32, val: i64) -> i32 {
         7 => setopt(fd, SOL_SOCKET, SO_REUSEADDR, v),
         9 => setopt(fd, SOL_SOCKET, SO_RCVBUF, v),
         10 => setopt(fd, SOL_SOCKET, SO_SNDBUF, v),
-        11 => setopt(fd, IPPROTO_IP, IP_TTL, v),
+        11 => {
+            let (level, name) = ttl_opt(fd);
+            setopt(fd, level, name, v)
+        }
         12 => setopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, v),
         13 => {
             let l = Linger {
@@ -602,7 +621,10 @@ pub extern "C" fn nabi_net_getopt(fd: i32, opt: i32, out: *mut u8) -> i32 {
         7 => getopt(fd, SOL_SOCKET, SO_REUSEADDR),
         9 => getopt(fd, SOL_SOCKET, SO_RCVBUF),
         10 => getopt(fd, SOL_SOCKET, SO_SNDBUF),
-        11 => getopt(fd, IPPROTO_IP, IP_TTL),
+        11 => {
+            let (level, name) = ttl_opt(fd);
+            getopt(fd, level, name)
+        }
         12 => getopt(fd, IPPROTO_IPV6, IPV6_V6ONLY),
         13 => {
             let mut l = Linger { onoff: 0, secs: 0 };
