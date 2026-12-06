@@ -69,6 +69,8 @@ use std::time::{Duration, Instant};
 
 /// The package manifest, beside its lock `nabi.lock`.
 const MANIFEST: &str = "nabi.nabion";
+/// The lock file beside it, also NABION.
+const LOCK: &str = "nabi.lock";
 
 pub(crate) struct Doc {
     text: String,
@@ -1356,9 +1358,12 @@ impl<W: Write> Server<W> {
     fn snapshot(&mut self, uri: &str) -> Option<(u64, Job)> {
         let doc = self.docs.get(uri)?;
         let path = uri_path(uri);
-        // A `.nabion` data file (`nabi.nabion`, the package manifest) is one
-        // NABION value, not a module: only its syntax is checked here.
-        if path.extension().is_some_and(|x| x == "nabion") {
+        // A `.nabion` data file (`nabi.nabion`, the package manifest) or the
+        // lock file is one NABION value, not a module: only its syntax is
+        // checked here.
+        if path.extension().is_some_and(|x| x == "nabion")
+            || path.file_name().is_some_and(|n| n == LOCK)
+        {
             let diags = match nabic_nabion::parse(&doc.text) {
                 Ok(_) => Vec::new(),
                 Err(e) => {
