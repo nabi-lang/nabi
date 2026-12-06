@@ -1,0 +1,12 @@
+// only-os: macos linux windows
+// expect-exit: 0
+// expect-stdout:
+// named: true
+
+// `net::hostname` names this machine.
+use std::net;
+use core::io::IoError;
+
+fn main() throws (IoError) {
+    println(f"named: {!(try net::hostname()).is_empty()}");
+}

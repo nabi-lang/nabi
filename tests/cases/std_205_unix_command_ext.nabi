@@ -1,0 +1,53 @@
+// needs: process
+// only-os: macos linux
+// skip-target: aarch64-linux-android x86_64-linux-android
+// (no `ps` in every Android image)
+// expect-exit: 0
+// expect-stdout:
+// umask: 0027
+// open files: 64
+// session leader: true
+// same ids: true
+// missing: NotFound
+// rlimit: true
+// ids: true
+// replaced
+
+// `os::unix::process::CommandExt` sets the child's umask, limits,
+// session and ids between fork and exec; `exec` replaces this process
+// (here, at the end, with a shell that prints `replaced`), and returns
+// only its error.
+use std::process::Command;
+use std::os::unix::process as unix_process;
+use std::os::unix::process::Resource;
+use core::io::IoError;
+
+/// The child's standard output, trimmed.
+fn out(c: Command) throws (IoError) -> str {
+    let o = try c.output();
+    (try str::from_utf8(o.stdout) catch _ { "" }).trim()
+}
+
+fn main() throws (IoError) {
+    println(f"umask: {try out(Command::new("sh").args(["-c", "umask"]).umask(0o027u32))}");
+    let lim = Command::new("sh").args(["-c", "ulimit -n"]).rlimit(Resource::OpenFiles, 64u64, 64u64);
+    println(f"open files: {try out(lim)}");
+    // A session leader leads a process group too.
+    let sid = try out(Command::new("sh").args(["-c", "kill -0 -$$ && echo true"]).setsid(true));
+    println(f"session leader: {sid}");
+    let me = unix_process::uid();
+    let ids = try out(Command::new("id").arg("-u").uid(me).gid(unix_process::gid()));
+    println(f"same ids: {ids == f"{me}"}");
+
+    let e = Command::new("nabi-no-such-program").exec();
+    println(f"missing: {e.kind():?}");
+
+    let (soft, hard) = try unix_process::rlimit(Resource::OpenFiles);
+    try unix_process::set_rlimit(Resource::OpenFiles, soft, hard);
+    let (s2, h2) = try unix_process::rlimit(Resource::OpenFiles);
+    println(f"rlimit: {s2 == soft && h2 == hard}");
+    println(f"ids: {unix_process::euid() == me && unix_process::egid() == unix_process::gid()}");
+
+    let e = Command::new("sh").args(["-c", "echo replaced"]).exec();
+    println(f"exec failed: {e}");
+}

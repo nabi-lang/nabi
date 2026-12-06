@@ -1,12 +1,52 @@
 //! std::os::unix::process: Unix-only parts of `process`.
 //! The traits are in the prelude on Unix targets.
+//!
+//! The ids, umask, session and limits of a `Command` are set in the
+//! child between `fork` and `exec`, in this order: session or group,
+//! limits, umask, directory, group id, user id (leaving root also drops
+//! its supplementary groups). A failing step fails the spawn with its
+//! `IoError`, as an exec failure does.
 
+use bare::mem::{GcBuf, buf_new};
+use core::io::IoError;
 use std::process::Signal;
+use std::sys::check;
 
 /// Unix-only `Command` settings.
 pub trait CommandExt {
-    /// Put the child in process group `pgid` (0: a new group it leads).
+    /// Put the child in process group `pgid` (0: a new group it leads,
+    /// which `Child::signal_group` signals as a whole).
     fn process_group(self, pgid: i32) -> Self;
+
+    /// Run the child as user `id` (`setuid`); changing user needs the
+    /// privilege to.
+    fn uid(self, id: u32) -> Self;
+
+    /// Run the child with group `id` (`setgid`).
+    fn gid(self, id: u32) -> Self;
+
+    /// Start the child in a new session (`setsid`), with no controlling
+    /// terminal; it leads a new process group too, so
+    /// `Child::signal_group` reaches it and its descendants.
+    fn setsid(self, on: bool) -> Self;
+
+    /// The child's file mode creation mask (`umask`; only the
+    /// permission bits, `0o777`, count).
+    fn umask(self, mask: u32) -> Self;
+
+    /// Limit `resource` of the child (`setrlimit`): `none` is
+    /// unlimited. Raising a hard limit needs the privilege to. A later
+    /// call for the same resource replaces it.
+    fn rlimit(self, resource: Resource, soft: u64 | none, hard: u64 | none) -> Self;
+
+    /// Replace this process with the command (`execve`), with its
+    /// arguments, environment, directory, streams and the settings
+    /// above. Standard output is flushed first. Returns only when that
+    /// fails: the error. What was applied before the failure (a stream,
+    /// the directory, a group, the ids) stays applied. `Stdio::Piped`
+    /// and `Command::pty` throw `InvalidInput`: no parent is left to hold
+    /// the other end.
+    fn exec(self) -> IoError;
 }
 
 /// How a Unix child ended beyond its exit code.
@@ -15,5 +55,90 @@ pub trait ExitStatusExt {
     fn signal(self) -> Signal | none;
 }
 
+/// A resource a process's use of is limited (`RLIMIT_*`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Resource {
+    /// CPU time, in seconds (`RLIMIT_CPU`).
+    Cpu,
+    /// The largest file it may write, in bytes (`RLIMIT_FSIZE`).
+    FileSize,
+    /// The data segment, in bytes (`RLIMIT_DATA`).
+    Data,
+    /// The main thread's stack, in bytes (`RLIMIT_STACK`).
+    Stack,
+    /// The largest core file, in bytes (`RLIMIT_CORE`).
+    Core,
+    /// One more than the highest file descriptor it may open
+    /// (`RLIMIT_NOFILE`).
+    OpenFiles,
+    /// Its address space, in bytes (`RLIMIT_AS`).
+    AddressSpace,
+    /// Processes of its user (`RLIMIT_NPROC`).
+    Processes,
+    /// Memory it may lock, in bytes (`RLIMIT_MEMLOCK`).
+    LockedMemory,
+}
+
+impl Resource {
+    /// The runtime's number for it.
+    pub(pkg) const fn index(self) -> i32 {
+        match self {
+            Resource::Cpu => 0,
+            Resource::FileSize => 1,
+            Resource::Data => 2,
+            Resource::Stack => 3,
+            Resource::Core => 4,
+            Resource::OpenFiles => 5,
+            Resource::AddressSpace => 6,
+            Resource::Processes => 7,
+            Resource::LockedMemory => 8,
+        }
+    }
+}
+
 /// The parent process's id (`getppid`).
 pub fn parent_id() -> u32 { unsafe { nabi_os_getppid() } }
+
+/// This process's real user id (`getuid`).
+pub fn uid() -> u32 { unsafe { nabi_os_ids(0) } }
+
+/// This process's effective user id (`geteuid`).
+pub fn euid() -> u32 { unsafe { nabi_os_ids(1) } }
+
+/// This process's real group id (`getgid`).
+pub fn gid() -> u32 { unsafe { nabi_os_ids(2) } }
+
+/// This process's effective group id (`getegid`).
+pub fn egid() -> u32 { unsafe { nabi_os_ids(3) } }
+
+/// This process's soft and hard limit of `resource` (`getrlimit`);
+/// `none` is unlimited.
+pub fn rlimit(resource: Resource) throws (IoError) -> (u64 | none, u64 | none) {
+    let out: GcBuf<i64> = unsafe { buf_new(2) };
+    try check(unsafe { nabi_os_rlimit(resource.index(), out) } as i64, "getrlimit");
+    let soft = unsafe { out[0] };
+    let hard = unsafe { out[1] };
+    (if soft < 0 { none } else { soft as u64 }, if hard < 0 { none } else { hard as u64 })
+}
+
+/// Set this process's soft and hard limit of `resource` (`setrlimit`;
+/// `none` is unlimited). Raising the hard limit needs the privilege to;
+/// children inherit the limits.
+pub fn set_rlimit(resource: Resource, soft: u64 | none, hard: u64 | none) throws (IoError) {
+    try check(unsafe { nabi_os_set_rlimit(resource.index(), limit_word(soft), limit_word(hard)) } as i64, "setrlimit");
+}
+
+/// A limit as the runtime's word: -1 for unlimited (`none`, or too large
+/// for it).
+pub(pkg) const fn limit_word(v: u64 | none) -> i64 {
+    match v {
+        n: u64 => if n > 9223372036854775807u64 { -1 } else { n as i64 },
+        none => -1,
+    }
+}
+
+extern "C" {
+    fn nabi_os_rlimit(resource: i32, out: GcBuf<i64>) -> i32;
+    fn nabi_os_set_rlimit(resource: i32, soft: i64, hard: i64) -> i32;
+    fn nabi_os_ids(which: i32) -> u32;
+}

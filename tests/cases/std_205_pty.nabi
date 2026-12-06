@@ -1,0 +1,58 @@
+// needs: process
+// only-os: macos linux
+// skip-target: aarch64-linux-android x86_64-linux-android
+// (an app's sandbox may refuse /dev/ptmx)
+// expect-exit: 0
+// expect-stdout:
+// size: 24 80
+// tty: yes
+// resized: 30 100
+// ended: exit status: 0
+// streams: true
+
+// `Command::pty` runs the child on a new pseudo-terminal: its standard
+// streams are the terminal, `stty size` sees the size given, `resize`
+// reaches it, and reading ends once the child has exited.
+use std::process::{Command, Pty};
+use std::terminal::Size;
+use core::io::IoError;
+
+/// What `p` printed, to its end, as lines without the terminal's `\r`.
+fn lines(p: Pty) throws (IoError) -> List<str> {
+    let text = str::from_utf8_lossy(try p.read_to_end());
+    let out: List<str> = List::new();
+    for l in text.lines() { out.push(l.trim_end()); }
+    out
+}
+
+fn main() throws (IoError) {
+    let c = try Command::new("sh")
+        .args(["-c", "stty size; test -t 0 && test -t 1 && test -t 2 && echo tty: yes"])
+        .pty(Size { cols: 80u16, rows: 24u16 })
+        .spawn();
+    if let p: Pty = c.take_pty() {
+        for l in try lines(p) {
+            if l.starts_with("tty") { println(l); } else if !l.is_empty() { println(f"size: {l}"); }
+        }
+        try p.close();
+    }
+    _ = try c.wait();
+
+    // The child waits for a line; the resize lands before it asks.
+    let c = try Command::new("sh")
+        .args(["-c", "read x; stty size"])
+        .pty(Size { cols: 80u16, rows: 24u16 })
+        .spawn();
+    // The pty replaces the three streams: none of them is a pipe.
+    let streams = c.take_stdin() is none && c.take_stdout() is none && c.take_stderr() is none;
+    if let p: Pty = c.take_pty() {
+        try p.resize(Size { cols: 100u16, rows: 30u16 });
+        try p.write_all("go\n");
+        for l in try lines(p) {
+            if l == "30 100" { println(f"resized: {l}"); }
+        }
+        try p.close();
+    }
+    println(f"ended: {try c.wait()}");
+    println(f"streams: {streams}");
+}

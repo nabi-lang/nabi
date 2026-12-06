@@ -2,21 +2,21 @@
 // only-os: windows
 // expect-exit: 0
 // expect-stdout:
-// Unsupported: send_signal: Windows can send only Signal::Kill, not Signal::Terminate
+// Unsupported: send_signal: Windows can send only Signal::Kill and Signal::Terminate, not Signal::User1
 // cannot handle signal User1 (os error 50)
 // interrupt: ok
 // Unsupported: raise: Windows can raise only Signal::Interrupt and Signal::Hangup, not Signal::Terminate
 // break: ok
 
-// Windows sends only `Kill`, handles and raises only `Interrupt` and
-// `Hangup`, Ctrl-Break through `os::windows::process`; the rest is an
-// error, not a silent no-op.
+// Windows sends only `Kill` and `Terminate`, handles and raises only
+// `Interrupt` and `Hangup`, Ctrl-Break through `os::windows::process`;
+// the rest is an error, not a silent no-op.
 use std::process;
 use std::process::Signal;
 use std::os::windows::process::on_ctrl_break;
 
 fn main() {
-    try process::send_signal(process::id(), Signal::Terminate) catch e { println(f"{e.kind():?}: {e}"); };
+    try process::send_signal(process::id(), Signal::User1) catch e { println(f"{e.kind():?}: {e}"); };
     try process::on_signal(Signal::User1, || {}) catch e { println(f"{e}"); };
     try process::on_signal(Signal::Interrupt, || {}) catch e { println(f"{e}"); };
     println("interrupt: ok");

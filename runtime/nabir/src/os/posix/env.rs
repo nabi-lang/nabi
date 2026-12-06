@@ -300,3 +300,22 @@ pub(crate) fn split_blob(blob: NabiStr, count: usize) -> *mut CStrPtr {
     unsafe { *v.add(count) = ptr::null() };
     v
 }
+
+/// This machine's host name (`gethostname`) into `buf[off..off + len]`:
+/// its full length or `-errno`.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_hostname(buf: *mut u8, off: usize, len: usize) -> isize {
+    let mut name = [0u8; 256];
+    // SAFETY: `name` is writable for its length less the NUL kept after.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) } < 0 {
+        return -(errno() as isize);
+    }
+    put(buf, off, len, until_nul(&name))
+}
+
+#[cfg(target_os = "wasi")]
+#[unsafe(no_mangle)]
+pub const extern "C" fn nabi_os_hostname(_buf: *mut u8, _off: usize, _len: usize) -> isize {
+    UNSUPPORTED as isize
+}

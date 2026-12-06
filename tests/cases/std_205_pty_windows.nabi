@@ -1,0 +1,32 @@
+// needs: process
+// only-os: windows
+// expect-exit: 0
+// expect-stdout:
+// saw: true
+// resized: ok
+// ended: exit status: 0
+// streams: true
+
+// `Command::pty` on Windows is a pseudo console (10 1809+): the child
+// writes to the console, whose rendering, escape sequences and all,
+// is read from the `Pty`; the output ends after the child exits.
+use std::process::{Command, Pty};
+use std::terminal::Size;
+use core::io::IoError;
+
+fn main() throws (IoError) {
+    let c = try Command::new("cmd")
+        .args(["/c", "echo pty-hello"])
+        .pty(Size { cols: 80u16, rows: 24u16 })
+        .spawn();
+    let streams = c.take_stdin() is none && c.take_stdout() is none && c.take_stderr() is none;
+    if let p: Pty = c.take_pty() {
+        try p.resize(Size { cols: 100u16, rows: 30u16 });
+        let text = str::from_utf8_lossy(try p.read_to_end());
+        println(f"saw: {text.contains("pty-hello")}");
+        println("resized: ok");
+        try p.close();
+    }
+    println(f"ended: {try c.wait()}");
+    println(f"streams: {streams}");
+}
