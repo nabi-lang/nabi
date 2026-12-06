@@ -729,6 +729,37 @@ fn incremental_some_calls_rebuild() {
     assert_eq!(build(), "90 7 12\n");
 }
 
+/// A constant computed by a plain function follows an edit of that
+/// function's body, which is no part of the interface.
+#[test]
+fn incremental_const_follows_plain_body() {
+    let env = setup();
+    let dir = scratch("incr-const-plain");
+    let app = dir.join("app");
+    put(
+        app.join("src/main.nabi"),
+        "mod m;\n\nconst K: i32 = m::base() * 10;\nconst N: List<str> = m::names();\n\n\
+         fn main() {\n    println(f\"{K} {N[1]}\");\n}\n",
+    )
+    .unwrap();
+    let body = |n: i32, s: &str| {
+        format!(
+            "pub fn base() -> i32 {{\n    {n}\n}}\n\n\
+             pub fn names() -> List<str> {{\n    [\"a\", \"{s}\"]\n}}\n"
+        )
+    };
+    let build = || {
+        let out = nabic(Some(&env), &app, &["build", "-q"]);
+        assert_exit(&out, 0);
+        let exe = app.join("target/debug").join(exe_name("app"));
+        text(&Command::new(exe).output().unwrap().stdout)
+    };
+    put(app.join("src/m.nabi"), body(1, "b")).unwrap();
+    assert_eq!(build(), "10 b\n");
+    put(app.join("src/m.nabi"), body(2, "c")).unwrap();
+    assert_eq!(build(), "20 c\n");
+}
+
 /// A mark added to or removed from an item in another file reaches the
 /// uses in bodies kept from the last build.
 #[test]

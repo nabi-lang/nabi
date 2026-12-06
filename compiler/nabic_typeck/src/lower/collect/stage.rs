@@ -754,6 +754,7 @@ codec_struct!(ClosureSink {
     mono_sigs,
     mono_depth,
     uninferred,
+    plain_evals,
     any_tags,
     any_dispatch,
     projecting,

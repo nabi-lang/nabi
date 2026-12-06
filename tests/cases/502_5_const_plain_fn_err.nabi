@@ -1,0 +1,34 @@
+// expect-error: 26:16: const `A` cannot be evaluated at compile time: calls `println`, which is not a `const fn` (in `build` -> `show`)
+// expect-error: help: a constant is computed at compile time, so the functions it calls can't do I/O, read a `static`, touch raw memory or call `extern` code: call them at run time instead (`let v = f(..);` in the `fn` that needs it)
+// expect-error: 27:16: const `B` cannot be evaluated at compile time: reads the static `G` (in `reads`)
+// expect-error: 28:16: const `C` cannot be evaluated at compile time: evaluation exceeds the step limit (4000000) (in `spin`)
+// expect-error: help: the compile-time evaluator stops after 4000000 steps or 128 nested calls: compute the value at run time instead (`let v = f(..);` in a `fn`), or make the constant do less work
+// expect-error: 29:16: const `D` cannot be evaluated at compile time: evaluation exceeds the call depth limit (128) (in `deep` x128)
+// expect-error: 30:16: const `E` cannot be evaluated at compile time: evaluation exceeds the step limit (4000000) (in `doubled`)
+// expect-error: 32:5: array length must be a compile-time integer: calls `println`, which is not a `const fn` (in `noisy`)
+// expect-error: 24:35: `const fn tripled` calls `triple`, which is not a `const fn`
+
+// A plain function runs at compile time only when it needs nothing of
+// the run time: I/O or a `static` it reaches is an error naming the
+// calls that led there, as is running past the evaluator's limits (a
+// string pays for its length, so doubling one stops too). A `const fn`
+// still calls only `const fn`s.
+static G: i32 = 4;
+fn show(n: i32) -> i32 { println(f"{n}"); n }
+fn build(n: i32) -> i32 { show(n) + 1 }
+fn reads() -> i32 { G }
+fn spin(n: i64) -> i64 { let t = 0; while true { t += n; } t }
+fn deep(n: i64) -> i64 { if n == 0 { 0 } else { deep(n - 1) + 1 } }
+fn doubled() -> str { let s = "ab"; for i in 0..64 { s = s + s; } s }
+fn triple(n: i32) -> i32 { n * 3 }
+const fn tripled(n: i32) -> i32 { triple(n) }
+fn noisy() -> usize { println("n"); 2 }
+const A: i32 = build(1);
+const B: i32 = reads();
+const C: i64 = spin(1);
+const D: i64 = deep(1000);
+const E: str = doubled();
+fn main() {
+    let xs: [i32; noisy()] = [0; 2];
+    println(f"{A} {B} {C} {D} {E} {xs:?} {tripled(1)}");
+}
