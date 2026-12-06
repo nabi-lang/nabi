@@ -16,11 +16,10 @@ use std::process::Command;
 pub(crate) const NABI_ADD: &str = "nabi.add";
 
 /// The code action kinds the server returns.
-pub(crate) const KINDS: [&str; 5] = [
+pub(crate) const KINDS: [&str; 4] = [
     "quickfix",
     "refactor.extract",
     "refactor.inline",
-    "refactor.rewrite",
     "source.organizeImports",
 ];
 

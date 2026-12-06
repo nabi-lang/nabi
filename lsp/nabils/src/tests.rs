@@ -365,7 +365,6 @@ fn initialize_advertises_new_capabilities() {
                 "quickfix",
                 "refactor.extract",
                 "refactor.inline",
-                "refactor.rewrite",
                 "source.organizeImports"
             ]
             .map(Json::str)
