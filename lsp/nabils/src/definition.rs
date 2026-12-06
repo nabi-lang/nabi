@@ -35,23 +35,54 @@ pub(crate) fn definition(a: &Analysis, key: &str, ident: &str, off: usize) -> Op
             .functions
             .iter()
             .filter(|f| short_name(&f.name) == ident)
-            .map(|f| f.span);
+            .map(|f| (f.name.as_str(), f.span));
         let types = hir
             .structs
             .iter()
             .filter(|s| short_name(&s.name) == ident)
-            .map(|s| s.span)
+            .map(|s| (s.name.as_str(), s.span))
             .chain(
                 hir.enums
                     .iter()
                     .filter(|e| short_name(&e.name) == ident)
-                    .map(|e| e.span),
+                    .map(|e| (e.name.as_str(), e.span)),
             );
-        fns.chain(types).filter(real).min_by_key(|s| {
-            // Prefer the buffer itself.
-            a.file(*s).is_none_or(|(p, _)| p != key)
-        })
+        // `m::name`: the one of module `m`.
+        let qual = a.text_of(key).and_then(|t| qualifier(t, off));
+        let of_qual = |n: &str| {
+            qual.is_some_and(|q| {
+                let n = n.split_once("__mono__").map_or(n, |(f, _)| f);
+                n.ends_with(&format!("{q}::{ident}"))
+            })
+        };
+        fns.chain(types)
+            .filter(|(_, s)| real(s))
+            .min_by_key(|(n, s)| {
+                // The declaration named at `off`, the path's module, then
+                // the buffer itself.
+                let file = a.file(*s).filter(|(p, _)| p == key);
+                let decl = file.is_some_and(|(_, t)| {
+                    name_range(t, s.start as usize, ident)
+                        .is_some_and(|(b, e)| (b..=e).contains(&off))
+                });
+                (!decl, !of_qual(n), file.is_none())
+            })
+            .map(|(_, s)| s)
     })
+}
+
+/// The path segment before the identifier at `off` of `text` (`m` of
+/// `m::name`).
+fn qualifier(text: &str, off: usize) -> Option<&str> {
+    let (_, start) = ident_at(text, off)?;
+    let head = text.get(..start)?.trim_end().strip_suffix("::")?.trim_end();
+    let from = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_ident_char(*c))
+        .last()?
+        .0;
+    Some(&head[from..])
 }
 
 /// The `name:` of every struct literal field `name` in the buffer.
@@ -81,6 +112,31 @@ impl AstVisitor for FieldInits<'_> {
             }
         }
     }
+}
+
+/// Struct `s`'s name as a literal writes it.
+pub(crate) fn owner_name(s: &nabic_hir::HirStructDef) -> &str {
+    short_name(s.name.split("__").next().unwrap_or(&s.name))
+}
+
+/// The `name:` of every `owner { .. }` literal in `program` (of `text`).
+pub(crate) fn field_inits(
+    program: &nabic_ast::Program,
+    text: &str,
+    owner: &str,
+    name: &str,
+) -> Vec<(usize, usize)> {
+    let mut inits = FieldInits {
+        owner,
+        name,
+        text,
+        out: Vec::new(),
+    };
+    for item in &program.items {
+        walk_item(&mut inits, item);
+    }
+    program.stmts.iter().for_each(|s| walk_stmt(&mut inits, s));
+    inits.out
 }
 
 /// Every reference to what the identifier at `off` names, its declaration
@@ -121,17 +177,7 @@ pub(crate) fn references(doc: &Doc, key: &str, off: usize) -> Option<Vec<(usize,
             v.push(r);
         }
         if let Member::Field(s, _) = m {
-            let mut inits = FieldInits {
-                owner: short_name(s.name.split("__").next().unwrap_or(&s.name)),
-                name,
-                text,
-                out: Vec::new(),
-            };
-            for item in &program.items {
-                walk_item(&mut inits, item);
-            }
-            program.stmts.iter().for_each(|s| walk_stmt(&mut inits, s));
-            v.extend(inits.out);
+            v.extend(field_inits(&program, text, owner_name(s), name));
         }
         v
     } else if let Some(target) = resolve(start) {
