@@ -13,7 +13,6 @@ on:
   workflow_dispatch:
 
 permissions:
-  id-token: write # OIDC -> nabi-ci-artifacts
   contents: read
 
 concurrency:
@@ -26,9 +25,14 @@ jobs:
     if: vars.NABI_ARTIFACTS_ROLE != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # OIDC -> nabi-ci-artifacts
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # NABI_ARTIFACTS_ROLE: the role ARN that may write the artifacts
       # bucket; unset, there is nothing to mirror into.
       - name: Configure AWS credentials for the artifacts bucket

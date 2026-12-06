@@ -53,8 +53,15 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          persist-credentials: false
+      - name: Install just 1.59.0
+        run: |
+          a=just-1.59.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/$a" \
+            "https://github.com/casey/just/releases/download/1.59.0/$a"
+          echo "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e  $RUNNER_TEMP/$a" | sha256sum -c -
+          sudo tar -xzf "$RUNNER_TEMP/$a" -C /usr/local/bin just
       - name: Check shell format with shfmt 3.14.0
         run: |
           sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /usr/local/bin/shfmt \
@@ -72,6 +79,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           # SC2015 (A && B || C): the sha-tool fallbacks are intentional.
           "$RUNNER_TEMP/actionlint" -shellcheck="shellcheck -e SC2015"
+      # Offline audits only: the online ones need a token and the network.
+      - name: Audit workflows with zizmor 1.33.1
+        run: |
+          a=zizmor-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/$a" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/$a"
+          echo "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43  $RUNNER_TEMP/$a" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$a" -C "$RUNNER_TEMP" zizmor
+          PATH=$RUNNER_TEMP:$PATH just audit-actions
       - name: Check version consistency
         run: just version-check
       - name: Check target consistency
@@ -111,7 +127,7 @@ jobs:
   # Every commit of a pull request carries a Signed-off-by (CONTRIBUTING.md).
   dco:
     name: DCO
-    uses: nabi-lang/.github/.github/workflows/reusable-dco.yml@v1.0.3
+    uses: nabi-lang/.github/.github/workflows/reusable-dco.yml@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
     permissions:
       contents: read
       pull-requests: read
@@ -146,6 +162,7 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Plan hosts and jobs
         id: plan
@@ -293,6 +310,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -390,6 +409,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -446,6 +467,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -515,6 +538,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -562,6 +587,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
         with:
@@ -612,6 +639,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
       - name: Install Rust from rust-toolchain.toml
@@ -655,6 +684,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up the host environment
         uses: ./.github/actions/setup-host-env
         if: runner.os == 'Windows'
@@ -731,6 +762,7 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Check queued commits against PR heads
         env:
@@ -757,7 +789,8 @@ jobs:
               n=$last
             fi
             head=$(gh api "repos/$GH_REPO/pulls/$n" --jq .head.sha)
-            git fetch -q --no-tags origin "$head"
+            # The checkout keeps no credentials; gh lends GH_TOKEN to this fetch.
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch -q --no-tags origin "$head"
             if ! out=$(git merge-tree --write-tree "$c^1" "$head"); then
               echo "::error::PR #$n head $head no longer merges onto the queue; update it and queue it again"
               exit 1
@@ -782,6 +815,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install && rustc -vV
       - name: Run the bench gates with bench.py
@@ -835,6 +870,8 @@ jobs:
     needs: [lint, dco, plan, check, test, corpus, queue-head]
     if: always()
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Check the job results
         run: |

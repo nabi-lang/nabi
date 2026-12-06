@@ -80,7 +80,7 @@ jobs:
       - name: Read the release record
         id: read
         if: steps.find.outputs.issue != ''
-        uses: nabi-lang/.github/actions/record-release@v1.0.3
+        uses: nabi-lang/.github/actions/record-release@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           issue: ${{ steps.find.outputs.issue }}
       - name: Check the state
@@ -130,7 +130,7 @@ jobs:
       - name: Mint App token for docs and spec
         id: t-branches
         continue-on-error: true
-        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        uses: nabi-lang/.github/actions/mint-app-token@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_KEY }}
@@ -152,7 +152,7 @@ jobs:
       - name: Mint App token for nabi
         id: t-nix
         continue-on-error: true
-        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        uses: nabi-lang/.github/actions/mint-app-token@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_KEY }}
@@ -180,7 +180,7 @@ jobs:
       - name: Mint App token for www
         id: t-www
         continue-on-error: true
-        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        uses: nabi-lang/.github/actions/mint-app-token@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_KEY }}
@@ -214,7 +214,7 @@ jobs:
       - name: Mint App token for nabi-lang.org
         id: t-site
         continue-on-error: true
-        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        uses: nabi-lang/.github/actions/mint-app-token@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_KEY }}
@@ -269,7 +269,7 @@ jobs:
             echo "$patch" | jq -r '.fanout | to_entries[] | "| \(.key) | \(.value) |"'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Record the fan-out
-        uses: nabi-lang/.github/actions/record-release@v1.0.3
+        uses: nabi-lang/.github/actions/record-release@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           issue: ${{ needs.plan.outputs.issue }}
           patch: ${{ steps.ev.outputs.patch }}
@@ -304,7 +304,7 @@ jobs:
       - name: Mint App token for the sites
         id: token
         continue-on-error: true
-        uses: nabi-lang/.github/actions/mint-app-token@v1.0.3
+        uses: nabi-lang/.github/actions/mint-app-token@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_KEY }}
@@ -324,7 +324,7 @@ jobs:
           fi
           echo "patch=$(jq -nc '{state: "CONVERGED", deploy: {at: (now | todate)}}')" >> "$GITHUB_OUTPUT"
       - name: Record the deploy
-        uses: nabi-lang/.github/actions/record-release@v1.0.3
+        uses: nabi-lang/.github/actions/record-release@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           issue: ${{ needs.plan.outputs.issue }}
           patch: ${{ steps.deploy.outputs.patch }}
@@ -374,7 +374,7 @@ jobs:
           fi
       - name: Record the record closed
         if: steps.check.outputs.done == 'true'
-        uses: nabi-lang/.github/actions/record-release@v1.0.3
+        uses: nabi-lang/.github/actions/record-release@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
         with:
           issue: ${{ needs.plan.outputs.issue }}
           patch: '{"state": "CLOSED"}'
