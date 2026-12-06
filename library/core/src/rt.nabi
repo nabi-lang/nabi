@@ -185,12 +185,21 @@ extern "nabi" {
     fn nabi_os_getcwd(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
     fn nabi_os_chdir(path: str) -> i32;
     fn nabi_os_current_exe(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    fn nabi_os_hostname(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
 
     // Processes and signals.
     fn nabi_os_spawn(
         argv: str, argc: usize, envs: str, envc: isize, cwd: str,
-        stdio_in: i32, stdio_out: i32, stdio_err: i32, pgid: i32, out: GcBuf<i32>,
+        stdio_in: i32, stdio_out: i32, stdio_err: i32, pgid: i32, ext: GcBuf<i64>, out: GcBuf<i32>,
     ) -> i32;
+    // Unix only: this process becomes the program; returns `-errno`.
+    fn nabi_os_exec(
+        argv: str, argc: usize, envs: str, envc: isize, cwd: str,
+        stdio_in: i32, stdio_out: i32, stdio_err: i32, pgid: i32, ext: GcBuf<i64>,
+    ) -> i32;
+    fn nabi_os_killpg(pgid: i32, sig: i32) -> i32;
+    fn nabi_os_pty_resize(fd: i32, console: i64, cols: u16, rows: u16) -> i32;
+    fn nabi_os_pty_close(console: i64) -> i32;
     fn nabi_os_signal_install(sig: i32, read_end: GcBuf<i32>) -> i32;
     fn nabi_os_raise(sig: i32) -> i32;
     fn nabi_os_waitpid(pid: i32, nohang: i32, out: GcBuf<i32>) -> i32;

@@ -3,6 +3,8 @@
 
 #[cfg(any(unix, windows))]
 mod events;
+#[cfg(any(unix, windows))]
+mod launch;
 #[cfg(target_os = "none")]
 mod none;
 #[cfg(not(target_os = "none"))]

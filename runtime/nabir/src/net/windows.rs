@@ -25,6 +25,7 @@ use nabir_common::win::{self, HANDLE, SOCKET};
 
 const ADDR_WORDS: usize = 20;
 
+const AF_UNIX: i32 = 1;
 const AF_INET: i32 = 2;
 const AF_INET6: i32 = 23;
 const SOCK_STREAM: i32 = 1;
@@ -80,6 +81,13 @@ struct SockaddrIn6 {
 
 #[repr(C, align(8))]
 struct SockaddrStorage([u8; 128]);
+
+/// `sockaddr_un` (afunix.h).
+#[repr(C)]
+struct SockaddrUn {
+    family: u16,
+    path: [u8; 108],
+}
 
 #[repr(C)]
 struct AddrInfoW {
@@ -740,6 +748,226 @@ pub extern "C" fn nabi_net_resolve(host: NabiStr, port: u16, out: *mut u8, max: 
     // SAFETY: from GetAddrInfoW.
     unsafe { FreeAddrInfoW(res) };
     n as i32
+}
+
+// Unix domain sockets (`AF_UNIX`, Windows 10 1803+): streams only.
+
+/// `path` as a `sockaddr_un` and its length; `None` when it does not fit
+/// (with its NUL).
+fn unix_addr(path: &[u8]) -> Option<(SockaddrUn, i32)> {
+    let mut sa = SockaddrUn {
+        family: AF_UNIX as u16,
+        path: [0; 108],
+    };
+    if path.len() >= sa.path.len() {
+        return None;
+    }
+    sa.path[..path.len()].copy_from_slice(path);
+    Some((sa, (2 + path.len() + 1) as i32))
+}
+
+/// A blocking `AF_UNIX` stream socket.
+fn unix_socket() -> SOCKET {
+    startup();
+    // SAFETY: plain call.
+    unsafe {
+        WSASocketW(
+            AF_UNIX,
+            SOCK_STREAM,
+            0,
+            ptr::null_mut(),
+            0,
+            WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
+        )
+    }
+}
+
+/// Bind `s` to `sa` and listen.
+fn unix_listen(s: SOCKET, sa: &SockaddrUn, len: i32, backlog: i32) -> i32 {
+    // SAFETY: a valid sockaddr of `len` bytes.
+    unsafe {
+        if bind(s, (&raw const *sa).cast(), len) != 0 || listen(s, backlog) != 0 {
+            return wsa_fail();
+        }
+    }
+    0
+}
+
+/// Connect `s` to `sa`, blocking.
+fn unix_connect(s: SOCKET, sa: &SockaddrUn, len: i32) -> i32 {
+    let (r, e) = native(|| {
+        // SAFETY: a valid sockaddr of `len` bytes.
+        unsafe { connect(s, (&raw const *sa).cast(), len) }
+    });
+    if r != 0 { -e } else { 0 }
+}
+
+/// A Unix socket at `path`, as the POSIX `nabi_net_unix`: `kind` 1
+/// stream (2, datagram: `-ERROR_NOT_SUPPORTED`), `op` 0 unbound, 1 bind
+/// and listen (backlog 128), 2 connect. The fd or `-error`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_net_unix(kind: i32, path: NabiStr, op: i32) -> i32 {
+    if kind != 1 {
+        return -win::ERROR_NOT_SUPPORTED;
+    }
+    let Some((sa, len)) = unix_addr(path.bytes()) else {
+        return -win::ERROR_FILENAME_EXCED_RANGE;
+    };
+    let s = unix_socket();
+    if s == win::INVALID_SOCKET {
+        return wsa_fail();
+    }
+    let r = match op {
+        1 => unix_listen(s, &sa, len, 128),
+        2 => unix_connect(s, &sa, len),
+        _ => 0,
+    };
+    if r < 0 {
+        // SAFETY: ours.
+        unsafe { closesocket(s) };
+        return r;
+    }
+    adopt(s)
+}
+
+/// Two connected stream sockets, as `socketpair` (`kind` 2:
+/// `-ERROR_NOT_SUPPORTED`): through a listener on a fresh path in the
+/// temporary directory, removed before returning. 0 or `-error`.
+#[unsafe(no_mangle)]
+#[allow(clippy::cast_ptr_alignment)] // GC payloads are 8-aligned
+pub extern "C" fn nabi_net_unix_pair(kind: i32, out: *mut u8) -> i32 {
+    static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if kind != 1 {
+        return -win::ERROR_NOT_SUPPORTED;
+    }
+    let mut dir = [0u16; 128];
+    // SAFETY: `dir` is writable for its length.
+    let n = unsafe { win::GetTempPathW(dir.len() as u32, dir.as_mut_ptr()) } as usize;
+    if n == 0 || n >= dir.len() {
+        return -win::ERROR_FILENAME_EXCED_RANGE;
+    }
+    let mut path = sys::narrow(&dir[..n]);
+    // SAFETY: plain call.
+    let pid = unsafe { win::GetCurrentProcessId() };
+    for (i, v) in [pid, N.fetch_add(1, Ordering::Relaxed)]
+        .into_iter()
+        .enumerate()
+    {
+        path.extend(if i == 0 { &b"nabi-"[..] } else { b"-" });
+        let mut digits = [0u8; 10];
+        let mut k = digits.len();
+        let mut v = v;
+        loop {
+            k -= 1;
+            digits[k] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        path.extend(&digits[k..]);
+    }
+    path.extend(b".sock");
+    let Some((sa, len)) = unix_addr(path.as_slice()) else {
+        return -win::ERROR_FILENAME_EXCED_RANGE;
+    };
+    let l = unix_socket();
+    if l == win::INVALID_SOCKET {
+        return wsa_fail();
+    }
+    let mut ends = [win::INVALID_SOCKET; 2];
+    let mut r = unix_listen(l, &sa, len, 1);
+    if r == 0 {
+        ends[0] = unix_socket();
+        r = if ends[0] == win::INVALID_SOCKET {
+            wsa_fail()
+        } else {
+            unix_connect(ends[0], &sa, len)
+        };
+    }
+    if r == 0 {
+        // SAFETY: the connection is queued; no address wanted.
+        ends[1] = unsafe { accept(l, ptr::null_mut(), ptr::null_mut()) };
+        if ends[1] == win::INVALID_SOCKET {
+            r = wsa_fail();
+        }
+    }
+    let mut name = sys::wide(path.as_slice());
+    // SAFETY: ours; a NUL-terminated name.
+    unsafe {
+        closesocket(l);
+        win::DeleteFileW(name.ptr());
+    }
+    let mut fds = [-1i32; 2];
+    for (i, s) in ends.into_iter().enumerate() {
+        if s == win::INVALID_SOCKET {
+            continue;
+        }
+        if r == 0 {
+            fds[i] = adopt(s);
+            if fds[i] < 0 {
+                r = fds[i];
+            }
+        } else {
+            // SAFETY: ours.
+            unsafe { closesocket(s) };
+        }
+    }
+    if r < 0 {
+        for fd in fds {
+            if fd >= 0 {
+                close_socket(sock(fd));
+            }
+        }
+        return r;
+    }
+    // SAFETY: `out` is a live two-element `GcBuf<i32>`.
+    unsafe {
+        let o = out.add(HEADER_SIZE).cast::<i32>();
+        *o = fds[0];
+        *o.add(1) = fds[1];
+    }
+    0
+}
+
+/// The local (`peer == 0`) or peer path of Unix socket `fd` into
+/// `buf[off..off + len]`: its length (0: unnamed) or `-error`.
+///
+/// # Safety
+/// `buf` must be a live `GcBuf<u8>` with at least `off + len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nabi_net_unix_path(
+    fd: i32,
+    peer: i32,
+    buf: *mut u8,
+    off: usize,
+    len: usize,
+) -> isize {
+    // SAFETY: zeroed storage is a valid out-buffer; caller contract on
+    // `buf`.
+    unsafe {
+        let mut ss: SockaddrStorage = zeroed();
+        let mut n = size_of::<SockaddrStorage>() as i32;
+        let r = if peer != 0 {
+            getpeername(sock(fd), &mut ss, &mut n)
+        } else {
+            getsockname(sock(fd), &mut ss, &mut n)
+        };
+        if r != 0 {
+            let e = wsa_fail();
+            // A peer that already hung up has no name to report.
+            if peer != 0 && (e == -win::WSAENOTCONN || e == -win::WSAEINVAL) {
+                return 0;
+            }
+            return e as isize;
+        }
+        let sa = (&raw const ss).cast::<SockaddrUn>();
+        let room = (n as usize).saturating_sub(2).min(108);
+        let path = &(*sa).path[..room];
+        let k = path.iter().position(|c| *c == 0).unwrap_or(room).min(len);
+        ptr::copy_nonoverlapping(path.as_ptr(), region(buf, off), k);
+        k as isize
+    }
 }
 
 /// A second socket for the same connection (`os::nabi_os_dup`).

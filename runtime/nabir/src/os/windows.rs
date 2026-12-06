@@ -19,6 +19,7 @@ mod env;
 mod file;
 mod fs;
 mod process;
+mod pty;
 mod watch;
 
 pub use crate::os::windows::crypto::*;

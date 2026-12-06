@@ -100,6 +100,21 @@ pub extern "C" fn nabi_os_getenv(name: NabiStr, buf: *mut u8, off: usize, len: u
     }
 }
 
+/// This machine's host name (its DNS host name, without the domain)
+/// into `buf[off..off + len]`: its full length or `-error`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_hostname(buf: *mut u8, off: usize, len: usize) -> isize {
+    let mut w = [0u16; 256];
+    let mut n = w.len() as DWORD;
+    // SAFETY: `w` is writable for `n` units.
+    let ok =
+        unsafe { win::GetComputerNameExW(win::COMPUTER_NAME_DNS_HOSTNAME, w.as_mut_ptr(), &mut n) };
+    if ok == 0 {
+        return fail() as isize;
+    }
+    put_wide(buf, off, len, &w[..(n as usize).min(w.len())])
+}
+
 /// `unset == 0`: set the variable, else remove it. 0 or `-error`;
 /// removing an absent one is 0, as `unsetenv`.
 #[unsafe(no_mangle)]
