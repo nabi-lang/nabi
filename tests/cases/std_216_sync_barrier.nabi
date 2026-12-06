@@ -74,4 +74,8 @@ let first = task::spawn(async { if await pair.wait_async() { 1 } else { 0 } });
 let me = await pair.wait_async();
 let other = await first;
 println(f"cancelled before arriving does not: {(if me { 1 } else { 0 }) + other == 1}");
+// A finished task on another thread drops its last registration as it
+// winds down, after its result reached us: wait for that, bounded.
+let settle = Instant::now() + Duration::secs(60);
+while task::registrations() > 0 && Instant::now() < settle { await task::yield_now(); }
 println(f"registrations left: {task::registrations()}");
