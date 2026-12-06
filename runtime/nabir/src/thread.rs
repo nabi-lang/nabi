@@ -426,28 +426,21 @@ pub extern "C" fn nabi_thread_detach(handle: usize) -> i32 {
     }
 }
 
-/// Online CPUs (at least 1): the executor's width. 0: no thread can be
-/// started (wasm32 without threads), the executor runs solo.
+/// CPUs this process may use (at least 1): online CPUs cut down to the
+/// affinity mask and the cgroup CPU quota (`nabir_common::cpu`); the
+/// executor's width. 0: no thread can be started (wasm32 without
+/// threads), the executor runs solo.
 #[unsafe(no_mangle)]
 #[cfg_attr(nabi_solo, allow(clippy::missing_const_for_fn))]
 pub extern "C" fn nabi_cpu_count() -> usize {
-    // SAFETY: plain sysconf query.
-    #[cfg(unix)]
-    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) } as usize;
-    // WASI cannot tell how many cores run its threads.
-    #[cfg(nabi_wasi_threads)]
-    let n = 4;
-    // SAFETY: plain query; 0xFFFF = every processor group.
-    #[cfg(windows)]
-    let n = unsafe { nabir_common::win::GetActiveProcessorCount(0xFFFF) } as usize;
     #[cfg(not(nabi_solo))]
-    return n.max(1);
+    return nabir_common::cpu::available();
     #[cfg(nabi_solo)]
     0
 }
 
 /// The executor's pool size: `NABIR_WORKERS` when set to a
-/// positive number, else the online CPUs; 0 without threads.
+/// positive number, else [`nabi_cpu_count`]; 0 without threads.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_sched_workers() -> usize {
     let n = nabi_cpu_count();
