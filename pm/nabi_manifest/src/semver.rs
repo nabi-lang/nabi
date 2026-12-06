@@ -189,6 +189,11 @@ impl Req {
             self.pre_ok
                 .push((ma, minor.unwrap_or(0), patch.unwrap_or(0)));
         }
+        // A part one past the largest has no number: refused.
+        let up = |n: u64| {
+            n.checked_add(1)
+                .ok_or_else(|| format!("`{n}` is too large for a requirement"))
+        };
         let low = Version {
             pre,
             ..Version::new(ma, minor.unwrap_or(0), patch.unwrap_or(0))
@@ -196,8 +201,8 @@ impl Req {
         // The release above `ma.mi.pa` with unwritten parts free (`1` ->
         // `2.0.0`, `1.2` -> `1.3.0`); `None` when all are written.
         let next = match (minor, patch) {
-            (None, _) => Some(Version::new(ma + 1, 0, 0)),
-            (Some(mi), None) => Some(Version::new(ma, mi + 1, 0)),
+            (None, _) => Some(Version::new(up(ma)?, 0, 0)),
+            (Some(mi), None) => Some(Version::new(ma, up(mi)?, 0)),
             _ => None,
         };
         let b = &mut self.bounds;
@@ -212,18 +217,18 @@ impl Req {
             ("<=", None) => b.push((Op::Le, low)),
             ("~", _) => {
                 let hi = match minor {
-                    None => Version::new(ma + 1, 0, 0),
-                    Some(mi) => Version::new(ma, mi + 1, 0),
+                    None => Version::new(up(ma)?, 0, 0),
+                    Some(mi) => Version::new(ma, up(mi)?, 0),
                 };
                 b.extend([(Op::Ge, low), (Op::Lt, hi)]);
             }
             _ => {
                 // `^`: the leftmost non-zero part may not change.
                 let hi = match (ma, minor, patch) {
-                    (0, Some(0), Some(pa)) => Version::new(0, 0, pa + 1),
-                    (0, Some(mi), _) => Version::new(0, mi + 1, 0),
+                    (0, Some(0), Some(pa)) => Version::new(0, 0, up(pa)?),
+                    (0, Some(mi), _) => Version::new(0, up(mi)?, 0),
                     (0, None, _) => Version::new(1, 0, 0),
-                    _ => Version::new(ma + 1, 0, 0),
+                    _ => Version::new(up(ma)?, 0, 0),
                 };
                 b.extend([(Op::Ge, low), (Op::Lt, hi)]);
             }
@@ -346,5 +351,24 @@ mod tests {
         ] {
             assert!(Req::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// The bound above a part at `u64::MAX` does not overflow: refused.
+    #[test]
+    fn largest_parts() {
+        let max = u64::MAX.to_string();
+        let all = [&max, ".", &max, ".", &max].concat();
+        for req in [
+            max.clone(),
+            ["~", &max].concat(),
+            ["0.", &max].concat(),
+            ["^0.0.", &max].concat(),
+            ["=", &max, ".*"].concat(),
+        ] {
+            let e = Req::parse(&req).unwrap_err();
+            assert!(e.contains("too large"), "{req}: {e}");
+        }
+        let top = Req::parse(&[">=", &all].concat()).unwrap();
+        assert!(top.matches(&v(&all)));
     }
 }

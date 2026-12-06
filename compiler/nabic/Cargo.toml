@@ -32,6 +32,12 @@ nabic_driver = { workspace = true }
 nabic_lexer = { workspace = true }
 nabic_parser = { workspace = true }
 nabic_nabion = { workspace = true }
+# tests/main/fuzz/pm.rs: manifests, locks, index lines, archives.
+nabi_manifest = { workspace = true }
+nabi_resolve = { workspace = true }
+# tests/main/fuzz/rpc.rs: the language server's framing and sessions.
+nabils = { workspace = true }
+nabils_protocol = { workspace = true }
 # tests/main/fuzz/bytes.rs: the object readers; tests/main/native: the C
 # side of a cross-target program as an archive.
 nabild = { workspace = true }

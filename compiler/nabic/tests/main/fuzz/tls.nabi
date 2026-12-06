@@ -1,0 +1,178 @@
+// The `tls` fuzz target's driver (tests/main/fuzz/tls.rs puts the CA,
+// GOOD and KEY constants of tests/cases/std_302_5_tls_hostile.nabi
+// above it). `driver <file>`: the file's first byte picks where the rest
+// goes: 0 the DER certificate and key parsers, 1 the PEM ones, 2 a
+// Server as the client's first flight, 3 a Client as the server's.
+// `driver capture` prints a real ClientHello and server first flight,
+// in hex, a line each.
+use core::convert::AsBytes;
+use core::time::Duration;
+use std::env;
+use std::fs;
+use std::net::{tcp_listen, tcp_connect, TcpStream, Shutdown};
+use std::net::tls::{Client, Server, ClientConfig, ServerConfig, Certificate, PrivateKey, CipherSuite};
+use std::thread;
+
+const WAIT: i64 = 2;
+
+fn zeros(n: usize) -> List<u8> {
+    let out: List<u8> = List::with_capacity(n);
+    for _ in 0..n { out.push(0u8); }
+    out
+}
+
+fn read_some(s: TcpStream) -> List<u8> {
+    let buf = zeros(16384);
+    let k = try s.read(buf) catch _ { 0 };
+    buf[0:k].to_list()
+}
+
+fn drain(s: TcpStream) -> List<u8> {
+    let got: List<u8> = [];
+    let buf = zeros(16384);
+    loop {
+        let k = try s.read(buf) catch _ { return got; };
+        if k == 0 { return got; }
+        got.extend(buf[0:k]);
+    }
+}
+
+fn server_cfg() -> ServerConfig {
+    let cfg = try! ServerConfig::new(try! Certificate::from_pem(GOOD), try! PrivateKey::from_pem(KEY));
+    cfg.alpn_protocols = ["h2".as_bytes().to_list()];
+    cfg.ticket_store = none;
+    cfg
+}
+
+fn client_cfg() -> ClientConfig {
+    ClientConfig { root_certs: try! Certificate::from_pem(CA), cipher_suites: CipherSuite::all(), alpn_protocols: ["h2".as_bytes().to_list()], enable_post_quantum: true, client_cert_chain: [], client_key: none, session_cache: none, early_data: [] }
+}
+
+/// How a Server's handshake on `s` ended.
+fn serve(s: TcpStream) -> str {
+    let v = try Server::new(s, server_cfg()) catch e { return f"server: {e.kind():?} {e.alert()}: {e.message()}"; };
+    try v.close() catch _ {};
+    "server: handshake"
+}
+
+/// How a Client's handshake on `s` ended.
+fn connect(s: TcpStream) -> str {
+    let c = try Client::with_config(s, "localhost", client_cfg()) catch e { return f"client: {e.kind():?} {e.alert()}: {e.message()}"; };
+    try c.close() catch _ {};
+    "client: handshake"
+}
+
+fn der(b: List<u8>) -> str {
+    let _ = try Certificate::from_der(b) catch e { return f"der: {e.message()}"; };
+    let _ = try PrivateKey::from_der(b) catch e { return f"der key: {e.message()}"; };
+    "der: ok"
+}
+
+fn pem(t: str) -> str {
+    let _ = try Certificate::from_pem(t) catch e { return f"pem: {e.message()}"; };
+    let _ = try PrivateKey::from_pem(t) catch e { return f"pem key: {e.message()}"; };
+    "pem: ok"
+}
+
+/// `b` into a Server as the client's first flight.
+fn to_server(b: List<u8>) {
+    let l = try! tcp_listen("127.0.0.1:0");
+    let port = (try! l.local_addr()).port();
+    let t = thread::spawn(|| {
+        let (s, _) = try! l.accept();
+        try! l.close();
+        s.set_read_timeout(Duration::secs(WAIT));
+        println(serve(s));
+    });
+    let s = try! tcp_connect(f"127.0.0.1:{port}");
+    s.set_read_timeout(Duration::secs(WAIT));
+    try s.write_all(b) catch _ {};
+    try s.shutdown(Shutdown::Write) catch _ {};
+    let _ = drain(s);
+    try! s.close();
+    try! t.join();
+}
+
+/// `b` into a Client as the server's first flight.
+fn to_client(b: List<u8>) {
+    let l = try! tcp_listen("127.0.0.1:0");
+    let port = (try! l.local_addr()).port();
+    let t = thread::spawn(|| {
+        let s = try! tcp_connect(f"127.0.0.1:{port}");
+        s.set_read_timeout(Duration::secs(WAIT));
+        println(connect(s));
+    });
+    let (s, _) = try! l.accept();
+    s.set_read_timeout(Duration::secs(WAIT));
+    let _ = read_some(s);
+    try s.write_all(b) catch _ {};
+    try s.shutdown(Shutdown::Write) catch _ {};
+    let _ = drain(s);
+    try! s.close();
+    try! t.join();
+    try! l.close();
+}
+
+fn hex(b: List<u8>) -> str {
+    let digits = "0123456789abcdef".as_bytes();
+    let out: List<u8> = [];
+    for x in b {
+        out.push(digits[(x >> 4u8) as usize]);
+        out.push(digits[(x & 15u8) as usize]);
+    }
+    try! str::from_utf8(out)
+}
+
+/// A real ClientHello, then the real server's first flight for it.
+fn capture() {
+    let l = try! tcp_listen("127.0.0.1:0");
+    let port = (try! l.local_addr()).port();
+    let t = thread::spawn(|| {
+        let s = try! tcp_connect(f"127.0.0.1:{port}");
+        s.set_read_timeout(Duration::ms(300));
+        if let c: Client = try? Client::with_config(s, "localhost", client_cfg()) { try c.close() catch _ {}; }
+    });
+    let (s, _) = try! l.accept();
+    s.set_read_timeout(Duration::ms(300));
+    let hello = drain(s);
+    try! s.close();
+    try! t.join();
+    try! l.close();
+    let l2 = try! tcp_listen("127.0.0.1:0");
+    let port2 = (try! l2.local_addr()).port();
+    let t2 = thread::spawn(|| {
+        let (s, _) = try! l2.accept();
+        try! l2.close();
+        s.set_read_timeout(Duration::ms(300));
+        if let v: Server = try? Server::new(s, server_cfg()) { try v.close() catch _ {}; }
+    });
+    let s2 = try! tcp_connect(f"127.0.0.1:{port2}");
+    try! s2.write_all(hello);
+    s2.set_read_timeout(Duration::ms(300));
+    let flight = drain(s2);
+    try! s2.close();
+    try! t2.join();
+    println(hex(hello));
+    println(hex(flight));
+}
+
+fn main() {
+    let args = env::args();
+    if args.len() < 2 { return; }
+    if args[1] == "capture" {
+        capture();
+        return;
+    }
+    let data = try! fs::read(args[1]);
+    if data.len() == 0 { return; }
+    let b = data[1:data.len()].to_list();
+    match data[0] % 4u8 {
+        0u8 => println(der(b)),
+        1u8 => {
+            let t = try str::from_utf8(b) catch _ { return; };
+            println(pem(t));
+        }
+        2u8 => to_server(b),
+        _ => to_client(b),
+    }
+}

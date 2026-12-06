@@ -28,7 +28,7 @@ pub(crate) use crate::tests::completion::*;
 use crate::serve;
 use nabic_diagnostic::Json;
 use nabic_tools::cursor::{ident_at, receiver_start};
-use nabils_protocol::{offset, path_to_uri, position, uri_to_path};
+use nabils_protocol::{offset, path_to_uri, position, read_message, uri_to_path};
 use std::io::Cursor;
 use std::path::Path;
 
@@ -67,6 +67,18 @@ fn windows_uris_name_drives_and_shares() {
     let unc = r"\\srv\share\a.nabi";
     assert_eq!(path_to_uri(unc, true), "file://srv/share/a.nabi");
     assert_eq!(uri_to_path("file://srv/share/a.nabi", true), unc);
+}
+
+/// A header that claims more than comes ends the input; it does not
+/// allocate the claimed length first.
+#[test]
+fn huge_content_length_ends_input() {
+    let mut input = Cursor::new(b"Content-Length: 9999999999999999999\r\n\r\n{}".to_vec());
+    assert_eq!(read_message(&mut input), None);
+    let mut input = Cursor::new(b"Content-Length: 5\r\n\r\n{}".to_vec());
+    assert_eq!(read_message(&mut input), None);
+    let mut input = Cursor::new(b"Content-Length: 2\r\n\r\n{}".to_vec());
+    assert_eq!(read_message(&mut input), Some(Json::Obj(Vec::new())));
 }
 
 fn frame(msg: &Json) -> String {

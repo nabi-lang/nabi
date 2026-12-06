@@ -73,6 +73,8 @@ name = "nabic"
 version = "0.1.13"
 dependencies = [
  "libc",
+ "nabi_manifest",
+ "nabi_resolve",
  "nabic_core",
  "nabic_diagnostic",
  "nabic_driver",
@@ -84,6 +86,8 @@ dependencies = [
  "nabic_target",
  "nabic_tools",
  "nabild",
+ "nabils",
+ "nabils_protocol",
 ]
 
 [[package]]

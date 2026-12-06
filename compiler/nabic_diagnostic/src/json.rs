@@ -76,6 +76,7 @@ impl Json {
         let mut p = Parser {
             s: src.as_bytes(),
             i: 0,
+            depth: 0,
         };
         let v = p.value()?;
         p.ws();
@@ -90,7 +91,9 @@ impl Json {
 impl fmt::Display for Json {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // JSON has no infinity (`1e999` parses to one).
             Self::Null => f.write_str("null"),
+            Self::Num(n) if !n.is_finite() => f.write_str("null"),
             Self::Bool(b) => write!(f, "{b}"),
             Self::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => write!(f, "{}", *n as i64),
             Self::Num(n) => write!(f, "{n}"),
@@ -119,9 +122,13 @@ impl fmt::Display for Json {
     }
 }
 
+/// Arrays and objects nested deeper are refused: the parser recurses.
+const MAX_DEPTH: usize = 512;
+
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -141,6 +148,16 @@ impl Parser<'_> {
     }
 
     fn value(&mut self) -> Result<Json, String> {
+        if self.depth == MAX_DEPTH {
+            return Err(format!("nested deeper than {MAX_DEPTH} at {}", self.i));
+        }
+        self.depth += 1;
+        let v = self.item();
+        self.depth -= 1;
+        v
+    }
+
+    fn item(&mut self) -> Result<Json, String> {
         self.ws();
         let err = |i: usize| format!("unexpected input at {i}");
         match self.s.get(self.i).copied() {
@@ -280,5 +297,15 @@ mod tests {
         );
         assert_eq!(Json::parse(&v.to_string()).unwrap(), v);
         assert!(Json::parse("{\"a\":}").is_err());
+    }
+
+    #[test]
+    fn deep_nesting_and_infinity() {
+        let deep = "[".repeat(100_000);
+        assert!(Json::parse(&deep).unwrap_err().contains("nested deeper"));
+        let ok = format!("{}{}", "[".repeat(500), "]".repeat(500));
+        assert!(Json::parse(&ok).is_ok());
+        let inf = Json::parse("[1e999]").unwrap();
+        assert_eq!(inf.to_string(), "[null]");
     }
 }

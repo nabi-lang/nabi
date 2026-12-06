@@ -367,7 +367,8 @@ jobs:
 
   # Every fuzz target ten minutes, the seed the run number
   # (each night new inputs). A new crash fails the job; its minimized
-  # repro is the artifact, to add under tests/crashes/.
+  # repro is the artifact, to add under tests/crashes/. The corpus
+  # (inputs that did something new) carries over in the cache.
   fuzz:
     needs: [plan]
     if: contains(needs.plan.outputs.jobs, ' fuzz ')
@@ -384,6 +385,7 @@ jobs:
       contents: read
     env:
       NABI_FUZZ_SEED: ${{ github.run_number }}
+      NABI_FUZZ_CORPUS: ${{ github.workspace }}/fuzz-corpus
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -394,6 +396,12 @@ jobs:
       - name: Build the host C library
         run: |
           targets/build.sh "$(rustc -vV | sed -n 's/^host: //p')"
+      - name: Restore the fuzz corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz-corpus
+          key: fuzz-corpus-${{ matrix.host.name }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.host.name }}-
       # As `just fuzz 600`.
       - name: Run every fuzz target for ten minutes
         run: |
