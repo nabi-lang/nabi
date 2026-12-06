@@ -19,9 +19,10 @@
 //! `refused <pkg> v<n>: ..` or `superseded <pkg> v<n>` back; the replies
 //! of one package come in the order of its loads.
 
+pub(crate) mod watch;
+
 mod build;
 mod ui;
-mod watch;
 
 use crate::Global;
 use crate::tools::dev::build::{LOAD_FAILED, Plan};

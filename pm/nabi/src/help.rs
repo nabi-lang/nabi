@@ -37,9 +37,9 @@ pub const FEATURES: &[(&str, &str)] = &[
 ];
 
 /// The commands that take the feature options.
-pub const WITH_FEATURES: [&str; 14] = [
+pub const WITH_FEATURES: [&str; 15] = [
     "build", "check", "run", "dev", "test", "bench", "lint", "fix", "doc", "emit", "repl", "lsp",
-    "jupyter", "deps",
+    "jupyter", "deps", "tree",
 ];
 
 /// The member options of a workspace (`crate::workspace::COMMANDS`).
@@ -72,19 +72,28 @@ const GROUPS: &[(&str, &[&str])] = &[
     (
         "packages",
         &[
-            "new", "init", "add", "remove", "update", "deps", "search", "audit",
+            "new", "init", "add", "remove", "update", "deps", "tree", "outdated", "vendor",
+            "search", "audit",
         ],
     ),
     (
         "building",
         &[
             "build", "run", "dev", "check", "test", "bench", "lint", "fix", "fmt", "doc", "clean",
-            "emit", "repl",
+            "emit", "repl", "watch",
         ],
     ),
     (
         "installing and publishing",
-        &["install", "uninstall", "publish", "yank", "login", "logout"],
+        &[
+            "install",
+            "uninstall",
+            "publish",
+            "yank",
+            "owner",
+            "login",
+            "logout",
+        ],
     ),
     (
         "toolchains and tools",
@@ -238,6 +247,68 @@ package or native record each, then a summary.",
         ..CmdHelp::EMPTY
     },
     CmdHelp {
+        name: "tree",
+        summary: "show the dependency tree",
+        usage: &["tree [--depth <n>] [--invert <name>] [--dev] [feature options]"],
+        about: "\
+Show the resolved dependencies as a tree: each package with its version,
+where it comes from (unless the default index), the name code calls it
+when renamed, and its enabled features in [..]. A package already shown
+with its dependencies is marked (*) and not shown again. --invert shows
+what depends on one package instead, up to the root.",
+        examples: &[
+            ("nabi tree", ""),
+            ("nabi tree --depth 1", "the direct dependencies only"),
+            ("nabi tree --invert num", "who pulls in num"),
+        ],
+        flags: &[
+            ("--depth <n>", "at most n levels below the top"),
+            ("-i, --invert <name>", "what depends on <name>"),
+            ("--dev", "with dev_deps"),
+        ],
+        ..CmdHelp::EMPTY
+    },
+    CmdHelp {
+        name: "outdated",
+        summary: "list dependencies with newer versions",
+        usage: &["outdated [--all] [--format json]"],
+        about: "\
+Compare each registry package in nabi.lock with its index: `compatible` is
+the newest version every requirement on it accepts (what `nabi update`
+takes), `latest` the newest of all. Only packages behind either, or
+yanked, are listed unless --all. It reads; nabi.lock is not changed.
+--offline uses the cached index. --format json prints one JSON object
+per line: a package record each, then a summary.",
+        examples: &[
+            ("nabi outdated", ""),
+            ("nabi outdated --offline", "against the cached index"),
+            ("nabi outdated --format json", "for tools"),
+        ],
+        flags: &[
+            ("--all", "every registry package, up to date or not"),
+            ("--format <human|json>", "the output form (default human)"),
+        ],
+        ..CmdHelp::EMPTY
+    },
+    CmdHelp {
+        name: "vendor",
+        summary: "copy dependencies into the package",
+        usage: &["vendor [<dir>] [--no-config]"],
+        about: "\
+Copy every git and registry package nabi.lock pins into <dir> (default
+vendor/), one directory each, and list them with their commits and the
+SHA-256 of their files in <dir>/vendor.nabion. It adds `vendor: \"<dir>\"`
+to nabi.nabion (--no-config: only says so): builds then take the packages
+from there, checked against those hashes, and fetch nothing. Native
+packages are not copied. After `nabi update` or `nabi add`, run it again.",
+        examples: &[
+            ("nabi vendor", "into vendor/"),
+            ("nabi vendor third_party", "into another directory"),
+        ],
+        flags: &[("--no-config", "leave nabi.nabion as it is")],
+        ..CmdHelp::EMPTY
+    },
+    CmdHelp {
         name: "search",
         summary: "search the index for packages",
         usage: &["search [--native] <query>"],
@@ -379,6 +450,36 @@ checkout <dir>, or through the registry API of packages.nabi-lang.org or of
             ("--registry <url>", "another index than the default"),
             ("--index-dir <dir>", "a checkout of the index"),
             ("--native", "a native package"),
+        ],
+        ..CmdHelp::EMPTY
+    },
+    CmdHelp {
+        name: "owner",
+        summary: "list or change a package's owners",
+        usage: &[
+            "owner [<name>] [--list] [--registry <url>]",
+            "owner [<name>] --add <login>.. | --remove <login>.. [--registry <url>]",
+            "owner <name> --accept [--registry <url>]",
+        ],
+        about: "\
+The owners of package <name> (default: this package) on packages.nabi-lang.org
+or the registry of --registry <url>: the accounts that may publish and yank
+it, then organisations and teams. --add invites an account (it owns the
+package once it accepts with --accept) or adds an `org` or `org/team`;
+--remove takes one off. Changes need a token with the owners scope (`nabi
+login`).",
+        examples: &[
+            ("nabi owner num", "who owns num"),
+            ("nabi owner num --add alice", "invite alice"),
+            ("nabi owner num --remove bob", ""),
+            ("nabi owner num --accept", "accept an invitation"),
+        ],
+        flags: &[
+            ("-l, --list", "list them (the default)"),
+            ("-a, --add <login>", "add an owner (repeat for more)"),
+            ("-r, --remove <login>", "remove an owner (repeat for more)"),
+            ("--accept", "accept your invitation to own it"),
+            ("--registry <url>", "another index than the default"),
         ],
         ..CmdHelp::EMPTY
     },
@@ -674,6 +775,34 @@ with git. Any other error stops it: fix those by hand first.",
             (
                 "--diff",
                 "print the fixes as a diff instead of writing them",
+            ),
+        ],
+        ..CmdHelp::EMPTY
+    },
+    CmdHelp {
+        name: "watch",
+        summary: "rerun a command on changes",
+        usage: &["watch [--clear] [--debounce <ms>] [<command> [args..]]"],
+        about: "\
+Run `nabi <command>` (default: check), then again each time a .nabi file,
+nabi.nabion or nabi.lock of the package, its workspace members or its path
+dependencies changes. Edits within --debounce milliseconds (default 200)
+of each other start one run. Hidden directories and target/ are not
+watched. Ctrl-C stops it.",
+        examples: &[
+            ("nabi watch", "nabi check on every save"),
+            ("nabi watch test", "the tests"),
+            ("nabi watch --clear lint", "a clean screen each time"),
+            (
+                "nabi watch run -- input.txt",
+                "a program with its arguments",
+            ),
+        ],
+        flags: &[
+            ("-c, --clear", "clear the screen before each run"),
+            (
+                "--debounce <ms>",
+                "wait until files are still this long (default 200)",
             ),
         ],
         ..CmdHelp::EMPTY
@@ -981,7 +1110,7 @@ mod tests {
     #[test]
     fn short_and_plain() {
         let u = short_usage_in(Depth::Off);
-        assert!(u.lines().count() < 66, "{u}");
+        assert!(u.lines().count() < 72, "{u}");
         assert!(u.contains("\n  build  ") && !u.contains("nabic"), "{u}");
     }
 }

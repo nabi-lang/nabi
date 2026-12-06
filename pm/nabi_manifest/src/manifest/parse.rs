@@ -265,6 +265,7 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
         metadata,
         extra,
         publish: pkg.opt("publish").map(|d| d.bool()).transpose()?,
+        vendor: string("vendor")?,
         lib,
         xcframework,
         deps: normal,

@@ -58,6 +58,26 @@ pub(crate) fn package_meta(
     c
 }
 
+/// A local index at `root/index` holding `publish_packages`'s packages,
+/// which `home` fetches as the default index; its path.
+pub(crate) fn local_index(root: &Path, home: &Path) -> PathBuf {
+    let index = root.join("index");
+    commit(
+        &index,
+        &[("config.nabion", "Config { api: \"http://127.0.0.1:1\" }\n")],
+    );
+    for kv in [
+        ["user.name", "t"],
+        ["user.email", "t@t"],
+        ["commit.gpgsign", "false"],
+    ] {
+        git(&index, &["config", kv[0], kv[1]]);
+    }
+    mirror(home, &index.display().to_string());
+    publish_packages(root, home, &index);
+    index
+}
+
 /// `name` / `vers` pairs of the registry packages in `nabi.lock`.
 pub(crate) fn locked_packages(lock: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -429,9 +449,32 @@ pub(crate) fn fake_api(log: Arc<Mutex<Vec<String>>>) -> u16 {
                 ),
                 ("", "/api/v1/packages/num") => (
                     200,
-                    "Package { name: \"num\", versions: [Version { version: \"1.0.0\", meta: \
-                     Meta { description: \"Numbers\" }, downloads: 3 }] }"
+                    "Package { name: \"num\", owners: [{ id: 1, login: \"alice\" }], orgs: [{ \
+                     id: 7, login: \"nabi-lang\" }], versions: [Version { version: \"1.0.0\", \
+                     meta: Meta { description: \"Numbers\" }, downloads: 3 }] }"
                         .to_owned(),
+                ),
+                // An `org` or `org/team` is added, an account invited.
+                ("Bearer rks_ok", "/api/v1/owners") => {
+                    let (p, l) = (field("package"), field("login"));
+                    let reply = if l.contains('/') {
+                        format!("Added {{ package: \"{p}\", login: \"{l}\", org: true }}")
+                    } else {
+                        format!("Invited {{ package: \"{p}\", login: \"{l}\" }}")
+                    };
+                    (200, reply)
+                }
+                ("Bearer rks_ok", "/api/v1/owners/remove") => (
+                    200,
+                    format!(
+                        "Removed {{ package: \"{}\", login: \"{}\" }}",
+                        field("package"),
+                        field("login")
+                    ),
+                ),
+                ("Bearer rks_ok", "/api/v1/owners/accept") => (
+                    200,
+                    format!("Accepted {{ package: \"{}\" }}", field("package")),
                 ),
                 _ => (401, "Error { message: \"bad token\" }".to_owned()),
             };

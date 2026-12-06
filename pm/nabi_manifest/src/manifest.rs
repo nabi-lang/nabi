@@ -26,6 +26,7 @@
 //!                                       // { macos: "13.0", ios: "16.0" } (iOS: 13.4)
 //!     metadata: { docs: { all_features: true } },  // free-form, for other tools
 //!     publish: true,                    // false: `nabi publish` refuses
+//!     vendor: "vendor",                 // build from `nabi vendor`'s copies, never fetch
 //!     deps: {
 //!         "json": Dep::git("https://example.com/json.git", tag: "v1.2"),
 //!         "util": Dep::path("../util"),
@@ -75,7 +76,7 @@ pub const EMPTY: &str = "Package {\n    deps: {},\n}\n";
 /// `keywords` and `categories` hold at most this many.
 pub const MAX_KEYWORDS: usize = 5;
 
-const FIELDS: [&str; 30] = [
+const FIELDS: [&str; 31] = [
     "name",
     "version",
     "nabi_version",
@@ -97,6 +98,7 @@ const FIELDS: [&str; 30] = [
     "deployment_target",
     "metadata",
     "publish",
+    "vendor",
     "deps",
     "dev_deps",
     "lints",
@@ -384,6 +386,9 @@ pub struct Manifest {
     pub extra: Vec<(String, Value)>,
     /// `publish: false`: `nabi publish` refuses the package (`None`: true).
     pub publish: Option<bool>,
+    /// `vendor`: the directory `nabi vendor` copied the dependencies to
+    /// (relative to the manifest's); resolution takes them from there.
+    pub vendor: Option<String>,
     pub deps: Vec<Dep>,
     pub dev_deps: Vec<Dep>,
     /// `lints`: `"name": "allow" | "warn" | "deny"`, in file order

@@ -692,6 +692,7 @@ pub(crate) fn invocation(
                     system: Vec::new(),
                     features: Vec::new(),
                     deps: Vec::new(),
+                    all: Vec::new(),
                 }
             }
             Err(e) => return Err(e),
