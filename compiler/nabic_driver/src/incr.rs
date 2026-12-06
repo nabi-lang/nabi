@@ -7,6 +7,7 @@
 use nabic_core::HashMap;
 use nabic_core::codec::{Codec, Dec, Enc};
 use nabic_diagnostic::Code;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,7 +31,8 @@ pub struct Store {
 
 enum Kept {
     Old(usize, usize),
-    New(Vec<u8>),
+    /// Its files, then its value: written one after the other.
+    New(Vec<u8>, Vec<u8>),
 }
 
 impl Store {
@@ -121,8 +123,7 @@ impl Store {
             .filter_map(|&id| Some((id, ids.paths.get((id as usize).checked_sub(1)?)?.clone())))
             .collect::<Vec<_>>()
             .enc(&mut out);
-        out.buf.extend_from_slice(&e.buf);
-        self.lock().push((k, Kept::New(out.buf)));
+        self.lock().push((k, Kept::New(out.buf, e.buf)));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Kept)>> {
@@ -143,21 +144,12 @@ impl Store {
         if kept.iter().all(|(_, v)| matches!(v, Kept::Old(..))) && old.len() == self.index.len() {
             return 0;
         }
-        let mut e = Enc::new(true);
-        e.buf.extend_from_slice(&header(magic));
         // The last entry at a key wins (a read one, then its new value).
         // Written by key: threads push in no fixed order.
         let mut seen = nabic_core::HashSet::default();
         let mut last: Vec<&(u64, Kept)> =
             kept.iter().rev().filter(|(k, _)| seen.insert(*k)).collect();
         last.sort_unstable_by_key(|(k, _)| *k);
-        for (k, v) in last {
-            e.u(*k);
-            e.bytes(match v {
-                Kept::Old(a, b) => &self.data[*a..*b],
-                Kept::New(b) => b,
-            });
-        }
         let Some(dir) = self.path.parent() else {
             return 0;
         };
@@ -169,14 +161,38 @@ impl Store {
             std::process::id(),
             TMP.fetch_add(1, Ordering::Relaxed)
         ));
-        if std::fs::write(&tmp, &e.buf).is_err() {
+        // Streamed: a large entry (the library stage) is not copied again.
+        let write = || -> std::io::Result<u64> {
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+            let head = header(magic);
+            f.write_all(&head)?;
+            let mut n = head.len();
+            for (k, v) in last {
+                let parts: [&[u8]; 2] = match v {
+                    Kept::Old(a, b) => [&self.data[*a..*b], &[]],
+                    Kept::New(files, value) => [files, value],
+                };
+                let mut e = Enc::new(true);
+                e.u(*k);
+                e.u((parts[0].len() + parts[1].len()) as u64);
+                for b in [&e.buf[..], parts[0], parts[1]] {
+                    f.write_all(b)?;
+                    n += b.len();
+                }
+            }
+            f.into_inner()
+                .map_err(std::io::IntoInnerError::into_error)?;
+            Ok(n as u64)
+        };
+        let Ok(n) = write() else {
+            let _ = std::fs::remove_file(&tmp);
             return 0;
-        }
+        };
         if std::fs::rename(&tmp, &self.path).is_err() {
             let _ = std::fs::remove_file(&tmp);
             return 0;
         }
-        e.buf.len() as u64
+        n
     }
 }
 
