@@ -1019,3 +1019,363 @@ impl<T: Default> Cell<T> {
         self.replace(T::default())
     }
 }
+
+/// Counts permits: `acquire` takes one, waiting while none is free, and
+/// dropping the permit gives it back. Bounds how many tasks or threads do
+/// something at once (open connections, jobs in flight). Waiters are not
+/// served in order: a permit given back goes to whichever waiter takes it
+/// first.
+// `state[0]`: free permits; `state[1]`: a task is parked on it
+// (`acquire_async`); `state[2]`: threads blocked in `acquire`.
+pub struct Semaphore {
+    state: GcBuf<i32>;
+}
+
+impl Debug for Semaphore {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Semaphore") }
+}
+
+impl Semaphore {
+    /// A semaphore with `permits` free permits (at most `i32::MAX`).
+    #[track_caller]
+    pub const fn new(permits: usize) -> Semaphore {
+        if permits > 2147483647usize {
+            panic("sync::Semaphore::new: more than i32::MAX permits");
+        }
+        unsafe {
+            let s: GcBuf<i32> = buf_new(3);
+            s[0] = permits as i32;
+            Semaphore { state: s }
+        }
+    }
+
+    /// Block until a permit is free and take it. Bind the permit with
+    /// `using`: its drop gives the permit back.
+    pub fn acquire(self) -> SemaphorePermit {
+        while !self.take() {
+            // Counted first: a `give` after this sees us and wakes one.
+            atomic_add(self.state, 2, 1, SeqCst);
+            unsafe { nabi_sync_wait(self.state, 0, 0, -1) };
+            atomic_sub(self.state, 2, 1, SeqCst);
+        }
+        SemaphorePermit { sem: self }
+    }
+
+    /// `await s.acquire_async()`: suspends the task (not the thread) until
+    /// a permit is free, and takes it.
+    pub const fn acquire_async(self) -> AcquireFuture {
+        AcquireFuture { sem: self }
+    }
+
+    /// A permit if one is free now, else `none`; never blocks.
+    pub fn try_acquire(self) -> SemaphorePermit | none {
+        if self.take() {
+            return SemaphorePermit { sem: self };
+        }
+        none
+    }
+
+    /// Add `n` free permits (a permit's drop adds one), waking waiters.
+    #[track_caller]
+    pub fn add_permits(self, n: usize) {
+        if n > 2147483647usize - self.available() {
+            panic("sync::Semaphore::add_permits: more than i32::MAX permits");
+        }
+        self.give(n as i32);
+    }
+
+    /// The permits free now (others may take them before you do).
+    pub fn available(self) -> usize {
+        atomic_load(self.state, 0, SeqCst) as usize
+    }
+
+    /// Take a free permit if there is one.
+    fn take(self) -> bool {
+        let n = atomic_load(self.state, 0, SeqCst);
+        while n > 0 {
+            let seen = atomic_cas(self.state, 0, n, n - 1, SeqCst, SeqCst);
+            if seen == n {
+                return true;
+            }
+            n = seen;
+        }
+        false
+    }
+
+    fn give(self, n: i32) {
+        atomic_add(self.state, 0, n, SeqCst);
+        if atomic_load(self.state, 2, SeqCst) > 0 {
+            if n == 1 {
+                unsafe { nabi_sync_wake_one(self.state, 0) };
+            } else {
+                wake(self.state);
+            }
+        }
+        unpark_parked(self.state);
+    }
+}
+
+/// `Semaphore::acquire_async`.
+#[must_use("future is never awaited, so its body never runs: write `await {}`")]
+pub struct AcquireFuture {
+    sem: Semaphore;
+}
+
+impl Debug for AcquireFuture {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("AcquireFuture") }
+}
+
+impl core::future::Future for AcquireFuture {
+    type Output = SemaphorePermit;
+    fn poll(ref self, ref ctx: core::future::Context) -> core::future::Poll<SemaphorePermit> {
+        // A cancelled task leaves at this `await`: a permit taken now
+        // would never be given back.
+        if core::task::cancel_requested(ctx) {
+            return core::future::Poll::Pending;
+        }
+        if self.sem.take() {
+            return core::future::Poll::Ready(SemaphorePermit { sem: self.sem });
+        }
+        park_on(self.sem.state, ctx);
+        if self.sem.take() {
+            return core::future::Poll::Ready(SemaphorePermit { sem: self.sem });
+        }
+        core::future::Poll::Pending
+    }
+}
+
+/// One permit of a `Semaphore`, given back when dropped (`using`, or
+/// where its owner leaves scope).
+pub struct SemaphorePermit {
+    sem: Semaphore;
+}
+
+impl Debug for SemaphorePermit {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("SemaphorePermit") }
+}
+
+impl Drop for SemaphorePermit {
+    fn drop(ref self) {
+        self.sem.give(1);
+    }
+}
+
+/// Lets a fixed number of tasks or threads wait for each other: `wait`
+/// returns once `n` callers are waiting, and the barrier starts the next
+/// round. Exactly one caller per round, the last to arrive, is told it
+/// is the leader.
+// `state[0]`: the round; `state[1]`: a task is parked on it
+// (`wait_async`); `state[2]`: callers arrived this round; `state[3]`: n.
+pub struct Barrier {
+    state: GcBuf<i32>;
+}
+
+impl Debug for Barrier {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Barrier") }
+}
+
+impl Barrier {
+    /// A barrier for `n` callers per round (0 counts as 1).
+    #[track_caller]
+    pub const fn new(n: usize) -> Barrier {
+        if n > 2147483647usize {
+            panic("sync::Barrier::new: more than i32::MAX callers");
+        }
+        unsafe {
+            let s: GcBuf<i32> = buf_new(4);
+            s[3] = if n == 0 { 1 } else { n as i32 };
+            Barrier { state: s }
+        }
+    }
+
+    /// Block until `n` callers are waiting, then go on with them; `true`
+    /// for the round's leader (the last to arrive), `false` for the rest.
+    #[discardable]
+    pub fn wait(self) -> bool {
+        let (round, leader) = self.arrive();
+        if leader {
+            return true;
+        }
+        while atomic_load(self.state, 0, SeqCst) == round {
+            unsafe { nabi_sync_wait(self.state, 0, round, -1) };
+        }
+        false
+    }
+
+    /// `await b.wait_async()`: `wait` that suspends the task (not the
+    /// thread). A task cancelled before its first poll has not arrived;
+    /// one cancelled after still counts for that round.
+    pub const fn wait_async(self) -> BarrierWait {
+        unsafe {
+            let st: GcBuf<i32> = buf_new(2);
+            BarrierWait { barrier: self, st: st }
+        }
+    }
+
+    /// Count one caller in: the round it joined, and whether it ended it.
+    fn arrive(self) -> (i32, bool) {
+        // The round first: it cannot end before this caller is counted.
+        let round = atomic_load(self.state, 0, SeqCst);
+        let k = atomic_add(self.state, 2, 1, SeqCst) + 1;
+        if k < unsafe { self.state[3] } {
+            return (round, false);
+        }
+        // Reset before the round changes: the next round's callers wait
+        // for that change first.
+        atomic_store(self.state, 2, 0, SeqCst);
+        atomic_add(self.state, 0, 1, SeqCst);
+        wake(self.state);
+        unpark_parked(self.state);
+        (round, true)
+    }
+}
+
+/// `Barrier::wait_async`: `true` for the round's leader.
+#[must_use("future is never awaited, so its body never runs: write `await {}`")]
+pub struct BarrierWait {
+    barrier: Barrier;
+    /// `[arrived, round]`.
+    st: GcBuf<i32>;
+}
+
+impl Debug for BarrierWait {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("BarrierWait") }
+}
+
+impl core::future::Future for BarrierWait {
+    type Output = bool;
+    fn poll(ref self, ref ctx: core::future::Context) -> core::future::Poll<bool> {
+        unsafe {
+            let st = self.st;
+            let s = self.barrier.state;
+            if st[0] == 0 {
+                if core::task::cancel_requested(ctx) {
+                    return core::future::Poll::Pending;
+                }
+                let (round, leader) = self.barrier.arrive();
+                st[0] = 1;
+                st[1] = round;
+                if leader {
+                    return core::future::Poll::Ready(true);
+                }
+            }
+            if atomic_load(s, 0, SeqCst) != st[1] {
+                return core::future::Poll::Ready(false);
+            }
+            park_on(s, ctx);
+            if atomic_load(s, 0, SeqCst) != st[1] {
+                return core::future::Poll::Ready(false);
+            }
+            core::future::Poll::Pending
+        }
+    }
+}
+
+/// A value set at most once, by `set` or the first `get_or_init`, then
+/// only read: any thread may read it without a lock. As in `Frozen`, the
+/// cell keeps a copy of the value's collections that nothing else
+/// reaches, and each read gives the reader its own copy (`Sync` parts
+/// stay shared); hold a big table as a `FrozenList` / `FrozenDict` to
+/// share it with no copy.
+// `state[0]`: 0 empty, 1 being set, 2 set.
+pub struct OnceCell<T> {
+    state: GcBuf<i32>;
+    value: GcBuf<T>;
+}
+
+impl<T> Debug for OnceCell<T> {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("OnceCell") }
+}
+
+unsafe impl<T: Send> Sync for OnceCell<T> {}
+
+impl<T> OnceCell<T> {
+    /// An empty cell.
+    pub const fn new() -> OnceCell<T> {
+        unsafe {
+            let v: GcBuf<T> = buf_new(1);
+            OnceCell { state: word(0), value: v }
+        }
+    }
+
+    /// A copy of the value, or `none` while the cell is empty (or being
+    /// set); never blocks.
+    pub fn get(self) -> T | none {
+        if atomic_load(self.state, 0, SeqCst) != 2 {
+            return none;
+        }
+        unsafe { hand_over::<T>(self.value[0]) }
+    }
+
+    /// Store `value` if the cell is empty: `true` if it did, `false` if
+    /// it was set (or being set) already, leaving that value in place.
+    #[discardable]
+    pub fn set(self, value: T) -> bool {
+        if atomic_cas(self.state, 0, 0, 1, SeqCst, SeqCst) != 0 {
+            return false;
+        }
+        unsafe { self.value[0] = hand_over::<T>(value) };
+        atomic_xchg(self.state, 0, 2, SeqCst);
+        wake(self.state);
+        true
+    }
+
+    /// The value, set to `f()` first if the cell is empty. One caller runs
+    /// `f`; the others block until it has finished, then read its value.
+    /// An `f` that reaches the same cell again never finishes.
+    pub fn get_or_init(self, f: fn() -> T) -> T {
+        let notes = lock_notes();
+        loop {
+            let s = atomic_cas(self.state, 0, 0, 1, SeqCst, SeqCst);
+            if s == 0 {
+                // A thread gone mid-`f` leaves it to the next caller.
+                let noted = notes && unsafe { nabi_lock_note(self.state, 3) } != 0;
+                let v = f();
+                unsafe { self.value[0] = hand_over::<T>(v) };
+                if noted {
+                    unsafe { nabi_lock_drop(self.state) };
+                }
+                atomic_xchg(self.state, 0, 2, SeqCst);
+                wake(self.state);
+                return v;
+            }
+            if s == 2 {
+                return unsafe { hand_over::<T>(self.value[0]) };
+            }
+            wait(self.state, 1);
+        }
+    }
+}
+
+/// A value made by `init` on the first `get`, on whichever thread gets
+/// there first; every `get` after reads it (`OnceCell::get_or_init`). For
+/// a global set up on first use, without running it at the static's first
+/// mention: `static TABLE: Lazy<FrozenDict<str, i32>> = Lazy::new(load);`.
+pub struct Lazy<T> {
+    cell: OnceCell<T>;
+    init: fn() -> T + Sync;
+}
+
+impl<T> Debug for Lazy<T> {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Lazy") }
+}
+
+unsafe impl<T: Send> Sync for Lazy<T> {}
+
+impl<T> Lazy<T> {
+    /// A value `init` makes on the first `get`.
+    pub const fn new(init: fn() -> T + Sync) -> Lazy<T> {
+        Lazy { cell: OnceCell::new(), init: init }
+    }
+
+    /// A copy of the value, made by `init` first if no `get` has (`get`s
+    /// on other threads meanwhile block until it is made).
+    pub fn get(self) -> T {
+        self.cell.get_or_init(self.init)
+    }
+
+    /// Whether `init` has run to the end.
+    pub fn is_initialized(self) -> bool {
+        atomic_load(self.cell.state, 0, SeqCst) == 2
+    }
+}

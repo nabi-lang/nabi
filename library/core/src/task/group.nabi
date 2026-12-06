@@ -1,0 +1,201 @@
+// core::task::group: `TaskGroup`, tasks spawned together and joined as
+// they finish.
+
+use core::collections::raw::{GcBuf, buf_new, buf_same};
+use core::future::{AsyncFuture, Context, Future, Poll};
+use core::task::combine::spawn_local;
+use core::task::handle::{CancellationError, task_result};
+use core::task::{Task, TaskRef, is_done, join_later, no_result, spawn};
+
+/// Tasks spawned together and joined as they finish: `join_next` gives
+/// the next result, `join_all` waits for the rest. Dropping the group
+/// (the end of its `using` block, or where its owner leaves scope)
+/// cancels the tasks still running, so none outlives it by accident; a
+/// task cancelled so still runs its cleanups, which the drop does not
+/// wait for (`cancel_all` then `join_all` does). One task owns a group: it
+/// is not `Sync`.
+pub struct TaskGroup<T> {
+    group: Group<T>;
+}
+
+/// The group's state, which `JoinNext` shares (a `TaskGroup` is affine).
+pub(pkg) struct Group<T> {
+    tasks: List<Task<T>>;
+    /// Per task: whether its joiners hold `waiter`'s waker.
+    joined: List<bool>;
+    /// The task last awaiting `join_next`.
+    waiter: GcBuf<TaskRef | none>;
+}
+
+impl<T> Debug for TaskGroup<T> {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("TaskGroup") }
+}
+
+impl<T> TaskGroup<T> {
+    /// An empty group.
+    pub fn new() -> TaskGroup<T> {
+        unsafe {
+            let w: GcBuf<TaskRef | none> = buf_new(1);
+            w[0] = none;
+            TaskGroup { group: Group { tasks: List::new(), joined: List::new(), waiter: w } }
+        }
+    }
+
+    /// Run `fut` as a new task in the group (`task::spawn`); its `Task`,
+    /// which the group joins too.
+    #[discardable]
+    #[track_caller]
+    pub fn spawn<F: Future<Output = T> + Send>(self, fut: F) -> Task<T> where T: Send {
+        let t = spawn(fut);
+        self.group.add(t);
+        t
+    }
+
+    /// Run `fut` as a new task in the group on this worker only
+    /// (`task::spawn_local`): it need not be `Send`.
+    #[discardable]
+    pub fn spawn_local<F: Future<Output = T>>(self, fut: F) -> Task<T> {
+        let t = spawn_local(fut);
+        self.group.add(t);
+        t
+    }
+
+    /// Tasks in the group not joined yet (finished or not).
+    pub fn len(self) -> usize {
+        self.group.tasks.len()
+    }
+
+    /// Whether every task has been joined.
+    pub fn is_empty(self) -> bool {
+        self.group.tasks.len() == 0
+    }
+
+    /// `try await g.join_next()`: the result of a task that has finished,
+    /// taken out of the group (when several have, the earliest spawned),
+    /// or `none` once the group is empty. Throws `CancellationError` for a
+    /// task that ended cancelled, taking it out too.
+    pub const fn join_next(self) -> JoinNext<T> {
+        JoinNext { group: self.group }
+    }
+
+    /// `await g.join_all()`: wait for every task, then the results in the
+    /// order they were spawned, leaving the group empty. A task that ended
+    /// cancelled has no result and is left out.
+    pub fn join_all(self) -> AsyncFuture<List<T>> {
+        join_all(self.group)
+    }
+
+    /// Cancel every task still running (`Task::cancel`). They stay in the
+    /// group: `join_next` / `join_all` see each end.
+    pub fn cancel_all(self) {
+        for t in self.group.tasks {
+            if !t.is_finished() {
+                t.cancel();
+            }
+        }
+    }
+}
+
+impl<T> Drop for TaskGroup<T> {
+    fn drop(ref self) {
+        self.cancel_all();
+    }
+}
+
+impl<T> Group<T> {
+    fn add(self, t: Task<T>) {
+        self.tasks.push(t);
+        self.joined.push(false);
+    }
+
+    /// Take out task `i`.
+    fn take(self, i: usize) -> Task<T> {
+        self.joined.remove(i);
+        self.tasks.remove(i)
+    }
+}
+
+/// Wait for every task of `g`, in order.
+async fn join_all<T>(g: Group<T>) -> List<T> {
+    let out: List<T> = List::new();
+    while g.tasks.len() > 0 {
+        let t = g.tasks[0];
+        await Finished { task: t.task };
+        g.take(0);
+        if !no_result(t.task) {
+            out.push(task_result(t));
+        }
+    }
+    out
+}
+
+/// Completes once `task` has finished, result or not.
+struct Finished {
+    task: TaskRef;
+}
+
+impl Future for Finished {
+    type Output = ();
+    fn poll(ref self, ref ctx: Context) -> Poll<()> {
+        if join_later(self.task, ctx.waker) {
+            return Poll::Ready(());
+        }
+        Poll::Pending
+    }
+}
+
+/// `TaskGroup::join_next`.
+#[must_use("future is never awaited, so its body never runs: write `await {}`")]
+pub struct JoinNext<T> {
+    group: Group<T>;
+}
+
+impl<T> Debug for JoinNext<T> {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("JoinNext") }
+}
+
+impl<T> JoinNext<T> {
+    /// One step of `join_next`: `Ready` with a finished task's result (or
+    /// `none`: the group is empty), `Pending` while none has finished.
+    /// Throws `CancellationError` for a task that ended cancelled.
+    pub fn poll(ref self, ref ctx: Context) throws (CancellationError) -> Poll<T | none> {
+        unsafe {
+            let g = self.group;
+            let n = g.tasks.len();
+            if n == 0 {
+                return Poll::Ready(none);
+            }
+            // Each task's joiners get the waiting task's waker once, not
+            // at every poll; a new waiter registers again.
+            let me = ctx.waker.task;
+            let same = match g.waiter[0] {
+                t: TaskRef => buf_same(t.state, me.state),
+                none => false,
+            };
+            if !same {
+                g.waiter[0] = me;
+                for i in 0..n {
+                    g.joined[i] = false;
+                }
+            }
+            for i in 0..n {
+                let t = g.tasks[i];
+                let done = if g.joined[i] {
+                    is_done(t.task)
+                } else {
+                    let d = join_later(t.task, ctx.waker);
+                    g.joined[i] = !d;
+                    d
+                };
+                if done {
+                    g.take(i);
+                    if no_result(t.task) {
+                        throw CancellationError;
+                    }
+                    return Poll::Ready(task_result(t));
+                }
+            }
+            Poll::Pending
+        }
+    }
+}

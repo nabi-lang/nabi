@@ -1,6 +1,7 @@
 // core::task::timer: timers and yielding: `sleep`, `yield_now`,
-// `timeout`.
+// `timeout`, `interval`.
 
+use core::collections::raw::{GcBuf, buf_new};
 use core::future::{Context, Future, Poll};
 use core::task::handle::{cancel_by, task_result};
 use core::task::{BY_TIMEOUT, Task, add_timer, is_done, join_later, now_ns};
@@ -55,7 +56,8 @@ impl Future for YieldNow {
 /// `task`'s result, or `TimeoutError` once `dur` has passed since the
 /// first poll: `try await task::timeout(d, t)`. On expiry the
 /// task is cancelled (it may still run its cleanups when `timeout`
-/// throws), and so it is when the awaiting task is.
+/// throws), and so it is when the awaiting task is. For a future that is
+/// not a spawned task, `task::within`.
 pub async fn timeout<T>(dur: Duration, task: Task<T>) throws (TimeoutError) -> T {
     try {
         try await Timeout { task: task, deadline: now_ns() + dur.as_ns() }
@@ -88,7 +90,87 @@ impl<T> Timeout<T> {
     }
 }
 
-/// `task::timeout` ran out.
+/// A ticker: `await iv.tick()` completes once per period, on a fixed grid
+/// from the `interval` call (`start + period`, `start + 2 * period`, ..),
+/// so the time the loop body takes does not shift the ticks. A tick that
+/// is late (the task was busy, or did not await `tick` for a while)
+/// completes at once, and the ticks missed meanwhile are skipped, not
+/// made up in a burst: the next one is the first grid point after now.
+/// Panics on a period that is not positive.
+#[track_caller]
+pub fn interval(period: Duration) -> Interval {
+    let p = period.as_ns();
+    if p <= 0 {
+        panic("task::interval: the period must be positive");
+    }
+    unsafe {
+        let next: GcBuf<i64> = buf_new(1);
+        next[0] = now_ns() + p;
+        Interval { period: p, next: next }
+    }
+}
+
+/// What `task::interval` returns.
+pub struct Interval {
+    period: i64;
+    /// The next tick's deadline (shared by copies).
+    next: GcBuf<i64>;
+}
+
+impl Debug for Interval {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Interval") }
+}
+
+impl !Sync for Interval {}
+
+impl Interval {
+    /// The next tick: completes at its grid point (at once if that has
+    /// passed).
+    pub const fn tick(self) -> Tick {
+        Tick { iv: self }
+    }
+
+    /// The time between ticks.
+    pub const fn period(self) -> Duration {
+        Duration::ns(self.period)
+    }
+
+    /// Start the grid again from now: the next tick is one period away.
+    pub fn reset(self) {
+        unsafe { self.next[0] = now_ns() + self.period; }
+    }
+}
+
+/// `Interval::tick`.
+#[must_use("future is never awaited, so its body never runs: write `await {}`")]
+pub struct Tick {
+    iv: Interval;
+}
+
+impl Debug for Tick {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Tick") }
+}
+
+impl Future for Tick {
+    type Output = ();
+    fn poll(ref self, ref ctx: Context) -> Poll<()> {
+        unsafe {
+            let iv = self.iv;
+            let at = iv.next[0];
+            let now = now_ns();
+            if now < at {
+                add_timer(at, ctx.waker);
+                return Poll::Pending;
+            }
+            // Missed ticks are skipped: the next is the first grid point
+            // after now.
+            iv.next[0] = at + ((now - at) / iv.period + 1) * iv.period;
+            Poll::Ready(())
+        }
+    }
+}
+
+/// `task::timeout` or `task::within` ran out.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TimeoutError;
 

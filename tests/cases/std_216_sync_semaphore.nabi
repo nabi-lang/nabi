@@ -1,0 +1,119 @@
+// needs: threads
+// expect-exit: 0
+// expect-stdout:
+// free: 2
+// try while none free: none
+// after drops: 2
+// add_permits: 5
+// threads: 800 runs, never more than 3 at once: true
+// tasks: 400 runs, never more than 3 at once: true
+// cancelled waits: 2
+// permits kept: 0
+// woken after add: 7
+// registrations left: 0
+
+// `Semaphore`: a permit is given back by its drop (`using` or leaving
+// scope); `acquire` (threads) and `acquire_async` (tasks) never let more
+// than the permits in at once; a cancelled `acquire_async` takes none.
+use std::thread;
+
+let s = sync::Semaphore::new(2);
+println(f"free: {s.available()}");
+{
+    let a = s.acquire();
+    using b = s.acquire() {
+        match s.try_acquire() {
+            none => println("try while none free: none"),
+            p: sync::SemaphorePermit => { using q = p { println("try while none free: GOT"); } }
+        };
+    }
+}
+println(f"after drops: {s.available()}");
+s.add_permits(3);
+println(f"add_permits: {s.available()}");
+
+// Threads: 8 threads of 100 runs each through 3 permits.
+let t3 = sync::Semaphore::new(3);
+let inside = Atomic::new(0);
+let most = Atomic::new(0);
+let runs = Atomic::new(0);
+let hs: List<thread::JoinHandle<()>> = [];
+for i in 0..8 {
+    hs.push(thread::spawn(|| {
+        for k in 0..100 {
+            using p = t3.acquire() {
+                let n = inside.fetch_add(1) + 1;
+                let m = most.load();
+                while n > m {
+                    match most.compare_exchange(m, n, sync::UpdateOrdering::SeqCst, sync::LoadOrdering::SeqCst) {
+                        Result::Ok(_) => break,
+                        Result::Err(v) => m = v,
+                    };
+                }
+                thread::yield_now();
+                runs.fetch_add(1);
+                inside.fetch_sub(1);
+            }
+        }
+    }));
+}
+for h in hs { try! h.join(); }
+println(f"threads: {runs.load()} runs, never more than 3 at once: {most.load() <= 3}");
+
+// Tasks: 40 tasks of 10 runs each, each holding its permit across an
+// `await`.
+let a3 = sync::Semaphore::new(3);
+let tin = Atomic::new(0);
+let tmost = Atomic::new(0);
+let truns = Atomic::new(0);
+let ts: List<Task<i32>> = List::new();
+for i in 0..40 {
+    ts.push(task::spawn(async {
+        for k in 0..10 {
+            using p = await a3.acquire_async() {
+                let n = tin.fetch_add(1) + 1;
+                if n > tmost.load() { tmost.store(n); }
+                await task::yield_now();
+                truns.fetch_add(1);
+                tin.fetch_sub(1);
+            }
+        }
+        0
+    }));
+}
+await task::join(ts);
+println(f"tasks: {truns.load()} runs, never more than 3 at once: {tmost.load() <= 3}");
+
+// Cancelled while parked: no permit is taken (or lost).
+let z = sync::Semaphore::new(0);
+let base = task::registrations();
+let waiting: List<Task<i32>> = List::new();
+for i in 0..2 {
+    waiting.push(task::spawn(async { using p = await z.acquire_async() { } 1 }));
+}
+let deadline = Instant::now() + Duration::secs(60);
+while task::registrations() < base + 2 && Instant::now() < deadline { await task::yield_now(); }
+for t in waiting { t.cancel(); }
+let n = 0;
+for t in waiting {
+    try await t.join() catch _: task::CancellationError { n += 1; 0 };
+}
+println(f"cancelled waits: {n}");
+println(f"permits kept: {z.available()}");
+
+// Many waiters, one `add_permits`: each gets one.
+let w = sync::Semaphore::new(0);
+let got = Atomic::new(0);
+let ws: List<Task<i32>> = List::new();
+for i in 0..7 {
+    ws.push(task::spawn(async {
+        let p = await w.acquire_async();
+        got.fetch_add(1);
+        0
+    }));
+}
+await task::sleep(Duration::ms(20));
+w.add_permits(7);
+await task::join(ws);
+println(f"woken after add: {got.load()}");
+println(f"registrations left: {task::registrations()}");

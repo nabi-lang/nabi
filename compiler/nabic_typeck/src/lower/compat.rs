@@ -4,10 +4,13 @@
 use crate::lower::*;
 
 /// The lock guard `ty` is, if any. Only `using` releases one;
-/// the module defining guards hands them over raw.
+/// the module defining guards hands them over raw, and so does
+/// `core::task`, whose combinators pass a future's output on
+/// (`task::within(d, m.lock_async())`).
 pub(crate) fn lock_guard(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<&'static str> {
     let HirTy::Struct(id) = ty else { return None };
-    if ctx.current_module == "core::sync" {
+    let module = ctx.current_module.as_str();
+    if module == "core::sync" || module == "core::task" || module.starts_with("core::task::") {
         return None;
     }
     let def = ctx.struct_def(*id);

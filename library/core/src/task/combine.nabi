@@ -1,5 +1,5 @@
 // core::task::combine: `spawn_local` and combining tasks: `join`,
-// `race`, `select`.
+// `race`, `select`, `within`.
 
 use core::collections::raw::{GcBuf, buf_new, buf_same};
 use core::future::{Context, Future, Poll, Waker};
@@ -7,7 +7,9 @@ use core::rt::{atomic_load, atomic_xchg};
 use core::sync::Mutex;
 use core::task::handle::{cancel_by, task_result};
 use core::task::parking::unpark_task;
-use core::task::{BY_RACE, DONE, Task, TaskRef, Worker, current_worker, is_done, join_later, make_task, poll_fn, pop_front, push, remove_timers, schedule};
+use core::task::timer::TimeoutError;
+use core::task::{BY_RACE, DONE, Task, TaskRef, Worker, add_timer, current_worker, is_done, join_later, make_task, now_ns, poll_fn, pop_front, push, remove_timers, schedule};
+use core::time::Duration;
 
 /// Where a `spawn_local` from `w` lives: `w`, unless `w` is a guest
 /// polling a task that is not its own. A guest leaves once its own tasks
@@ -240,6 +242,89 @@ fn finish_cancelled(t: TaskRef) {
     unpark_task(t);
     if atomic_load(t.state, 2, SeqCst) != 0 {
         remove_timers(t);
+    }
+}
+
+/// `fut`'s output, or `TimeoutError` once `dur` has passed since the first
+/// poll: `try await task::within(d, fetch())`. Unlike `timeout`, which
+/// takes a spawned `Task`, `fut` is any future and runs inside the
+/// awaiting task, as under `select`: it need not be `Send`. On expiry it
+/// is polled once more as cancelled (its `await` leaves through `finally`
+/// / `using`) and dropped; cleanups that await go on as a task of their
+/// own, which `within` does not wait for. A `fut` that completes in the
+/// same poll the time runs out wins.
+pub const fn within<F: Future>(dur: Duration, fut: F) -> Within<F> {
+    unsafe {
+        let cell: GcBuf<F> = buf_new(1);
+        cell[0] = fut;
+        let at: GcBuf<i64> = buf_new(2);
+        let arm = WithinArm { fut: cell, timer: false, dur: dur.as_ns(), at: at };
+        let timer = WithinArm { fut: cell, timer: true, dur: dur.as_ns(), at: at };
+        Within { sel: select([arm, timer]) }
+    }
+}
+
+/// The future `within` returns; `try await` it.
+#[must_use("future is never awaited, so its body never runs: write `await {}`")]
+pub struct Within<F> {
+    sel: SelectFuture<WithinArm<F>>;
+}
+
+impl<F> Debug for Within<F> {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("Within") }
+}
+
+impl<F: Future> Within<F> {
+    /// One step of `within`: `Ready` with the output once the future
+    /// completed, `Pending` before the deadline. Throws `TimeoutError` once
+    /// it passed.
+    pub fn poll(ref self, ref ctx: Context) throws (TimeoutError) -> Poll<F::Output> {
+        let s = self.sel;
+        let r = s.poll(ref ctx);
+        self.sel = s;
+        match r {
+            Poll::Ready((_, Poll::Ready(v))) => Poll::Ready(v),
+            Poll::Ready((_, Poll::Pending)) => throw TimeoutError,
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// One side of a `within`'s `select`: the future (`Ready(output)`) or the
+/// timer (`Pending` once the time is up).
+struct WithinArm<F> {
+    /// The future, shared by both sides; only the future side polls it.
+    fut: GcBuf<F>;
+    timer: bool;
+    dur: i64;
+    /// `[deadline, set]`: the deadline, from the timer's first poll.
+    at: GcBuf<i64>;
+}
+
+impl<F: Future> Future for WithinArm<F> {
+    type Output = Poll<F::Output>;
+    fn poll(ref self, ref ctx: Context) -> Poll<Poll<F::Output>> {
+        unsafe {
+            if !self.timer {
+                let f = self.fut[0];
+                let r = f.poll(ref ctx);
+                self.fut[0] = f;
+                return match r {
+                    Poll::Ready(v) => Poll::Ready(Poll::Ready(v)),
+                    Poll::Pending => Poll::Pending,
+                };
+            }
+            let now = now_ns();
+            if self.at[1] == 0 {
+                self.at[0] = now.saturating_add(self.dur);
+                self.at[1] = 1;
+            }
+            if now >= self.at[0] {
+                return Poll::Ready(Poll::Pending);
+            }
+            add_timer(self.at[0], ctx.waker);
+            Poll::Pending
+        }
     }
 }
 
