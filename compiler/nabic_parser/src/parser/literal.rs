@@ -742,7 +742,7 @@ impl Parser<'_> {
         )
         .with_file(self.file.clone());
         d = match nabic_core::suggest::suggest(&name, prefixes.iter().copied()) {
-            Some(p) => d.with_help(format!("did you mean `{p}`?")).with_fix(
+            Some(p) => d.with_help(format!("did you mean `{p}`?")).with_sure_fix(
                 span,
                 p,
                 format!("write `{p}`"),
@@ -843,11 +843,8 @@ impl Parser<'_> {
         )
         .with_file(self.file.clone());
         d = if let Some(k) = nabic_core::suggest::suggest(suffix, known.iter().copied()) {
-            d.with_help(format!("did you mean `{body}{k}`?")).with_fix(
-                suffix_span,
-                k,
-                format!("write `{body}{k}`"),
-            )
+            d.with_help(format!("did you mean `{body}{k}`?"))
+                .with_sure_fix(suffix_span, k, format!("write `{body}{k}`"))
         } else {
             let help = format!(
                 "register one, `#[literal(number \"{suffix}\")] fn ..`, here or as a `pub fn` \

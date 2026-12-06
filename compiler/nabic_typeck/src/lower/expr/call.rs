@@ -1522,30 +1522,36 @@ pub(crate) fn call_item_value(
     }
     discard_args(ctx, args);
     if let Some(help) = (segs.len() > 1).then(|| ctx.import_help(segs)).flatten() {
-        return ctx.unknown_name(
+        let e = ctx.unknown_name(
             Code::UNRESOLVED_NAME,
             span,
             format!(
                 "cannot find function `{display}`: module `{}` is not imported here",
                 segs[0]
             ),
-            Some(help),
+            Some(help.clone()),
         );
+        ctx.name_fixes_last(p.span, segs, Some(&help));
+        return e;
     }
     if let Some((msg, help)) = segs
         .first()
         .filter(|_| segs.len() == 1)
         .and_then(|n| ctx.variant_not_in_scope(n))
     {
-        return ctx.unknown_name(Code::UNRESOLVED_VARIANT, span, msg, Some(help));
+        let e = ctx.unknown_name(Code::UNRESOLVED_VARIANT, span, msg, Some(help.clone()));
+        ctx.name_fixes_last(p.span, segs, Some(&help));
+        return e;
     }
     let help = ctx.value_help(segs);
-    ctx.unknown_name(
+    let e = ctx.unknown_name(
         Code::UNRESOLVED_NAME,
         span,
         format!("cannot find function `{display}` in this scope"),
-        help,
-    )
+        help.clone(),
+    );
+    ctx.name_fixes_last(p.span, segs, help.as_deref());
+    e
 }
 
 /// `Name(args)` on a struct with named fields.

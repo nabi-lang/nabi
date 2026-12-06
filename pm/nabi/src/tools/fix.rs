@@ -1,5 +1,5 @@
-//! `nabi fix`: apply the edits that warnings and lints carry, across a
-//! package, until none are left.
+//! `nabi fix`: apply the edits that warnings and lints carry, and the
+//! sure ones of errors, across a package, until none are left.
 
 use nabic::{Args, discover_arg, fail, lib_name, prebuild, session};
 use nabic_core::term;
@@ -127,16 +127,16 @@ fn collect(
     (out, errors)
 }
 
-/// The one edit of a warning or lint finding in a file of the package
-/// at `dir`: a diagnostic with several alternatives is left to the
-/// editor.
+/// The one edit of a warning or lint finding, or the sure one of an
+/// error, in a file of the package at `dir`: a diagnostic with several
+/// alternatives is left to the editor.
 fn fixable(
     d: &NabiDiagnostic,
     files: &nabic_interface::SourceMap,
     dir: &Path,
 ) -> Option<(PathBuf, String, Edit)> {
     let [fix] = &*d.fixes else { return None };
-    if d.severity != Severity::Warning && d.lint.is_none() {
+    if d.severity != Severity::Warning && d.lint.is_none() && !fix.sure {
         return None;
     }
     let (path, text) = files.file(fix.span.file)?;
@@ -158,10 +158,12 @@ fn fixable(
 }
 
 /// `text` with `edits` applied; one that overlaps an earlier one waits
-/// for the next round.
+/// for the next round, and a repeat (two errors adding one `use`) is
+/// made once.
 fn apply(text: &str, edits: &[Edit]) -> String {
     let mut order: Vec<&Edit> = edits.iter().collect();
-    order.sort_by_key(|e| (e.start, e.end));
+    order.sort_by(|a, b| (a.start, a.end, &a.text).cmp(&(b.start, b.end, &b.text)));
+    order.dedup_by(|b, a| (a.start, a.end, &a.text) == (b.start, b.end, &b.text));
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
     for e in order {
         if e.start < at || !text.is_char_boundary(e.start) {
@@ -214,5 +216,6 @@ mod tests {
         let edits = [e(13, 22, "x"), e(0, 10, "loop"), e(15, 18, "!")];
         assert_eq!(apply(text, &edits), "loop { x }");
         assert_eq!(apply("abc", &[e(1, 1, "_")]), "a_bc");
+        assert_eq!(apply("abc", &[e(0, 0, "u\n"), e(0, 0, "u\n")]), "u\nabc");
     }
 }

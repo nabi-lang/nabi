@@ -395,7 +395,7 @@ pub(crate) fn collect<'a>(
     impl_param_types(owned, &names, &base_trait_defs);
     add_self_assoc_sigs(owned);
     let program: &'a Program = owned;
-    check_bound_names(program, &names, &base_trait_defs, &mut pre_diags);
+    check_bound_names(program, &names, &base_trait_defs, sources, &mut pre_diags);
     check_niche_attrs(program, &mut pre_diags);
     check_repr_attrs(program, &mut pre_diags);
 
@@ -1225,10 +1225,7 @@ pub(crate) fn collect<'a>(
                         names.import_help(&module, names.type_leaf(name), |k| names.type_vis(k))
                     })
                     .flatten();
-                pre_diags.push(match help {
-                    Some(h) => d.with_help(h),
-                    None => d,
-                });
+                pre_diags.push(crate::lower::with_name_help(d, sources, here, name, help));
             }
             continue;
         }

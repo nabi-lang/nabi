@@ -365,7 +365,7 @@ pub(crate) fn unit_ret(
         };
         d = d
             .with_help(format!("write `-> {ty}` before the body"))
-            .with_fix(at, format!("-> {ty} "), format!("add `-> {ty}`"));
+            .with_sure_fix(at, format!("-> {ty} "), format!("add `-> {ty}`"));
     } else {
         d = d.with_help(format!(
             "write the return type before the body: `-> {ty}` here, or the type \

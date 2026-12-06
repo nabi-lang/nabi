@@ -786,10 +786,13 @@ fn unknown_trait_args(ctx: &LowerCtx<'_>, i: &Impl) {
         let help = (!n.contains("::"))
             .then(|| names.import_help(&i.module, names.type_leaf(&n), |k| names.type_vis(k)))
             .flatten();
-        ctx.emit_diag(match help {
-            Some(h) => d.with_help(h),
-            None => d,
-        });
+        ctx.emit_diag(crate::lower::with_name_help(
+            d,
+            ctx.env.sources,
+            at,
+            &n,
+            help,
+        ));
     }
 }
 

@@ -426,7 +426,7 @@ pub(crate) fn lower_for_iter(
                 end: span.start,
                 ..span
             };
-            d = d.with_fix(at, "try ", "write `try for`");
+            d = d.with_sure_fix(at, "try ", "write `try for`");
         }
         ctx.emit_diag(d);
         return poison(span);

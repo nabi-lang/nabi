@@ -226,6 +226,7 @@ pub(crate) fn check_bound_names(
     program: &Program,
     names: &TypeNames,
     base: &HashMap<String, &nabic_ast::TraitDef>,
+    sources: &nabic_diagnostic::SourceMap,
     pre_diags: &mut Vec<nabic_diagnostic::NabiDiagnostic>,
 ) {
     let traits: HashMap<&str, &nabic_ast::TraitDef> = program
@@ -279,10 +280,13 @@ pub(crate) fn check_bound_names(
             } else {
                 elsewhere()
             };
-            pre_diags.push(match help {
-                Some(h) => d.with_help(h),
-                None => d,
-            });
+            pre_diags.push(crate::lower::with_name_help(
+                d,
+                sources,
+                b.span,
+                &segs.join("::"),
+                help,
+            ));
             return;
         };
         let written = p.segments.last().map_or(0, |s| {

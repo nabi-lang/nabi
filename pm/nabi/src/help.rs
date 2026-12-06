@@ -655,14 +655,15 @@ standard input is empty. Debug builds only.",
     },
     CmdHelp {
         name: "fix",
-        summary: "apply the lints' and warnings' fixes",
+        summary: "apply the lints', warnings' and errors' sure fixes",
         usage: &["fix [path] [options]"],
         about: "\
 Check the package and apply every fix a warning or lint carries (one
 sure edit, such as `while true` -> `loop` or deleting an unused `use`),
-again until none is left. The work tree must have no uncommitted changes,
-so the fixes can be reviewed and undone with git. Errors stop it: fix
-those by hand first.",
+and the one sure fix of an error (a close name for an unknown one, a
+missing `try` or `use`), again until none is left. The work tree must
+have no uncommitted changes, so the fixes can be reviewed and undone
+with git. Any other error stops it: fix those by hand first.",
         examples: &[
             ("{tool} fix", "fix the package here"),
             ("{tool} fix --diff", "print the fixes, change nothing"),

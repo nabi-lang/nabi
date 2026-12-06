@@ -632,7 +632,7 @@ pub(crate) fn lower_assign(
             let compound = matches!(&value.kind, ExprKind::OpInfix { lhs, .. }
                 if matches!(&lhs.kind, ExprKind::Path(p)
                     if matches!(p.segments.as_slice(), [s] if s.name == *name)));
-            ctx.help_last(Some(match near {
+            ctx.help_last(Some(match &near {
                 _ if compound => {
                     format!("declare `{name}` first: `let {name} = ..;` before this line")
                 }
@@ -646,6 +646,17 @@ pub(crate) fn lower_assign(
                 ),
                 None => format!("write `let {name} = {};`", snippet(value)),
             }));
+            // The name, or `let` before it (each a fix when both are).
+            if !compound && !in_tuple && ctx.src(p.span) == Some(name.as_str()) {
+                if let Some(n) = &near {
+                    ctx.sure_fix_last(p.span, n.clone(), format!("write `{n}`"));
+                }
+                let at = nabic_diagnostic::Span {
+                    end: p.span.start,
+                    ..p.span
+                };
+                ctx.sure_fix_last(at, "let ", format!("write `let {name}`"));
+            }
             let since = ctx.env.sink.diagnostics.borrow().len();
             let v = lower_expected(ctx, value, HirTy::Unknown);
             if compound {

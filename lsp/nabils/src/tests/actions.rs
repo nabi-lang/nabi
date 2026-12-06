@@ -192,3 +192,49 @@ fn code_action_nabi_add_command() {
     // A script: `nabi add` edits this file's `//! nabion` block.
     assert!(ends(2), "{cmd}");
 }
+
+/// A close name for an unknown value, function, type, field or method:
+/// the diagnostic's own fix, at the name as written.
+#[test]
+fn code_action_did_you_mean() {
+    let src = "\
+struct Point { name: str; value: i32; }
+fn count_items(n: i32) -> i32 { n }
+let total = count_items(1);
+println(f\"{totl}\");
+let n = cout_items(2);
+let q: Pont = Point { name: \"a\", value: n };
+let p = Point { name: \"b\", value: n };
+println(f\"{p.valeu}\");
+println(f\"{p.name.lenn()}\");
+";
+    let msgs = std_session("lsp-action-typo", src, |uri| {
+        (3..9).map(|l| code_action(l, uri, l)).collect()
+    });
+    let edit = |id: u32, title: &str| only_edit(titled(&actions(&msgs, id), title));
+    assert_eq!(edit(3, "write `total`"), ((3, 11), "total".to_owned()));
+    assert_eq!(
+        edit(4, "write `count_items`"),
+        ((4, 8), "count_items".to_owned())
+    );
+    assert_eq!(edit(5, "write `Point`"), ((5, 7), "Point".to_owned()));
+    assert_eq!(edit(7, "write `value`"), ((7, 13), "value".to_owned()));
+    assert_eq!(edit(8, "use `len`"), ((8, 18), "len".to_owned()));
+}
+
+/// An assignment to an undeclared name close to a variable: a fix for
+/// each reading, the variable or a new `let`.
+#[test]
+fn code_action_undeclared_assignment() {
+    let src = "let count = 1;\ncont = 2;\nprintln(f\"{count}\");\n";
+    let msgs = std_session("lsp-action-let", src, |uri| vec![code_action(1, uri, 1)]);
+    let got = actions(&msgs, 1);
+    assert_eq!(
+        only_edit(titled(&got, "write `count`")),
+        ((1, 0), "count".to_owned())
+    );
+    assert_eq!(
+        only_edit(titled(&got, "write `let cont`")),
+        ((1, 0), "let ".to_owned())
+    );
+}
