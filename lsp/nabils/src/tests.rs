@@ -14,6 +14,7 @@ mod lens;
 mod lexical;
 mod links;
 mod live;
+mod manifest;
 mod navigate;
 mod packages;
 mod refactor;

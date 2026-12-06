@@ -402,8 +402,11 @@ pub(crate) fn tool(g: &Global, cmd: &str, pre: &[String], post: &[String]) -> Re
     if cmd == "fmt" && !g.offline {
         fetch_for_fmt(g, post);
     }
-    let deps = (cmd == "lsp").then(|| lsp_deps(g, pre, post));
-    Ok(crate::tools::run(inv.args, inv.tail, deps, inv.session))
+    let host = (cmd == "lsp").then(|| nabils::Host {
+        deps: Some(lsp_deps(g, pre, post)),
+        index: Some(Box::new(crate::index::Cached::new())),
+    });
+    Ok(crate::tools::run(inv.args, inv.tail, host, inv.session))
 }
 
 /// `nabi fmt` lexes a package with its dependencies' operators, read from

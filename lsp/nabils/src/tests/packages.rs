@@ -385,7 +385,10 @@ fn dependencies_per_package() {
         vec![bootstrap],
         Vec::new(),
         Vec::new(),
-        Some(deps),
+        crate::Host {
+            deps: Some(deps),
+            index: None,
+        },
     );
     assert_eq!(code, 0);
     let mut calls = calls.lock().unwrap().clone();

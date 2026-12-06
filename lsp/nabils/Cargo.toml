@@ -9,6 +9,7 @@ authors.workspace = true
 # The language server, which `nabi lsp` hosts. The `nabils` binary runs
 # `nabi lsp` beside it: dependencies are `nabi`'s to resolve.
 [dependencies]
+nabi_manifest = { workspace = true }
 nabic_ast = { workspace = true }
 nabic_core = { workspace = true }
 nabic_diagnostic = { workspace = true }

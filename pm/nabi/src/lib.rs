@@ -34,6 +34,7 @@ mod delegate;
 mod deps;
 mod env;
 mod help;
+mod index;
 mod install;
 mod members;
 mod new;

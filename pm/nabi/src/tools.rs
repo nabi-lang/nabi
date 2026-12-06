@@ -24,7 +24,7 @@ use crate::tools::run::cmd_run;
 use nabic::{Args, cmd_check, discover_arg, fail, prebuild, usage_error, with_defaults};
 use nabic_core::cli;
 use nabic_core::term::{self, Role, Stream};
-use nabils::Deps;
+use nabils::{Deps, Host};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process;
@@ -37,12 +37,12 @@ pub(crate) const TOOLS: [&str; 12] = [
 
 /// Run tool `raw[..]`'s command (nabic's options, up to `--`), the
 /// program's arguments `tail` after it; its exit code.
-/// `lsp`: the language server's per-package dependencies; `session`: a
+/// `lsp`: what the language server gets from `nabi`; `session`: a
 /// REPL's or kernel's packages besides its dependencies.
 pub(crate) fn run(
     raw: Vec<String>,
     tail: Vec<OsString>,
-    lsp: Option<Deps>,
+    lsp: Option<Host>,
     session: Option<nabirepl::Packages>,
 ) -> i32 {
     nabic::in_compiler(move || {
@@ -76,7 +76,7 @@ fn takes_one(cmd: &str) -> bool {
     )
 }
 
-fn dispatch(a: Args, lsp: Option<Deps>, session: nabirepl::Packages) {
+fn dispatch(a: Args, lsp: Option<Host>, session: nabirepl::Packages) {
     match a.cmd.as_str() {
         "run" => cmd_run(with_defaults(a)),
         "lint" if a.list => print!("{}", nabic_tools::lint::list()),
@@ -97,8 +97,8 @@ fn dispatch(a: Args, lsp: Option<Deps>, session: nabirepl::Packages) {
 
 /// `nabi lsp`: the language server on stdio. The dependencies resolved
 /// here serve the start directory's package and buffers outside every
-/// package; `deps` resolves any other package's.
-fn cmd_lsp(mut a: Args, deps: Option<Deps>) {
+/// package; `host.deps` resolves any other package's.
+fn cmd_lsp(mut a: Args, host: Option<Host>) {
     let pkg = nabic_interface::discover(Path::new(".")).ok();
     // The server starts without the dependencies it cannot build.
     let built = match prebuild(&mut a, pkg.as_ref()) {
@@ -124,7 +124,8 @@ fn cmd_lsp(mut a: Args, deps: Option<Deps>) {
         };
         (d, own)
     });
-    let deps = deps.map(|mut deps| -> Deps {
+    let mut host = host.unwrap_or_default();
+    host.deps = host.deps.take().map(|mut deps| -> Deps {
         Box::new(
             move |dir: &Path| match seed.take_if(|(d, _)| real(dir).as_ref() == Some(d)) {
                 Some((_, externs)) => Ok(externs),
@@ -142,7 +143,7 @@ fn cmd_lsp(mut a: Args, deps: Option<Deps>) {
         a.bootstrap,
         a.externs,
         a.lint_levels,
-        deps,
+        host,
     ));
 }
 
