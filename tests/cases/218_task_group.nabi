@@ -1,0 +1,106 @@
+// expect-exit: 0
+// expect-stdout:
+// join_next: 3 1 2
+// then: none, empty: true
+// join_all: [10, 20, 30, 40]
+// local: 6
+// cancelled: 2 results, 2 cancelled
+// cleanups: 2
+// drop cancels: true true
+// many: 500 joined, sum 125250
+// registrations left: 0
+
+// `TaskGroup`: `join_next` yields results as tasks finish, `join_all` in
+// spawn order; `cancel_all` and the group's drop cancel what still runs.
+async fn after(ms: i64, v: i32) -> i32 {
+    await task::sleep(Duration::ms(ms));
+    v
+}
+
+let g: task::TaskGroup<i32> = task::TaskGroup::new();
+g.spawn(after(400, 2));
+g.spawn(after(1, 3));
+g.spawn(after(200, 1));
+let order = "";
+while let v: i32 = try! await g.join_next() {
+    order = order + f" {v}";
+}
+println(f"join_next:{order}");
+let more = try! await g.join_next();
+println(f"then: {if more is none { "none" } else { "some" }}, empty: {g.is_empty()}");
+
+let h: task::TaskGroup<i32> = task::TaskGroup::new();
+for i in 0..4 {
+    let v = (i + 1) * 10;
+    h.spawn(after(((4 - i) * 30) as i64, v));
+}
+let all = await h.join_all();
+println(f"join_all: {all:?}");
+
+// Local tasks need not be `Send`.
+let cell = Cell::new(1);
+let lg: task::TaskGroup<i32> = task::TaskGroup::new();
+lg.spawn_local(async { let x = cell.get() + 2; cell.set(x); x });
+lg.spawn_local(async { await task::yield_now(); let x = cell.get() * 2; cell.set(x); x });
+let last = 0;
+for v in await lg.join_all() { last = v; }
+println(f"local: {last}");
+
+// `cancel_all`: finished ones keep their result; the rest throw.
+let cleaned = Atomic::new(0);
+let started = Atomic::new(0);
+let cg: task::TaskGroup<i32> = task::TaskGroup::new();
+let q1 = cg.spawn(async { 1 });
+let q2 = cg.spawn(async { 2 });
+for i in 0..2 {
+    cg.spawn(async {
+        started.fetch_add(1);
+        let _ = { await task::sleep(Duration::secs(60)); } finally { cleaned.fetch_add(1); };
+        0
+    });
+}
+await q1;
+await q2;
+// Until both sleepers run (one never polled would have no cleanup).
+let deadline = Instant::now() + Duration::secs(60);
+while started.load() < 2 && Instant::now() < deadline { await task::yield_now(); }
+cg.cancel_all();
+let results = 0;
+let cancelled = 0;
+while !cg.is_empty() {
+    let r = try await cg.join_next() catch _: task::CancellationError { cancelled += 1; none };
+    if r is i32 { results += 1; }
+}
+println(f"cancelled: {results} results, {cancelled} cancelled");
+println(f"cleanups: {cleaned.load()}");
+
+// Leaving the group's scope cancels its running tasks.
+let a: Task<i32> | none = none;
+let b: Task<i32> | none = none;
+{
+    let dg: task::TaskGroup<i32> = task::TaskGroup::new();
+    a = dg.spawn(after(60000, 1));
+    b = dg.spawn(after(60000, 2));
+    await task::sleep(Duration::ms(5));
+}
+let ca = if let t: Task<i32> = a { t.is_cancelled() } else { false };
+let cb = if let t: Task<i32> = b { t.is_cancelled() } else { false };
+println(f"drop cancels: {ca} {cb}");
+if let t: Task<i32> = a { try await t.join() catch _: task::CancellationError { 0 }; }
+if let t: Task<i32> = b { try await t.join() catch _: task::CancellationError { 0 }; }
+
+// Many tasks drained one by one.
+let mg: task::TaskGroup<i32> = task::TaskGroup::new();
+for i in 0..500 {
+    let v = i + 1;
+    mg.spawn(async { await task::yield_now(); v });
+}
+let n = 0;
+let sum = 0;
+while let v: i32 = try! await mg.join_next() {
+    n += 1;
+    sum += v;
+}
+println(f"many: {n} joined, sum {sum}");
+
+println(f"registrations left: {task::registrations()}");

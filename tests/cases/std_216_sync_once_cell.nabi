@@ -1,0 +1,83 @@
+// needs: threads
+// expect-exit: 0
+// expect-stdout:
+// empty: true
+// set: true then false
+// get: 7
+// get_or_init on a set cell: 7
+// copies: [1, 2, 3] [1, 2, 3, 4]
+// threads: 1 init, all saw 42
+// lazy before: false
+// lazy: 3 items, 1 init, after: true
+// async: 1 init, all saw 42
+
+// `OnceCell` is set once (`set` or the first `get_or_init`) and read
+// after; `Lazy` makes its value on the first `get`. Racing threads and
+// tasks run the initializer once and all read its value.
+use std::thread;
+
+static INITS: Atomic<i32> = Atomic::new(0);
+static TABLE: sync::Lazy<List<str>> = sync::Lazy::new(make_table);
+
+fn make_table() -> List<str> {
+    INITS.fetch_add(1);
+    thread::sleep(Duration::ms(20));
+    ["a", "b", "c"]
+}
+
+let c: sync::OnceCell<i32> = sync::OnceCell::new();
+println(f"empty: {c.get() is none}");
+let first = c.set(7);
+let second = c.set(8);
+println(f"set: {first} then {second}");
+if let v: i32 = c.get() { println(f"get: {v}"); }
+println(f"get_or_init on a set cell: {c.get_or_init(|| 9)}");
+
+// Each read is the reader's own copy.
+let l: sync::OnceCell<List<i32>> = sync::OnceCell::new();
+let mine = l.get_or_init(|| [1, 2, 3]);
+mine.push(4);
+if let kept: List<i32> = l.get() { println(f"copies: {kept:?} {mine:?}"); }
+
+// Threads race to initialize: one runs `f`, the rest wait for it.
+let shared: sync::OnceCell<i32> = sync::OnceCell::new();
+let runs = Atomic::new(0);
+let right = Atomic::new(0);
+let hs: List<thread::JoinHandle<()>> = [];
+for i in 0..8 {
+    hs.push(thread::spawn(|| {
+        let v = shared.get_or_init(|| {
+            runs.fetch_add(1);
+            thread::sleep(Duration::ms(20));
+            42
+        });
+        if v == 42 { right.fetch_add(1); }
+    }));
+}
+for h in hs { try! h.join(); }
+println(f"threads: {runs.load()} init, all saw {if right.load() == 8 { 42 } else { 0 }}");
+
+println(f"lazy before: {TABLE.is_initialized()}");
+let ls: List<thread::JoinHandle<usize>> = [];
+for i in 0..4 {
+    ls.push(thread::spawn(|| TABLE.get().len()));
+}
+let lens = 0usize;
+for h in ls { lens += try! h.join(); }
+println(f"lazy: {lens / 4} items, {INITS.load()} init, after: {TABLE.is_initialized()}");
+
+// Tasks on the executor's workers race the same way.
+let ac: sync::OnceCell<i32> = sync::OnceCell::new();
+let aruns = Atomic::new(0);
+let ts: List<Task<i32>> = List::new();
+for i in 0..16 {
+    ts.push(task::spawn(async {
+        ac.get_or_init(|| {
+            aruns.fetch_add(1);
+            42
+        })
+    }));
+}
+let ok = 0;
+for v in await task::join(ts) { if v == 42 { ok += 1; } }
+println(f"async: {aruns.load()} init, all saw {if ok == 16 { 42 } else { 0 }}");

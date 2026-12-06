@@ -1,0 +1,93 @@
+// expect-exit: 0
+// expect-stdout:
+// within ok: 3
+// within a lock: 5
+// within expired: TimeoutError, cleanup ran: true
+// within a task: 7
+// cancelled awaiting within: cleanup ran: true
+// ticks: 3, on the grid: true
+// late tick at once: true, next waits: true
+// reset: true
+// registrations left: 0
+
+// `task::within` bounds any future (not only a spawned `Task`, and not
+// only a `Send` one): it runs inside the awaiting task, and on expiry or
+// cancellation its cleanups run. `task::interval` ticks on a fixed grid
+// and skips the ticks it missed.
+use core::sync::Cell;
+
+// A future holding a `Cell` (not `Send`) is fine: it is not spawned.
+let c = Cell::new(1i32);
+let v = try await task::within(Duration::secs(30), async {
+    await task::yield_now();
+    let x = c.get() + 2;
+    c.set(x);
+    c.get()
+}) catch _: task::TimeoutError { -1i32 };
+println(f"within ok: {v}");
+
+// Any `Future`, a lock's included.
+let m = Mutex::new(5);
+let got = try await task::within(Duration::secs(30), m.lock_async()) catch _: task::TimeoutError { panic("lock timed out") };
+using g = got {
+    println(f"within a lock: {g.get()}");
+}
+
+let cleaned = Atomic::new(0);
+let _ = try await task::within(Duration::ms(10), async {
+    let _ = { await task::sleep(Duration::secs(60)); } finally { cleaned.fetch_add(1); };
+    1
+}) catch e: task::TimeoutError { println(f"within expired: {e:?}, cleanup ran: {cleaned.load() == 1}"); 0 };
+
+// A `Task` is a future too (it is not cancelled on expiry: that is
+// `task::timeout`).
+let t = task::spawn(async { 7 });
+let tv = try await task::within(Duration::secs(30), t) catch _: task::TimeoutError { -1 };
+println(f"within a task: {tv}");
+
+// Cancelling the task that awaits `within` cancels the inner future.
+let inner = Atomic::new(0);
+let outer = task::spawn(async {
+    let x = try await task::within(Duration::secs(60), async {
+        let _ = { await task::sleep(Duration::secs(60)); } finally { inner.fetch_add(1); };
+        1
+    }) catch _: task::TimeoutError { -1 };
+    x
+});
+await task::sleep(Duration::ms(20));
+outer.cancel();
+try await outer.join() catch _: task::CancellationError { 0 };
+println(f"cancelled awaiting within: cleanup ran: {inner.load() == 1}");
+
+// Three ticks of 30 ms: each lands on the grid, not later and later.
+let period = Duration::ms(30);
+let start = Instant::now();
+let iv = task::interval(period);
+let ticks = 0;
+for i in 0..3 {
+    await iv.tick();
+    ticks += 1;
+}
+let took = start.elapsed().as_ms();
+println(f"ticks: {ticks}, on the grid: {took >= 85}");
+
+// Busy past five periods: the late tick completes at once, the missed
+// ones are skipped, and the next waits for its grid point.
+let slow = task::interval(Duration::ms(200));
+await task::sleep(Duration::ms(1100));
+let t0 = Instant::now();
+await slow.tick();
+let late = t0.elapsed().as_ms();
+let t1 = Instant::now();
+await slow.tick();
+let next = t1.elapsed().as_ms();
+println(f"late tick at once: {late < 50}, next waits: {next >= 20}");
+
+// `reset` starts the grid again from now.
+let ri = task::interval(Duration::ms(40));
+await task::sleep(Duration::ms(100));
+ri.reset();
+let t2 = Instant::now();
+await ri.tick();
+println(f"reset: {t2.elapsed().as_ms() >= 30}");
+println(f"registrations left: {task::registrations()}");

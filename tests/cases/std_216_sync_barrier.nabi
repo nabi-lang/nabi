@@ -1,0 +1,81 @@
+// needs: threads
+// expect-exit: 0
+// expect-stdout:
+// threads: 4 rounds, 4 leaders, none early
+// tasks: 5 rounds, 5 leaders, none early
+// cancelled after arriving still counts: true
+// cancelled before arriving does not: true
+// registrations left: 0
+
+// `Barrier`: nobody leaves a round before all `n` arrived, exactly one
+// leader per round, for threads (`wait`) and tasks (`wait_async`). A
+// task cancelled once it arrived stays counted.
+use std::thread;
+
+// Threads: 6 threads, 4 rounds; each checks every arrival of its round
+// happened before it left.
+let b = sync::Barrier::new(6);
+let arrived = Atomic::new(0);
+let early = Atomic::new(0);
+let leaders = Atomic::new(0);
+let hs: List<thread::JoinHandle<()>> = [];
+for i in 0..6 {
+    hs.push(thread::spawn(|| {
+        for r in 0..4 {
+            arrived.fetch_add(1);
+            if b.wait() { leaders.fetch_add(1); }
+            if arrived.load() < (r + 1) * 6 { early.fetch_add(1); }
+            // Round r + 1 starts only after everyone read the count.
+            b.wait();
+        }
+    }));
+}
+for h in hs { try! h.join(); }
+println(f"threads: 4 rounds, {leaders.load()} leaders, {if early.load() == 0 { "none" } else { "some" }} early");
+
+// Tasks: 16 tasks, 5 rounds.
+let tb = sync::Barrier::new(16);
+let tarrived = Atomic::new(0);
+let tearly = Atomic::new(0);
+let tleaders = Atomic::new(0);
+let ts: List<Task<i32>> = List::new();
+for i in 0..16 {
+    ts.push(task::spawn(async {
+        for r in 0..5 {
+            tarrived.fetch_add(1);
+            if await tb.wait_async() { tleaders.fetch_add(1); }
+            if tarrived.load() < (r + 1) * 16 { tearly.fetch_add(1); }
+            await tb.wait_async();
+        }
+        0
+    }));
+}
+await task::join(ts);
+println(f"tasks: 5 rounds, {tleaders.load()} leaders, {if tearly.load() == 0 { "none" } else { "some" }} early");
+
+// A task parked in `wait_async` and cancelled: the next caller completes
+// the round with it.
+let two = sync::Barrier::new(2);
+let base = task::registrations();
+let w = task::spawn(async { await two.wait_async(); 1 });
+let deadline = Instant::now() + Duration::secs(60);
+while task::registrations() < base + 1 && Instant::now() < deadline { await task::yield_now(); }
+w.cancel();
+try await w.join() catch _: task::CancellationError { 0 };
+println(f"cancelled after arriving still counts: {await two.wait_async()}");
+
+// Cancelled before its first poll (a local task only runs once this one
+// awaits): never arrived, so a round of two needs two more.
+let pair = sync::Barrier::new(2);
+let never = task::spawn_local(async { await pair.wait_async(); 1 });
+never.cancel();
+try await never.join() catch _: task::CancellationError { 0 };
+let first = task::spawn(async { if await pair.wait_async() { 1 } else { 0 } });
+let me = await pair.wait_async();
+let other = await first;
+println(f"cancelled before arriving does not: {(if me { 1 } else { 0 }) + other == 1}");
+// A finished task on another thread drops its last registration as it
+// winds down, after its result reached us: wait for that, bounded.
+let settle = Instant::now() + Duration::secs(60);
+while task::registrations() > 0 && Instant::now() < settle { await task::yield_now(); }
+println(f"registrations left: {task::registrations()}");
