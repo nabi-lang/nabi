@@ -46,7 +46,7 @@ jobs:
           IN_JOBS: ${{ inputs.jobs }}
         run: |
           jobs=${IN_JOBS:-all}
-          [ "$jobs" = all ] && jobs="wasm qemu i686-windows freebsd freebsd-dist opts gc-stress fuzz incr-verify"
+          [ "$jobs" = all ] && jobs="wasm qemu i686-windows freebsd freebsd-dist opts gc-stress timing fuzz incr-verify"
           echo "jobs= $jobs " | tee -a "$GITHUB_OUTPUT"
 
   # The three wasm32 targets at -O0 and -O2 under wasmtime and node
