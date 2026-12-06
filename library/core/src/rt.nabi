@@ -161,6 +161,11 @@ extern "nabi" {
     fn nabi_os_getcwd(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
     fn nabi_os_chdir(path: str) -> i32;
     fn nabi_os_current_exe(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    // The local time zone where `TZ` and `/etc/localtime` say nothing
+    // (Windows, Android, the browser): `name`, or `name\nrule`. Android's
+    // tz database: a zone's TZif.
+    fn nabi_time_zone_local(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    fn nabi_time_tzdata(name: str, buf: GcBuf<u8>, off: usize, len: usize) -> isize;
 
     // Processes and signals.
     fn nabi_os_spawn(

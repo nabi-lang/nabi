@@ -92,6 +92,34 @@ pub struct FILETIME {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SYSTEMTIME {
+    pub wYear: u16,
+    pub wMonth: u16,
+    pub wDayOfWeek: u16,
+    pub wDay: u16,
+    pub wHour: u16,
+    pub wMinute: u16,
+    pub wSecond: u16,
+    pub wMilliseconds: u16,
+}
+
+#[repr(C)]
+pub struct DYNAMIC_TIME_ZONE_INFORMATION {
+    pub Bias: i32,
+    pub StandardName: [u16; 32],
+    pub StandardDate: SYSTEMTIME,
+    pub StandardBias: i32,
+    pub DaylightName: [u16; 32],
+    pub DaylightDate: SYSTEMTIME,
+    pub DaylightBias: i32,
+    pub TimeZoneKeyName: [u16; 128],
+    pub DynamicDaylightTimeDisabled: u8,
+}
+
+pub const TIME_ZONE_ID_INVALID: DWORD = u32::MAX;
+
+#[repr(C)]
 pub struct SYSTEM_INFO {
     pub wProcessorArchitecture: u16,
     pub wReserved: u16,
@@ -458,6 +486,7 @@ unsafe extern "system" {
     pub fn QueryPerformanceCounter(v: *mut i64) -> BOOL;
     pub fn QueryPerformanceFrequency(v: *mut i64) -> BOOL;
     pub fn GetSystemTimePreciseAsFileTime(t: *mut FILETIME);
+    pub fn GetDynamicTimeZoneInformation(info: *mut DYNAMIC_TIME_ZONE_INFORMATION) -> DWORD;
     pub fn GetThreadTimes(
         t: HANDLE,
         created: *mut FILETIME,
