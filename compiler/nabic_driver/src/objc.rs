@@ -387,6 +387,7 @@ pub fn expand(
             continue;
         }
         let out = outs.entry(d.module.clone()).or_default();
+        out.arm64 = target.arch == "aarch64";
         out.links_of(d);
         if d.kind != Kind::Category {
             let sup = d

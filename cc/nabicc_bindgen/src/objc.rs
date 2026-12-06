@@ -256,7 +256,13 @@ impl Gen<'_> {
             return Ok(Some(format!(
                 "fn({}){}",
                 ps.join(", "),
-                r.map(|r| format!(" -> {r}")).unwrap_or_default()
+                // `fn() -> (T | none)`: bare, the `| none` would be the closure's.
+                r.map(|r| if r.contains(" | ") {
+                    format!(" -> ({r})")
+                } else {
+                    format!(" -> {r}")
+                })
+                .unwrap_or_default()
             )));
         }
         let s = self.ty(q.ty)?;
@@ -301,9 +307,6 @@ impl Gen<'_> {
         m: &Method,
         names: &mut HashSet<(bool, String)>,
     ) -> Result<String, Skip> {
-        if m.variadic {
-            return Err("variadic".to_owned());
-        }
         let mut params = m.params.iter().collect::<Vec<_>>();
         // The root class's (unaudited) `alloc`, `new`, `init`, `copy`
         // return an object, as Swift reads them.
@@ -319,11 +322,16 @@ impl Gen<'_> {
         if throws {
             params.pop();
         }
-        if matches!(self.t.get(self.t.canon(m.ret.ty)), Type::Block(_)) {
-            return Err("a block result (a closure cannot be read back)".to_owned());
+        if m.variadic && throws {
+            return Err("variadic, with an `NSError **`".to_owned());
         }
+        let block = matches!(self.t.get(self.t.canon(m.ret.ty)), Type::Block(_));
         let ret = if throws && self.obj_of(m.ret.ty).is_none() {
             None
+        } else if block {
+            // A block that may be nil: `(fn(..)) | none`.
+            self.mty(m.ret, false)?
+                .map(|f| if rnull { format!("({f}) | none") } else { f })
         } else {
             self.mty(m.ret, rnull && !throws)?
         };
@@ -343,6 +351,9 @@ impl Gen<'_> {
                 .mty(p.ty, n)?
                 .ok_or_else(|| format!("parameter `{}` is `void`", p.name))?;
             ps.push(format!("{name}: {t}"));
+        }
+        if m.variadic {
+            ps.push("...".to_owned());
         }
         let (mut name, plain) = method_name(&m.sel);
         let mut explicit = !plain;

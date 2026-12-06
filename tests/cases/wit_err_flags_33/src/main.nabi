@@ -1,0 +1,7 @@
+// expect-error: wide.wit:4:5: flags `many` has 33 flags, but the component model allows at most 32 (canonical ABI); split it into `flags` types of up to 32 each (`many-a`, `many-b`, ..) and pass them together in a `record`
+
+// The canonical ABI limits `flags` to 32 labels (one `i32`); a wider
+// one says how to write it instead.
+ffi::wit::import { "wide.wit" }
+
+fn main() {}

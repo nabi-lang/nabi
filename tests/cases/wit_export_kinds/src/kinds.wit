@@ -5,6 +5,8 @@ interface kinds {
     variant shape { circle(f32), rect(tuple<u32, u32>), named(string), empty }
     enum color { red, green, blue }
     flags perms { read, write, exec }
+    flags wide { w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, w31 }
+    flags mid { m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11 }
     resource counter {
         constructor(start: u32);
         inc: func(by: u32) -> u32;
@@ -28,4 +30,6 @@ interface kinds {
     make-counter: func(start: u32) -> counter;
     read-counter: func(c: borrow<counter>) -> u32;
     take-counter: func(c: counter) -> u32;
+    flip-wide: func(p: wide) -> wide;
+    mids: func(xs: list<mid>) -> list<mid>;
 }

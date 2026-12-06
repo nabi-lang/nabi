@@ -2,7 +2,9 @@
 //! module, the `objc_msgSend` declarations, block trampolines and the
 //! impls of the methods.
 
-use crate::objc::decl::{Cross, Decl, Kind, Method, cross, err, last_name, obj_arg, raw_pointer};
+use crate::objc::decl::{
+    Cross, Decl, Kind, Method, cross, err, last_name, null_block, obj_arg, raw_pointer,
+};
 use crate::objc::{OBJC, RAW};
 use nabic_ast::{AttrBody, Attribute, Ty, TyKind};
 use nabic_core::Visibility;
@@ -87,8 +89,153 @@ fn numbered(raw: &[String]) -> String {
     })
 }
 
+/// ` -> R` of a `fn` type; a sum result in parentheses, or its `| none`
+/// would be the `fn` type's.
 fn arrow(ret: Option<&str>) -> String {
-    ret.map(|r| format!(" -> {r}")).unwrap_or_default()
+    match ret {
+        Some(r) if r.contains(" | ") => format!(" -> ({r})"),
+        Some(r) => format!(" -> {r}"),
+        None => String::new(),
+    }
+}
+
+/// The most variadic arguments a send passes (`vararg::MOST`).
+const VARARGS: usize = 16;
+
+/// A block result: the closure's parameters and result, and whether it
+/// may be nil (`(fn(..) -> R) | none`).
+pub(crate) struct BlockRet {
+    params: Vec<Ty>,
+    ret: Option<Ty>,
+    nullable: bool,
+}
+
+impl BlockRet {
+    fn of(t: &Ty) -> Option<Self> {
+        match cross(t) {
+            Cross::Block(params, ret) => Some(Self {
+                params,
+                ret,
+                nullable: false,
+            }),
+            _ => null_block(t).map(|(params, ret)| Self {
+                params,
+                ret,
+                nullable: true,
+            }),
+        }
+    }
+
+    /// `fn(..) -> R`, `Self` written as `class`.
+    fn fn_ty(&self, class: &str) -> String {
+        format!(
+            "fn({}){}",
+            self.params
+                .iter()
+                .map(|p| ty_text(p, class))
+                .collect::<Vec<_>>()
+                .join(", "),
+            arrow(self.ret.as_ref().map(|r| ty_text(r, class)).as_deref())
+        )
+    }
+}
+
+/// The end of a wrapper whose method returns block `b` (`__r`,
+/// `retained` when `+1`): the block kept, and a closure calling its
+/// `invoke`. `what` names the method for a nil result.
+fn block_call(
+    b: &BlockRet,
+    retained: bool,
+    what: &str,
+    span: Span,
+    diags: &mut Vec<NabiDiagnostic>,
+) -> Option<String> {
+    let (params, ret) = (&b.params, b.ret.as_ref());
+    let nested = params
+        .iter()
+        .chain(ret)
+        .any(|t| matches!(cross(t), Cross::Block(..)) || null_block(t).is_some());
+    if nested {
+        err(
+            diags,
+            span,
+            format!(
+                "`{what}` returns a block that takes or returns a block; declare that block as \
+                 a raw pointer (`CPtr<u8>`) and use `bare::ffi::objc::BlockRef`"
+            ),
+        );
+        return None;
+    }
+    let mut raw = Vec::new();
+    let mut ps = Vec::new();
+    let mut args = Vec::new();
+    for (i, p) in params.iter().enumerate() {
+        // Typed by the result: a sum type would read as the closure's end.
+        ps.push(format!("a{i}"));
+        match cross(p) {
+            Cross::Obj { nullable: true, .. } => {
+                raw.push(RAW.to_owned());
+                args.push(format!("{OBJC}::raw_or_nil(a{i})"));
+            }
+            Cross::Obj { .. } => {
+                raw.push(RAW.to_owned());
+                args.push(format!("a{i}.as_raw()"));
+            }
+            _ => {
+                raw.push(ty_text(p, "__T"));
+                args.push(format!("a{i}"));
+            }
+        }
+    }
+    let ret_raw = ret.map(|r| match cross(r) {
+        Cross::Obj { .. } => RAW.to_owned(),
+        _ => ty_text(r, "__T"),
+    });
+    let invoke = format!(
+        "__fp(__k.as_raw(){})",
+        args.iter().fold(String::new(), |mut s, a| {
+            let _ = write!(s, ", {a}");
+            s
+        })
+    );
+    // An object a block returns is autoreleased, as a method's.
+    let result = match ret.map(|r| (r, cross(r))) {
+        Some((r, Cross::Obj { nullable, .. })) => {
+            let inner = obj_arg(r).map(|t| ty_text(t, "__T")).unwrap_or_default();
+            let conv = format!("unsafe {{ {OBJC}::Id::<{inner}>::from_autoreleased({invoke}) }}");
+            if nullable {
+                conv
+            } else {
+                format!("{conv} ?? {OBJC}::nil_result(\"the block of {what}\")")
+            }
+        }
+        _ => format!("unsafe {{ {invoke} }}"),
+    };
+    let f_ty = b.fn_ty("__T");
+    let keep = if retained {
+        format!("unsafe {{ {OBJC}::Block::<{f_ty}>::from_raw(__r) }}")
+    } else {
+        format!("unsafe {{ {OBJC}::block::kept::<{f_ty}>(__r) }}")
+    };
+    let nil = if b.nullable {
+        "return none;".to_owned()
+    } else {
+        format!("{OBJC}::block::nil_block(\"{what}\");")
+    };
+    Some(format!(
+        "    if __r.is_null() {{ {nil} }}\n    \
+         let __k = {keep};\n    \
+         let __fp: unsafe extern \"C\" fn({RAW}{}){} = \
+         unsafe {{ bare::mem::transmute_unchecked({OBJC}::block::invoke_of(__k.as_raw())) }};\n    \
+         let __c: {f_ty} = |{}| {{ {result} }};\n    \
+         __c\n",
+        raw.iter().fold(String::new(), |mut s, t| {
+            let _ = write!(s, ", {t}");
+            s
+        }),
+        arrow(ret_raw.as_deref()),
+        ps.join(", "),
+    ))
 }
 
 /// The source of one module's bindings.
@@ -102,6 +249,8 @@ pub(crate) struct Out {
     glue: String,
     /// Method traits made per class, for their names.
     traits: BTreeMap<String, usize>,
+    /// The target is arm64 (`DarwinPCS`): variadic sends are supported.
+    pub(crate) arm64: bool,
 }
 
 impl Out {
@@ -109,12 +258,20 @@ impl Out {
         self.externs.entry(name.to_owned()).or_insert(text);
     }
 
-    /// The `objc_msgSend` of C signature `params -> ret` in `module`.
-    fn send(&mut self, module: &str, params: &[String], ret: Option<&str>) -> String {
-        let key = format!("{module}|{}|{}", params.join(","), ret.unwrap_or(""));
+    /// The `objc_msgSend` of C signature `params -> ret` (`...` after
+    /// them when `variadic`) in `module`.
+    fn send(
+        &mut self,
+        module: &str,
+        params: &[String],
+        ret: Option<&str>,
+        variadic: bool,
+    ) -> String {
+        let dots = if variadic { ", ..." } else { "" };
+        let key = format!("{module}|{}{dots}|{}", params.join(","), ret.unwrap_or(""));
         let name = format!("__nabi_objc_send_{}", hash(&key));
         let text = format!(
-            "    #[link_name = \"objc_msgSend\"]\n    fn {name}(r: {RAW}, s: {OBJC}::Sel{}){};\n",
+            "    #[link_name = \"objc_msgSend\"]\n    fn {name}(r: {RAW}, s: {OBJC}::Sel{}{dots}){};\n",
             numbered(params),
             arrow(ret)
         );
@@ -419,23 +576,28 @@ impl Out {
             );
             w.args.push("__errp".to_owned());
         }
+        let block = ret.and_then(BlockRet::of);
         let ret_raw = match &ret_cross {
-            Some(Cross::Obj { .. }) => Some(RAW.to_owned()),
-            Some(Cross::Block(..)) => {
-                err(
-                    diags,
-                    f.span,
-                    format!(
-                        "`{}`: a block result is not supported; declare it as a raw pointer",
-                        f.name
-                    ),
-                );
-                return None;
-            }
+            Some(Cross::Obj { .. } | Cross::Block(..)) => Some(RAW.to_owned()),
+            Some(Cross::Plain) if block.is_some() => Some(RAW.to_owned()),
             Some(Cross::Plain) => ret.map(|r| ty_text(r, "__T")),
             None => m.throws.then(|| "bool".to_owned()),
         };
-        let send = self.send(module, &w.raw, ret_raw.as_deref());
+        let what = format!("{}[{class} {}]", if m.instance { '-' } else { '+' }, m.sel);
+        if m.variadic && !self.arm64 {
+            err(
+                diags,
+                f.span,
+                format!(
+                    "`{}`: a variadic Objective-C method is sent the arm64 way, and this target \
+                     is not arm64; declare one method per argument list instead, with \
+                     `#[selector(\"..\")]`",
+                    f.name
+                ),
+            );
+            return None;
+        }
+        let send = self.send(module, &w.raw, ret_raw.as_deref(), m.variadic);
         let recv = if !m.instance {
             "__T::class().as_raw()".to_owned()
         } else if m.consumes_self() {
@@ -443,15 +605,47 @@ impl Out {
         } else {
             "self.as_raw()".to_owned()
         };
-        let call = format!(
-            "unsafe {{ {send}({recv}, __nabi_objc_sel(\"{}\"){}) }}",
-            m.sel,
-            w.args.iter().fold(String::new(), |mut s, a| {
-                let _ = write!(s, ", {a}");
-                s
-            })
-        );
+        let fixed = w.args.iter().fold(String::new(), |mut s, a| {
+            let _ = write!(s, ", {a}");
+            s
+        });
         let mut body = w.pre;
+        let call = if m.variadic {
+            // One send per count of arguments: each one slot, as clang
+            // passes them (`vararg`).
+            let va = if w.params.iter().any(|p| p.starts_with("args:")) {
+                "args_"
+            } else {
+                "args"
+            };
+            w.params.push(format!("{va}: ...any {OBJC}::VarArg"));
+            let _ = write!(
+                body,
+                "    let __recv = {recv};\n    \
+                 let __sel = unsafe {{ __nabi_objc_sel(\"{}\") }};\n    \
+                 let __v = {OBJC}::vararg::slots({va});\n",
+                m.sel
+            );
+            let mut arms = String::new();
+            for n in 0..=VARARGS {
+                let slots = (0..n).fold(String::new(), |mut s, i| {
+                    let _ = write!(s, ", __v[{i}]");
+                    s
+                });
+                let _ = writeln!(
+                    arms,
+                    "        {n}usize => unsafe {{ {send}(__recv, __sel{fixed}{slots}) }},"
+                );
+            }
+            format!(
+                "match __v.len() {{\n{arms}        __n => {OBJC}::vararg::too_many(\"{what}\", __n),\n    }}"
+            )
+        } else {
+            format!(
+                "unsafe {{ {send}({recv}, __nabi_objc_sel(\"{}\"){fixed}) }}",
+                m.sel
+            )
+        };
         if ret_raw.is_none() {
             let _ = writeln!(body, "    {call};");
             body.push_str(&w.post);
@@ -477,10 +671,12 @@ impl Out {
                     if *nullable {
                         let _ = writeln!(body, "    {conv}");
                     } else {
-                        let what =
-                            format!("{}[{class} {}]", if m.instance { '-' } else { '+' }, m.sel);
                         let _ = writeln!(body, "    {conv} ?? {OBJC}::nil_result(\"{what}\")");
                     }
+                }
+                _ if block.is_some() => {
+                    let b = block.as_ref()?;
+                    body.push_str(&block_call(b, m.retained, &what, f.span, diags)?);
                 }
                 None => {
                     let _ = writeln!(body, "    if !__r {{ {thrown} }}");
@@ -572,6 +768,18 @@ impl Out {
                     );
                     let _ = writeln!(w.post, "    {OBJC}::block::release(__b{i});");
                     w.args.push(format!("__b{i}"));
+                }
+                Cross::Plain if null_block(t).is_some() => {
+                    err(
+                        diags,
+                        p.span,
+                        format!(
+                            "`{}`: a closure parameter is never nil; declare `{name}` as \
+                             `fn(..)`, or as a raw pointer (`CPtr<u8>`) to pass nil",
+                            m.def.name
+                        ),
+                    );
+                    return None;
                 }
                 Cross::Plain => {
                     w.unsafe_fn |= raw_pointer(t);

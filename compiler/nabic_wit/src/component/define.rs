@@ -263,30 +263,26 @@ impl Enc<'_> {
             return Ok(i);
         }
         let (g, name) = key.clone();
+        let resource = matches!(m.tys[t].def, Def::Resource);
         let i = if self.exported.contains(&g) {
-            if matches!(m.tys[t].def, Def::Resource) {
-                let mut b = vec![0x3f, 0x7f];
-                match self.dtors.get(&key) {
-                    Some(&slot) => {
-                        let shim = self.shim.ok_or("internal: no shim for a destructor")?;
-                        let f = self.b.alias_core(shim, &slot.to_string(), CORE_FUNC);
-                        b.push(1);
-                        bin::u32(&mut b, f);
-                    }
-                    None => b.push(0),
-                }
-                self.b.ty(&b)
+            if resource {
+                self.resource_def(&key)?
             } else {
                 self.eq_idx(&mut Space::Outer, t)?
             }
         } else if Some(g) == self.root {
-            if matches!(m.tys[t].def, Def::Resource) {
-                return Err(format!("world-level resource `{name}` is not supported"));
+            if resource && self.root_own.contains(&name) {
+                // Exported first: the functions' types name the export.
+                let r = self.resource_def(&key)?;
+                self.b.export(&name, TYPE, r, None)
+            } else if resource {
+                self.b.import(&name, &type_bound(None))
+            } else {
+                let e = self.eq_idx(&mut Space::Outer, t)?;
+                let mut d = vec![0x03, 0x00];
+                bin::u32(&mut d, e);
+                self.b.import(&name, &d)
             }
-            let e = self.eq_idx(&mut Space::Outer, t)?;
-            let mut d = vec![0x03, 0x00];
-            bin::u32(&mut d, e);
-            self.b.import(&name, &d)
         } else {
             if !self.live_types.get(&g).is_some_and(|s| s.contains(&name)) {
                 return Err(format!("internal: type `{name}` used but not imported"));
@@ -296,6 +292,22 @@ impl Enc<'_> {
         };
         self.outer_named.insert(key, i);
         Ok(i)
+    }
+
+    /// A resource type the component defines, its destructor the shim
+    /// slot `key` has, if any.
+    fn resource_def(&mut self, key: &Key) -> Res<u32> {
+        let mut b = vec![0x3f, 0x7f];
+        match self.dtors.get(key) {
+            Some(&slot) => {
+                let shim = self.shim.ok_or("internal: no shim for a destructor")?;
+                let f = self.b.alias_core(shim, &slot.to_string(), CORE_FUNC);
+                b.push(1);
+                bin::u32(&mut b, f);
+            }
+            None => b.push(0),
+        }
+        Ok(self.b.ty(&b))
     }
 
     pub(crate) fn functype(&mut self, sp: &mut Space, f: &Func) -> Res<u32> {

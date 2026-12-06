@@ -570,22 +570,17 @@ impl Cx {
                             file,
                             decl.pos,
                             format!(
-                                "flags `{}`: more than 32 flags are not supported",
-                                decl.name
+                                "flags `{0}` has {1} flags, but the component model allows at \
+                                 most 32 (canonical ABI); split it into `flags` types of up to 32 \
+                                 each (`{0}-a`, `{0}-b`, ..) and pass them together in a `record`",
+                                decl.name,
+                                names.len()
                             ),
                         ));
                     }
                     TypeKind::Flags(names)
                 }
                 TypeDeclKind::Resource(funcs) => {
-                    let Owner::Iface(i) = owner else {
-                        return Err(r.err(
-                            file,
-                            decl.pos,
-                            "resources in worlds are not supported; define them in an interface"
-                                .into(),
-                        ));
-                    };
                     for f in funcs {
                         let kind = match f.kind {
                             FuncKind::Constructor => FnKind::Constructor(id),
@@ -599,7 +594,12 @@ impl Cx {
                         if let FnKind::Constructor(_) = kind {
                             func.result = Some(constructor_result(r, file, &f, id, func.result)?);
                         }
-                        r.interfaces[i].funcs.push(func);
+                        // A world's resource functions are world
+                        // (`$root`) imports, as `wit-parser` has them.
+                        match owner {
+                            Owner::Iface(i) => r.interfaces[i].funcs.push(func),
+                            Owner::World(w) => r.worlds[w].imports.push(WorldEntry::Func(func)),
+                        }
                     }
                     TypeKind::Resource
                 }
@@ -846,6 +846,8 @@ fn rename_entry(
     used: &mut [bool],
 ) -> WorldEntry {
     let name = match &e {
+        // A resource's functions keep its name.
+        WorldEntry::Func(f) if f.kind != FnKind::Free => return e,
         WorldEntry::Func(f) => f.name.clone(),
         WorldEntry::Iface(i) if r.interfaces[*i].inline.is_some() => r.interfaces[*i].name.clone(),
         WorldEntry::Iface(_) => return e,
@@ -929,17 +931,22 @@ fn copy_iface(r: &mut Resolve, i: IfaceId, name: String, w: WorldId) -> IfaceId 
 }
 
 fn add_entry(r: &mut Resolve, w: WorldId, import: bool, e: WorldEntry) {
-    let same = |a: &WorldEntry, b: &WorldEntry| match (a, b) {
-        (WorldEntry::Iface(x), WorldEntry::Iface(y)) => x == y,
-        (WorldEntry::Func(x), WorldEntry::Func(y)) => x.name == y.name,
-        _ => false,
-    };
     let list = if import {
-        &mut r.worlds[w].imports
+        &r.worlds[w].imports
     } else {
-        &mut r.worlds[w].exports
+        &r.worlds[w].exports
     };
-    if !list.iter().any(|x| same(x, &e)) {
+    let dup = list.iter().any(|x| match (x, &e) {
+        (WorldEntry::Iface(x), WorldEntry::Iface(y)) => x == y,
+        (WorldEntry::Func(x), WorldEntry::Func(y)) => x.wit_name(r) == y.wit_name(r),
+        _ => false,
+    });
+    if !dup {
+        let list = if import {
+            &mut r.worlds[w].imports
+        } else {
+            &mut r.worlds[w].exports
+        };
         list.push(e);
     }
 }

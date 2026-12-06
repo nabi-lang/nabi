@@ -1,0 +1,15 @@
+package test:wres;
+
+// Imports the world-level resource `counter` that `provider` defines.
+world consumer {
+    resource counter {
+        constructor(start: u32);
+        inc: func(by: u32) -> u32;
+        get: func() -> u32;
+        merge: static func(a: borrow<counter>, b: borrow<counter>) -> counter;
+    }
+    import make: func(start: u32) -> counter;
+    import read: func(c: borrow<counter>) -> u32;
+    import take: func(c: counter) -> u32;
+    import dropped: func() -> u32;
+}

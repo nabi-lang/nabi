@@ -77,6 +77,9 @@ pub(crate) struct Gen<'a> {
     /// nabi path of the module the bindings go in (`pkg`, `pkg::m`).
     base: String,
     exported: BTreeSet<IfaceId>,
+    /// Worlds bound by `ffi::wit::export`: their own resources are the
+    /// component's, exported at the top level.
+    export_worlds: BTreeSet<WorldId>,
     /// Generated items by module path (below `base`).
     mods: BTreeMap<Vec<String>, String>,
     /// `extern "C"` declarations by module path and core module.
@@ -90,6 +93,10 @@ pub(crate) struct Gen<'a> {
     /// The user's exported resource types (by nabi name) that implement
     /// `Drop`.
     drops: BTreeSet<String>,
+    /// The calls ending the borrows an export's parameters lifted: a
+    /// borrowed handle of a resource the component does not define is
+    /// dropped before the export returns (canonical ABI).
+    borrows: Vec<String>,
 }
 
 /// The function whose built-ins a future or stream type uses.
@@ -192,17 +199,19 @@ pub fn bind(
     drops: &BTreeSet<String>,
 ) -> Result<Bindings, String> {
     let r = &loaded.resolve;
-    let (imports, exports, funcs, includes) = targets(loaded, requests)?;
+    let (imports, exports, funcs, includes, export_worlds) = targets(loaded, requests)?;
     let mut g = Gen {
         r,
         base: base.to_owned(),
         exported: exports.clone(),
+        export_worlds,
         mods: BTreeMap::new(),
         externs: BTreeMap::new(),
         exports: Vec::new(),
         cur: None,
         ops: BTreeSet::new(),
         drops: drops.clone(),
+        borrows: Vec::new(),
     };
     generate(&mut g, &imports, &exports, &funcs)?;
     Ok(finish(g, &imports, &exports, includes))
@@ -213,16 +222,19 @@ type Targets = (
     BTreeSet<IfaceId>,
     Vec<(bool, WorldId, Function)>,
     Vec<WorldId>,
+    BTreeSet<WorldId>,
 );
 
 /// What `requests` bind: interfaces imported, exported, world functions
-/// (`true`: imported) and the worlds the component includes.
+/// (`true`: imported), the worlds the component includes and those of
+/// them exported (whose own resources it defines).
 fn targets(loaded: &Loaded, requests: &[Request]) -> Result<Targets, String> {
     let r = &loaded.resolve;
     let mut imports: BTreeSet<IfaceId> = BTreeSet::new();
     let mut exports: BTreeSet<IfaceId> = BTreeSet::new();
     let mut funcs: Vec<(bool, WorldId, Function)> = Vec::new();
     let mut includes: Vec<WorldId> = Vec::new();
+    let mut export_worlds: BTreeSet<WorldId> = BTreeSet::new();
     let mut root = loaded.roots.iter();
     for req in requests {
         for _ in &req.paths {
@@ -244,6 +256,9 @@ fn targets(loaded: &Loaded, requests: &[Request]) -> Result<Targets, String> {
             } else {
                 for w in worlds {
                     includes.push(w);
+                    if req.export {
+                        export_worlds.insert(w);
+                    }
                     for (import, list) in
                         [(true, &r.worlds[w].imports), (false, &r.worlds[w].exports)]
                     {
@@ -255,7 +270,13 @@ fn targets(loaded: &Loaded, requests: &[Request]) -> Result<Targets, String> {
                                 WorldEntry::Iface(i) => {
                                     exports.insert(*i);
                                 }
-                                WorldEntry::Func(f) => funcs.push((import, w, f.clone())),
+                                // A resource of an exported world is
+                                // the component's: its functions are
+                                // exports.
+                                WorldEntry::Func(f) => {
+                                    let own = req.export && world_resource(r, f).is_some();
+                                    funcs.push((import && !own, w, f.clone()));
+                                }
                             }
                         }
                     }
@@ -290,7 +311,17 @@ fn targets(loaded: &Loaded, requests: &[Request]) -> Result<Targets, String> {
             r.iface_key(*i)
         ));
     }
-    Ok((imports, exports, funcs, includes))
+    Ok((imports, exports, funcs, includes, export_worlds))
+}
+
+/// The world resource `f` is a function of, if any.
+fn world_resource(r: &Resolve, f: &Function) -> Option<TypeId> {
+    match f.kind {
+        FnKind::Free => None,
+        FnKind::Method(t) | FnKind::Static(t) | FnKind::Constructor(t) => {
+            matches!(r.types[t].owner, Owner::World(_)).then_some(t)
+        }
+    }
 }
 
 /// The declarations and functions of the targets, into `g`.
@@ -333,15 +364,30 @@ fn generate(
     for &i in exports {
         g.export_iface(i)?;
     }
+    let mut methods: BTreeMap<TypeId, (Vec<String>, String)> = BTreeMap::new();
+    let mut dtors = BTreeSet::new();
     for (import, w, f) in funcs {
         let m = g.owner_mod(Owner::World(*w));
+        let res = world_resource(r, f);
         if *import {
             let text = g.import_fn(&m, "$root", f)?;
-            g.push(&m, &text);
+            match res {
+                Some(t) => methods.entry(t).or_insert_with(|| (m, String::new())).1 += &text,
+                None => g.push(&m, &text),
+            }
         } else {
             let call = g.user_fn(f);
-            g.export_fn(&f.name, "[export]$root", f, &call)?;
+            g.export_fn(&f.wit_name(r), "[export]$root", f, &call)?;
+            if let Some(t) = res {
+                if dtors.insert(t) {
+                    g.dtor(&m, "$root", t);
+                }
+            }
         }
+    }
+    for (t, (m, body)) in methods {
+        let text = format!("impl {} {{\n{body}}}\n", pascal(&r.types[t].name));
+        g.push(&m, &text);
     }
     Ok(())
 }

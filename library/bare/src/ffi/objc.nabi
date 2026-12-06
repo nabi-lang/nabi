@@ -22,12 +22,14 @@ pub mod dispatch;
 pub mod error;
 pub mod string;
 pub mod subclass;
+pub mod vararg;
 
 pub use block::{Block, BlockRef};
 pub use dispatch::{Queue, dispatch_async};
 pub use error::{Error, NSError};
 pub use string::{NSString, ns};
 pub use subclass::ClassBuilder;
+pub use vararg::VarArg;
 
 use bare::alloc::{alloc_array, alloc_one, dealloc_array, dealloc_one};
 use bare::ffi::CStr;

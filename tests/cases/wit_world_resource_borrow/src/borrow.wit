@@ -1,0 +1,11 @@
+package test:wborrow;
+
+world borrowing {
+    resource counter {
+        constructor(start: u32);
+        get: func() -> u32;
+    }
+    export peek: func(c: borrow<counter>) -> u32;
+    export peek-later: async func(c: borrow<counter>) -> u32;
+    export keep: func(c: counter) -> counter;
+}

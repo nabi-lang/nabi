@@ -1,0 +1,23 @@
+// needs: objc
+// expect-error: `stringWithFormat`: an Objective-C variadic method takes C's `...`, not `args: ...T`: write `...` last
+// expect-error: `logWithFormat`: a variadic method has no `NSError **` after its `...`
+// expect-error: `-[NSThing nested]` returns a block that takes or returns a block; declare that block as a raw pointer
+// expect-error: `setHandler`: a closure parameter is never nil; declare `f` as `fn(..)`, or as a raw pointer (`CPtr<u8>`) to pass nil
+
+// What a variadic method and a block result may not be, and what to
+// write instead.
+use bare::ffi::objc::{Id, NSString};
+
+#[link(name = "Foundation", kind = "framework")]
+#[objc::class(NSThing)]
+extern "objc" {
+    fn stringWithFormat(format: Id<NSString>, args: ...i32) -> Id<NSString>;
+    fn logWithFormat(format: Id<NSString>, ...) throws (objc::Error);
+    fn nested(self) -> fn(fn()) -> i32;
+    fn setHandler(self, f: (fn()) | none);
+}
+
+fn main() {
+    let t = NSThing::class();
+    println(t.name());
+}

@@ -8,6 +8,8 @@
 // wasm-invoke: describe(named("hi")) => "Named(\"hi\")"
 // wasm-invoke: next-color(blue) => red
 // wasm-invoke: toggle({read, exec}) => {write}
+// wasm-invoke: flip-wide({w1, w31}) => {w0, w1}
+// wasm-invoke: mids([{m0}, {m8, m11}]) => [{m0, m8, m11}, {}]
 // wasm-invoke: find(["a", "b", "c"], "c") => some(2)
 // wasm-invoke: find([], "z") => none
 // wasm-invoke: parse("42") => ok(42)
@@ -24,7 +26,7 @@
 // Every WIT type kind through an export. `--invoke` cannot pass a resource.
 ffi::wit::export { "kinds.wit" }
 
-use test::kinds::kinds::{Color, Perms, Point, Shape};
+use test::kinds::kinds::{Color, Mid, Perms, Point, Shape, Wide};
 
 #[wit::export]
 pub struct Counter {
@@ -68,6 +70,27 @@ fn next_color(c: Color) -> Color {
 
 #[wit::export]
 fn toggle(p: Perms) -> Perms { Perms { read: !p.read, write: !p.write, exec: !p.exec } }
+
+// 32 flags: one `i32`, bit 31 the last; 12: two bytes in memory.
+#[wit::export]
+fn flip_wide(p: Wide) -> Wide {
+    let q = p.clone();
+    q.w0 = !p.w0;
+    q.w31 = !p.w31;
+    q
+}
+
+#[wit::export]
+fn mids(xs: List<Mid>) -> List<Mid> {
+    let out: List<Mid> = List::new();
+    for x in xs.iter() {
+        let y = x.clone();
+        y.m8 = !x.m8;
+        y.m11 = !x.m11;
+        out.push(y);
+    }
+    out
+}
 
 #[wit::export]
 fn find(xs: List<str>, x: str) -> u32 | none {

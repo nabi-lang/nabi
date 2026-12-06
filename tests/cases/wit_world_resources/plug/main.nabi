@@ -1,0 +1,42 @@
+// The component `../main.nabi` imports: world `provider` defines the
+// world-level resource `counter` (`Counter` here) and exports it.
+ffi::wit::export { "wit/provider.wit" }
+
+/// The values of the counters dropped, summed.
+static DROPPED: Atomic<u32> = Atomic::new(0);
+
+#[wit::export]
+pub struct Counter {
+    n: List<u32>;
+}
+
+impl Counter {
+    pub fn new(start: u32) -> Counter { Counter { n: [start] } }
+
+    pub fn inc(self, by: u32) -> u32 {
+        self.n[0] = self.n[0] + by;
+        self.n[0]
+    }
+
+    pub fn get(self) -> u32 { self.n[0] }
+
+    pub fn merge(a: Counter, b: Counter) -> Counter { Counter::new(a.get() + b.get()) }
+}
+
+impl Drop for Counter {
+    fn drop(ref self) { DROPPED.fetch_add(self.n[0]); }
+}
+
+#[wit::export]
+fn make(start: u32) -> Counter { Counter::new(start) }
+
+#[wit::export]
+fn read(c: Counter) -> u32 { c.get() }
+
+#[wit::export]
+fn take(c: Counter) -> u32 { c.inc(100) }
+
+#[wit::export]
+fn dropped() -> u32 { DROPPED.load() }
+
+fn main() {}

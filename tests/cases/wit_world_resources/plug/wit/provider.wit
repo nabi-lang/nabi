@@ -1,0 +1,16 @@
+package test:wres;
+
+// Bound by `ffi::wit::export`: the component defines `counter` and
+// exports it at the top level.
+world provider {
+    resource counter {
+        constructor(start: u32);
+        inc: func(by: u32) -> u32;
+        get: func() -> u32;
+        merge: static func(a: borrow<counter>, b: borrow<counter>) -> counter;
+    }
+    export make: func(start: u32) -> counter;
+    export read: func(c: borrow<counter>) -> u32;
+    export take: func(c: counter) -> u32;
+    export dropped: func() -> u32;
+}

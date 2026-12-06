@@ -10,7 +10,7 @@ use nabic_parser::ExtOps;
 use std::path::{Path, PathBuf};
 
 /// Bump when the bindings change for the same headers.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// The cache file of these bindings and what keys it.
 fn key(target: &nabic_mir::TargetSpec, sdk: &Path, version: &str, headers: &[String]) -> u64 {

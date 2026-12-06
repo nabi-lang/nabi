@@ -71,7 +71,19 @@ impl Gen<'_> {
     }
 
     pub(crate) fn ours(&self, res: TypeId) -> bool {
-        matches!(self.r.types[res].owner, Owner::Iface(i) if self.exported.contains(&i))
+        match self.r.types[res].owner {
+            Owner::Iface(i) => self.exported.contains(&i),
+            Owner::World(w) => self.export_worlds.contains(&w),
+        }
+    }
+
+    /// Core module of the functions of what `owner` defines: an
+    /// interface's key, `$root` for a world's own.
+    pub(crate) fn owner_key(&self, owner: Owner) -> String {
+        match owner {
+            Owner::Iface(i) => self.r.iface_key(i),
+            Owner::World(_) => "$root".to_owned(),
+        }
     }
 
     pub(crate) fn rty(&self, t: &Type) -> Result<String, String> {
@@ -213,12 +225,10 @@ impl Gen<'_> {
     /// The `[resource-new]` / `[resource-rep]` / `[resource-drop]`
     /// imports of resource `res`, and its table (exported ones).
     pub(crate) fn resource_fns(&mut self, res: TypeId) -> (String, String, String, String) {
-        let Owner::Iface(i) = self.r.types[res].owner else {
-            unreachable!("resources live in interfaces")
-        };
-        let m = self.owner_mod(Owner::Iface(i));
+        let owner = self.r.types[res].owner;
+        let m = self.owner_mod(owner);
         let name = &self.r.types[res].name;
-        let key = self.r.iface_key(i);
+        let key = self.owner_key(owner);
         if self.ours(res) {
             let module = format!("[export]{key}");
             let new = self.extern_fn(

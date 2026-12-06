@@ -219,3 +219,54 @@ fn rejects_bad_preview_3_forms() {
         err("package a:b;\nworld w { export f: func(); }\nworld v { include w with { g as h } }\n");
     assert!(m.contains("no import or export named `g`"), "{m}");
 }
+
+/// `flags` as `CanonicalABI.md` lays them out (`alignment_flags`,
+/// `elem_size_flags`, `flatten_type`): the smallest integer of 8, 16 or
+/// 32 bits, one `i32` flat; 33 or more do not validate.
+#[test]
+fn flags_layout_and_limit() {
+    let wit = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("f{i}")).collect();
+        format!(
+            "package a:b;\ninterface i {{ flags x {{ {} }} }}\n",
+            names.join(", ")
+        )
+    };
+    for (n, size) in [(1, 1), (8, 1), (9, 2), (16, 2), (17, 4), (32, 4)] {
+        let r = resolve(&wit(n));
+        let x = ty(&r, "x");
+        assert_eq!((abi::size(&r, &x), abi::align(&r, &x)), (size, size), "{n}");
+        assert_eq!(abi::flatten(&r, &x), [Flat::I32], "{n}");
+    }
+    let src = wit(33);
+    let f = parse_file(Path::new("x.wit"), &src).unwrap();
+    let m = Resolve::new(vec![(f, src)]).unwrap_err().msg;
+    assert!(
+        m.contains("at most 32") && m.contains("`x-a`, `x-b`"),
+        "{m}"
+    );
+}
+
+#[test]
+fn world_resources_are_world_functions() {
+    let src = "package a:b;\nworld w {\n  resource r {\n    constructor(n: u32);\n    get: func() -> u32;\n    make: static func() -> r;\n  }\n  import use-r: func(x: borrow<r>);\n}\nworld v { include w; }\n";
+    let r = resolve(src);
+    let names = |w: usize| -> Vec<String> {
+        r.worlds[w]
+            .imports
+            .iter()
+            .filter_map(|e| match e {
+                crate::resolve::WorldEntry::Func(f) => Some(f.wit_name(&r)),
+                crate::resolve::WorldEntry::Iface(_) => None,
+            })
+            .collect()
+    };
+    let want = ["[constructor]r", "[method]r.get", "[static]r.make", "use-r"];
+    assert_eq!(names(0), want);
+    // Through `include` too, none taken for another of the same name.
+    assert_eq!(names(1), want);
+    assert!(matches!(
+        r.types[ty(&r, "r").id()].owner,
+        crate::resolve::Owner::World(0)
+    ));
+}

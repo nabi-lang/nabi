@@ -1,0 +1,55 @@
+// needs: objc
+// expect-exit: 0
+// gc-stress: 50
+// expect-stdout:
+// n=7 x=-2.50 s=pear c=A b=1 u=4294967295
+// fig 3
+// [pear, fig]
+// none
+// 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
+
+// A variadic method (`...` after the selector's arguments): every
+// argument is one stack slot of `objc_msgSend`, as clang passes it on
+// arm64; numbers, objects, nil and C pointers alike.
+use bare::ffi::objc::{Id, NSObject, NSString, ns};
+use bare::ptr::CPtr;
+
+#[link(name = "Foundation", kind = "framework")]
+#[objc::category(NSString)]
+extern "objc" {
+    fn alloc() -> Id<Self>;
+    fn stringWithFormat(format: Id<NSString>, ...) -> Id<Self>;
+    fn initWithFormat(self, format: Id<NSString>, ...) -> Id<Self>;
+}
+
+#[objc::class(NSArray)]
+extern "objc" {
+    fn arrayWithObjects(first: Id<NSObject> | none, ...) -> Id<Self>;
+    fn count(self) -> usize;
+    fn componentsJoinedByString(self, sep: Id<NSString>) -> Id<NSString>;
+}
+
+fn main() {
+    let s = NSString::stringWithFormat(
+        ns("n=%d x=%.2f s=%@ c=%c b=%d u=%u"),
+        7,
+        -2.5f32,
+        ns("pear"),
+        'A',
+        true,
+        4294967295u32,
+    );
+    println(s);
+    let t = NSString::alloc().initWithFormat(ns("%@ %ld"), ns("fig"), 3i64);
+    println(t);
+    let nil: CPtr<u8> = CPtr::null();
+    let a = NSArray::arrayWithObjects(ns("pear").as_object(), ns("fig"), nil);
+    println(f"[{a.componentsJoinedByString(ns(", "))}]");
+    let e = NSArray::arrayWithObjects(none);
+    println(if e.count() == 0 { "none" } else { "some" });
+    let many = NSString::stringWithFormat(
+        ns("%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d"),
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    );
+    println(many);
+}
