@@ -446,6 +446,8 @@ unsafe extern "system" {
     ) -> usize;
     pub fn GetSystemInfo(info: *mut SYSTEM_INFO);
     pub fn GetActiveProcessorCount(group: u16) -> DWORD;
+    pub fn GetActiveProcessorGroupCount() -> u16;
+    pub fn GetProcessAffinityMask(process: HANDLE, mask: *mut usize, system: *mut usize) -> BOOL;
 
     pub fn AcquireSRWLockExclusive(l: *mut usize);
     pub fn ReleaseSRWLockExclusive(l: *mut usize);

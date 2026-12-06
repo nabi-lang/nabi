@@ -177,7 +177,7 @@ pub fn check(
         return Ok(());
     }
     let c = module::compile(module, opts, sources, None, &mut |_, _| {}, false);
-    nabic_codegen::codegen_error(&c.errors).map_or(Ok(()), Err)
+    nabic_codegen::codegen_error(c.errors).map_or(Ok(()), Err)
 }
 
 /// Compile REPL cell `module` (`opts.repl`) to an object file, only the
@@ -197,8 +197,8 @@ pub fn cell(
     }
     let mut opts = opts.clone();
     opts.fresh_fns = None;
-    let c = module::compile(module, &opts, sources, None, &mut |_, _| {}, true);
-    if let Some(d) = nabic_codegen::codegen_error(&c.errors) {
+    let mut c = module::compile(module, &opts, sources, None, &mut |_, _| {}, true);
+    if let Some(d) = nabic_codegen::codegen_error(std::mem::take(&mut c.errors)) {
         return Err(d);
     }
     let defs: Vec<Def<'_>> = c
@@ -288,7 +288,7 @@ fn finish(
             debug::dwarf::write(&mut c.obj, module, sources);
         });
     }
-    if let Some(d) = nabic_codegen::codegen_error(&c.errors) {
+    if let Some(d) = nabic_codegen::codegen_error(std::mem::take(&mut c.errors)) {
         return Err(d);
     }
     if c.obj.wasm.is_some() {
