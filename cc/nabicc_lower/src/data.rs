@@ -187,5 +187,6 @@ pub(crate) fn global(lx: &mut Lx<'_>, g: usize) -> R<MirStaticDef> {
             relocs,
             tls: gl.tls,
         }),
+        span: lx.span(gl.loc),
     })
 }

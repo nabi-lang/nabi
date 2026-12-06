@@ -283,10 +283,16 @@ impl<W: Write> Server<W> {
         docs.sort_by_key(|(u, _)| (mine.as_deref() != Some(uri_path(u).as_path()), (*u).clone()));
         let found = docs.into_iter().find_map(|(u, d)| {
             let a = d.good.as_ref()?;
-            a.text_of(path)?;
-            Some((uri_path(u).display().to_string(), a))
+            // The analysis's own spelling of the path: a client may send
+            // `\\` or `/` on windows.
+            let (p, _) = a
+                .source_map
+                .files()
+                .iter()
+                .find(|(p, _)| Path::new(p) == Path::new(path))?;
+            Some((uri_path(u).display().to_string(), a, p.as_str()))
         });
-        let Some((key, a)) = found else {
+        let Some((key, a, path)) = found else {
             return Json::Arr(Vec::new());
         };
         let start = start as usize;
