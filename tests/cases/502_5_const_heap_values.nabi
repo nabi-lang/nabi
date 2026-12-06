@@ -1,0 +1,97 @@
+// expect-exit: 0
+// gc-stress: 100
+// expect-stdout:
+// [0, 1, 4, 9, 16] 5 | 1000 332833500 998001
+// ["k0", "k1", "k2", "k17", "k18", "k19"] 20
+// ab! 3 | {"a": 1, "b": 2} 2 1 true | {3, 1, 2} true | [2, 1, 3]
+// [[1], [2, 3], []] | t [4, 5, 6] | [0, 1, 4] [0, 1, 4]
+// [0, 1, 4, 9, 16, 7] [0, 1, 4, 9, 16] | {"a": 1, "b": 2, "c": 3} {"a": 1, "b": 2}
+// [1, 2, 3, 4] [1, 2, 3, 4] [1, 2, 3] | false
+// 70000 7 490000
+
+// A heap value of a `const` (`List`, `Dict`, `Set`, `Deque`,
+// `StrBuf`, a struct or tuple holding them) is computed once at compile
+// time; each use builds a new value from that result (a long run of
+// numbers or strings copied from read-only data), so a use costs a
+// copy, not the computation. A use is a value of its own: changing a
+// copy leaves the const and other uses as they were, and buffers the
+// result shares stay shared within each use.
+const fn squares(n: i64) -> List<i64> {
+    let xs: List<i64> = [];
+    for i in 0..n { xs.push(i * i); }
+    xs
+}
+fn keys() -> List<str> {
+    let out: List<str> = [];
+    for i in 0..20 { out.push(f"k{i}"); }
+    out
+}
+fn shout(s: str) -> StrBuf {
+    let b = StrBuf::new();
+    b.push_str(s);
+    b.push('!');
+    b
+}
+fn counts() -> Dict<str, i32> {
+    let d: Dict<str, i32> = Dict::new();
+    for w in ["a", "b", "b"] { d[w] = (d.get(w) ?? 0) + 1; }
+    d
+}
+fn shared() -> (List<i64>, List<i64>) {
+    let xs: List<i64> = [1, 2, 3];
+    (xs, xs)
+}
+struct Table { name: str; rows: List<i64>; }
+fn table() -> Table { Table { name: "t", rows: [4, 5, 6] } }
+struct Cfg { xs: List<i64> = squares(3); }
+
+const XS: List<i64> = squares(5);
+const BIG: List<i64> = squares(1000);
+// Past the materializing limit: built at run time, the same value.
+const HUGE: List<i64> = List::filled(70000, 7);
+const KEYS: List<str> = keys();
+const S: StrBuf = shout("ab");
+const D: Dict<str, i32> = counts();
+const LIT: Dict<str, i32> = { "a": 1, "b": 2 };
+const SET: Set<i64> = make_set();
+const DQ: Deque<i64> = make_deque();
+const NESTED: List<List<i64>> = [[1], [2, 3], []];
+const PAIR: (List<i64>, List<i64>) = shared();
+const T: Table = table();
+
+fn make_set() -> Set<i64> {
+    let s: Set<i64> = Set::new();
+    for x in [3, 1, 2, 1] { s.insert(x); }
+    s
+}
+
+const fn make_deque() -> Deque<i64> {
+    let d: Deque<i64> = Deque::new();
+    d.push_back(1);
+    d.push_front(2);
+    d.push_back(3);
+    d
+}
+
+fn total(xs: List<i64>) -> i64 {
+    let t = 0;
+    for x in xs { t += x; }
+    t
+}
+
+fn main() {
+    println(f"{XS:?} {XS.len()} | {BIG.len()} {total(BIG)} {BIG[999]}");
+    println(f"{KEYS[0..3]:?}{KEYS[17..]:?} {KEYS.len()}".replace("][", ", "));
+    println(f"{S} {S.len()} | {D:?} {D["b"]} {D["a"]} {D == counts()} | {SET:?} {SET.contains(2)} | {DQ:?}");
+    println(f"{NESTED:?} | {T.name} {T.rows:?} | {const { squares(3) }:?} {Cfg {}.xs:?}");
+    let a = XS;
+    a.push(7);
+    let d = LIT;
+    d.insert("c", 3);
+    println(f"{a:?} {XS:?} | {d:?} {LIT:?}");
+    let p = PAIR;
+    p.0.push(4);
+    let q = PAIR;
+    println(f"{p.0:?} {p.1:?} {q.1:?} | {p.0 == q.0}");
+    println(f"{HUGE.len()} {HUGE[69999]} {total(HUGE)}");
+}

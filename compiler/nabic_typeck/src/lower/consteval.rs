@@ -6,8 +6,10 @@
 //! context (`CtxBodies`); none in the pre-body pass (`syntactic_int`).
 
 mod block;
+mod heap;
 
 pub(crate) use crate::lower::consteval::block::*;
+pub(crate) use crate::lower::consteval::heap::*;
 pub(crate) use nabic_consteval::*;
 
 #[allow(clippy::wildcard_imports)]
@@ -20,128 +22,166 @@ use std::rc::Rc;
 /// `v` as a constant expression of type `ty`; `None` when it holds
 /// something only a run-time value can be (a buffer, a function).
 pub(crate) fn embed(ctx: &LowerCtx<'_>, v: &Value, ty: &HirTy, span: Span) -> Option<HirExpr> {
-    let konst = |c: ConstVal| HirExpr {
-        kind: HirExprKind::Const(c),
-        ty: ty.clone(),
-        span,
-    };
-    let kind = match v {
-        Value::Unit => return Some(konst(ConstVal::Unit)),
-        Value::Bool(b) => return Some(konst(ConstVal::Bool(*b))),
-        Value::Int(i, p) => {
-            return Some(konst(ConstVal::Int {
-                value: *i,
-                ty: prim_of(ty).unwrap_or(*p),
-            }));
-        }
-        Value::Float(f, p) => {
-            let p = prim_of(ty).unwrap_or(*p);
-            #[allow(clippy::cast_possible_truncation)]
-            let bits = if p == PrimTy::F32 {
-                u64::from((*f as f32).to_bits())
-            } else {
-                f.to_bits()
-            };
-            return Some(konst(ConstVal::Float { bits, ty: p }));
-        }
-        Value::Char(c) => return Some(konst(ConstVal::Char(*c))),
-        Value::Str(s) => return Some(konst(ConstVal::Str(s.to_string()))),
-        Value::None => return Some(konst(ConstVal::None)),
-        Value::Tuple(vs) => {
-            let tys: Vec<HirTy> = match ty {
-                HirTy::Tuple(ts) => ts.clone(),
-                // A `throws` carrier: `(is_err, ok, err)`, no unit `ok`.
-                HirTy::Throws { ok, err } if crate::lower::throws::no_ok_slot(ok) => {
-                    vec![HirTy::Prim(PrimTy::Bool), (**err).clone()]
+    Embed { ctx, heap: None }.value(v, ty, span)
+}
+
+/// Turns evaluated values back into expressions; with a `Heap`, buffers
+/// too.
+pub(crate) struct Embed<'c, 'a> {
+    pub(crate) ctx: &'c LowerCtx<'a>,
+    pub(crate) heap: Option<Heap>,
+}
+
+impl Embed<'_, '_> {
+    pub(crate) fn value(&mut self, v: &Value, ty: &HirTy, span: Span) -> Option<HirExpr> {
+        let ctx = self.ctx;
+        let konst = |c: ConstVal| HirExpr {
+            kind: HirExprKind::Const(c),
+            ty: ty.clone(),
+            span,
+        };
+        let kind = match v {
+            // A zeroed slot of a buffer reads as `()` whatever its type.
+            Value::Unit if !unit_like(ty) => return None,
+            Value::Unit => return Some(konst(ConstVal::Unit)),
+            Value::Bool(b) => return Some(konst(ConstVal::Bool(*b))),
+            Value::Int(i, p) => {
+                return Some(konst(ConstVal::Int {
+                    value: *i,
+                    ty: prim_of(ty).unwrap_or(*p),
+                }));
+            }
+            Value::Float(f, p) => {
+                let p = prim_of(ty).unwrap_or(*p);
+                #[allow(clippy::cast_possible_truncation)]
+                let bits = if p == PrimTy::F32 {
+                    u64::from((*f as f32).to_bits())
+                } else {
+                    f.to_bits()
+                };
+                return Some(konst(ConstVal::Float { bits, ty: p }));
+            }
+            Value::Char(c) => return Some(konst(ConstVal::Char(*c))),
+            Value::Str(s) => return Some(konst(ConstVal::Str(s.to_string()))),
+            Value::None => return Some(konst(ConstVal::None)),
+            Value::Tuple(vs) => {
+                let tys: Vec<HirTy> = match ty {
+                    HirTy::Tuple(ts) => ts.clone(),
+                    // A `throws` carrier: `(is_err, ok, err)`, no unit `ok`.
+                    HirTy::Throws { ok, err } if crate::lower::throws::no_ok_slot(ok) => {
+                        vec![HirTy::Prim(PrimTy::Bool), (**err).clone()]
+                    }
+                    HirTy::Throws { ok, err } => {
+                        vec![HirTy::Prim(PrimTy::Bool), (**ok).clone(), (**err).clone()]
+                    }
+                    _ => return None,
+                };
+                if tys.len() != vs.len() {
+                    return None;
                 }
-                HirTy::Throws { ok, err } => {
-                    vec![HirTy::Prim(PrimTy::Bool), (**ok).clone(), (**err).clone()]
+                let fields = vs
+                    .iter()
+                    .zip(&tys)
+                    .map(|(v, t)| self.value(v, t, span))
+                    .collect::<Option<Vec<_>>>()?;
+                HirExprKind::Tuple { fields }
+            }
+            Value::Array(vs) => {
+                let HirTy::Array(elem, _) = ty else {
+                    return None;
+                };
+                let elements = vs
+                    .iter()
+                    .map(|v| self.value(v, elem, span))
+                    .collect::<Option<Vec<_>>>()?;
+                HirExprKind::ArrayInit {
+                    elem_ty: (**elem).clone(),
+                    elements,
                 }
-                _ => return None,
-            };
-            if tys.len() != vs.len() {
-                return None;
             }
-            let fields = vs
-                .iter()
-                .zip(&tys)
-                .map(|(v, t)| embed(ctx, v, t, span))
-                .collect::<Option<Vec<_>>>()?;
-            HirExprKind::Tuple { fields }
-        }
-        Value::Array(vs) => {
-            let HirTy::Array(elem, _) = ty else {
-                return None;
-            };
-            let elements = vs
-                .iter()
-                .map(|v| embed(ctx, v, elem, span))
-                .collect::<Option<Vec<_>>>()?;
-            HirExprKind::ArrayInit {
-                elem_ty: (**elem).clone(),
-                elements,
+            Value::Struct(id, vs) => {
+                let def = ctx.struct_def(*id);
+                if def.union_kind.is_some() || def.fields.len() != vs.len() {
+                    return None;
+                }
+                let fields = vs
+                    .iter()
+                    .zip(&def.fields)
+                    .map(|(v, f)| self.value(v, &f.ty, span))
+                    .collect::<Option<Vec<_>>>()?;
+                HirExprKind::StructInit {
+                    struct_id: *id,
+                    fields,
+                }
             }
-        }
-        Value::Struct(id, vs) => {
-            let def = ctx.struct_def(*id);
-            if def.union_kind.is_some() || def.fields.len() != vs.len() {
-                return None;
+            Value::Enum(id, idx, vs) => {
+                let def = ctx.enum_def(*id);
+                let var = def.variants.get(*idx as usize)?;
+                let tys: Vec<HirTy> = match (&var.payload_ty, var.arity) {
+                    (_, 0) => Vec::new(),
+                    (Some(t), 1) => vec![t.clone()],
+                    (Some(HirTy::Tuple(ts)), _) => ts.clone(),
+                    _ => return None,
+                };
+                if tys.len() != vs.len() {
+                    return None;
+                }
+                let args = vs
+                    .iter()
+                    .zip(&tys)
+                    .map(|(v, t)| self.value(v, t, span))
+                    .collect::<Option<Vec<_>>>()?;
+                HirExprKind::EnumVariantInit {
+                    enum_id: *id,
+                    variant_index: *idx,
+                    args,
+                }
             }
-            let fields = vs
-                .iter()
-                .zip(&def.fields)
-                .map(|(v, f)| embed(ctx, v, &f.ty, span))
-                .collect::<Option<Vec<_>>>()?;
-            HirExprKind::StructInit {
-                struct_id: *id,
-                fields,
+            Value::Sum(idx, payload) => {
+                let HirTy::Sum(members) = ty else {
+                    return None;
+                };
+                let member = members.get(*idx as usize)?;
+                let value = match payload {
+                    Some(p) => Some(Box::new(self.value(p, member, span)?)),
+                    None => None,
+                };
+                HirExprKind::SumWrap {
+                    sum_ty: ty.clone(),
+                    variant_index: *idx,
+                    value,
+                }
             }
-        }
-        Value::Enum(id, idx, vs) => {
-            let def = ctx.enum_def(*id);
-            let var = def.variants.get(*idx as usize)?;
-            let tys: Vec<HirTy> = match (&var.payload_ty, var.arity) {
-                (_, 0) => Vec::new(),
-                (Some(t), 1) => vec![t.clone()],
-                (Some(HirTy::Tuple(ts)), _) => ts.clone(),
-                _ => return None,
-            };
-            if tys.len() != vs.len() {
-                return None;
+            Value::Buf(b) => {
+                let HirTy::GcBuf(elem) = ty else {
+                    return None;
+                };
+                return self.buf(b, elem, span);
             }
-            let args = vs
-                .iter()
-                .zip(&tys)
-                .map(|(v, t)| embed(ctx, v, t, span))
-                .collect::<Option<Vec<_>>>()?;
-            HirExprKind::EnumVariantInit {
-                enum_id: *id,
-                variant_index: *idx,
-                args,
-            }
-        }
-        Value::Sum(idx, payload) => {
-            let HirTy::Sum(members) = ty else {
-                return None;
-            };
-            let member = members.get(*idx as usize)?;
-            let value = match payload {
-                Some(p) => Some(Box::new(embed(ctx, p, member, span)?)),
-                None => None,
-            };
-            HirExprKind::SumWrap {
-                sum_ty: ty.clone(),
-                variant_index: *idx,
-                value,
-            }
-        }
-        Value::Buf(_) | Value::Fn(_) | Value::Closure(..) | Value::Union(_) => return None,
-    };
-    Some(HirExpr {
-        kind,
-        ty: ty.clone(),
-        span,
-    })
+            Value::Fn(_) | Value::Closure(..) | Value::Union(_) => return None,
+        };
+        Some(HirExpr {
+            kind,
+            ty: ty.clone(),
+            span,
+        })
+    }
+}
+
+/// A type whose value can be `()`.
+fn unit_like(ty: &HirTy) -> bool {
+    match ty {
+        HirTy::Tuple(ts) => ts.is_empty(),
+        HirTy::Struct(_)
+        | HirTy::Enum(_)
+        | HirTy::Array(..)
+        | HirTy::Sum(_)
+        | HirTy::GcBuf(_)
+        | HirTy::Prim(_)
+        | HirTy::AnyTrait(_)
+        | HirTy::Fn(..) => false,
+        _ => true,
+    }
 }
 
 /// A `const fn` calls only `const fn`s and reads no `static`,
@@ -254,6 +294,9 @@ fn callee_impure(
 pub(crate) struct CtxBodies<'c, 'a> {
     ctx: &'c LowerCtx<'a>,
     cache: HashMap<FunctionId, (Rc<HirFunction>, bool)>,
+    /// Plain functions outside the standard library are entered too:
+    /// where a constant is required, not in a `const fn`'s check.
+    plain: bool,
 }
 
 impl<'c, 'a> CtxBodies<'c, 'a> {
@@ -261,7 +304,23 @@ impl<'c, 'a> CtxBodies<'c, 'a> {
         Self {
             ctx,
             cache: HashMap::default(),
+            plain: false,
         }
+    }
+
+    /// Bodies where a constant is required: plain functions of the
+    /// program run too.
+    pub(crate) fn plain(ctx: &'c LowerCtx<'a>) -> Self {
+        Self {
+            plain: true,
+            ..Self::new(ctx)
+        }
+    }
+
+    /// The constant depends on a plain body (`ClosureSink::plain_evals`).
+    fn entered_plain(&self) {
+        let n = &self.ctx.env.sink.plain_evals;
+        n.set(n.get().wrapping_add(1));
     }
 }
 
@@ -296,8 +355,11 @@ impl Bodies for CtxBodies<'_, '_> {
             // Lifted closures / thunks have no origin and belong to
             // their (const) definer.
             let origin = env.sink.fn_origin.borrow().get(&id).copied();
-            if origin.is_some_and(|(is_const, _)| !is_const) {
+            if origin.is_some_and(|(is_const, std)| !is_const && (std || !self.plain)) {
                 return Callee::Refused(not_const(&name(&f.name)));
+            }
+            if origin.is_some_and(|(is_const, _)| !is_const) {
+                self.entered_plain();
             }
             (f, origin.is_some_and(|(_, std)| std))
         } else if let Some(decl) = env.decl(id) {
@@ -315,8 +377,11 @@ impl Bodies for CtxBodies<'_, '_> {
                 .attrs
                 .iter()
                 .any(|a| a.path == [nabic_ast::CONST_FN_ATTR]);
-            if !is_const {
+            if !is_const && (is_std(&module) || !self.plain) {
                 return Callee::Refused(not_const(&name(&def.name)));
+            }
+            if !is_const {
+                self.entered_plain();
             }
             if def.body.is_none() {
                 return Callee::Refused(format!(
@@ -359,14 +424,64 @@ pub(crate) fn eval_in(ctx: &LowerCtx<'_>, e: &HirExpr) -> R<Value> {
     Interp::new(&mut bodies).eval(e)
 }
 
-fn report(ctx: &LowerCtx<'_>, at: Span, what: &str, op: Span, why: &str) {
-    let mut d = nabic_diagnostic::NabiDiagnostic::error(
-        Code::CONST_EVAL,
-        at,
-        format!("{what} cannot be evaluated at compile time: {why}"),
-    );
+const NO_TRACE: Trace = Trace {
+    chain: String::new(),
+    help: None,
+};
+
+/// Where an evaluation's error came from and what to write instead.
+pub(crate) struct Trace {
+    /// `` `build` -> `show` ``: the program's functions the error came
+    /// through, or empty.
+    pub(crate) chain: String,
+    pub(crate) help: Option<String>,
+}
+
+/// Evaluate `e` where a constant is required: plain functions of the
+/// program run too.
+pub(crate) fn eval_const(ctx: &LowerCtx<'_>, e: &HirExpr) -> (R<Value>, Trace) {
+    if crate::lower::collect::hir_expr_has_unknown(e) {
+        return (Err(Stop::Poisoned), NO_TRACE);
+    }
+    let mut bodies = CtxBodies::plain(ctx);
+    let mut interp = Interp::new(&mut bodies);
+    let r = interp.eval(e);
+    let t = trace(&interp, &r);
+    (r, t)
+}
+
+pub(crate) fn trace(interp: &Interp<'_>, r: &R<Value>) -> Trace {
+    let chain = interp.chain();
+    let help = match r {
+        Err(Stop::Limit(..)) => Some(format!(
+            "the compile-time evaluator stops after {STEP_LIMIT} steps or {DEPTH_LIMIT} \
+             nested calls: compute the value at run time instead (`let v = f(..);` in a \
+             `fn`), or make the constant do less work"
+        )),
+        Err(Stop::Runtime(..) | Stop::Fail(..)) if !chain.is_empty() && interp.needs_runtime() => {
+            Some(
+                "a constant is computed at compile time, so the functions it calls can't \
+                 do I/O, read a `static`, touch raw memory or call `extern` code: call \
+                 them at run time instead (`let v = f(..);` in the `fn` that needs it)"
+                    .to_owned(),
+            )
+        }
+        _ => None,
+    };
+    Trace { chain, help }
+}
+
+fn report(ctx: &LowerCtx<'_>, at: Span, what: &str, op: Span, why: &str, t: &Trace) {
+    let mut msg = format!("{what} cannot be evaluated at compile time: {why}");
+    if !t.chain.is_empty() {
+        msg = format!("{msg} (in {})", t.chain);
+    }
+    let mut d = nabic_diagnostic::NabiDiagnostic::error(Code::CONST_EVAL, at, msg);
     if op != at && !op.is_dummy() {
         d = d.with_secondary(op, "here");
+    }
+    if let Some(h) = &t.help {
+        d = d.with_help(h.clone());
     }
     ctx.env.sink.diagnostics.borrow_mut().push(d);
 }
@@ -397,15 +512,17 @@ pub(crate) fn guard(
 
 /// A const item's value at a use: evaluated, and embedded
 /// as a constant when it is plain data. Not evaluable is an error.
-pub(crate) fn const_item(ctx: &LowerCtx<'_>, name: &str, v: HirExpr) -> HirExpr {
+pub(crate) fn const_item(ctx: &mut LowerCtx<'_>, name: &str, v: HirExpr) -> HirExpr {
     constant(ctx, &format!("const `{}`", leaf_name(name)), v)
 }
 
-/// `v`, a constant expression (`what` in errors), evaluated and embedded
-/// when it is plain data.
-pub(crate) fn constant(ctx: &LowerCtx<'_>, what: &str, v: HirExpr) -> HirExpr {
-    match eval_in(ctx, &v) {
-        Ok(val) => embed(ctx, &val, &v.ty, v.span).unwrap_or(v),
+/// `v`, a constant expression (`what` in errors), evaluated and embedded:
+/// plain data as a constant, a heap value rebuilt from its evaluated
+/// contents at each use (`materialize`).
+pub(crate) fn constant(ctx: &mut LowerCtx<'_>, what: &str, v: HirExpr) -> HirExpr {
+    let (r, t) = eval_const(ctx, &v);
+    match r {
+        Ok(val) => materialize(ctx, &val, &v.ty, v.span).unwrap_or(v),
         Err(Stop::Runtime(op, why) | Stop::Fail(op, why) | Stop::Limit(op, why)) => {
             // Not again when lowering `v` reported it (`200 * 2` in `u8`).
             let reported = ctx
@@ -416,7 +533,7 @@ pub(crate) fn constant(ctx: &LowerCtx<'_>, what: &str, v: HirExpr) -> HirExpr {
                 .iter()
                 .any(|d| d.is_error() && d.primary.as_ref().is_some_and(|l| l.span == op));
             if !reported {
-                report(ctx, v.span, what, op, &why);
+                report(ctx, v.span, what, op, &why, &t);
             }
             poison(v.span)
         }
@@ -476,6 +593,7 @@ fn fold_call(ctx: &LowerCtx<'_>, h: &mut HirExpr, at: Span) {
                         "literal",
                         at,
                         &format!("the handler threw {}", describe(err)),
+                        &NO_TRACE,
                     );
                     return;
                 }
@@ -484,7 +602,7 @@ fn fold_call(ctx: &LowerCtx<'_>, h: &mut HirExpr, at: Span) {
                 *h = c;
             }
         }
-        Err(Stop::Fail(op, why)) => report(ctx, at, "literal", op, &why),
+        Err(Stop::Fail(op, why)) => report(ctx, at, "literal", op, &why, &NO_TRACE),
         // Run-time arguments, or too long to run now: the call stays.
         Err(_) => {}
     }
@@ -512,15 +630,21 @@ pub(crate) fn eval_scalar(ctx: &LowerCtx<'_>, e: &Expr) -> Result<(i128, Option<
         .map(|d| d.message.clone());
     let r = match lowering_error {
         Some(why) => Err(why),
-        None => match eval_in(&cx, &h) {
-            Ok(Value::Int(v, _)) => Ok((v, None)),
-            Ok(Value::Bool(b)) => Ok((i128::from(b), Some(PrimTy::Bool))),
-            Ok(Value::Char(c)) if h.ty == HirTy::Prim(PrimTy::Char) => {
+        None => match eval_const(&cx, &h) {
+            (Ok(Value::Int(v, _)), _) => Ok((v, None)),
+            (Ok(Value::Bool(b)), _) => Ok((i128::from(b), Some(PrimTy::Bool))),
+            (Ok(Value::Char(c)), _) if h.ty == HirTy::Prim(PrimTy::Char) => {
                 Ok((i128::from(c), Some(PrimTy::Char)))
             }
-            Ok(_) => Err("not an integer".to_owned()),
-            Err(Stop::Runtime(_, why) | Stop::Fail(_, why) | Stop::Limit(_, why)) => Err(why),
-            Err(_) => Err("not a constant".to_owned()),
+            (Ok(_), _) => Err("not an integer".to_owned()),
+            (Err(Stop::Runtime(_, why) | Stop::Fail(_, why) | Stop::Limit(_, why)), t) => {
+                Err(if t.chain.is_empty() {
+                    why
+                } else {
+                    format!("{why} (in {})", t.chain)
+                })
+            }
+            (Err(_), _) => Err("not a constant".to_owned()),
         },
     };
     cx.rollback(&mark);
@@ -586,7 +710,7 @@ pub(crate) fn static_init(env: &Env<'_>, init_fn: &HirFunction) -> Option<ConstV
     if crate::lower::collect::hir_block_has_unknown(body) {
         return None;
     }
-    let mut bodies = CtxBodies::new(&ctx);
+    let mut bodies = CtxBodies::plain(&ctx);
     let mut interp = Interp::new(&mut bodies);
     let (Ok(v) | Err(Stop::Return(v))) = interp.block(body, &mut Frame::default()) else {
         return None;

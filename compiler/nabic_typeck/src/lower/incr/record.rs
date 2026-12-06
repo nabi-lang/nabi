@@ -25,6 +25,9 @@ impl Incr<'_> {
             .chain(&name_diags)
             .any(NabiDiagnostic::is_error)
             || sink.uninferred.get() != before.uninferred
+            // A constant computed by a plain body, which the interface
+            // does not cover.
+            || sink.plain_evals.get() != before.plain_evals
             // A descriptor's index is this build's.
             || crate::lower::reflect::desc::uses() != before.type_descs
             || !sink.tentative_ret.borrow().is_empty()

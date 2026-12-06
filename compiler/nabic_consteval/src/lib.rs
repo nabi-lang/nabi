@@ -7,13 +7,18 @@
 //! Integers are `i128` tagged with their primitive and range-checked:
 //! overflow, division by zero, bad shifts and failed float-to-int casts are
 //! errors (only `wrapping_*` wraps). `STEP_LIMIT` / `DEPTH_LIMIT` bound
-//! loops and calls. Only `const fn`s are entered.
+//! loops and calls; a string or buffer costs steps by its size, so the
+//! step budget bounds memory too. `Bodies` decides which functions are
+//! entered: `const fn`s, and plain functions of the program where a
+//! constant is required.
 
 // `a` / `b` operands, `p` their primitive, `f` the frame, `v` a value.
 #![allow(clippy::many_single_char_names)]
 
 mod externs;
 mod ops;
+#[cfg(test)]
+mod tests;
 
 pub use crate::externs::*;
 pub(crate) use crate::ops::{binop, cast, index_of, reinterpret, unop, zero};
@@ -36,10 +41,12 @@ use nabir_abi::unicode::{norm, segment, width};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const STEP_LIMIT: u64 = 4_000_000;
+pub const STEP_LIMIT: u64 = 4_000_000;
 /// `core::collections::raw::buf_len`, a buffer's byte-size check.
 const BUF_LEN: &str = "core::collections::raw::buf_len";
-const DEPTH_LIMIT: u32 = 128;
+pub const DEPTH_LIMIT: u32 = 128;
+/// String bytes one step pays for.
+const STR_STEP: usize = 16;
 
 thread_local! {
     /// Bits of `usize` / `isize` in the program being lowered
@@ -140,6 +147,11 @@ pub struct Interp<'b> {
     bodies: &'b mut dyn Bodies,
     steps: u64,
     depth: u32,
+    /// The program's functions an error came out of, innermost first.
+    chain: Vec<String>,
+    /// The error is an operation that needs the run time (I/O, a
+    /// `static`), not a failed evaluation.
+    needs_runtime: bool,
 }
 
 pub fn int_range(p: PrimTy) -> (i128, i128) {
@@ -232,11 +244,39 @@ impl<'b> Interp<'b> {
             bodies,
             steps: 0,
             depth: 0,
+            chain: Vec::new(),
+            needs_runtime: false,
         }
+    }
+
+    /// Whether the last error is an operation only the run time can do,
+    /// even when a call turned it into a failure.
+    pub const fn needs_runtime(&self) -> bool {
+        self.needs_runtime
     }
 
     pub fn eval(&mut self, e: &HirExpr) -> R<Value> {
         self.expr(e, &mut Frame::default())
+    }
+
+    /// The calls the last error came through, outermost first
+    /// (`` `build` -> `show` ``); empty when it came from the expression
+    /// itself or from the standard library alone.
+    pub fn chain(&self) -> String {
+        let mut out: Vec<String> = Vec::new();
+        let mut it = self.chain.iter().rev().peekable();
+        while let Some(name) = it.next() {
+            let mut n = 1;
+            while it.next_if(|x| *x == name).is_some() {
+                n += 1;
+            }
+            out.push(if n == 1 {
+                format!("`{name}`")
+            } else {
+                format!("`{name}` x{n}")
+            });
+        }
+        out.join(" -> ")
     }
 
     fn step(&mut self, span: Span) -> R<()> {
@@ -248,6 +288,17 @@ impl<'b> Interp<'b> {
             ));
         }
         Ok(())
+    }
+
+    /// A string result pays for its bytes.
+    fn charge(&mut self, v: R<Value>, span: Span) -> R<Value> {
+        if let Ok(Value::Str(s)) = &v {
+            if s.len() >= STR_STEP {
+                self.steps += (s.len() / STR_STEP) as u64;
+                self.step(span)?;
+            }
+        }
+        v
     }
 
     pub fn block(&mut self, b: &HirBlock, f: &mut Frame) -> R<Value> {
@@ -324,8 +375,11 @@ impl<'b> Interp<'b> {
             HirStmt::Continue { label } => return Err(Stop::Continue(label.clone())),
             HirStmt::Panic(e) => {
                 // A message that cannot be built now still panics.
+                let mark = self.chain.len();
                 return match self.expr(e, f) {
                     Err(Stop::Runtime(..)) | Ok(_) => {
+                        self.chain.truncate(mark);
+                        self.needs_runtime = false;
                         Err(Stop::Fail(e.span, "panicked".to_owned()))
                     }
                     Err(stop) => Err(stop),
@@ -372,7 +426,8 @@ impl<'b> Interp<'b> {
                     _ => {}
                 }
                 let r = self.expr(rhs, f)?;
-                binop(*op, l, r, span)
+                let v = binop(*op, l, r, span);
+                self.charge(v, span)
             }
             K::PrimUnaryOp { op, operand } => {
                 let v = self.expr(operand, f)?;
@@ -619,13 +674,14 @@ impl<'b> Interp<'b> {
                 return Err(Stop::Fail(span, format!("panicked{msg}")));
             }
             Callee::Extern(name) if evaluable_extern(&name) => {
-                return run_extern(&name, &args).map_err(|e| match e {
+                let v = run_extern(&name, &args).map_err(|e| match e {
                     Ext::Panic(m) => Stop::Fail(span, format!("panicked: {m}")),
                     Ext::No => Stop::Runtime(
                         span,
                         format!("calls `{name}` with arguments it cannot take at compile time"),
                     ),
                 });
+                return self.charge(v, span);
             }
             Callee::Extern(name) => {
                 return Err(Stop::Runtime(
@@ -664,13 +720,19 @@ impl<'b> Interp<'b> {
         self.depth += 1;
         let r = self.block(body, &mut frame);
         self.depth -= 1;
+        if !std && matches!(r, Err(Stop::Runtime(..) | Stop::Fail(..) | Stop::Limit(..))) {
+            self.chain.push(shown_name(&func.name));
+        }
         match r {
             Ok(v) | Err(Stop::Return(v)) => Ok(v),
             // Inside a body every operation must be evaluable. A failure
             // inside the library is shown at the call that reached it.
-            Err(Stop::Runtime(s, m) | Stop::Fail(s, m)) => {
+            Err(Stop::Runtime(s, m)) => {
+                self.needs_runtime = true;
                 Err(Stop::Fail(if std { span } else { s }, m))
             }
+            Err(Stop::Fail(s, m)) => Err(Stop::Fail(if std { span } else { s }, m)),
+            Err(Stop::Limit(_, m)) if std => Err(Stop::Limit(span, m)),
             Err(Stop::Break(..) | Stop::Continue(_)) => Err(Stop::Poisoned),
             Err(e) => Err(e),
         }
@@ -825,4 +887,13 @@ pub(crate) fn bad_spec(spec: &str, why: &str) -> Ext {
 /// `a::b::c`'s last segment.
 fn leaf_name(name: &str) -> &str {
     name.rsplit_once("::").map_or(name, |(_, l)| l)
+}
+
+/// A function's name as written: no path, no instance suffix.
+pub fn shown_name(name: &str) -> String {
+    let leaf = leaf_name(name);
+    leaf.split(nabic_ir_common::MONO_MARK)
+        .next()
+        .unwrap_or(leaf)
+        .replace("__", "::")
 }

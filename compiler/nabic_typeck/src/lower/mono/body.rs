@@ -194,7 +194,7 @@ pub fn lower_fn_with(
             }
             let v = crate::lower::infer::scoped(&mut cx, |cx| lower_expected(cx, d, ty));
             crate::lower::consteval::constant(
-                &cx,
+                &mut cx,
                 &format!("the default of parameter `{}`", p.name),
                 v,
             );

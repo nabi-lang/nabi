@@ -25,7 +25,7 @@ pub(crate) fn const_block(ctx: &mut LowerCtx<'_>, b: &nabic_ast::Block, span: Sp
     }
     let expected = ctx.current_expected().cloned().unwrap_or(HirTy::Unknown);
     let v = crate::lower::infer::scoped(ctx, |c| lower_expected(c, &e, expected));
-    instance_value(ctx, "const block", v)
+    instance_value(ctx, "const block", v, true)
 }
 
 /// Does block `const` `c` read a generic parameter of its fn (`N / 2`,
@@ -58,7 +58,8 @@ pub(crate) fn instance_const(ctx: &mut LowerCtx<'_>, c: &nabic_ast::ConstDef) {
         })
     });
     let what = format!("const `{}`", nabic_core::local::leaf(&c.name));
-    let v = instance_value(ctx, &what, v);
+    // Spliced at every use of the name: one expression, no locals.
+    let v = instance_value(ctx, &what, v, false);
     ctx.splices.insert(c.name.clone(), v);
 }
 
@@ -89,13 +90,16 @@ fn generic_check(ctx: &LowerCtx<'_>) -> bool {
     })
 }
 
-/// `v` evaluated for this instance and embedded; a failure is reported
-/// at the call that made the instance.
-fn instance_value(ctx: &LowerCtx<'_>, what: &str, v: HirExpr) -> HirExpr {
+/// `v` evaluated for this instance and embedded (its `heap` values
+/// rebuilt from their contents); a failure is reported at the call that
+/// made the instance.
+fn instance_value(ctx: &mut LowerCtx<'_>, what: &str, v: HirExpr, heap: bool) -> HirExpr {
     if generic_check(ctx) || crate::lower::collect::hir_expr_has_unknown(&v) {
         return v;
     }
-    let (op, why, runtime) = match eval_in(ctx, &v) {
+    let (r, t) = eval_const(ctx, &v);
+    let (op, why, runtime) = match r {
+        Ok(val) if heap => return materialize(ctx, &val, &v.ty, v.span).unwrap_or(v),
         Ok(val) => return embed(ctx, &val, &v.ty, v.span).unwrap_or(v),
         Err(Stop::Fail(op, why)) => {
             let why = why.strip_prefix("panicked: ").unwrap_or(&why);
@@ -109,10 +113,18 @@ fn instance_value(ctx: &LowerCtx<'_>, what: &str, v: HirExpr) -> HirExpr {
         ),
         Err(_) => return v,
     };
+    let why = if t.chain.is_empty() {
+        why
+    } else {
+        format!("{why} (in {})", t.chain)
+    };
     let help = |f: Option<&str>| {
-        if runtime {
+        if let Some(h) = &t.help {
+            h.clone()
+        } else if runtime {
             "a `const` reads only constants, const parameters, `T::size()` of a plain \
-             type and `const fn` calls; compute anything else at run time with `let`"
+             type, `const fn` calls and calls of the program's functions that do no I/O; \
+             compute anything else at run time with `let`"
                 .to_owned()
         } else if let Some(f) = f {
             format!(

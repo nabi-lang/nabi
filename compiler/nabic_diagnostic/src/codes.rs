@@ -511,8 +511,11 @@ codes! {
 
     79 CONST_EVAL Type "cannot evaluate at compile time"
     "A const, array length, const generic argument or `const fn` body uses something that \
-     has no value at compile time: a call of a plain `fn`, a heap allocation, or a runtime \
-     value. Use literals, other consts and `const fn` calls.";
+     has no value at compile time: I/O, a `static`, raw memory, an `extern` function, a \
+     standard library function that is not a `const fn`, or a runtime value; or the \
+     evaluation runs past its step or call depth limit. A const may call the program's own \
+     functions that do none of these; a `const fn` calls only `const fn`s. Compute anything \
+     else at run time with `let`.";
 
     80 CYCLIC_DEFINITION Type "definition depends on itself"
     "A const, static or type alias is defined in terms of itself, directly or through \
