@@ -53,6 +53,7 @@ pub const ERROR_DIRECTORY: i32 = 267;
 pub const ERROR_DIRECTORY_NOT_SUPPORTED: i32 = 336;
 pub const ERROR_STOPPED_ON_SYMLINK: i32 = 681;
 pub const ERROR_OPERATION_ABORTED: i32 = 995;
+pub const ERROR_NOTIFY_ENUM_DIR: i32 = 1022;
 pub const ERROR_IO_PENDING: i32 = 997;
 pub const PIPE_ACCESS_INBOUND: DWORD = 0x1;
 pub const FILE_FLAG_FIRST_PIPE_INSTANCE: DWORD = 0x0008_0000;
@@ -255,6 +256,22 @@ pub const PAGE_NOACCESS: DWORD = 0x01;
 pub const PAGE_READONLY: DWORD = 0x02;
 pub const PAGE_READWRITE: DWORD = 0x04;
 pub const FILE_MAP_READ: DWORD = 0x4;
+pub const FILE_MAP_WRITE: DWORD = 0x2;
+
+pub const FILE_LIST_DIRECTORY: DWORD = 0x1;
+pub const FILE_NOTIFY_CHANGE_FILE_NAME: DWORD = 0x1;
+pub const FILE_NOTIFY_CHANGE_DIR_NAME: DWORD = 0x2;
+pub const FILE_NOTIFY_CHANGE_ATTRIBUTES: DWORD = 0x4;
+pub const FILE_NOTIFY_CHANGE_SIZE: DWORD = 0x8;
+pub const FILE_NOTIFY_CHANGE_LAST_WRITE: DWORD = 0x10;
+pub const FILE_NOTIFY_CHANGE_CREATION: DWORD = 0x40;
+pub const FILE_ACTION_ADDED: DWORD = 1;
+pub const FILE_ACTION_REMOVED: DWORD = 2;
+pub const FILE_ACTION_MODIFIED: DWORD = 3;
+pub const FILE_ACTION_RENAMED_OLD_NAME: DWORD = 4;
+pub const FILE_ACTION_RENAMED_NEW_NAME: DWORD = 5;
+pub const FSCTL_GET_REPARSE_POINT: DWORD = 0x0009_00A8;
+pub const MAXIMUM_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
 
 #[repr(C)]
 #[allow(non_snake_case)]
@@ -553,6 +570,33 @@ unsafe extern "system" {
         len: usize,
     ) -> *mut c_void;
     pub fn UnmapViewOfFile(addr: *const c_void) -> BOOL;
+    pub fn FlushViewOfFile(addr: *const c_void, len: usize) -> BOOL;
+    pub fn SetFileTime(
+        h: HANDLE,
+        created: *const FILETIME,
+        accessed: *const FILETIME,
+        written: *const FILETIME,
+    ) -> BOOL;
+    pub fn DeviceIoControl(
+        h: HANDLE,
+        code: DWORD,
+        input: *const c_void,
+        in_len: DWORD,
+        output: *mut c_void,
+        out_len: DWORD,
+        returned: *mut DWORD,
+        ov: *mut OVERLAPPED,
+    ) -> BOOL;
+    pub fn ReadDirectoryChangesW(
+        h: HANDLE,
+        buf: *mut c_void,
+        len: DWORD,
+        subtree: BOOL,
+        filter: DWORD,
+        returned: *mut DWORD,
+        ov: *mut OVERLAPPED,
+        done: *const c_void,
+    ) -> BOOL;
     pub fn PeekNamedPipe(
         h: HANDLE,
         buf: *mut c_void,
@@ -656,6 +700,7 @@ unsafe extern "system" {
     pub fn CancelIoEx(h: HANDLE, ov: *mut OVERLAPPED) -> BOOL;
     pub fn GetOverlappedResult(h: HANDLE, ov: *mut OVERLAPPED, n: *mut DWORD, wait: BOOL) -> BOOL;
     pub fn CreateEventW(sa: *mut c_void, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
+    pub fn SetEvent(h: HANDLE) -> BOOL;
     pub fn CreateNamedPipeW(
         name: *const u16,
         open_mode: DWORD,

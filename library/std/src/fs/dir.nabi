@@ -8,10 +8,10 @@ use core::stream::TryStream;
 use core::task::Task;
 use std::env;
 use std::fs::options::{ACCESS_APPEND, ACCESS_READ, ACCESS_READ_APPEND, ACCESS_READ_WRITE, ACCESS_WRITE, Access, CreateFlags, DISP_CREATE, DISP_CREATE_NEW, DISP_OPEN, DISP_OPEN_OR_CREATE, HOW_LEN, Knobs, OpenFlags, SHARE_ALL, check_knobs, create_knobs, open_knobs};
-use std::fs::stat::{FileType, Metadata, Permissions, stat_at};
+use std::fs::stat::{FileTimes, FileType, Metadata, Permissions, stat_at, times_of};
 use std::fs::{File, file_of, off};
 use std::path::{AsPath, Component, Path};
-use std::sys::{byte_buf, check, check_handle, list_of, region, take_handle, text_of};
+use std::sys::{byte_buf, check, check_handle, fetch, list_of, region, take_handle, text_of};
 
 impl Dir {
     /// `Dir::current` on the blocking lane: the task waits, its thread
@@ -61,6 +61,18 @@ impl Dir {
     pub async fn read_dir_async(ref self) throws (IoError) -> ReadDirStream {
         let rd = try await off(|| try self.read_dir());
         stream_of(rd)
+    }
+    /// `set_times` on the blocking lane: the task waits, its thread does
+    /// not.
+    pub async fn set_times_async<P: AsPath>(ref self, path: P, times: FileTimes) throws (IoError) {
+        let p = path.as_path();
+        try await off(|| try self.set_times(p, times));
+    }
+    /// `read_link` on the blocking lane: the task waits, its thread does
+    /// not.
+    pub async fn read_link_async<P: AsPath>(ref self, path: P) throws (IoError) -> Path {
+        let p = path.as_path();
+        try await off(|| try self.read_link(p))
     }
     /// `set_permissions` on the blocking lane: the task waits, its
     /// thread does not.
@@ -408,6 +420,29 @@ impl Dir {
         file_of(fd as i32, self.shown(p))
     }
 
+    /// Set the access and modification times of `path` (a final symbolic
+    /// link is followed); a `none` field of `times` keeps that time.
+    pub fn set_times<P: AsPath>(self, path: P, times: FileTimes) throws (IoError) {
+        let p = try self.rel(path);
+        try check(unsafe { nabi_os_utimes(self.fd(), p, 1, -1, times_of(times)) } as i64, self.shown(p));
+    }
+
+    /// `set_times` on a final symbolic link itself, not on its target.
+    pub fn set_symlink_times<P: AsPath>(self, path: P, times: FileTimes) throws (IoError) {
+        let p = try self.rel(path);
+        try check(unsafe { nabi_os_utimes(self.fd(), p, 0, -1, times_of(times)) } as i64, self.shown(p));
+    }
+
+    /// The target of the symbolic link `path`, as it was written (not
+    /// resolved). Windows: a junction's target too, with `\` separators.
+    /// `InvalidInput` when `path` is no symbolic link.
+    pub fn read_link<P: AsPath>(self, path: P) throws (IoError) -> Path {
+        let p = try self.rel(path);
+        let dir = self.fd();
+        let t = try fetch(|b: GcBuf<u8>, at: usize, n: usize| unsafe { nabi_os_readlink(dir, p, b, at, n) }, self.shown(p));
+        Path::new(try text_of(t))
+    }
+
     /// Set the permissions of `path` (a final symbolic link is followed).
     /// Windows: only the read-only attribute.
     pub fn set_permissions<P: AsPath>(self, path: P, perm: Permissions) throws (IoError) {
@@ -469,6 +504,13 @@ impl Dir {
     pub fn create_dir<P: AsPath>(self, path: P) throws (IoError) {
         let p = try self.rel(path);
         try check(unsafe { nabi_os_mkdir(self.fd(), p, 0o777u32) } as i64, self.shown(p));
+    }
+
+    /// `create_dir` with the permission bits `mode` (before the umask;
+    /// Windows: ignored).
+    pub(pkg) fn create_dir_mode<P: AsPath>(self, path: P, mode: u32) throws (IoError) {
+        let p = try self.rel(path);
+        try check(unsafe { nabi_os_mkdir(self.fd(), p, mode) } as i64, self.shown(p));
     }
 
     /// `path` and any missing parents; fine if it already is a directory.

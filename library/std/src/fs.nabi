@@ -19,30 +19,38 @@
 //! cancelled task leaves the call to finish in the background (a
 //! `read_async` still fills its buffer). `read_dir_async` streams entries
 //! in batches.
+//!
+//! `TempFile` / `TempDir` are made under fresh random names and removed
+//! when dropped; a `Watcher` reports changes under a path (`watch`).
 
 mod dir;
 mod options;
 mod pattern;
 mod stat;
+mod temp;
+mod watch;
 
 pub use std::fs::dir::{Dir, DirEntry, ReadDir, ReadDirStream, Walk};
 pub use std::fs::options::{Access, CreateFlags, OpenFlags};
 #[cfg(not(any(target_family = "unix", target_os = "windows")))]
 pub use std::fs::options::{OsCreateFlags, OsOpenFlags};
 pub use std::fs::pattern::glob;
-pub use std::fs::stat::{FileType, Metadata, Permissions};
+pub use std::fs::stat::{FileTimes, FileType, Metadata, Permissions};
+pub use std::fs::temp::{TempDir, TempFile};
+pub use std::fs::watch::{WatchEvent, WatchKind, Watcher, watch};
 
 use bare::mem::{GcBuf, buf_new, transmute_unchecked};
 use core::convert::AsBytes;
 use core::io::{AsyncClose, AsyncRead, AsyncSeek, AsyncWrite, Close, IoError, IoErrorKind, Read, Seek, SeekFrom, Write};
 use std::fs::dir::stream_of;
-use std::fs::stat::{size_hint, stat_at};
+use std::fs::stat::{size_hint, stat_at, times_of};
 #[cfg(target_family = "unix")]
 use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, RawHandle, handle_fd, raw_handle};
 use std::path::{AsPath, Path};
 use std::sys::{byte_buf, check, mut_region, read_all, region, take_handle, use_begin, use_close, use_end, word_at, write_region};
+use std::time::SystemTime;
 
 /// An open file. It has one owner: `let b = a` moves it, and `try_clone`
 /// opens an independent handle. Close it with `try f.close()` or `using`.
@@ -191,6 +199,18 @@ impl File {
         try self.done_with(unsafe { nabi_os_fchmod(fd, perm.mode) } as i64);
     }
 
+    /// Set the open file's access and modification times; a `none` field
+    /// of `times` keeps that time (`futimens`).
+    pub fn set_times(self, times: FileTimes) throws (IoError) {
+        let fd = try self.live();
+        try self.done_with(unsafe { nabi_os_utimes(-1, self.path, 1, fd, times_of(times)) } as i64);
+    }
+
+    /// Set the open file's modification time.
+    pub fn set_modified(self, t: SystemTime) throws (IoError) {
+        try self.set_times(FileTimes { modified: t });
+    }
+
     /// A second handle on the same open file (`dup`).
     pub fn try_clone(self) throws (IoError) -> File {
         let fd = try self.live();
@@ -210,10 +230,18 @@ impl File {
         try self.done_with(unsafe { nabi_os_flock(fd, 1) } as i64);
     }
 
-    /// `false` if another holder has it.
+    /// `lock_exclusive` without waiting: `false` if another holder has a
+    /// lock on the file.
     pub fn try_lock_exclusive(self) throws (IoError) -> bool {
         let fd = try self.live();
         (try self.done_with(unsafe { nabi_os_flock(fd, 6) } as i64)) == 1
+    }
+
+    /// `lock_shared` without waiting: `false` if another holder has an
+    /// exclusive lock on the file.
+    pub fn try_lock_shared(self) throws (IoError) -> bool {
+        let fd = try self.live();
+        (try self.done_with(unsafe { nabi_os_flock(fd, 5) } as i64)) == 1
     }
 
     /// Release this handle's advisory lock.
@@ -234,7 +262,37 @@ impl File {
             Mmap { addr: cell, len }
         }
     }
+
+    /// Map `len` bytes at `offset` (a multiple of the page size) for
+    /// reading and writing, shared: writes reach the file (`flush` waits
+    /// for them). The file must be open for reading and writing, and at
+    /// least `offset + len` bytes long (`set_len` first: on Unix a page
+    /// past the end faults when touched; Windows refuses the mapping).
+    /// Unsafe as `mmap`.
+    pub unsafe fn mmap_mut(self, offset: u64, len: usize) throws (IoError) -> MmapMut {
+        let fd = try self.live();
+        let addr = try self.done_with(unsafe { nabi_os_mmap_mut(fd, len, offset) });
+        unsafe {
+            let cell: GcBuf<usize> = buf_new(1);
+            cell[0] = addr as usize;
+            let own: GcBuf<i32> = buf_new(1);
+            own[0] = flush_handle(fd);
+            MmapMut { addr: cell, len, fd: own }
+        }
+    }
 }
+
+/// Windows: a second handle to the file, for `MmapMut::flush` to flush
+/// it (-1 if it cannot be had).
+#[cfg(target_os = "windows")]
+fn flush_handle(fd: i32) -> i32 {
+    let d = unsafe { nabi_os_dup(fd) };
+    if d < 0 { -1 } else { d }
+}
+
+/// Elsewhere `msync` needs no handle.
+#[cfg(not(target_os = "windows"))]
+const fn flush_handle(_fd: i32) -> i32 { -1 }
 
 /// A read-only shared mapping from `File::mmap`. Unmapped by `unmap` or
 /// where its owner leaves scope; reads after that see an empty mapping.
@@ -262,9 +320,11 @@ impl Mmap {
     }
 
     /// The mapped bytes, not copied (`m.as_bytes()[a:b]` for a part).
-    /// The view reads the mapping itself: use it only while the mapping
-    /// is live (empty once unmapped).
-    pub fn as_bytes(self) -> Slice<u8> {
+    /// Unsafe: the view reads the mapping itself, and reading it after
+    /// `unmap` (or after the `Mmap` left scope) faults; use it only while
+    /// the mapping is live. `to_list` and `get` copy instead. Empty when
+    /// unmapped already.
+    pub unsafe fn as_bytes(self) -> Slice<u8> {
         if !self.live() {
             let empty: List<u8> = List::new();
             return empty[0:0];
@@ -305,6 +365,103 @@ impl Mmap {
 }
 
 impl Drop for Mmap {
+    fn drop(ref self) { self.unmap(); }
+}
+
+/// A writable shared mapping from `File::mmap_mut`. Unmapped by `unmap`
+/// or where its owner leaves scope; after that it is empty (`len` 0,
+/// writes panic).
+pub struct MmapMut {
+    addr: GcBuf<usize>;
+    len: usize;
+    /// `[fd]`: Windows, a handle `flush` flushes; -1 elsewhere.
+    fd: GcBuf<i32>;
+}
+
+impl Debug for MmapMut {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(f"MmapMut {{ len: {self.len} }}") }
+}
+
+impl MmapMut {
+    /// Bytes mapped; 0 once unmapped.
+    pub const fn len(self) -> usize { if self.live() { self.len } else { 0 } }
+    /// `true` when no bytes are mapped.
+    pub const fn is_empty(self) -> bool { self.len() == 0 }
+
+    /// Byte `i`, or `none` past the end.
+    pub fn get(self, i: usize) -> u8 | none {
+        if i >= self.len() { return none; }
+        let b = byte_buf(1);
+        let (dst, to, _) = region(b);
+        unsafe { nabi_os_mmap_copy(self.addr[0], i, dst, to, 1) };
+        b[0]
+    }
+
+    /// Set byte `i`; panics past the end.
+    #[track_caller]
+    pub fn set(self, i: usize, b: u8) {
+        let one = byte_buf(1);
+        one[0] = b;
+        self.write_at(i, one);
+    }
+
+    /// Copy `data` (a `str` or bytes) into the mapping at `at`; panics
+    /// when it does not fit.
+    #[track_caller]
+    pub fn write_at<B: AsBytes>(self, at: usize, data: B) {
+        let (src, from, n) = region(data);
+        if at > self.len() || n > self.len() - at {
+            panic(f"MmapMut::write_at: {n} bytes at {at} past the {self.len()} mapped");
+        }
+        if n > 0 { unsafe { nabi_os_mmap_store(self.addr[0], at, src, from, n) }; }
+    }
+
+    /// Every byte as a new list.
+    pub fn to_list(self) -> List<u8> {
+        let out = byte_buf(self.len());
+        let (dst, to, n) = region(out);
+        if n > 0 { unsafe { nabi_os_mmap_copy(self.addr[0], 0, dst, to, n) }; }
+        out
+    }
+
+    /// The mapped bytes, not copied; unsafe as `Mmap::as_bytes`.
+    pub unsafe fn as_bytes(self) -> Slice<u8> {
+        if !self.live() {
+            let empty: List<u8> = List::new();
+            return empty[0:0];
+        }
+        unsafe {
+            let buf: GcBuf<u8> = transmute_unchecked(self.addr[0] - 16);
+            Slice::from_raw_parts(buf, 0, self.len)
+        }
+    }
+
+    /// Write the changed bytes back to the file and wait for it (`msync`;
+    /// Windows: `FlushViewOfFile` and `FlushFileBuffers`). Nothing to do
+    /// once unmapped.
+    pub fn flush(self) throws (IoError) {
+        if !self.live() { return; }
+        try check(unsafe { nabi_os_msync(self.addr[0], self.len, self.fd[0]) } as i64, "MmapMut::flush");
+    }
+
+    /// Unmap now, without flushing (the OS still writes the changes back
+    /// in its own time); later reads see an empty mapping. Unmapping
+    /// twice is a no-op.
+    pub fn unmap(self) {
+        unsafe {
+            let addr = take_handle(self.addr, 0, 0);
+            if addr != 0 {
+                _ = nabi_os_munmap(addr, self.len);
+            }
+            let fd = take_handle(self.fd, 0, -1);
+            if fd >= 0 { _ = nabi_os_close(fd); }
+        }
+    }
+
+    const fn live(self) -> bool { unsafe { self.addr[0] != 0 } }
+}
+
+impl Drop for MmapMut {
     fn drop(ref self) { self.unmap(); }
 }
 
@@ -351,6 +508,8 @@ impl File {
     pub async fn lock_exclusive_async(ref self) throws (IoError) { try await off(|| try self.lock_exclusive()); }
     /// `lock_shared` on the blocking lane: the task waits, its thread does not.
     pub async fn lock_shared_async(ref self) throws (IoError) { try await off(|| try self.lock_shared()); }
+    /// `set_times` on the blocking lane: the task waits, its thread does not.
+    pub async fn set_times_async(ref self, times: FileTimes) throws (IoError) { try await off(|| try self.set_times(times)); }
 }
 
 #[cfg(target_family = "unix")]
@@ -619,6 +778,19 @@ pub fn set_permissions<P: AsPath>(path: P, perm: Permissions) throws (IoError) {
     try Dir::root().set_permissions(path, perm);
 }
 
+/// The target of the symbolic link `path`, as it was written (not
+/// resolved; `Path::canonicalize` resolves). `InvalidInput` when `path`
+/// is no symbolic link.
+pub fn read_link<P: AsPath>(path: P) throws (IoError) -> Path { try Dir::root().read_link(path) }
+/// Set the access and modification times of `path` (a final symbolic
+/// link is followed); a `none` field of `times` keeps that time:
+/// `fs::set_times(p, FileTimes { modified: t })`.
+pub fn set_times<P: AsPath>(path: P, times: FileTimes) throws (IoError) { try Dir::root().set_times(path, times); }
+/// `set_times` on a final symbolic link itself, not on its target.
+pub fn set_symlink_times<P: AsPath>(path: P, times: FileTimes) throws (IoError) {
+    try Dir::root().set_symlink_times(path, times);
+}
+
 /// The lines of the file at `path` without their `\n` / `\r\n`, read as
 /// they are asked for: `try for line in fs::lines(p) { .. }`. The file
 /// is opened by the first `next` and closed after the last line, when
@@ -744,6 +916,16 @@ pub async fn read_dir_async<P: AsPath>(path: P) throws (IoError) -> ReadDirStrea
     let p = path.as_path();
     let rd = try await off(|| try read_dir(p));
     stream_of(rd)
+}
+/// `fs::read_link` on the blocking lane: the task waits, its thread does not.
+pub async fn read_link_async<P: AsPath>(path: P) throws (IoError) -> Path {
+    let p = path.as_path();
+    try await off(|| try read_link(p))
+}
+/// `fs::set_times` on the blocking lane: the task waits, its thread does not.
+pub async fn set_times_async<P: AsPath>(path: P, times: FileTimes) throws (IoError) {
+    let p = path.as_path();
+    try await off(|| try set_times(p, times));
 }
 /// `fs::set_permissions` on the blocking lane: the task waits, its
 /// thread does not.

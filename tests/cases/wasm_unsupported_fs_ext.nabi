@@ -6,9 +6,12 @@
 // lock_exclusive: Unsupported
 // lock_shared: Unsupported
 // mmap: Unsupported
+// try_lock_shared: Unsupported
+// mmap_mut: Unsupported
+// watch: Unsupported
 
-// WASI files work, but preview 1 / 2 have no `dup`, `flock` or `mmap`
-// (mmap missing, locks partial on wasi): those report
+// WASI files work, but preview 1 / 2 have no `dup`, `flock`, `mmap` or
+// file system watch (mmap missing, locks partial on wasi): those report
 // `IoErrorKind::Unsupported` at run time.
 use std::fs;
 use std::fs::File;
@@ -26,5 +29,10 @@ try {
 try f.lock_exclusive() catch e: IoError { println(f"lock_exclusive: {e.kind():?}"); };
 try f.lock_shared() catch e: IoError { println(f"lock_shared: {e.kind():?}"); };
 try unsafe { f.mmap(0u64, 3usize) } catch e: IoError { println(f"mmap: {e.kind():?}"); };
+try f.try_lock_shared() catch e: IoError { println(f"try_lock_shared: {e.kind():?}"); };
+let rw = try! File::open(p, access: fs::Access::ReadWrite);
+try unsafe { rw.mmap_mut(0u64, 3usize) } catch e: IoError { println(f"mmap_mut: {e.kind():?}"); };
+try! rw.close();
+try fs::watch(p) catch e: IoError { println(f"watch: {e.kind():?}"); };
 try! f.close();
 try! fs::remove_file(p);

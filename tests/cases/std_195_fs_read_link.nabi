@@ -1,0 +1,29 @@
+// needs: fs
+// only-os: macos linux windows
+// expect-exit: 0
+// expect-stdout:
+// read_link: target.txt
+// dir read_link: target.txt
+// async: target.txt
+// not a link: InvalidInput
+// missing: NotFound
+
+// `fs::read_link` gives a symbolic link's target as it was written, not
+// resolved; a path that is no link is `InvalidInput`.
+use std::fs;
+use std::fs::{Dir, TempDir};
+use core::io::IoError;
+
+async fn main() throws (IoError) {
+    let dir = try TempDir::new();
+    try fs::write(dir.join("target.txt"), "x");
+    try fs::symlink("target.txt", dir.join("ln"));
+    println(f"read_link: {try fs::read_link(dir.join("ln"))}");
+    let d = try Dir::root().open_dir(dir.path());
+    println(f"dir read_link: {try d.read_link("ln")}");
+    try d.close();
+    println(f"async: {try await fs::read_link_async(dir.join("ln"))}");
+    try fs::read_link(dir.join("target.txt")) catch e: IoError { println(f"not a link: {e.kind():?}"); };
+    try fs::read_link(dir.join("missing")) catch e: IoError { println(f"missing: {e.kind():?}"); };
+    try dir.close();
+}

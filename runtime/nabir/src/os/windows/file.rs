@@ -513,32 +513,35 @@ pub(crate) fn granularity() -> usize {
 /// `-error`. The view starts at the granularity boundary below `offset`.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_os_mmap(fd: i32, len: usize, offset: u64) -> i64 {
+    map(fd, len, offset, false)
+}
+
+/// A writable view of `len` bytes of `fd` (open for reading and
+/// writing) at `offset`: its address, or `-error`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_mmap_mut(fd: i32, len: usize, offset: u64) -> i64 {
+    map(fd, len, offset, true)
+}
+
+fn map(fd: i32, len: usize, offset: u64, write: bool) -> i64 {
     if len == 0 {
         return -i64::from(win::ERROR_INVALID_PARAMETER);
     }
     let delta = (offset % granularity() as u64) as usize;
     let base = offset - delta as u64;
+    let (protect, access) = if write {
+        (win::PAGE_READWRITE, win::FILE_MAP_WRITE)
+    } else {
+        (win::PAGE_READONLY, win::FILE_MAP_READ)
+    };
     // SAFETY: a mapping object for the file, closed once the view holds
     // its own reference.
     let (p, e) = native(|| unsafe {
-        let m = win::CreateFileMappingW(
-            h(fd),
-            ptr::null_mut(),
-            win::PAGE_READONLY,
-            0,
-            0,
-            ptr::null(),
-        );
+        let m = win::CreateFileMappingW(h(fd), ptr::null_mut(), protect, 0, 0, ptr::null());
         if m == 0 {
             return ptr::null_mut();
         }
-        let p = win::MapViewOfFile(
-            m,
-            win::FILE_MAP_READ,
-            (base >> 32) as DWORD,
-            base as DWORD,
-            len + delta,
-        );
+        let p = win::MapViewOfFile(m, access, (base >> 32) as DWORD, base as DWORD, len + delta);
         let e = errno();
         win::CloseHandle(m);
         win::SetLastError(e as DWORD);
@@ -549,6 +552,18 @@ pub extern "C" fn nabi_os_mmap(fd: i32, len: usize, offset: u64) -> i64 {
     } else {
         (p as usize + delta) as i64
     }
+}
+
+/// Write a writable view's changed pages back (`FlushViewOfFile`), then
+/// flush the file (`fd >= 0`, `FlushFileBuffers`). 0 or `-error`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_msync(addr: usize, len: usize, fd: i32) -> i32 {
+    // SAFETY: `addr..addr + len` lies in a view from `nabi_os_mmap_mut`.
+    let (ok, e) = native(|| unsafe {
+        win::FlushViewOfFile(addr as *const c_void, len) != 0
+            && (fd < 0 || win::FlushFileBuffers(h(fd)) != 0)
+    });
+    if ok { 0 } else { -e }
 }
 
 /// Unmap a `nabi_os_mmap` view: 0 or `-error`.
@@ -578,6 +593,23 @@ pub const unsafe extern "C" fn nabi_os_mmap_copy(
 ) {
     // SAFETY: caller contract.
     unsafe { ptr::copy_nonoverlapping((addr + at) as *const u8, region(buf, off), len) };
+}
+
+/// Copy `buf[off..off + len]` to `addr + at`.
+///
+/// # Safety
+/// `addr + at .. + len` must be mapped writable; `buf` a live
+/// `GcBuf<u8>` with at least `off + len` bytes.
+#[unsafe(no_mangle)]
+pub const unsafe extern "C" fn nabi_os_mmap_store(
+    addr: usize,
+    at: usize,
+    buf: *mut u8,
+    off: usize,
+    len: usize,
+) {
+    // SAFETY: caller contract.
+    unsafe { ptr::copy_nonoverlapping(region(buf, off), (addr + at) as *mut u8, len) };
 }
 
 /// Whole-file lock: `op` 1 shared, 2 exclusive, 8 unlock, | 4

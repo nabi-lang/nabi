@@ -203,6 +203,77 @@ pub extern "C" fn nabi_os_link(dir: i32, target: NabiStr, link: NabiStr, hard: i
     if r < 0 { -e } else { 0 }
 }
 
+/// The target of the symbolic link `path` under `dir` (`readlinkat`)
+/// into `buf[off..off + len]`: its full length or `-errno`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_readlink(
+    dir: i32,
+    path: NabiStr,
+    buf: *mut u8,
+    off: usize,
+    len: usize,
+) -> isize {
+    let mut t = [0u8; PATH_MAX + 1];
+    // SAFETY: `path` is a C string; `t` is writable for its length.
+    let (n, e) = native(|| unsafe {
+        libc::readlinkat(at(dir), cs(path).p(), t.as_mut_ptr().cast(), t.len())
+    });
+    if n < 0 {
+        return -(e as isize);
+    }
+    put(buf, off, len, &t[..n as usize])
+}
+
+/// Set the access and modification times of `fd` (`>= 0`, `futimens`)
+/// or of `path` under `dir` (`utimensat`; `follow == 0`: a final
+/// symlink itself). `t`: a `GcBuf<i64>` of `[atime_s, atime_ns,
+/// mtime_s, mtime_ns]`; a negative `ns` leaves that time as it is.
+/// 0 or `-errno`.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_utimes(
+    dir: i32,
+    path: NabiStr,
+    follow: i32,
+    fd: i32,
+    times: *const u8,
+) -> i32 {
+    // SAFETY: the library passes a live `GcBuf<i64>` of 4 elements;
+    // GC payloads are 8-aligned.
+    #[allow(clippy::cast_ptr_alignment)]
+    let v = unsafe { core::slice::from_raw_parts(times.add(HEADER_SIZE).cast::<i64>(), 4) };
+    let ts = |s: i64, ns: i64| {
+        // SAFETY: zeroed `timespec` is valid; its fields are set below.
+        let mut x: libc::timespec = unsafe { core::mem::zeroed() };
+        x.tv_sec = s as libc::time_t;
+        x.tv_nsec = if ns < 0 { libc::UTIME_OMIT } else { ns as _ };
+        x
+    };
+    let pair = [ts(v[0], v[1]), ts(v[2], v[3])];
+    let flags = if follow != 0 {
+        0
+    } else {
+        libc::AT_SYMLINK_NOFOLLOW
+    };
+    // Linux returns 0 for two UTIME_OMIT before looking the path up, so
+    // that case stats instead: a missing path fails on every OS.
+    let none = v[1] < 0 && v[3] < 0;
+    // SAFETY: two valid timespecs; `path` is a C string; `st` is written
+    // by the call.
+    let (r, e) = native(|| unsafe {
+        let mut st: libc::stat = core::mem::zeroed();
+        if none && fd >= 0 {
+            libc::fstat(fd, &raw mut st)
+        } else if none {
+            libc::fstatat(at(dir), cs(path).p(), &raw mut st, flags)
+        } else if fd >= 0 {
+            libc::futimens(fd, pair.as_ptr())
+        } else {
+            libc::utimensat(at(dir), cs(path).p(), pair.as_ptr(), flags)
+        }
+    });
+    if r < 0 { -e } else { 0 }
+}
+
 /// Open `path` under `dir` for listing: a `DIR*` (its address, zero
 /// extended: a 32-bit one may have the top bit set) or `-errno`. The
 /// address may read as negative too: Android tags the top byte of heap

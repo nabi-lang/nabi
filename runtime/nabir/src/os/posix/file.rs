@@ -263,6 +263,54 @@ pub const extern "C" fn nabi_os_mmap(_fd: i32, _len: usize, _offset: u64) -> i64
     UNSUPPORTED as i64
 }
 
+/// A writable shared mapping of `len` bytes of `fd` (open for reading
+/// and writing) at `offset`: its address, or `-errno`.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_mmap_mut(fd: i32, len: usize, offset: u64) -> i64 {
+    if len == 0 {
+        return -i64::from(libc::EINVAL);
+    }
+    // SAFETY: a fresh mapping; the kernel picks the address.
+    let (p, e) = native(|| unsafe {
+        libc::mmap(
+            core::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            fd,
+            offset as libc::off_t,
+        )
+    });
+    if p == libc::MAP_FAILED {
+        -i64::from(e)
+    } else {
+        p as i64
+    }
+}
+
+#[cfg(target_os = "wasi")]
+#[unsafe(no_mangle)]
+pub const extern "C" fn nabi_os_mmap_mut(_fd: i32, _len: usize, _offset: u64) -> i64 {
+    UNSUPPORTED as i64
+}
+
+/// Write a writable mapping's changed pages back to its file (`msync`,
+/// waiting for the writes). `fd` is unused (Windows flushes it too).
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_os_msync(addr: usize, len: usize, _fd: i32) -> i32 {
+    // SAFETY: `addr..addr + len` is a mapping from `nabi_os_mmap_mut`.
+    let (r, e) = native(|| unsafe { libc::msync(addr as *mut libc::c_void, len, libc::MS_SYNC) });
+    if r < 0 { -e } else { 0 }
+}
+
+#[cfg(target_os = "wasi")]
+#[unsafe(no_mangle)]
+pub const extern "C" fn nabi_os_msync(_addr: usize, _len: usize, _fd: i32) -> i32 {
+    UNSUPPORTED
+}
+
 /// Unmap a `nabi_os_mmap` region: 0 or `-errno`.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
@@ -292,6 +340,23 @@ pub const unsafe extern "C" fn nabi_os_mmap_copy(
 ) {
     // SAFETY: caller contract.
     unsafe { core::ptr::copy_nonoverlapping((addr + at) as *const u8, region(buf, off), len) };
+}
+
+/// Copy `buf[off..off + len]` to `addr + at`.
+///
+/// # Safety
+/// `addr + at .. + len` must be mapped writable; `buf` a live
+/// `GcBuf<u8>` with at least `off + len` bytes.
+#[unsafe(no_mangle)]
+pub const unsafe extern "C" fn nabi_os_mmap_store(
+    addr: usize,
+    at: usize,
+    buf: *mut u8,
+    off: usize,
+    len: usize,
+) {
+    // SAFETY: caller contract.
+    unsafe { core::ptr::copy_nonoverlapping(region(buf, off), (addr + at) as *mut u8, len) };
 }
 
 /// `flock`: `op` 1 shared, 2 exclusive, 8 unlock, | 4 non-blocking.

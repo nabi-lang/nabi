@@ -1,0 +1,68 @@
+// needs: posix-fs
+// only-os: macos linux windows
+// expect-exit: 0
+// expect-stdout:
+// created: a.txt
+// modified: a.txt
+// removed: a.txt
+// recursive: b.txt
+// file modified: true
+
+// A `Watcher` reports changes under a directory (with `recursive`, under
+// new subdirectories too) or to one file. Each wait loops over `next`
+// until the change shows up; a watchdog ends the run if it never does,
+// so no step assumes how long the OS takes.
+use std::fs;
+use std::fs::{TempDir, WatchEvent, WatchKind, Watcher};
+use std::process;
+use core::io::IoError;
+
+/// Whether `evs` has one of `kind` for a path named `name`.
+fn has(evs: List<WatchEvent>, kind: WatchKind, name: str) -> bool {
+    for e in evs {
+        if e.kind == kind && (e.path.file_name() ?? "") == name { return true; }
+    }
+    false
+}
+
+async fn main() throws (IoError) {
+    _ = task::spawn(async {
+        await task::sleep(Duration::secs(60));
+        println("watchdog: no event within 60 s");
+        process::exit(2);
+    });
+    let dir = try TempDir::new();
+    let w = try Watcher::new(dir.path(), debounce: Duration::ms(10));
+    try fs::write(dir.join("a.txt"), "1");
+    while !has(try await w.next(), WatchKind::Created, "a.txt") {}
+    println("created: a.txt");
+    try fs::write(dir.join("a.txt"), "22");
+    while !has(try await w.next(), WatchKind::Modified, "a.txt") {}
+    println("modified: a.txt");
+    try fs::remove_file(dir.join("a.txt"));
+    while !has(try await w.next(), WatchKind::Removed, "a.txt") {}
+    println("removed: a.txt");
+    w.close();
+
+    let r = try Watcher::new(dir.path(), recursive: true, debounce: Duration::ms(10));
+    try fs::create_dir(dir.join("sub"));
+    try fs::create_dir(dir.join("sub") / "deeper");
+    try fs::write(dir.join("sub") / "deeper" / "b.txt", "b");
+    while !has(try await r.next(), WatchKind::Created, "b.txt") {}
+    println("recursive: b.txt");
+    r.close();
+
+    let file = dir.join("c.txt");
+    try fs::write(file, "c");
+    let one = try fs::watch(file);
+    try fs::write(file, "cc");
+    let seen = false;
+    while !seen {
+        for e in try await one.next() {
+            if e.kind == WatchKind::Modified && e.path.as_str() == file.as_str() { seen = true; }
+        }
+    }
+    println(f"file modified: {seen}");
+    one.close();
+    try dir.close();
+}
