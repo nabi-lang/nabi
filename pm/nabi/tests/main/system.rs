@@ -368,6 +368,7 @@ fn main() {
 
 /// clang's side: `__int128` in registers, split past them, on the
 /// stack, in a struct; and calls back.
+#[cfg(unix)]
 const C_ABI: &str = r"typedef __int128 i128;
 i128 c_skew(long a, i128 b) { return b * 3 + a; }
 i128 c_late(long a, long b, long c, long d, long e, long f, long g, i128 h) {
@@ -394,6 +395,7 @@ _Thread_local long c_tls = 40;
 ";
 
 /// nabicc's side. Expected values are clang's.
+#[cfg(unix)]
 const C_WIDE: &str = r#"#include <alloca.h>
 #include <string.h>
 
