@@ -327,6 +327,7 @@ impl Repl {
             }
         }
         self.state = next;
+        self.last = Some(Last::Items(new.iter().map(Item::code_name).collect()));
         true
     }
 
@@ -471,6 +472,7 @@ impl Repl {
             }
         };
         lap.mark("front end");
+        let shown = show.zip(fmt).map(|(n, f)| f.text(n));
         let it = show.is_some() && !self.defines("it");
         let new = self
             .keep(&mut r, may_drop, it)
@@ -548,6 +550,11 @@ impl Repl {
             let stored = stored.map(|t| nabic_tools::analysis::public_paths(&m.hir, t));
             self.any_types.extend(stored.filter(visible));
         }
+        self.last = Some(Last::Cell {
+            input: self.input.clone(),
+            body: cell.to_owned(),
+            show: shown,
+        });
         // A rich value went out as `display_data` already.
         Ok(show
             .filter(|_| fmt != Some(Fmt::Rich))

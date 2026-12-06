@@ -83,6 +83,14 @@ impl Bench {
     }
 }
 
+/// Measure `f` as a `#[bench]` fn's `b.iter(f)` does and print its line
+/// under `name`: the REPL's `:bench`. `iters` 0 calibrates.
+#[doc(hidden)]
+pub fn measure<T>(name: str, iters: i64, samples: i64, f: fn() -> T) {
+    let b = Bench::new(name, iters, samples, true, name.len());
+    b.iter(f);
+}
+
 // Run `f` `iters` times, discarding each black-boxed result; elapsed ns.
 fn run<T>(f: fn() -> T, iters: i64) -> i64 {
     let t0 = unsafe { nabi_time_now_ns() };

@@ -94,6 +94,15 @@ impl Repl {
                 }
                 eprintln!("[repl] total: {:.1}ms", t.elapsed().as_secs_f64() * 1e3);
             }
+            ":emit" if arg.is_empty() => needs("a form", "asm"),
+            ":emit" => {
+                let (form, name) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+                self.emit(form, name.trim());
+            }
+            ":mir" => self.emit("mir", arg),
+            ":asm" => self.emit("asm", arg),
+            ":bench" if arg.is_empty() => needs("an expression", "fib(20)"),
+            ":bench" => self.bench(arg),
             ":vars" => self.vars(),
             ":load" if arg.is_empty() => needs("a file", "prog.nabi"),
             ":load" if std::path::Path::new(arg).is_dir() => eprintln!(
@@ -134,6 +143,7 @@ impl Repl {
         self.statics.clear();
         self.any_types.clear();
         self.history.clear();
+        self.last = None;
         if let Some(p) = self.prelude.clone() {
             self.run_prelude(&p);
         }

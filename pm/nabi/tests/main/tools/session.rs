@@ -978,6 +978,115 @@ pub(crate) fn load_of_saved_session_keeps_redeclared_binding() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `:mir`, `:asm`, `:emit` of the last cell and of named functions (a
+/// type's methods, a generic's instance), at the `:opt` level, and
+/// `:bench`; asm is checked for its shape, which each host writes its
+/// own way.
+#[test]
+#[cfg_attr(
+    not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            not(target_env = "musl"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        windows
+    )),
+    ignore = "the REPL host runs on arm64 macOS, Linux glibc and Windows (arm64, x86_64)"
+)]
+fn repl_emits_code_and_benches() {
+    let env = setup();
+    let nabir = env.nabir.display().to_string();
+    let input = "\
+struct P { x: i32 }
+impl P { fn get(self) -> i32 { self.x } }
+:mir
+println(\"#twice\")
+fn twice(x: i32) -> i32 { x * 2 }
+fn id<T>(x: T) -> T { x }
+twice(21)
+:mir
+println(\"#mir twice\")
+:mir twice
+println(\"#asm twice\")
+:asm twice
+println(\"#listing P\")
+:emit listing P
+println(\"#asm id\")
+:asm id::<i64>
+:opt 2
+println(\"#O2\")
+:emit asm twice
+:asm id
+:mir nope
+:emit obj
+println(\"#bench\")
+:bench --iters=10 --samples=3 twice(it)
+it
+";
+    let out = piped(NABI, &["repl", "--nabir", &nabir], input);
+    let stdout = text(&out.stdout);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    // Each part, by the marker line before it.
+    let part = |mark: &str| -> &str {
+        let at = stdout.find(&format!("{mark}\n")).expect(mark) + mark.len() + 1;
+        let end = stdout[at..]
+            .find("\n#")
+            .map_or(stdout.len(), |e| at + e + 1);
+        &stdout[at..end]
+    };
+    // The lines that start a function: MIR's `fn`, a listing's `<symbol>:`.
+    let heads = |text: &str| {
+        text.lines()
+            .filter(|l| l.starts_with("fn ") || l.starts_with('<'))
+            .count()
+    };
+    // The items the last cell defined: `P`'s method.
+    let items = &stdout[..stdout.find("#twice\n").expect("#twice")];
+    assert!(items.starts_with("fn P__get("), "{items}");
+    assert_eq!(heads(items), 1, "{items}");
+    // The last cell: its own code, not what it calls.
+    let cell = part("#twice");
+    assert!(cell.starts_with("42\nfn main("), "{cell}");
+    assert_eq!(heads(cell), 1, "{cell}");
+    let mir = part("#mir twice");
+    assert!(mir.starts_with("fn twice(_0: i32) -> i32 {"), "{mir}");
+    assert_eq!(heads(mir), 1, "{mir}");
+    // One function: its label, then instructions down to a return.
+    for (mark, name) in [("#asm twice", "twice"), ("#asm id", "id"), ("#O2", "twice")] {
+        let asm = part(mark);
+        let first = asm.lines().next().unwrap_or("");
+        assert!(
+            first.ends_with(':') && first.contains(name),
+            "{mark}: {asm}"
+        );
+        assert!(!asm.contains("main"), "{mark}: {asm}");
+        assert!(
+            asm.lines().any(|l| l.trim_start().starts_with("ret")),
+            "{mark}: {asm}"
+        );
+    }
+    let listing = part("#listing P");
+    let first = listing.lines().next().unwrap_or("");
+    assert!(first.starts_with('<') && first.contains("get"), "{listing}");
+    assert_eq!(heads(listing), 1, "{listing}");
+    // The median +/- its spread under the expression; the session's `it`
+    // stays.
+    let bench = part("#bench");
+    assert!(bench.starts_with("  twice(it)  "), "{bench}");
+    assert!(bench.contains(" +/- "), "{bench}");
+    assert!(bench.ends_with("\n42\n"), "{bench}");
+    for e in [
+        "error: `id` is generic: name an instance, `:asm id::<i64>`",
+        "error: the session defines no `nope`",
+        "error: `:emit` takes mir, asm, listing, not `obj`",
+    ] {
+        assert!(stderr.contains(e), "{e}: {stderr}");
+    }
+}
+
 /// `:save` marks a throwing call with the `try` its cell did without:
 /// `nabi run` of the script works.
 #[test]

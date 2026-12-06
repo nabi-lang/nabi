@@ -424,6 +424,23 @@ pub(crate) fn completion_inspect_history(
     assert_eq!(types[0].get("text").as_str(), Some("while"), "{reply}");
     assert_eq!(types[0].get("type").as_str(), Some("keyword"), "{reply}");
     assert_eq!(types[0].get("start"), &Json::num(0), "{reply}");
+    // A command, and `:emit`'s form.
+    for (code, want, start) in [(":as", ":asm", 0), (":emit li", "listing", 6)] {
+        let (_, reply, _) = request(
+            shell,
+            "complete_request",
+            Json::obj([
+                ("code", Json::str(code)),
+                ("cursor_pos", Json::num(code.len() as u32)),
+            ]),
+        );
+        assert_eq!(
+            reply.get("matches"),
+            &Json::Arr(vec![Json::str(want)]),
+            "{reply}"
+        );
+        assert_eq!(reply.get("cursor_start"), &Json::num(start), "{reply}");
+    }
     let inspect = |pos: u32| {
         Json::obj([
             ("code", Json::str("1 + x + nope")),
