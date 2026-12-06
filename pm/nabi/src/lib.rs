@@ -13,7 +13,7 @@
 //! $NABI_HOME/toolchains/<version>-<triple>/
 //!                                    a toolchain: bin/{nabi,nabic,nabils}, lib/
 //! $NABI_HOME/cache/git/               shared git cache (see `git`)
-//! $NABI_HOME/cache/registry/          registry index clones (see `registry`), source archives (`archive`)
+//! $NABI_HOME/cache/registry/          registry index clones and sparse index files (see `registry`), source archives (`archive`)
 //! $NABI_HOME/cache/native/            native packages, by SHA-256 (see `native`)
 //! $NABI_HOME/cache/advisories/        each index's advisory list, for an hour (see `audit`)
 //! $NABI_HOME/components.nabion         optional parts `nabi component` added (see `component`)

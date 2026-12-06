@@ -4,24 +4,36 @@
 //! $NABI_HOME/cache/git/db/<repo>-<hash of url>/   bare clone, one per url
 //! $NABI_HOME/cache/git/checkouts/<commit>/        a commit's files
 //! $NABI_HOME/cache/registry/db/<repo>-<hash>/     bare clone of a registry index
+//! $NABI_HOME/cache/registry/sparse/<name>-<hash>/ files of a sparse index (see `sparse`)
 //! ```
 //!
-//! All through the `git` CLI.
+//! All through the `git` CLI, but a sparse index's files through curl.
 
 // `^{commit}` / `^{tree}` are git revision syntax, not format arguments.
 #![allow(clippy::literal_string_with_formatting_args)]
 
 use crate::manifest::GitRef;
+use crate::sparse;
 use nabic_core::hash::fnv;
 use nabic_core::term::{self, Role, Stream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub struct Cache {
     root: PathBuf,
     /// `(url, mirror)`: fetch `url` from `mirror` (`registry::sources`);
     /// the clone stays keyed by `url`.
     replace: Vec<(String, String)>,
+    live: Mutex<Live>,
+}
+
+/// Sparse indexes fetched in this run, and the files read from them
+/// since: a file of one is fetched once, when first read.
+#[derive(Default)]
+struct Live {
+    urls: Vec<String>,
+    read: Vec<(String, String)>,
 }
 
 /// `git -C dir args..` in a working tree (a package's, an index checkout's).
@@ -82,6 +94,7 @@ impl Cache {
         Self {
             root: home.join("cache/git"),
             replace: Vec::new(),
+            live: Mutex::default(),
         }
     }
 
@@ -91,7 +104,19 @@ impl Cache {
         Self {
             root: home.join("cache/registry"),
             replace,
+            live: Mutex::default(),
         }
+    }
+
+    /// The cached files of `url` and where they are fetched from, when it
+    /// (or its mirror) is a sparse index.
+    fn sparse<'a>(&'a self, url: &'a str) -> Option<(PathBuf, &'a str)> {
+        let base = sparse::base(self.remote(url))?;
+        Some((self.root.join("sparse").join(dir_name(url)), base))
+    }
+
+    fn live(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Where `url` is fetched from.
@@ -103,11 +128,31 @@ impl Cache {
     }
 
     pub fn has(&self, url: &str) -> bool {
-        self.db(url).join("HEAD").is_file()
+        match self.sparse(url) {
+            Some((dir, _)) => dir.join("config.nabion").is_file(),
+            None => self.db(url).join("HEAD").is_file(),
+        }
     }
 
     /// File `path` at the fetched HEAD of `url`, or `None` when absent.
+    /// Of a sparse index fetched in this run, the file is fetched first.
     pub fn show(&self, url: &str, path: &str) -> Result<Option<String>, String> {
+        if let Some((dir, base)) = self.sparse(url) {
+            let key = (url.to_owned(), path.to_owned());
+            let fresh = {
+                let mut live = self.live();
+                let fresh = live.urls.iter().any(|u| u == url) && !live.read.contains(&key);
+                if fresh {
+                    live.read.push(key);
+                }
+                fresh
+            };
+            return if fresh {
+                sparse::get(&dir, base, path, url)
+            } else {
+                sparse::read(&dir, path)
+            };
+        }
         let db = self.db(url);
         let spec = format!("refs/nabi/HEAD:{path}");
         if git(&db, &["cat-file", "-e", &spec], None).is_err() {
@@ -117,7 +162,11 @@ impl Cache {
     }
 
     /// Every file path at the fetched HEAD of `url`.
+    /// Of a sparse index, those cached.
     pub fn files(&self, url: &str) -> Result<Vec<String>, String> {
+        if let Some((dir, _)) = self.sparse(url) {
+            return Ok(sparse::files(&dir));
+        }
         let out = git(
             &self.db(url),
             &["ls-tree", "-r", "--name-only", "refs/nabi/HEAD"],
@@ -127,23 +176,26 @@ impl Cache {
     }
 
     fn db(&self, url: &str) -> PathBuf {
-        let base = url
-            .trim_end_matches('/')
-            .rsplit(['/', ':', '\\'])
-            .next()
-            .unwrap_or("repo")
-            .trim_end_matches(".git");
-        let base: String = base
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-            .collect();
-        self.root
-            .join("db")
-            .join(format!("{base}-{:016x}", fnv(url.as_bytes())))
+        self.root.join("db").join(dir_name(url))
     }
 
     /// Bring the bare clone of `url` up to date (branches, tags, HEAD).
+    /// Of a sparse index, fetch its `config.nabion`; its other files are
+    /// fetched as they are read.
     pub fn fetch(&self, url: &str) -> Result<(), String> {
+        if let Some((dir, base)) = self.sparse(url) {
+            if sparse::get(&dir, base, "config.nabion", url)?.is_none() {
+                return Err(format!(
+                    "cannot fetch {url}: {base}/config.nabion is not there (not a sparse index; \
+                     check the url)"
+                ));
+            }
+            let mut live = self.live();
+            live.urls.push(url.to_owned());
+            live.read.push((url.to_owned(), "config.nabion".to_owned()));
+            drop(live);
+            return Ok(());
+        }
         let db = self.db(url);
         if !db.join("HEAD").is_file() {
             std::fs::create_dir_all(&db).map_err(|e| format!("{}: {e}", db.display()))?;
@@ -297,4 +349,19 @@ impl Cache {
         let _ = std::fs::remove_file(&index);
         tree
     }
+}
+
+/// `<last name>-<hash of url>`: the cache directory of `url`.
+fn dir_name(url: &str) -> String {
+    let base = url
+        .trim_end_matches('/')
+        .rsplit(['/', ':', '\\'])
+        .next()
+        .unwrap_or("repo")
+        .trim_end_matches(".git");
+    let base: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .collect();
+    format!("{base}-{:016x}", fnv(url.as_bytes()))
 }

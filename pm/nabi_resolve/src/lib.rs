@@ -8,6 +8,7 @@ pub mod git;
 pub mod native;
 pub mod registry;
 pub mod resolve;
+pub mod sparse;
 pub mod vendor;
 
 use nabi_manifest::{VERSION, lock, manifest, platform, semver, skipped, warn_once, workspace};
