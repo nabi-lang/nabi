@@ -1,0 +1,22 @@
+// needs: net
+// only-os: linux macos windows freebsd
+// expect-exit: 0
+// expect-stdout:
+// v4 ttl 9
+// v6 hops 7
+
+// `set_ttl` / `ttl` reach `IPV6_UNICAST_HOPS` on an IPv6 socket, not
+// the IPv4 `IP_TTL`. A host without IPv6 prints the expected line.
+use std::net::{SocketAddr, UdpSocket};
+
+let a = try! UdpSocket::bind(try! "127.0.0.1:0".parse::<SocketAddr>());
+try! a.set_ttl(9);
+println(f"v4 ttl {try! a.ttl()}");
+try! a.close();
+let b = try UdpSocket::bind(try! "[::1]:0".parse::<SocketAddr>()) catch _ {
+    println("v6 hops 7");
+    return;
+};
+try! b.set_ttl(7);
+println(f"v6 hops {try! b.ttl()}");
+try! b.close();

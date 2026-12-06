@@ -682,9 +682,9 @@ impl Socket {
     /// `SO_SNDBUF`, as the OS reports it.
     pub fn send_buffer_size(self) throws (IoError) -> usize { (try self.sock.getopt(10)) as usize }
 
-    /// `IP_TTL` of an IPv4 socket.
+    /// `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn set_ttl(self, ttl: u32) throws (IoError) { try self.sock.setopt(11, ttl as i64); }
-    /// `IP_TTL`.
+    /// `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn ttl(self) throws (IoError) -> u32 { (try self.sock.getopt(11)) as u32 }
 
     /// `IPV6_V6ONLY`: an IPv6 socket that takes no IPv4 traffic.

@@ -125,9 +125,9 @@ impl TcpStream {
         }
     }
 
-    /// Set `IP_TTL`.
+    /// Set `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn set_ttl(self, ttl: u32) throws (IoError) { try self.sock.setopt(11, ttl as i64); }
-    /// `IP_TTL`.
+    /// `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn ttl(self) throws (IoError) -> u32 { (try self.sock.getopt(11)) as u32 }
 
     /// Make a blocking read throw `TimedOut` after `dur`; `none` waits forever.
@@ -591,9 +591,9 @@ impl TcpListener {
     /// The bound address (the port picked when bound to port 0).
     pub fn local_addr(self) throws (IoError) -> SocketAddr { try self.sock.addr(0) }
 
-    /// Set `IP_TTL`.
+    /// Set `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn set_ttl(self, ttl: u32) throws (IoError) { try self.sock.setopt(11, ttl as i64); }
-    /// `IP_TTL`.
+    /// `IP_TTL`, or `IPV6_UNICAST_HOPS` on an IPv6 socket.
     pub fn ttl(self) throws (IoError) -> u32 { (try self.sock.getopt(11)) as u32 }
 
     /// A second descriptor on the same socket (`dup`).
