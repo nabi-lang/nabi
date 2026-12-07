@@ -4,6 +4,7 @@
 //! are tested in `nabic_tools`.)
 
 mod bindgen;
+mod debug;
 mod dev;
 mod doc;
 mod fix;

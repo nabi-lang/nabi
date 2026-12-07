@@ -115,7 +115,18 @@ def summary(v, _dict):
     a = active(v)
     if a is None:
         return "<invalid discriminant>"
-    return variant_name(v.GetType().GetCanonicalType().GetName(), a[1].GetName())
+    name = v.GetType().GetCanonicalType().GetName()
+    variant = variant_name(name, a[1].GetName())
+    if name.endswith(" | none") and variant != "none":
+        # `T | none` holding a value: the value.
+        s = v.GetNonSyntheticValue()
+        value = s.GetChildAtIndex(0).GetChildMemberWithName(a[0]).GetChildMemberWithName("value")
+        if value.GetNumChildren() == 1:
+            x = child(s, value.GetChildAtIndex(0))
+            text = x.GetSummary() or x.GetValue()
+            if text:
+                return text
+    return variant
 
 
 def read_uint(v, addr, size):

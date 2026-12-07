@@ -30,6 +30,7 @@ mod add;
 mod audit;
 mod cc;
 mod component;
+mod debug;
 mod delegate;
 mod deps;
 mod env;
@@ -464,6 +465,7 @@ fn run(g: &Global, cmd: &str, pre: &[String], post: &[String]) -> i32 {
         "vendor" => vendor::cmd_vendor(g, post),
         "owner" => owner::cmd_owner(g, post),
         "watch" => watch::cmd_watch(g, post),
+        "debug" => debug::cmd_debug(g, post),
         "search" => cmd_search(g, post),
         "audit" => audit::cmd_audit(g, post),
         "publish" => cmd_publish(g, post),

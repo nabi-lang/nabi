@@ -84,7 +84,7 @@ fn symbol(sym: &str) -> Option<Demangled> {
 
 /// `text` with each Nabi symbol in it replaced by its one-line name;
 /// everything else as it was.
-fn demangle_text(text: &str) -> String {
+pub(crate) fn demangle_text(text: &str) -> String {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$';
     let mut out = String::with_capacity(text.len());
     let mut rest = text;

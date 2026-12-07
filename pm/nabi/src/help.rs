@@ -104,6 +104,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "env",
             "jupyter",
             "lsp",
+            "debug",
             "completions",
             "cc",
             "bindgen",
@@ -832,6 +833,29 @@ accepted and changes nothing. In nabi.nabion and nabi.lock it completes
 keys, and package names, versions and features from the cached index
 (what `nabi search --offline` reads); it never fetches.",
         examples: &[("{tool} lsp", "serve on stdio")],
+        ..CmdHelp::EMPTY
+    },
+    CmdHelp {
+        name: "debug",
+        summary: "run the debug adapter",
+        usage: &["debug [--debugger lldb|gdb] [--adapter <path>] [--check]"],
+        about: "\
+The Debug Adapter Protocol server, on standard input and output. Editors
+start it. It runs the system's debug adapter, lldb-dap (or else gdb 14+
+with `-i dap`), with Nabi's formatters loaded. A launch configuration's
+\"program\" is an executable built with debug info, a .nabi file or a
+package directory; a file or package is built first (\"buildArgs\": more
+`nabi build` options). The \"panic\" exception filter stops where the
+program panics.",
+        examples: &[
+            ("nabi debug", "serve on stdio"),
+            ("nabi debug --check", "print the debugger it would run"),
+        ],
+        flags: &[
+            ("--debugger lldb|gdb", "use that debugger only"),
+            ("--adapter <path>", "the debug adapter to run"),
+            ("--check", "print the debugger and its path, then exit"),
+        ],
         ..CmdHelp::EMPTY
     },
     CmdHelp {

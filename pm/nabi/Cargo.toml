@@ -28,6 +28,7 @@ nabic_target = { workspace = true }
 nabic_tools = { workspace = true }
 nabicc_bindgen = { workspace = true }
 nabils = { workspace = true }
+nabils_protocol = { workspace = true }
 nabirepl = { workspace = true }
 nabirepl_jupyter = { workspace = true }
 

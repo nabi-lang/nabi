@@ -32,6 +32,7 @@ dependencies = [
  "nabicc_bindgen",
  "nabild",
  "nabils",
+ "nabils_protocol",
  "nabirepl",
  "nabirepl_jupyter",
 ]
