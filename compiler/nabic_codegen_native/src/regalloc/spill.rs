@@ -482,8 +482,7 @@ pub(crate) fn split_ranges(f: &mut Func, lv: &Live, sp: &Spills, copies: &mut Ve
         });
     }
     // Per edge, the copies out of loops first, then those into them.
-    let mut edges: std::collections::BTreeMap<(usize, usize), (Vec<Inst>, Vec<Inst>)> =
-        std::collections::BTreeMap::new();
+    let mut edges = Edges::new();
     for &(v, n) in &out_of {
         let (h, body) = &loops[n];
         let (k, m, t) = temp(f, v, copies);
@@ -523,6 +522,24 @@ pub(crate) fn split_ranges(f: &mut Func, lv: &Live, sp: &Spills, copies: &mut Ve
             }
         }
     }
+    place(f, cfg, &pred, edges, before, after);
+    true
+}
+
+/// Copies on edges, `(pred, succ)` -> (copies out of a region, copies
+/// into one), and before / after instructions, put in `f`: an edge's
+/// copies at the end of its source when it has no other successor, at
+/// the start of its target when that has no other predecessor, else in a
+/// block of their own at the end of `f` (which must not fall off its
+/// end), the branch sent there.
+pub(crate) fn place(
+    f: &mut Func,
+    cfg: &Cfg,
+    pred: &[Vec<usize>],
+    edges: Edges,
+    mut before: HashMap<usize, Vec<Inst>>,
+    mut after: HashMap<usize, Vec<Inst>>,
+) {
     let mut tail = Vec::new();
     for ((p, s), (outs, ins)) in edges {
         let mut code = outs;
@@ -530,7 +547,7 @@ pub(crate) fn split_ranges(f: &mut Func, lv: &Live, sp: &Spills, copies: &mut Ve
         let last = cfg.end(p) - 1;
         let start = cfg.starts[s];
         if cfg.succ[p].iter().all(|&x| x == s) {
-            if matches!(f.insts[last], Inst::Jmp(_)) {
+            if matches!(f.insts[last], Inst::Jmp(_) | Inst::Br { .. }) {
                 before.entry(last).or_default().extend(code);
             } else {
                 after.entry(last).or_default().extend(code);
@@ -584,8 +601,10 @@ pub(crate) fn split_ranges(f: &mut Func, lv: &Live, sp: &Spills, copies: &mut Ve
         }
     }
     f.insts.extend(tail);
-    true
 }
+
+/// Copies per edge (`place`).
+pub(crate) type Edges = std::collections::BTreeMap<(usize, usize), (Vec<Inst>, Vec<Inst>)>;
 
 pub(crate) const fn t_slot(m: Mem) -> Slot {
     match m {

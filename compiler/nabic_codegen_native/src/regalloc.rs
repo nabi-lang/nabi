@@ -5,22 +5,28 @@
 //! debugger. GC roots are always addressed (the shadow-stack frame holds
 //! their address), so no root ever lives in a register: what a collection
 //! reads and rewrites stays in memory. Candidates get liveness over the
-//! LIR's control flow, one interval each (first to last point live), and
-//! a linear scan over the ISA's register file: an interval live across a
-//! call takes a callee-saved register, any other prefers a caller-saved
-//! one the emitter never touches. Uses weigh by how often their block
-//! runs (`Cfg::freqs`: static branch probabilities, loops). When
-//! registers run out, the candidate of least weighted use stays in its
-//! slot, or is split (`split_ranges`): a temporary carries it around the
-//! calls it lives across or through a loop that hardly uses it, and the
-//! value itself takes a register where it is used. The emitter reads and
-//! writes an allocated part in its register instead of the frame. On a
-//! 32-bit target an 8-byte integer part may take two registers, low word
-//! first, when it is used often enough to pay for both ([`PAIR_MIN`]).
+//! LIR's control flow, an interval each that is a list of ranges, holes
+//! where the value is dead (`ranges`), and a scan over the ISA's register
+//! file, hottest first: a value takes the first register whose values'
+//! ranges miss its own, so one may live in another's hole. A value live
+//! across a call takes a callee-saved register, any other prefers a
+//! caller-saved one the emitter never touches. Uses weigh by how often
+//! their block runs (`Cfg::freqs`: static branch probabilities, loops).
+//! When registers run out, the candidate of least weighted use stays in
+//! its slot, or is split: a temporary carries it around the calls it
+//! lives across or through a loop that hardly uses it, and the value
+//! itself takes a register where it is used (`split_ranges`); or a
+//! temporary carries it through a block or loop that uses it where a
+//! register has a hole, copied on the edges in and out (`split_holes`).
+//! The emitter reads and writes an allocated part in its register instead
+//! of the frame. On a 32-bit target an 8-byte integer part may take two
+//! registers, low word first, when it is used often enough to pay for
+//! both ([`PAIR_MIN`]).
 
 mod anchor;
 mod assign;
 mod cfg;
+mod hole;
 mod live;
 mod rewrite;
 mod spill;
@@ -28,6 +34,7 @@ mod spill;
 pub(crate) use crate::regalloc::anchor::*;
 pub(crate) use crate::regalloc::assign::*;
 pub(crate) use crate::regalloc::cfg::*;
+pub(crate) use crate::regalloc::hole::*;
 pub(crate) use crate::regalloc::live::*;
 pub(crate) use crate::regalloc::rewrite::*;
 pub(crate) use crate::regalloc::spill::*;
@@ -659,9 +666,21 @@ fn prepare_code(f: &Func, regs: &Regs, kill: &dyn Fn(&Inst) -> u64) -> (Func, Al
         let mut copies = Vec::new();
         let lv = split_cold(&mut g, regs, lv, &mut copies);
         let lv = lv.unwrap_or_else(|| live(&g, regs));
-        let (mut a, sp) = allocate_with(&g, regs, &lv, &fq, &copies, kill);
+        let (mut a, mut sp) = allocate_with(&g, regs, &lv, &fq, &copies, kill);
+        let mut lv = lv;
         if sp.spill.iter().any(|&x| x) && split_ranges(&mut g, &lv, &sp, &mut copies) {
-            a = allocate_with(&g, regs, &live(&g, regs), &fq, &copies, kill).0;
+            lv = live(&g, regs);
+            (a, sp) = allocate_with(&g, regs, &lv, &fq, &copies, kill);
+        }
+        if sp.spill.iter().any(|&x| x) {
+            // Kept only when every temporary got its register.
+            let from = g.slots.len() as Slot;
+            if let Some(h) = split_holes(&g, regs, &lv, &sp, &mut copies) {
+                let b = allocate_with(&h, regs, &live(&h, regs), &fq, &copies, kill).0;
+                if (from..h.slots.len() as Slot).all(|t| b.get(Mem::Frame(t, 0)).is_some()) {
+                    (g, a) = (h, b);
+                }
+            }
         }
         if cache.is_empty() {
             return (g, a);
@@ -1353,5 +1372,253 @@ mod tests {
         )));
         let (h, a) = prepare(&f, &T);
         assert!(a.get(m(3)).is_some(), "{:?}", h.insts);
+    }
+
+    /// One caller-saved register and nothing else.
+    const ONE: Regs = Regs {
+        int_saved: &[],
+        int_free: &[9],
+        int_arg: &[],
+        ..T
+    };
+
+    /// A value's ranges have a hole where it is dead; another value
+    /// lives in it, in the same register.
+    #[test]
+    fn hole_reuse() {
+        let f = func(
+            4,
+            vec![
+                add(0, V::I(1), V::I(2)),
+                add(0, V::M(m(0)), V::I(1)),
+                add(1, V::I(3), V::I(4)),
+                add(1, V::M(m(1)), V::I(1)),
+                lt(2, m(1)),
+                Inst::Mov {
+                    k: K::I64,
+                    dst: m(0),
+                    src: V::I(7),
+                },
+                add(0, V::M(m(0)), V::I(1)),
+                Inst::Ret {
+                    vals: vec![(int(0), V::M(m(0)))],
+                },
+            ],
+        );
+        let lv = live(&f, &T);
+        let (rs, crosses, _) = ranges(&f, &lv, None);
+        let at = |s: Slot| lv.cands.iter().position(|c| c.0 == (s, 0)).unwrap();
+        assert_eq!(rs[at(0)], [(0, 1), (5, 7)]);
+        assert_eq!(rs[at(1)], [(2, 4)]);
+        assert!(!crosses[at(0)]);
+        let a = allocate(&f, &ONE);
+        assert_eq!(a.get(m(0)).map(|r| r.reg), Some(9));
+        assert_eq!(a.get(m(1)).map(|r| r.reg), Some(9));
+    }
+
+    /// A hot loop over `x` (slot 1), then one over `v` (slot 0), which
+    /// lives through both; `x` is dead in the second and written after.
+    /// One register: `x` takes it, `v` stays in memory, and the second
+    /// loop is a hole of the register. The tests (slots 2, 3) are
+    /// addressed: they stay in memory.
+    fn two_loops() -> Func {
+        let mut insts = vec![
+            Inst::Param {
+                part: int(0),
+                dst: m(0),
+            },
+            Inst::Addr {
+                dst: m(4),
+                src: m(2),
+            },
+            Inst::Addr {
+                dst: m(5),
+                src: m(3),
+            },
+            Inst::Mov {
+                k: K::I64,
+                dst: m(1),
+                src: V::I(0),
+            },
+            Inst::Label(0),
+        ];
+        for _ in 0..6 {
+            insts.push(add(1, V::M(m(1)), V::I(1)));
+        }
+        insts.extend([
+            lt(2, m(1)),
+            Inst::Br {
+                c: V::M(m(2)),
+                t: 0,
+                f: 1,
+            },
+            Inst::Label(1),
+            add(0, V::M(m(0)), V::I(1)),
+            add(0, V::M(m(0)), V::I(3)),
+            lt(3, m(0)),
+            Inst::Br {
+                c: V::M(m(3)),
+                t: 1,
+                f: 2,
+            },
+            Inst::Label(2),
+            Inst::Mov {
+                k: K::I64,
+                dst: m(1),
+                src: V::I(5),
+            },
+            add(1, V::M(m(1)), V::M(m(0))),
+            Inst::Ret {
+                vals: vec![(int(0), V::M(m(1)))],
+            },
+        ]);
+        func(6, insts)
+    }
+
+    /// The value left in memory gets a temporary for the loop it is used
+    /// in, which takes the register there: copied in on the edge into
+    /// the loop (a critical edge, split into a block at the end), back on
+    /// the edge out, where the loop wrote it and it is read after.
+    #[test]
+    fn spill_across_hole() {
+        let f = two_loops();
+        let lv = live(&f, &ONE);
+        let fq = Freq::of(&f);
+        let (a, sp) = allocate_with(&f, &ONE, &lv, &fq, &[], &|_| 0);
+        assert_eq!(a.get(m(1)).map(|r| r.reg), Some(9));
+        assert!(a.get(m(0)).is_none());
+        let mut copies = Vec::new();
+        let f = split_holes(&f, &ONE, &lv, &sp, &mut copies).expect("a split");
+        assert_eq!(copies, [((0, 0), (6, 0))]);
+        let t = m(6);
+        let dbg = |x: &[Inst]| format!("{x:?}");
+        let mov = |dst: Mem, src: Mem| Inst::Mov {
+            k: K::I64,
+            dst,
+            src: V::M(src),
+        };
+        // In the loop only the temporary.
+        let label = |f: &Func, l: Label| {
+            f.insts
+                .iter()
+                .position(|i| matches!(i, Inst::Label(x) if *x == l))
+                .unwrap()
+        };
+        let l1 = label(&f, 1);
+        let l2 = label(&f, 2);
+        let mut ms = Vec::new();
+        for i in &f.insts[l1..l2] {
+            mems(i, 8, &mut ms);
+        }
+        assert!(ms.contains(&t) && !ms.contains(&m(0)), "{:?}", f.insts);
+        // Back after the loop, before `v` is read.
+        assert_eq!(
+            dbg(&f.insts[l2 + 1..l2 + 2]),
+            dbg(&[mov(m(0), t)]),
+            "{:?}",
+            f.insts
+        );
+        // The edge in: the first loop's branch sent through a new block.
+        let Inst::Br { f: out, .. } = f.insts[l1 - 1] else {
+            panic!("{:?}", f.insts)
+        };
+        assert_ne!(out, 1);
+        let at = label(&f, out);
+        assert_eq!(
+            dbg(&f.insts[at + 1..at + 3]),
+            dbg(&[mov(t, m(0)), Inst::Jmp(1)])
+        );
+        let b = allocate(&f, &ONE);
+        assert_eq!(b.get(t).map(|r| r.reg), Some(9), "{:?}", f.insts);
+        assert_eq!(b.get(m(1)).map(|r| r.reg), Some(9));
+        assert!(b.get(m(0)).is_none());
+        // `prepare` keeps it: the temporary got its register.
+        let (g, a) = prepare(&two_loops(), &ONE);
+        let n = g.slots.len() as Slot;
+        assert!(a.get(m(0)).is_none());
+        assert!((6..n).any(|s| a.get(m(s)).is_some()), "{:?}", g.insts);
+    }
+
+    /// A loop that leaves a value it neither reads nor writes: nothing
+    /// to copy back on the way out, only in on the way in.
+    #[test]
+    fn hole_read_only() {
+        let mut f = two_loops();
+        // The second loop only reads `v`.
+        for i in &mut f.insts {
+            if let Inst::Bin {
+                dst, a: V::M(x), ..
+            } = i
+            {
+                if *dst == m(0) && *x == m(0) {
+                    *dst = m(2);
+                }
+            }
+        }
+        let lv = live(&f, &ONE);
+        let (_, sp) = allocate_with(&f, &ONE, &lv, &Freq::of(&f), &[], &|_| 0);
+        let mut copies = Vec::new();
+        let f = split_holes(&f, &ONE, &lv, &sp, &mut copies).expect("a split");
+        let t = m(6);
+        assert_eq!(copies, [((0, 0), (6, 0))]);
+        let back =
+            |i: &Inst| matches!(i, Inst::Mov { dst, src: V::M(s), .. } if *dst == m(0) && *s == t);
+        let into =
+            |i: &Inst| matches!(i, Inst::Mov { dst, src: V::M(s), .. } if *dst == t && *s == m(0));
+        assert!(!f.insts.iter().any(back), "{:?}", f.insts);
+        assert!(f.insts.iter().any(into), "{:?}", f.insts);
+    }
+
+    /// A call inside a value's hole: the value lives across no call and
+    /// keeps a caller-saved register; one live across it takes a
+    /// callee-saved one, and the GC root the call may move stays in
+    /// memory, its address in the shadow-stack frame.
+    #[test]
+    fn safepoint_in_hole() {
+        let mut f = func(
+            5,
+            vec![
+                Inst::Param {
+                    part: int(0),
+                    dst: m(1),
+                },
+                Inst::Addr {
+                    dst: m(4),
+                    src: m(3),
+                },
+                add(0, V::M(m(1)), V::I(1)),
+                add(0, V::M(m(0)), V::M(m(1))),
+                add(2, V::M(m(0)), V::I(1)),
+                call(vec![(int(0), V::M(m(2)))], Vec::new()),
+                Inst::Mov {
+                    k: K::I64,
+                    dst: m(0),
+                    src: V::M(m(3)),
+                },
+                add(0, V::M(m(0)), V::M(m(1))),
+                add(0, V::M(m(0)), V::M(m(1))),
+                add(0, V::M(m(0)), V::M(m(1))),
+                add(0, V::M(m(0)), V::M(m(1))),
+                add(0, V::M(m(0)), V::M(m(1))),
+                add(0, V::M(m(0)), V::M(m(1))),
+                Inst::Ret {
+                    vals: vec![(int(0), V::M(m(0)))],
+                },
+            ],
+        );
+        f.gc_frame = Some((4, vec![3]));
+        let lv = live(&f, &T);
+        let (rs, crosses, _) = ranges(&f, &lv, None);
+        let at = |s: Slot| lv.cands.iter().position(|c| c.0 == (s, 0));
+        assert!(at(3).is_none());
+        let v = at(0).unwrap();
+        assert_eq!(rs[v], [(2, 4), (6, 13)]);
+        assert!(!crosses[v] && crosses[at(1).unwrap()]);
+        let a = allocate(&f, &T);
+        assert!(a.get(m(0)).is_some_and(|r| !T.int_saved.contains(&r.reg)));
+        assert_eq!(a.get(m(1)).map(|r| r.reg), Some(19));
+        assert!(a.get(m(3)).is_none() && !a.gone(3));
+        let (g, a) = prepare(&f, &T);
+        assert!(a.get(m(3)).is_none() && !a.gone(3), "{:?}", g.insts);
     }
 }
