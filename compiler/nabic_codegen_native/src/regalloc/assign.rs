@@ -17,6 +17,12 @@ pub(crate) struct Spills {
     pub(crate) spill: Vec<bool>,
     pub(crate) weight: Vec<u64>,
     pub(crate) freq: Vec<u64>,
+    /// Each candidate's live ranges, holes between them.
+    pub(crate) ranges: Vec<Ranges>,
+    /// The registers of its class a candidate may not take.
+    pub(crate) no: Vec<u64>,
+    /// What each register holds, by class (`split_holes` fills holes).
+    pub(crate) occ: [Vec<Option<Ranges>>; 2],
 }
 
 /// A part a temporary carries the value of, and the temporary.
@@ -44,6 +50,9 @@ pub(crate) fn allocate_with(
             spill: Vec::new(),
             weight: Vec::new(),
             freq: Vec::new(),
+            ranges: Vec::new(),
+            no: Vec::new(),
+            occ: [Vec::new(), Vec::new()],
         };
         return (Alloc::default(), none);
     }
@@ -74,6 +83,12 @@ pub(crate) fn allocate_with(
         .collect();
     order.sort_unstable();
     let order = order.into_iter().map(|x| x.2);
+    let no: Vec<u64> = (0..nv)
+        .map(|v| {
+            let fp = cands[v].2;
+            forbid[v][usize::from(fp)] | if fp { 0 } else { kill[v] }
+        })
+        .collect();
     let mut assigned: Vec<Option<u32>> = vec![None; nv];
     let mut high: Vec<Option<u32>> = vec![None; nv];
     // What each register holds, by class.
@@ -87,7 +102,7 @@ pub(crate) fn allocate_with(
         } else {
             (regs.int_saved, regs.int_free, regs.int_arg)
         };
-        let no = forbid[v][c] | if fp { 0 } else { kill[v] };
+        let no = no[v];
         pool.clear();
         // Calls keep only the low half of some callee-saved vector
         // registers (arm64 `v8`..`v15`, Windows `ymm6`..`ymm15`).
@@ -211,6 +226,9 @@ pub(crate) fn allocate_with(
             spill,
             weight,
             freq,
+            ranges,
+            no,
+            occ,
         },
     )
 }
