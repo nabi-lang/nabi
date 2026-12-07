@@ -27,6 +27,7 @@ some of them (same algorithm, same output). Not run by CI.
 | `vecsumfor`, `vecbytesfor` | `vecsum` / `vecbytes` written with `for x in xs` and `enumerate`: iterator loops made counted | |
 | `vecminmax`      | min / max reductions, a ReLU and a clip storing on both ways of a test: vector reductions and merged stores | |
 | `vecwiden`       | sums of bytes and halves into wider accumulators, a byte map into `u16`, words narrowed to bytes: widened loads, narrowed stores | |
+| `vecfsum`        | float sums with `-C float-reassoc`, `f64` and `f32`, a dot product and a sum of the positive elements: lanes summed apart | |
 | `vecfminmax`     | float min / max reductions (`min` / `max` and a test), `f64` and `f32`: vector reductions that leave NaNs and zeros to the scalar loop | |
 | `veccheckedmul`  | checked products, `i16` and `u32` by a constant, of two `i16` lists: vector multiplies testing each product's high half | |
 | `vecdot8`        | dot products of `i8` (checked `i32` sum) and `u8` (wrapping `u32`): byte lanes, four products to a lane with arm64 `dotprod` | |
@@ -62,7 +63,8 @@ python3 bench/bench.py --target-dir /tmp/t  # build elsewhere than $CARGO_TARGET
 ```
 
 The runner builds the release `nabic` and runtime, compiles each
-`bench/*.nabi` at `-O2` and each `bench/c/*.c` with `clang -O2` into
+`bench/*.nabi` at `-O2` (with the arguments its `// nabic-arg:` lines
+give) and each `bench/c/*.c` with `clang -O2` into
 `<target>/bench/`, and runs every program N times under `/usr/bin/time -l`
 (macOS; on Linux GNU `time`, under `perf stat` where it may count
 instructions, else user time and RSS only). Per benchmark it

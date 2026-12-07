@@ -65,6 +65,7 @@ pub fn optimize(m: &mut MirModule, opt: Opt) {
 pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
     let pw = m.target.pointer_width;
     let t = m.target.clone();
+    let reassoc = m.float_reassoc;
     if matches!(opt, Opt::Speed(_)) {
         tables::run(m);
     }
@@ -192,7 +193,7 @@ pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
             clean(f, pw, k);
         }
         // Whole strips of scalar loops, unrolled.
-        if opt == Opt::Speed(3) && unroll::run(f, pw, &decls) {
+        if opt == Opt::Speed(3) && unroll::run(f, pw, &decls, reassoc) {
             clean(f, pw, k);
         }
         if simplify::pair(f, pw) {

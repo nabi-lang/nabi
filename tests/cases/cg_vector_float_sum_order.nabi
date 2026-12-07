@@ -1,0 +1,86 @@
+// Float sums keep the program's order at every level without
+// `-C float-reassoc` (8.7.8): bit for bit the scalar loop's, for values
+// each order rounds differently, lengths 0 to 33 and every start. The
+// references read their elements through an index list, which keeps
+// them scalar.
+// expect-exit: 0
+// expect-stdout: cases 4158 bad 0
+
+fn sum(xs: List<f64>, a: usize, s: f64) -> f64 {
+    let s = s;
+    for x in xs[a:] {
+        s += x;
+    }
+    s
+}
+
+fn sub(xs: List<f64>, a: usize, s: f64) -> f64 {
+    let s = s;
+    for x in xs[a:] {
+        s -= x;
+    }
+    s
+}
+
+fn sum32(xs: List<f32>, a: usize, s: f32) -> f32 {
+    let s = s;
+    for x in xs[a:] {
+        s += x;
+    }
+    s
+}
+
+fn rsum(xs: List<f64>, ix: List<usize>, a: usize, n: usize, s: f64, neg: bool) -> f64 {
+    let s = s;
+    for i in a..n {
+        if neg {
+            s -= xs[ix[i]];
+        } else {
+            s += xs[ix[i]];
+        }
+    }
+    s
+}
+
+fn rsum32(xs: List<f32>, ix: List<usize>, a: usize, n: usize, s: f32) -> f32 {
+    let s = s;
+    for i in a..n {
+        s += xs[ix[i]];
+    }
+    s
+}
+
+fn main() -> i32 {
+    let rough: List<f64> = [0.1, 1.0e16, -1.0e16, 3.3, 1.0e-7, -0.7, 123456.789, 2.0e8];
+    let ix: List<usize> = List::filled(64, 0usize);
+    for i in 0..64 {
+        ix[i] = i;
+    }
+    let seed: u64 = 4242;
+    let cases = 0;
+    let bad = 0;
+    for trial in 0..14 {
+        for n in 0..34 {
+            let xs: List<f64> = List::filled(n, 0.0);
+            let fs: List<f32> = List::filled(n, 0.0f32);
+            for i in 0..n {
+                seed = seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64);
+                let r = seed >> 33;
+                xs[i] = rough[(r % 8u64) as usize] * ((r >> 8) % 7u64 + 1u64) as f64;
+                fs[i] = xs[i] as f32;
+            }
+            for a in 0..3 {
+                if a > n {
+                    continue;
+                }
+                let s = 0.3 * trial as f64;
+                cases += 3;
+                if sum(xs, a, s).to_bits() != rsum(xs, ix, a, n, s, false).to_bits() { bad += 1; }
+                if sub(xs, a, s).to_bits() != rsum(xs, ix, a, n, s, true).to_bits() { bad += 1; }
+                if sum32(fs, a, s as f32).to_bits() != rsum32(fs, ix, a, n, s as f32).to_bits() { bad += 1; }
+            }
+        }
+    }
+    println(f"cases {cases} bad {bad}");
+    return 0;
+}

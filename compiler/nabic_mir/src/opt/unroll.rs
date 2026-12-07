@@ -12,9 +12,9 @@
 //!     if c then H else S               if c then H1 else S
 //! ```
 //!
-//! Only loops the vectorizer leaves scalar (a float sum, kept in order,
-//! or a call of a body; the runtime's own it may take): a vector loop
-//! does more per test already.
+//! Only loops the vectorizer leaves scalar (a float sum, kept in order
+//! unless `-C float-reassoc`, or a call of a body; the runtime's own it
+//! may take): a vector loop does more per test already.
 
 use crate::rotate::SHORT_TRIPS;
 use crate::{BasicBlock, MirFunction, MirTy, Operand, RValue, Statement, Terminator};
@@ -26,8 +26,9 @@ const FOUR: usize = 16;
 const TWO: usize = 32;
 
 /// Unrolls the whole-strip runs of `f`'s strip loops; whether any.
-/// `decls`: the functions without a body here.
-pub fn run(f: &mut MirFunction, pw: u32, decls: &HashSet<FunctionId>) -> bool {
+/// `decls`: the functions without a body here; `reassoc`: float sums
+/// are the vectorizer's (`-C float-reassoc`).
+pub fn run(f: &mut MirFunction, pw: u32, decls: &HashSet<FunctionId>, reassoc: bool) -> bool {
     let mut latches: HashMap<u32, Vec<u32>> = HashMap::default();
     for (l, hs) in crate::rotate::back_edges(f) {
         for h in hs {
@@ -48,7 +49,7 @@ pub fn run(f: &mut MirFunction, pw: u32, decls: &HashSet<FunctionId>) -> bool {
         if body.iter().any(|b| *b != h && latches.contains_key(b)) {
             continue;
         }
-        if let Some(p) = plan(f, &preds, h, *l, &body, pw, decls) {
+        if let Some(p) = plan(f, &preds, h, *l, &body, pw, (decls, reassoc)) {
             todo.push(p);
         }
     }
@@ -79,7 +80,7 @@ fn plan(
     l: u32,
     body: &HashSet<u32>,
     pw: u32,
-    decls: &HashSet<FunctionId>,
+    (decls, reassoc): (&HashSet<FunctionId>, bool),
 ) -> Option<Plan> {
     let block = |id: u32| f.blocks.iter().find(|b| b.id.0 == id);
     let hb = block(h)?;
@@ -155,7 +156,7 @@ fn plan(
                 continue;
             }
             size += 1;
-            blocker |= scalar(s, decls);
+            blocker |= scalar(s, decls, reassoc);
             if let Statement::Assign { target, .. } = s {
                 let mine = std::ptr::eq(s, *step) || std::ptr::eq(s, *test);
                 if !mine && [*ctr, *lim, *c].contains(target) {
@@ -267,8 +268,9 @@ fn temps(f: &MirFunction, body: &HashSet<u32>, keep: &[LocalId]) -> Vec<LocalId>
 
 /// Statement `s` keeps its loop scalar: a call of a body (not of the
 /// runtime: a float `min` the vectorizer takes), a store or load it has
-/// no lanes for, or a float sum (its order kept).
-fn scalar(s: &Statement, decls: &HashSet<FunctionId>) -> bool {
+/// no lanes for, or a float sum (its order kept; but for a product,
+/// the vectorizer's with `reassoc`).
+fn scalar(s: &Statement, decls: &HashSet<FunctionId>, reassoc: bool) -> bool {
     match s {
         Statement::Assign { target, rvalue } => match rvalue {
             RValue::Call { callee, .. } => !decls.contains(callee),
@@ -278,11 +280,15 @@ fn scalar(s: &Statement, decls: &HashSet<FunctionId>) -> bool {
             | RValue::StaticLoad { .. }
             | RValue::BufAtomic { .. } => true,
             RValue::BinOp {
-                op: PrimOp::Add | PrimOp::Sub | PrimOp::Mul,
+                op: op @ (PrimOp::Add | PrimOp::Sub | PrimOp::Mul),
                 op_ty: MirTy::Prim(p),
                 lhs,
                 rhs,
-            } => p.is_float() && [lhs, rhs].contains(&&Operand::Copy(*target)),
+            } => {
+                p.is_float()
+                    && [lhs, rhs].contains(&&Operand::Copy(*target))
+                    && (!reassoc || *op == PrimOp::Mul)
+            }
             _ => false,
         },
         Statement::BufStore { .. } | Statement::Loc(..) | Statement::StorageDead(_) => false,
@@ -500,7 +506,7 @@ mod tests {
     #[test]
     fn a_float_sum_runs_whole_strips_four_at_a_time() {
         let mut f = strip_loop();
-        assert!(run(&mut f, 64, &HashSet::default()));
+        assert!(run(&mut f, 64, &HashSet::default(), false));
         // Four copies after the four blocks; the entry goes to the first.
         assert_eq!(f.blocks.len(), 8);
         let to = |b: &BasicBlock| match b.terminator {
@@ -540,7 +546,14 @@ mod tests {
             *op = PrimOp::WrappingAdd;
             *op_ty = MirTy::Prim(PrimTy::U64);
         }
-        assert!(!run(&mut f, 64, &HashSet::default()));
+        assert!(!run(&mut f, 64, &HashSet::default(), false));
+        assert_eq!(f.blocks.len(), 4);
+    }
+
+    #[test]
+    fn a_float_sum_stays_for_the_vectorizer_with_reassoc() {
+        let mut f = strip_loop();
+        assert!(!run(&mut f, 64, &HashSet::default(), true));
         assert_eq!(f.blocks.len(), 4);
     }
 }

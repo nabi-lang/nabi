@@ -348,6 +348,7 @@ pub fn compile(
         gc_type_base,
         gc_pkg: unit.map(|a| a.core.placeholder.as_str()),
         overflow_checks: opts.overflow_checks,
+        reassoc: module.float_reassoc,
         opt: opts.opt_level != crate::OptLevel::O0,
         level: opts.opt_level,
         debug: opts.debug.then_some(&module.debug),

@@ -59,6 +59,9 @@ pub struct MirModule {
     pub type_descs: Vec<nabic_ir_common::typedesc::TypeDesc<MirTy>>,
     /// A plugin's or plugin host's tables.
     pub plugin: plugin::Plugin,
+    /// `-C float-reassoc`: a loop's float sum may add in another order
+    /// (lanes summed apart, then together), set by the driver.
+    pub float_reassoc: bool,
 }
 
 /// Whether `-g` describes the local named `name`: not one lowering made

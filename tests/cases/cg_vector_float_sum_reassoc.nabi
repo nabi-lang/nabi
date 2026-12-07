@@ -1,0 +1,290 @@
+// Float sums under `-C float-reassoc` (8.7.8): above `-O0` each lane
+// sums its elements from `-0.0`, then the lanes are added in order into
+// the accumulator, and the scalar loop adds the rest. Sums every order
+// gives alike (small dyadic numbers, zeros of both signs, infinities,
+// NaNs) have the scalar loop's bits; others one of the lane orders a
+// target may take (1, 2, 4 or 8 lanes, the scalar loop taking the last
+// vector or not). The references read their elements through an index
+// list, which keeps them scalar. Lengths 0 to 33, every start, several
+// accumulators.
+// nabic-arg: -C float-reassoc
+// expect-exit: 0
+// expect-stdout:
+// exact 35640 bad 0
+// order 35640 bad 0
+// long 0 bad 0
+
+fn sum(xs: List<f64>, a: usize, s: f64) -> f64 {
+    let s = s;
+    for x in xs[a:] {
+        s += x;
+    }
+    s
+}
+
+fn sub(xs: List<f64>, a: usize, s: f64) -> f64 {
+    let s = s;
+    for x in xs[a:] {
+        s -= x;
+    }
+    s
+}
+
+fn mixed(xs: List<f64>, a: usize, s: f64) -> f64 {
+    let s = s;
+    for x in xs[a:] {
+        s += x;
+        s -= x * 0.25;
+    }
+    s
+}
+
+fn pos(xs: List<f64>, a: usize, s: f64) -> f64 {
+    let s = s;
+    for x in xs[a:] {
+        if x > 0.0 {
+            s += x;
+        }
+    }
+    s
+}
+
+fn sum32(xs: List<f32>, a: usize, s: f32) -> f32 {
+    let s = s;
+    for x in xs[a:] {
+        s += x;
+    }
+    s
+}
+
+fn sub32(xs: List<f32>, a: usize, s: f32) -> f32 {
+    let s = s;
+    for x in xs[a:] {
+        s -= x;
+    }
+    s
+}
+
+// What each iteration adds (`k`: the function); taken off, `-x`.
+fn term(k: usize, x: f64) -> f64 {
+    if k == 1 {
+        -x
+    } else if k == 2 {
+        x + -(x * 0.25)
+    } else if k == 3 {
+        if x > 0.0 { x } else { -0.0 }
+    } else {
+        x
+    }
+}
+
+// The scalar loop: in order.
+fn rsum(xs: List<f64>, ix: List<usize>, a: usize, n: usize, s: f64, k: usize) -> f64 {
+    let s = s;
+    for i in a..n {
+        let x = xs[ix[i]];
+        if k == 1 {
+            s -= x;
+        } else if k == 2 {
+            s += x;
+            s -= x * 0.25;
+        } else if k == 3 {
+            if x > 0.0 {
+                s += x;
+            }
+        } else {
+            s += x;
+        }
+    }
+    s
+}
+
+// `l` lanes over the first `v` elements, in order, then the rest.
+fn model(xs: List<f64>, ix: List<usize>, a: usize, n: usize, s: f64, k: usize, l: usize, v: usize) -> f64 {
+    let s = s;
+    let lanes: List<f64> = List::filled(l, -0.0);
+    for i in 0..v {
+        let j = i % l;
+        lanes[j] = lanes[j] + term(k, xs[ix[a + i]]);
+    }
+    if v > 0 {
+        let t = lanes[0];
+        for j in 1..l {
+            t = t + lanes[ix[j]];
+        }
+        s = s + t;
+    }
+    rsum(xs, ix, a + v, n, s, k)
+}
+
+fn rsum32(xs: List<f32>, ix: List<usize>, a: usize, n: usize, s: f32, k: usize) -> f32 {
+    let s = s;
+    for i in a..n {
+        let x = xs[ix[i]];
+        if k == 1 {
+            s -= x;
+        } else {
+            s += x;
+        }
+    }
+    s
+}
+
+fn model32(xs: List<f32>, ix: List<usize>, a: usize, n: usize, s: f32, k: usize, l: usize, v: usize) -> f32 {
+    let s = s;
+    let lanes: List<f32> = List::filled(l, -0.0f32);
+    for i in 0..v {
+        let j = i % l;
+        let x = xs[ix[a + i]];
+        lanes[j] = lanes[j] + (if k == 1 { -x } else { x });
+    }
+    if v > 0 {
+        let t = lanes[0];
+        for j in 1..l {
+            t = t + lanes[ix[j]];
+        }
+        s = s + t;
+    }
+    rsum32(xs, ix, a + v, n, s, k)
+}
+
+// Equal bits; any NaN for a NaN (which of two NaNs a sum keeps follows
+// the order).
+fn same(a: f64, b: f64) -> bool {
+    if a.is_nan() || b.is_nan() {
+        return a.is_nan() && b.is_nan();
+    }
+    a.to_bits() == b.to_bits()
+}
+
+fn same32(a: f32, b: f32) -> bool {
+    if a.is_nan() || b.is_nan() {
+        return a.is_nan() && b.is_nan();
+    }
+    a.to_bits() == b.to_bits()
+}
+
+// `got` is the scalar loop's, or one of the lane orders.
+fn some_order(got: f64, xs: List<f64>, ix: List<usize>, a: usize, n: usize, s: f64, k: usize) -> bool {
+    if same(got, rsum(xs, ix, a, n, s, k)) {
+        return true;
+    }
+    let c = n - a;
+    for l in [1usize, 2usize, 4usize, 8usize] {
+        let whole = c / l * l;
+        let short = if c == 0 { 0 } else { (c - 1) / l * l };
+        if same(got, model(xs, ix, a, n, s, k, l, whole)) || same(got, model(xs, ix, a, n, s, k, l, short)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn some_order32(got: f32, xs: List<f32>, ix: List<usize>, a: usize, n: usize, s: f32, k: usize) -> bool {
+    if same32(got, rsum32(xs, ix, a, n, s, k)) {
+        return true;
+    }
+    let c = n - a;
+    for l in [1usize, 2usize, 4usize, 8usize] {
+        let whole = c / l * l;
+        let short = if c == 0 { 0 } else { (c - 1) / l * l };
+        if same32(got, model32(xs, ix, a, n, s, k, l, whole)) || same32(got, model32(xs, ix, a, n, s, k, l, short)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn main() -> i32 {
+    let special: List<f64> = [0.0, -0.0, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0];
+    // Exact in every order: small multiples of 1/4.
+    let small: List<f64> = [1.0, -2.0, 0.5, 3.25, -0.75, 6.0, -5.5, 0.25];
+    // Rounded differently by each order.
+    let rough: List<f64> = [0.1, 1.0e16, -1.0e16, 3.3, 1.0e-7, -0.7, 123456.789, 2.0e8];
+    let n_max: usize = 35;
+    let ix: List<usize> = List::filled(5000, 0usize);
+    for i in 0..5000 {
+        ix[i] = i;
+    }
+    let xs: List<f64> = List::filled(n_max, 0.0);
+    let fs: List<f32> = List::filled(n_max, 0.0f32);
+    let seed: u64 = 98765;
+    let cases = 0;
+    let bad = 0;
+    let ocases = 0;
+    let obad = 0;
+    for trial in 0..20 {
+        // Specials from every element to none.
+        let rate: u64 = [1u64, 2u64, 5u64, 1000u64][trial % 4];
+        for n in 0..34 {
+            for i in 0..n_max {
+                seed = seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64);
+                let r = seed >> 33;
+                if r % rate == 0 {
+                    xs[i] = special[((r >> 8) % 5u64) as usize];
+                } else {
+                    xs[i] = small[((r >> 8) % 8u64) as usize];
+                }
+                fs[i] = xs[i] as f32;
+            }
+            for a in 0..3 {
+                if a > n {
+                    continue;
+                }
+                let yl: List<f64> = List::filled(n, 0.0);
+                let gl: List<f32> = List::filled(n, 0.0f32);
+                for i in 0..n {
+                    yl[i] = xs[ix[i]];
+                    gl[i] = fs[ix[i]];
+                }
+                for t in 0..3 {
+                    let s: f64 = [0.0, -0.0, 1.5][t];
+                    let s32 = s as f32;
+                    cases += 6;
+                    if !same(sum(yl, a, s), rsum(yl, ix, a, n, s, 0)) { bad += 1; }
+                    if !same(sub(yl, a, s), rsum(yl, ix, a, n, s, 1)) { bad += 1; }
+                    if !same(mixed(yl, a, s), rsum(yl, ix, a, n, s, 2)) { bad += 1; }
+                    if !same(pos(yl, a, s), rsum(yl, ix, a, n, s, 3)) { bad += 1; }
+                    if !same32(sum32(gl, a, s32), rsum32(gl, ix, a, n, s32, 0)) { bad += 1; }
+                    if !same32(sub32(gl, a, s32), rsum32(gl, ix, a, n, s32, 1)) { bad += 1; }
+                }
+                // Rounding that follows the order.
+                for i in 0..n {
+                    seed = seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64);
+                    let r = seed >> 33;
+                    yl[i] = rough[(r % 8u64) as usize] * ((r >> 8) % 7u64 + 1u64) as f64;
+                    gl[i] = yl[i] as f32;
+                }
+                for t in 0..3 {
+                    let s: f64 = [0.0, -0.0, 0.3][t];
+                    let s32 = s as f32;
+                    ocases += 6;
+                    if !some_order(sum(yl, a, s), yl, ix, a, n, s, 0) { obad += 1; }
+                    if !some_order(sub(yl, a, s), yl, ix, a, n, s, 1) { obad += 1; }
+                    if !some_order(mixed(yl, a, s), yl, ix, a, n, s, 2) { obad += 1; }
+                    if !some_order(pos(yl, a, s), yl, ix, a, n, s, 3) { obad += 1; }
+                    if !some_order32(sum32(gl, a, s32), gl, ix, a, n, s32, 0) { obad += 1; }
+                    if !some_order32(sub32(gl, a, s32), gl, ix, a, n, s32, 1) { obad += 1; }
+                }
+            }
+        }
+    }
+    println(f"exact {cases} bad {bad}");
+    println(f"order {ocases} bad {obad}");
+    // Long: past a strip and `MAX_TRIPS`, every element exact.
+    let big: List<f64> = List::filled(5000, 0.25);
+    for i in 0..5000 {
+        big[i] = small[i % 8];
+    }
+    let lb = 0;
+    for a in 0..3 {
+        for s in [0.0, -0.0, 1.0 / 0.0, 0.0 / 0.0] {
+            if !same(sum(big, a, s), rsum(big, ix, a, 5000, s, 0)) { lb += 1; }
+            if !same(sub(big, a, s), rsum(big, ix, a, 5000, s, 1)) { lb += 1; }
+            if !same(pos(big, a, s), rsum(big, ix, a, 5000, s, 3)) { lb += 1; }
+        }
+    }
+    let z = 0;
+    println(f"long {z} bad {lb}");
+    return 0;
+}

@@ -39,7 +39,9 @@
 //! parts apart, which bound every partial sum the scalar loop would make
 //! (one update on any way through), and when either bound overflows the
 //! whole range runs scalar again (such a loop stores nothing). Float sums
-//! are left alone: their order is the program's. A checked `*` tests the
+//! are left alone, their order the program's, but under `-C
+//! float-reassoc`: then each lane sums its terms from `-0.0`, the lanes
+//! added in order at the end. A checked `*` tests the
 //! high half of each product (where the target multiplies so), a vector
 //! with one that overflows left to the scalar loop.
 //!
@@ -356,6 +358,9 @@ enum Red {
         signed: bool,
         acc_signed: bool,
     },
+    /// A float `+` / `-` with `-C float-reassoc`: each lane its own sum
+    /// of terms, from `-0.0`.
+    FSum,
 }
 
 /// A reduction of the plan: the local, its kind, the registers.

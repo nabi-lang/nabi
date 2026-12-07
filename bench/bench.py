@@ -74,6 +74,18 @@ def build_toolchain(a):
     return os.path.join(target_dir(a), "release", "nabic")
 
 
+def nabic_args(path):
+    """The `// nabic-arg:` lines of a benchmark's leading comment."""
+    out = []
+    with open(path) as f:
+        for line in f:
+            if not line.startswith("//"):
+                break
+            if line.startswith("// nabic-arg:"):
+                out += line.split(":", 1)[1].split()
+    return out
+
+
 def build(a, nabic, names):
     """{name: exe} for the nabi and C programs whose name matches."""
     out = os.path.join(target_dir(a), "bench")
@@ -83,7 +95,8 @@ def build(a, nabic, names):
         name = f[:-5]
         if f.endswith(".nabi") and names(name):
             exe = os.path.join(out, name)
-            r = subprocess.run([nabic, "-q", "build", os.path.join(BENCH, f), "-O2", "-o", exe], cwd=ROOT)
+            src = os.path.join(BENCH, f)
+            r = subprocess.run([nabic, "-q", "build", src, "-O2", *nabic_args(src), "-o", exe], cwd=ROOT)
             if r.returncode != 0:
                 print(f"BUILD FAILED: {f}", file=sys.stderr)
                 continue

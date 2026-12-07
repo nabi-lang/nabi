@@ -1,0 +1,61 @@
+// Float sums over 1M elements, 100 times, with `-C float-reassoc`:
+// `f64` and `f32` sums, an `f64` dot product and a sum of the positive
+// elements. Each lane sums its elements apart, the lanes added at the
+// end; without the flag the loops stay scalar, in the program's order.
+// nabic-arg: -C float-reassoc
+fn total(xs: List<f64>) -> f64 {
+    let s = 0.0;
+    for x in xs {
+        s += x;
+    }
+    s
+}
+
+fn total32(fs: List<f32>) -> f32 {
+    let s = 0.0f32;
+    for x in fs {
+        s += x;
+    }
+    s
+}
+
+fn dot(xs: List<f64>, ys: List<f64>) -> f64 {
+    let s = 0.0;
+    for i in 0..xs.len() {
+        s += xs[i] * ys[i];
+    }
+    s
+}
+
+fn positive(xs: List<f64>) -> f64 {
+    let s = 0.0;
+    for x in xs {
+        if x > 0.0 {
+            s += x;
+        }
+    }
+    s
+}
+
+fn main() -> i32 {
+    let n: usize = 1 << 20;
+    let xs: List<f64> = List::filled(n, 0.0);
+    let ys: List<f64> = List::filled(n, 0.0);
+    let fs: List<f32> = List::filled(n, 0.0f32);
+    let x: u64 = 7;
+    for i in 0..n {
+        x = x.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64);
+        xs[i] = ((x >> 11) as f64) / 9007199254740992.0 - 0.25;
+        ys[i] = ((x >> 20) as f64) / 17592186044416.0;
+        fs[i] = ((x >> 40) as f32) / 16777216.0;
+    }
+    let t: f64 = 0.0;
+    for r in 0..100 {
+        xs[r * 7] = 0.5 + r as f64;
+        t += total(xs) + total32(fs) as f64 + dot(xs, ys) + positive(xs);
+    }
+    // Rounded: the lane order changes the last digits.
+    let k = (t / 1000.0).round();
+    println(f"{k}");
+    return 0;
+}

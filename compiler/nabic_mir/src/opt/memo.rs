@@ -63,11 +63,11 @@ pub(crate) struct Steps<'a> {
 }
 
 impl<'a> Steps<'a> {
-    /// What every step of `m` at `opt` reads beyond the body: the level
-    /// and the target. A struct's list-length bound follows from its name
-    /// (`range::bounds`), which keys hold.
+    /// What every step of `m` at `opt` reads beyond the body: the level,
+    /// the target and `-C float-reassoc`. A struct's list-length bound
+    /// follows from its name (`range::bounds`), which keys hold.
     pub(crate) fn new(memo: &'a dyn Memo, m: &MirModule, opt: Opt) -> Self {
-        let salt = format!("{opt:?} {:016x}", m.target.spec.hash());
+        let salt = format!("{opt:?} {:016x} {}", m.target.spec.hash(), m.float_reassoc);
         let mut fns = Names::default();
         for f in &m.functions {
             fns.add(f.id.0, &f.name);
