@@ -3,10 +3,11 @@
 //! 16 bytes, appended to the ciphertext. The key material is in secret
 //! storage; per-message state is in locals.
 
+use core::collections::raw::GcBuf;
 use core::crypto::aes::{aes_encrypt2, aes_expand};
 use core::crypto::chacha::{ChaChaState, Poly1305State};
-use core::crypto::constant_time_eq;
 use core::crypto::secret::SecretWords;
+use core::crypto::{HW_AES, HW_CHUNK, constant_time_eq, hw};
 
 /// The AEAD ciphers `Aead` implements.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -36,11 +37,14 @@ impl AeadAlgorithm {
 /// A key ready for `seal` / `open`.
 pub struct Aead {
     alg: AeadAlgorithm;
-    // AES-GCM: the AES round keys, then the GHASH key H (the big-endian
-    // halves as high and low words); ChaCha20-Poly1305: the eight key
-    // words.
+    // AES-GCM: the bitsliced AES round keys, then the GHASH key H (the
+    // big-endian halves as high and low words), then with `hw` the FIPS
+    // 197 round keys for the CPU's AES instructions; ChaCha20-Poly1305:
+    // the eight key words.
     k: SecretWords;
     rounds: usize;
+    /// AES runs on the CPU (`nabi_aes_ctr`).
+    hw: bool;
 }
 
 impl Debug for Aead {
@@ -58,15 +62,16 @@ impl Aead {
         if alg == AeadAlgorithm::ChaCha20Poly1305 {
             let w = SecretWords::new(8);
             for i in 0usize..8 { w[i] = le32(k, 4 * i); }
-            return Aead { alg, k: w, rounds: 0 };
+            return Aead { alg, k: w, rounds: 0, hw: false };
         }
         let rk = 8 * (k.len() / 4 + 7);
-        let w = SecretWords::new(rk + 4);
-        let rounds = aes_expand(k, w);
+        let fast = (hw() & HW_AES) != 0;
+        let w = SecretWords::new(rk + 4 + if fast { rk / 2 } else { 0 });
+        let rounds = aes_expand(k, w, if fast { rk + 4 } else { 0 });
         let b: [u32; 8] = [0u32; 8];
         aes_encrypt2(w, rounds, ref b);
         for i in 0usize..4 { w[rk + i] = b[i].swap_bytes(); }
-        Aead { alg, k: w, rounds }
+        Aead { alg, k: w, rounds, hw: fast }
     }
 
     /// The cipher this key is for.
@@ -138,7 +143,8 @@ impl Aead {
     }
 
     /// AES-CTR from counter block 2 (`J0 + 1`).
-    const fn ctr(self, n: Slice<u8>, data: Slice<u8>) -> List<u8> {
+    fn ctr(self, n: Slice<u8>, data: Slice<u8>) -> List<u8> {
+        if self.hw { return self.ctr_hw(n, 2u32, data); }
         let len = data.len();
         let out: List<u8> = List::with_capacity(len + 16);
         let n0 = le32(n, 0);
@@ -159,7 +165,27 @@ impl Aead {
         out
     }
 
-    const fn gcm_tag(self, n: Slice<u8>, a: Slice<u8>, c: Slice<u8>) -> List<u8> {
+    /// AES-CTR on the CPU from counter `ctr`, `HW_CHUNK` bytes a call.
+    fn ctr_hw(self, n: Slice<u8>, ctr: u32, data: Slice<u8>) -> List<u8> {
+        let len = data.len();
+        let out: List<u8> = List::with_capacity(len);
+        unsafe { out.set_len(len) };
+        if len == 0 { return out; }
+        let (nb, no, _) = unsafe { n.raw_parts() };
+        let (sb, so, _) = unsafe { data.raw_parts() };
+        let (db, dof, _) = unsafe { out[0:len].raw_parts() };
+        let k: GcBuf<u32> = unsafe { self.k.raw() };
+        let at = 0usize;
+        while at < len {
+            let m = if len - at < HW_CHUNK { len - at } else { HW_CHUNK };
+            let c = ctr.wrapping_add((at / 16) as u32);
+            unsafe { nabi_aes_ctr(k, 8 * (self.rounds + 1) + 4, self.rounds, nb, no, c, sb, so + at, db, dof + at, m) };
+            at += m;
+        }
+        out
+    }
+
+    fn gcm_tag(self, n: Slice<u8>, a: Slice<u8>, c: Slice<u8>) -> List<u8> {
         let r = 8 * (self.rounds + 1);
         let h: [u64; 2] = [((self.k[r] as u64) << 32) | (self.k[r + 1] as u64), ((self.k[r + 2] as u64) << 32) | (self.k[r + 3] as u64)];
         let x: [u64; 2] = [0u64, 0u64];
@@ -169,13 +195,13 @@ impl Aead {
         x[0] = x[0] ^ lens[0];
         x[1] = x[1] ^ lens[1];
         x = gmul(x, h);
+        let out: List<u8> = List::with_capacity(16);
+        for i in 0usize..16 { out.push((x[i / 8] >> (56 - 8 * (i % 8)) as u64) as u8); }
+        // The tag: GHASH XOR E(K, J0), counter block 1.
+        if self.hw { return self.ctr_hw(n, 1u32, out[0:16]); }
         let w: [u32; 8] = [le32(n, 0), le32(n, 4), le32(n, 8), 0x01000000u32, 0u32, 0u32, 0u32, 0u32];
         aes_encrypt2(self.k, self.rounds, ref w);
-        let out: List<u8> = List::with_capacity(16);
-        for i in 0usize..16 {
-            let e = (w[i / 4] >> (8 * (i % 4)) as u32) as u8;
-            out.push(e ^ ((x[i / 8] >> (56 - 8 * (i % 8)) as u64) as u8));
-        }
+        for i in 0usize..16 { out[i] = out[i] ^ ((w[i / 4] >> (8 * (i % 4)) as u32) as u8); }
         out
     }
 }

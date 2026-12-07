@@ -1,0 +1,126 @@
+// run-env: NABI_CRYPTO_SOFT=1
+// expect-exit: 0
+// expect-stdout:
+// ok sha256 abc
+// ok sha256 448 bits
+// ok sha256 896 bits
+// ok sha256 million a
+// ok sha256 pattern
+// ok sha256 split
+// ok hmac split
+// ok aes128 ctr
+// ok aes256 ctr
+// ok aes128 open
+// ok aes256 open
+// ok aes split
+// ok soft
+
+// std_221_crypto_hw_paths with NABI_CRYPTO_SOFT=1: the bitsliced AES
+// and portable SHA-256 on a CPU with instructions for them too. SHA-256
+// of FIPS 180-4 inputs and of inputs past one runtime call (64 KiB),
+// fed whole and in odd pieces; AES-GCM's key stream over 200003 bytes
+// against OpenSSL's AES-CTR from J0 + 1, then opened again.
+use core::crypto::aead::{Aead, AeadAlgorithm};
+use core::crypto::{Digest, HashAlgorithm, Hmac, hardware_paths};
+
+fn hex(b: List<u8>) -> str {
+    let s = "";
+    for x in b { s += f"{x:02x}"; }
+    s
+}
+
+fn unhex(s: str) -> List<u8> {
+    let out: List<u8> = [];
+    let b = s.as_bytes();
+    let i = 0usize;
+    while i + 1 < b.len() {
+        out.push((nib(b[i]) << 4) | nib(b[i + 1]));
+        i += 2;
+    }
+    out
+}
+
+fn nib(c: u8) -> u8 {
+    if c >= 0x30u8 && c <= 0x39u8 { return c - 0x30u8; }
+    c - 0x61u8 + 10u8
+}
+
+fn check(name: str, got: List<u8>, want: str) {
+    let g = hex(got);
+    if g == want { println(f"ok {name}"); } else { println(f"FAIL {name}: {g} != {want}"); }
+}
+
+fn sha(b: List<u8>) -> List<u8> { HashAlgorithm::Sha256.digest(b) }
+
+/// `b` fed in pieces of 1, 63, 64, 65, 130, 70000, ... bytes.
+fn sha_split(b: List<u8>) -> List<u8> {
+    let d = Digest::new(HashAlgorithm::Sha256);
+    let sizes: List<usize> = [1, 63, 64, 65, 130, 70000, 3, 129];
+    let at = 0usize;
+    let k = 0usize;
+    while at < b.len() {
+        let n = sizes[k % sizes.len()];
+        let end = if at + n > b.len() { b.len() } else { at + n };
+        d.update(b[at:end]);
+        at = end;
+        k += 1;
+    }
+    d.finish()
+}
+
+/// The pattern `i % 251` over `n` bytes.
+fn pattern(n: usize) -> List<u8> {
+    let out: List<u8> = List::with_capacity(n);
+    for i in 0..n { out.push((i % 251) as u8); }
+    out
+}
+
+fn main() {
+    check("sha256 abc", sha("abc".as_bytes().to_list()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    check("sha256 448 bits", sha("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".as_bytes().to_list()), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    check("sha256 896 bits", sha("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu".as_bytes().to_list()), "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1");
+    let a: List<u8> = List::with_capacity(1000000);
+    for _ in 0..1000000 { a.push(0x61u8); }
+    check("sha256 million a", sha(a), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    let p = pattern(200003);
+    check("sha256 pattern", sha(p), "49cbf04ab31e40bccff20650404805fc4a1f508e56d891f406ec592a2176d2e4");
+    check("sha256 split", sha_split(p), "49cbf04ab31e40bccff20650404805fc4a1f508e56d891f406ec592a2176d2e4");
+    let key = pattern(32);
+    let h = Hmac::new(HashAlgorithm::Sha256, key);
+    h.update(p[0:100]);
+    h.update(p[100:p.len()]);
+    check("hmac split", h.finish(), hex(Hmac::mac(HashAlgorithm::Sha256, key, p)));
+
+    let nonce = unhex("cafebabefacedbaddecaf888");
+    let k128 = unhex("000102030405060708090a0b0c0d0e0f");
+    let k256 = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    for (name, k, want) in [("aes128", k128, "9a678784ac861f431c95d5590d38bcff96026d5d40afb21107bf1495561f08af"), ("aes256", k256, "9d0da9e7ec501c89e254edf94b2d3146b9ff7d45ebfdf0fd890f9b2b2529c724")] {
+        let alg = if k.len() == 16 { AeadAlgorithm::Aes128Gcm } else { AeadAlgorithm::Aes256Gcm };
+        let ae = try! Aead::new(alg, k);
+        let ct = try! ae.seal(nonce, "aad", p);
+        check(f"{name} ctr", sha(ct[0:ct.len() - 16].to_list()), want);
+    }
+    for (name, k) in [("aes128", k128), ("aes256", k256)] {
+        let alg = if k.len() == 16 { AeadAlgorithm::Aes128Gcm } else { AeadAlgorithm::Aes256Gcm };
+        let ae = try! Aead::new(alg, k);
+        let ct = try! ae.seal(nonce, "aad", p);
+        match try! ae.open(nonce, "aad", ct) {
+            b: List<u8> => check(f"{name} open", sha(b), "49cbf04ab31e40bccff20650404805fc4a1f508e56d891f406ec592a2176d2e4"),
+            none => println(f"FAIL {name} open"),
+        }
+    }
+    // Every length around a block and a call.
+    let ae = try! Aead::new(AeadAlgorithm::Aes128Gcm, k128);
+    let bad = 0;
+    for n in [0usize, 1, 15, 16, 17, 31, 32, 33, 65535, 65536, 65537] {
+        let ct = try! ae.seal(nonce, "", p[0:n]);
+        let full = try! ae.seal(nonce, "", p[0:n + 16]);
+        if ct[0:n] != full[0:n] { bad += 1; }
+        match try! ae.open(nonce, "", ct) {
+            b: List<u8> => { if b != p[0:n].to_list() { bad += 1; } },
+            none => { bad += 1; },
+        }
+    }
+    if bad == 0 { println("ok aes split"); } else { println(f"FAIL aes split {bad}"); }
+    if hardware_paths().len() == 0 { println("ok soft"); } else { println(f"FAIL soft {hardware_paths():?}"); }
+}
