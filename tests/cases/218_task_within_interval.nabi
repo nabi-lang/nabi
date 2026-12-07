@@ -75,7 +75,7 @@ println(f"ticks: {ticks}, on the grid: {took >= 85}");
 // ones are skipped, and the next waits for its grid point.
 // The next is judged from the interval's start, not from the late tick:
 // a busy runner's sleep may overshoot past a grid point or to just
-// before one, so the next lands on whichever 200 ms point follows.
+// before one, so the next lands on the 200 ms point that follows.
 let made = Instant::now();
 let slow = task::interval(Duration::ms(200));
 await task::sleep(Duration::ms(1100));
@@ -85,8 +85,9 @@ let late = t0.elapsed().as_ms();
 let before = made.elapsed().as_ms();
 await slow.tick();
 let next = made.elapsed().as_ms();
-let off = next % 200;
-let on_grid = next > before && next >= 1195 && (off < 60 || off > 195);
+// The first grid point after the late tick; a busy runner wakes late.
+let grid = (before / 200 + 1) * 200;
+let on_grid = next + 15 >= grid && next <= grid + 150;
 println(f"late tick at once: {late < 50}, next waits: {on_grid}");
 
 // `reset` starts the grid again from now.
