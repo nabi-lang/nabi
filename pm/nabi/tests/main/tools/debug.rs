@@ -1,5 +1,8 @@
 //! `nabi debug`: the debug adapter, driven as an editor drives it.
 
+// The sessions run only on unix; the helpers they use sit idle elsewhere.
+#![cfg_attr(not(unix), allow(dead_code))]
+
 #[allow(clippy::wildcard_imports)]
 use crate::tools::*;
 use nabils_protocol::{read_message, write_message};
