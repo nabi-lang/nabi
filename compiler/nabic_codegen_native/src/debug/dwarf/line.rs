@@ -65,10 +65,19 @@ pub(crate) fn line_program(
         uleb(&mut b, u64::from(fid(d.file)));
         let (mut addr, mut line) = (0u32, 1i64);
         let mut rows = vec![(0u32, d.line, 1u32, 0u32)];
-        rows.extend(f.lines.iter().copied());
-        // Optimized: rows of inlined bodies name their file; a row is a
-        // statement where the line changes; the first after the
-        // prologue ends it.
+        // Of body rows at one address only the last: lldb takes a row
+        // that replaces another as the end of the prologue, and stops
+        // there past lines that already ran.
+        let body = &f.lines;
+        rows.extend(
+            body.iter()
+                .enumerate()
+                .filter(|&(i, r)| body.get(i + 1).is_none_or(|n| n.0 != r.0))
+                .map(|(_, r)| *r),
+        );
+        // The first row after the prologue ends it. Optimized: rows of
+        // inlined bodies name their file; a row is a statement where
+        // the line changes.
         let (mut file, mut stmt, mut last) = (fid(d.file), true, (0, 0));
         for (n, (a, l, c, sc)) in rows.into_iter().enumerate() {
             if a > addr {
@@ -104,10 +113,10 @@ pub(crate) fn line_program(
                     b.push(6);
                     stmt = true;
                 }
-                if n == 1 {
-                    b.push(10); // set_prologue_end
-                }
                 last = (fl, l);
+            }
+            if n == 1 {
+                b.push(10); // set_prologue_end
             }
             b.push(1); // copy
         }
