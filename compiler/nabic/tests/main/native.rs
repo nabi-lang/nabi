@@ -92,6 +92,7 @@ fn main() -> i32 {
 }
 
 /// The text of `fn name` in MIR `mir`.
+#[cfg(unix)]
 fn mir_fn<'a>(mir: &'a str, name: &str) -> &'a str {
     let f = &mir[mir.find(&format!("fn {name}(")).unwrap()..];
     &f[..f.find("\nfn ").unwrap_or(f.len())]
