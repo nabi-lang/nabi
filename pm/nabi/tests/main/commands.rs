@@ -855,7 +855,8 @@ fn test_coverage() {
          return x / 2;\n}\n#[test]\nfn halves() {\n    assert(half(4) == 2);\n}\n",
     );
     let out = nabi(&home, &dir, &["-q", "test", "--coverage"]);
-    let s = ok(&out);
+    // Windows shows the path with its own separator.
+    let s = ok(&out).replace('\\', "/");
     assert!(s.contains("coverage: 3 of 4 lines (75.00%)"), "{s}");
     assert!(s.contains("src/main.nabi  3/4  75.00%  missed: 4"), "{s}");
     let lcov = std::fs::read_to_string(dir.join("target/debug/coverage/lcov.info")).unwrap();

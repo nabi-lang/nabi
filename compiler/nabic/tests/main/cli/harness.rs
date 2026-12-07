@@ -501,7 +501,7 @@ fn test_coverage() {
         // The paths are absolute, as the build saw them.
         let mut shown = String::new();
         for l in lcov.lines() {
-            match l.strip_prefix("SF:") {
+            match l.strip_prefix("SF:").map(|p| p.replace('\\', "/")) {
                 Some(p) if p.ends_with("/src/lib.nabi") => shown.push_str("SF:LIB\n"),
                 Some(p) if p.ends_with("/src/main.nabi") => shown.push_str("SF:MAIN\n"),
                 _ => shown.push_str(&format!("{l}\n")),
