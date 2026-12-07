@@ -238,26 +238,114 @@ impl Incr<'_> {
         head.enc(&mut h);
         let written = e.ids.take().into_iter().chain(h.ids.take()).flatten();
         head.named = self.named(env, start, end, written)?;
+        head.deps = self.deps(env, e.foreign.into_iter().chain(h.foreign))?;
+        Some(Unit {
+            head,
+            body: e.buf,
+            files: e.files,
+        })
+    }
+
+    /// The unit of a generic body check at `span` that gave `errors`,
+    /// from `start` (the shared state it ran on, restored after).
+    pub(crate) fn record_check(
+        &self,
+        env: &Env<'_>,
+        span: Span,
+        errors: &[NabiDiagnostic],
+        start: Counts,
+        before: &Sizes,
+        rec: Rec,
+    ) -> Option<Unit> {
+        // What the reads do not cover: a constant computed by a plain
+        // body, a descriptor index, calls of a duplicated item.
+        if env.sink.plain_evals.get() != before.plain_evals
+            || crate::lower::reflect::desc::uses() != before.type_descs
+            || !env.duplicated.borrow().is_empty()
+        {
+            return None;
+        }
+        // Whatever the check made is gone: every id from `start` on is
+        // its own.
+        let end = Counts {
+            next_id: NO_ID,
+            structs: NO_ID,
+            enums: NO_ID,
+            any_tags: NO_ID,
+            any_dispatch: NO_ID,
+            extras: NO_ID,
+            infer_vars: NO_ID,
+        };
+        let made = |r: &Read| {
+            let mut e = Enc::new(false);
+            e.ids = Some(Vec::new());
+            r.enc(&mut e);
+            e.ids.into_iter().flatten().any(|(k, id)| match k {
+                IdKind::Function => id >= start.next_id && id != NO_ID,
+                IdKind::Struct => id >= start.structs,
+                IdKind::Enum => id >= start.enums,
+                IdKind::InferVar => true,
+            })
+        };
+        let reads = rec
+            .reads
+            .into_iter()
+            .filter(|r| !made(r))
+            .map(|r| match r {
+                Read::Sig(k) => Read::Sig(stable_name(&k)),
+                r => r,
+            })
+            .map(|r| Some((r.clone(), self.answer(env, &r)?)))
+            .collect::<Option<Vec<_>>>()?;
+        let mut e = Enc::new(true);
+        e.home = Some((span.file, span.start, span.end));
+        e.ids = Some(Vec::new());
+        errors.to_vec().enc(&mut e);
+        let mut head = Head {
+            start,
+            end,
+            lookups: rec.lookups,
+            reads,
+            deps: Vec::new(),
+            bases: Vec::new(),
+            named: Vec::new(),
+        };
+        let mut h = Enc::new(true);
+        h.home = e.home;
+        h.ids = Some(Vec::new());
+        head.enc(&mut h);
+        let written = e.ids.take().into_iter().chain(h.ids.take()).flatten();
+        head.named = self.named(env, start, end, written)?;
+        head.deps = self.deps(env, e.foreign.into_iter().chain(h.foreign))?;
+        Some(Unit {
+            head,
+            body: e.buf,
+            files: e.files,
+        })
+    }
+
+    /// The files of spans outside a unit's own body (id, furthest end):
+    /// path, the end of that line and the hash of the text up to it.
+    fn deps(
+        &self,
+        env: &Env<'_>,
+        spans: impl Iterator<Item = (u32, u32)>,
+    ) -> Option<Vec<(String, u32, u64)>> {
         let mut foreign: Vec<(u32, u32)> = Vec::new();
-        for (f, end) in e.foreign.into_iter().chain(h.foreign) {
+        for (f, end) in spans {
             match foreign.iter_mut().find(|(g, _)| *g == f) {
                 Some((_, e)) => *e = (*e).max(end),
                 None => foreign.push((f, end)),
             }
         }
         foreign.sort_unstable();
-        head.deps = foreign
+        foreign
             .iter()
             .map(|&(id, end)| {
                 let (at, hash) = self.prefix(env, id, end, false)?;
                 Some((env.sources.path(id)?.to_owned(), at, hash))
             })
-            .collect::<Option<_>>()?;
-        Some(Unit {
-            head,
-            body: e.buf,
-            files: e.files,
-        })
+            .collect()
     }
 
     /// The ids of what was made before `start` that `encodings` (of a

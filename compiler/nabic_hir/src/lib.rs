@@ -17,11 +17,14 @@ use nabic_core::DefId;
 use nabic_diagnostic::{NabiDiagnostic, Span};
 use nabic_ir_common::{ConstVal, FnFacts, FunctionId, LocalId, PrimOp, PrimTy};
 
-/// How many bodies were lowered and how many of them replayed.
+/// How many bodies were lowered and how many of them replayed; how many
+/// generic bodies were checked and how many of those checks replayed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BodyReuse {
     pub replayed: usize,
     pub lowered: usize,
+    pub checks_replayed: usize,
+    pub checked: usize,
 }
 
 /// Marker on a trait / impl method, `[ASSOC_TYPES_ATTR, X, ..]`: bare `X`

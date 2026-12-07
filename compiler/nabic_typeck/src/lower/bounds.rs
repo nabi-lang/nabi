@@ -694,12 +694,22 @@ pub(crate) fn check_all(
             _ => Vec::new(),
         };
         let generics: Vec<_> = generics.into_iter().chain(&f.generics.params).collect();
+        // What the body's key leaves out: its `Self`, its module and how
+        // many of its parameters are the impl's.
         let mut owner = nabic_core::codec::Enc::new(true);
         match &self_of {
-            SelfOf::None => {}
-            SelfOf::Impl(t) => nabic_core::codec::Codec::enc(*t, &mut owner),
-            SelfOf::Trait(k) => owner.buf.extend_from_slice(k.as_bytes()),
+            SelfOf::None => owner.u(0),
+            SelfOf::Impl(t) => {
+                owner.u(1);
+                nabic_core::codec::Codec::enc(*t, &mut owner);
+            }
+            SelfOf::Trait(k) => {
+                owner.u(2);
+                owner.buf.extend_from_slice(k.as_bytes());
+            }
         }
+        owner.bytes(module.as_bytes());
+        owner.u(outer as u64);
         let run = || check_one(env, f, module.clone(), &generics, &self_of, outer);
         let errors = match incr {
             Some(incr) => incr.checked(env, f, &owner.buf, run),
@@ -944,7 +954,7 @@ fn check_one(
     let where_clause: Vec<&nabic_ast::WherePred> = f.where_clause.iter().collect();
     // What declares type parameter `p`, for an alias bound's help.
     let outer = match self_of {
-        SelfOf::Trait(key) => env.trait_info[*key].generics.params.len(),
+        SelfOf::Trait(key) => env.trait_of(key).map_or(0, |t| t.generics.params.len()),
         _ => outer,
     };
     let owner = |p: &str| {

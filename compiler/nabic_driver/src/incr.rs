@@ -279,7 +279,7 @@ pub struct Incr {
     pub parsed_reused: AtomicUsize,
     pub parsed: AtomicUsize,
     /// `HirModule::reuse` of the compile.
-    pub body_reuse: std::sync::Mutex<(usize, usize)>,
+    pub body_reuse: std::sync::Mutex<nabic_hir::BodyReuse>,
     /// The library's stage was read back.
     pub library_reused: std::sync::atomic::AtomicBool,
 }
@@ -291,17 +291,19 @@ pub struct Reuse {
     pub files: (usize, usize),
     /// Bodies lowered: replayed, and in all.
     pub bodies: (usize, usize),
+    /// Generic bodies checked: replayed, and in all.
+    pub checks: (usize, usize),
     /// The library's collected stage was read back.
     pub library: bool,
 }
 
 impl Incr {
-    /// What HIR lowering replayed of what it lowered.
-    pub fn bodies_reused(&self, replayed: usize, lowered: usize) {
+    /// What HIR lowering replayed of what it lowered and checked.
+    pub fn bodies_reused(&self, r: nabic_hir::BodyReuse) {
         *self
             .body_reuse
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = (replayed, lowered);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = r;
     }
 
     /// Count a file's parse, `reused` or not.
@@ -415,7 +417,7 @@ impl Incr {
             bodies: Store::open(dir.join("bodies.nabibody"), BODIES),
             parsed_reused: AtomicUsize::new(0),
             parsed: AtomicUsize::new(0),
-            body_reuse: std::sync::Mutex::new((0, 0)),
+            body_reuse: std::sync::Mutex::new(nabic_hir::BodyReuse::default()),
             library_reused: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -444,15 +446,17 @@ pub fn with<T>(
     let ok = ok(&r);
     let reuse = incr.map(|i| {
         i.save(ok);
+        let b = *i
+            .body_reuse
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Reuse {
             files: (
                 i.parsed_reused.load(Ordering::Relaxed),
                 i.parsed.load(Ordering::Relaxed),
             ),
-            bodies: *i
-                .body_reuse
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            bodies: (b.replayed, b.lowered),
+            checks: (b.checks_replayed, b.checked),
             library: i.library_reused.load(Ordering::Relaxed),
         }
     });
@@ -479,12 +483,6 @@ impl nabic_typeck::BodyCache for BodyStore {
     }
     fn put(&self, key: u64, unit: &nabic_typeck::Unit) {
         self.0.bodies.put(key, unit, &self.1);
-    }
-    fn get_check(&self, key: u64) -> Option<Vec<nabic_diagnostic::NabiDiagnostic>> {
-        self.0.bodies.get(key, &self.1)
-    }
-    fn put_check(&self, key: u64, errors: &[nabic_diagnostic::NabiDiagnostic]) {
-        self.0.bodies.put(key, &errors.to_vec(), &self.1);
     }
 }
 

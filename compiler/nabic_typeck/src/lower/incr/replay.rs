@@ -8,44 +8,7 @@ impl Incr<'_> {
     pub(crate) fn replay(&self, env: &Env<'_>, decl: usize, u: &Unit) -> Option<HirFunction> {
         let sink = &env.sink;
         let head = &u.head;
-        for (path, at, hash) in &head.deps {
-            let id = env.sources.id_of(path)?;
-            if self.prefix(env, id, *at, true) != Some((*at, *hash)) {
-                return None;
-            }
-        }
-        let ids = Ids::new(head, counts(env));
-        {
-            let mut names = self.names.borrow_mut();
-            names.update(env);
-            let mut learned = ids.learned.borrow_mut();
-            for (k, old, name) in &head.named {
-                if let Some(now) = names.id_of(*k, name) {
-                    learned.insert((*k, *old), now);
-                }
-            }
-        }
-        if !head.lookups.iter().all(|l| answers(env, &ids, l)) {
-            return None;
-        }
-        for (r, h) in &head.reads {
-            // A read naming no id is asked as it is.
-            let mut e = Enc::new(true);
-            e.ids = Some(Vec::new());
-            r.enc(&mut e);
-            let renumbered;
-            let r = if e.ids.take().is_some_and(|v| v.is_empty()) {
-                r
-            } else {
-                renumbered = ids.read(r)?;
-                e = Enc::new(true);
-                renumbered.enc(&mut e);
-                &renumbered
-            };
-            if self.answer_at(env, e.buf, r) != Some(*h) {
-                return None;
-            }
-        }
+        let ids = self.holds(env, head)?;
         let map = |kind, id| ids.map(kind, id);
         let mut d = Dec::new(&u.body);
         d.files = Some(&u.files);
@@ -168,6 +131,61 @@ impl Incr<'_> {
         let mut func = b.func;
         func.name = decl_name(env, FunctionId(u32::try_from(decl).ok()?))?;
         Some(func)
+    }
+
+    /// The errors of generic body check `u` when it holds for this build.
+    pub(crate) fn replay_check(&self, env: &Env<'_>, u: &Unit) -> Option<Vec<NabiDiagnostic>> {
+        let ids = self.holds(env, &u.head)?;
+        let map = |kind, id| ids.map(kind, id);
+        let mut d = Dec::new(&u.body);
+        d.files = Some(&u.files);
+        d.ids = Some(&map);
+        let errors = Vec::<NabiDiagnostic>::dec(&mut d)?;
+        d.done().then_some(errors)
+    }
+
+    /// The renumbering of a unit with `head` when its files, lookups and
+    /// reads answer now as they did.
+    fn holds(&self, env: &Env<'_>, head: &Head) -> Option<Ids> {
+        for (path, at, hash) in &head.deps {
+            let id = env.sources.id_of(path)?;
+            if self.prefix(env, id, *at, true) != Some((*at, *hash)) {
+                return None;
+            }
+        }
+        let ids = Ids::new(head, counts(env));
+        {
+            let mut names = self.names.borrow_mut();
+            names.update(env);
+            let mut learned = ids.learned.borrow_mut();
+            for (k, old, name) in &head.named {
+                if let Some(now) = names.id_of(*k, name) {
+                    learned.insert((*k, *old), now);
+                }
+            }
+        }
+        if !head.lookups.iter().all(|l| answers(env, &ids, l)) {
+            return None;
+        }
+        for (r, h) in &head.reads {
+            // A read naming no id is asked as it is.
+            let mut e = Enc::new(true);
+            e.ids = Some(Vec::new());
+            r.enc(&mut e);
+            let renumbered;
+            let r = if e.ids.take().is_some_and(|v| v.is_empty()) {
+                r
+            } else {
+                renumbered = ids.read(r)?;
+                e = Enc::new(true);
+                renumbered.enc(&mut e);
+                &renumbered
+            };
+            if self.answer_at(env, e.buf, r) != Some(*h) {
+                return None;
+            }
+        }
+        Some(ids)
     }
 
     /// The `fn_table` key whose `stable_name` is `k` (`k` when none).

@@ -479,127 +479,21 @@ pub(crate) fn global_key(env: &Env<'_>, input: &crate::HirInput) -> u64 {
     nabic_core::hash::fast(&e.buf)
 }
 
-/// Declaration `i` is plain (see the module doc).
-pub(crate) fn is_plain(env: &Env<'_>, i: usize) -> bool {
-    let (def, borrowed) = match &env.decls[i] {
-        MethodOrFn::Fn(f) => (*f, true),
-        MethodOrFn::Method { fn_def, subst, .. } => (
-            &**fn_def,
-            matches!(fn_def, std::borrow::Cow::Borrowed(_)) && subst.is_empty(),
-        ),
-    };
-    borrowed
-        && def.body.is_some()
-        && def.generics.params.is_empty()
-        && !def
-            .attrs
-            .iter()
-            .any(|a| a.path == [nabic_ast::CONST_FN_ATTR])
+/// Declaration `i` makes units: it has a body and no generics of its
+/// own (a generic body lowers as its instances, inside their callers'
+/// units, and is checked by `Incr::checked`).
+pub(crate) fn kept_decl(env: &Env<'_>, i: usize) -> bool {
+    let def = env.decls[i].def();
+    def.body.is_some() && def.generics.params.is_empty()
 }
 
-/// The program's interface: everything lowering a body can see of it,
-/// but the plain bodies (`bodies`) and source positions.
-pub(crate) fn interface_key(
-    env: &Env<'_>,
-    bodies: &HashSet<(&str, Span)>,
-    programs: &[&Program],
-    raw_uses: &[(String, nabic_core::Visibility, nabic_ast::UseTree)],
-    input: &crate::HirInput,
-) -> u64 {
-    let mut e = Enc::new(false);
-    input.fingerprint.enc(&mut e);
-    e.bytes(format!("{:?}", (&input.packages, &input.lib, &input.prebuilt)).as_bytes());
-    e.bytes(
-        format!(
-            "{} {:?} {} {}",
-            input.check_library, input.root_main, input.pointer_width, input.stdcall_system
-        )
-        .as_bytes(),
-    );
-    input.item_modules.enc(&mut e);
-    e.u(raw_uses.len() as u64);
-    for u in raw_uses {
-        u.enc(&mut e);
-    }
-    let mut infer: Vec<u32> = env.infer_ret.iter().map(|id| id.0).collect();
-    infer.sort_unstable();
-    e.u(infer.len() as u64);
-    for id in infer {
-        e.u(u64::from(id));
-    }
-    // Files by id (spans name them by id).
-    for (p, _) in env.sources.files() {
-        e.bytes(p.as_bytes());
-    }
-    let fn_def = |f: &FnDef, e: &mut Enc| {
-        // A plain declaration's body and parameters and return type are
-        // read through `Lookup::Sig` (its callers) and its unit's key
-        // (itself).
-        if bodies.contains(&(f.name.as_str(), f.span)) {
-            e.buf.push(1);
-            f.vis.enc(e);
-            f.attrs.enc(e);
-            f.name.enc(e);
-            f.generics.enc(e);
-            // The parameters but a method's receiver are the signature's.
-            f.params
-                .first()
-                .filter(|p| p.name == "self")
-                .map(|p| p.by_ref)
-                .enc(e);
-            f.ret_ty.is_some().enc(e);
-            (f.is_async, f.is_generator, f.is_unsafe).enc(e);
-            match &f.throws {
-                nabic_ast::ThrowsKind::None => e.u(0),
-                nabic_ast::ThrowsKind::Untyped => e.u(1),
-                nabic_ast::ThrowsKind::Typed(t) => e.u(2 + t.len() as u64),
-            }
-            f.where_clause.enc(e);
-        } else {
-            e.buf.push(0);
-            f.enc(e);
-        }
-    };
-    // A kept library stage's items (the first program's) are those of its
-    // key.
-    let programs = match input.library {
-        Some(k) => {
-            e.u(k);
-            &programs[1..]
-        }
-        None => programs,
-    };
-    let items = programs.iter().flat_map(|p| &p.items);
-    e.u(items.clone().count() as u64);
-    for item in items {
-        match item {
-            Item::Fn(f) => {
-                e.buf.push(0);
-                fn_def(f, &mut e);
-            }
-            Item::Impl(imp) => {
-                e.buf.push(1);
-                imp.vis.enc(&mut e);
-                imp.attrs.enc(&mut e);
-                imp.generics.enc(&mut e);
-                imp.trait_path.enc(&mut e);
-                (imp.is_unsafe, imp.negative).enc(&mut e);
-                imp.self_ty.enc(&mut e);
-                imp.where_clause.enc(&mut e);
-                imp.module.enc(&mut e);
-                e.u(imp.items.len() as u64);
-                for i in &imp.items {
-                    match i {
-                        ImplItem::Method(f) => fn_def(f, &mut e),
-                        other => other.enc(&mut e),
-                    }
-                }
-            }
-            other => {
-                e.buf.push(2);
-                other.enc(&mut e);
-            }
+/// Declaration `i` is an item as written (not a default body under an
+/// impl's trait arguments): its definition alone keys its unit.
+pub(crate) fn is_plain(env: &Env<'_>, i: usize) -> bool {
+    match &env.decls[i] {
+        MethodOrFn::Fn(_) => true,
+        MethodOrFn::Method { fn_def, subst, .. } => {
+            matches!(fn_def, std::borrow::Cow::Borrowed(_)) && subst.is_empty()
         }
     }
-    nabic_core::hash::fast(&e.buf)
 }

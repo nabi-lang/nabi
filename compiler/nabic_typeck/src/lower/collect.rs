@@ -628,7 +628,7 @@ pub fn lower_full(
         Err(m) => return *m,
     };
     drop(collect_started);
-    let mut module = finish(c, [lib, user], raw_uses, &at);
+    let mut module = finish(c, [lib, user], &at);
     crate::lower::metause::note(&meta_sites, &mut module.diagnostics);
     module
         .diagnostics
@@ -687,12 +687,7 @@ pub(crate) struct Stage<'s> {
 /// After both stages: the checks over every impl, the roots, the
 /// bodies, and the module.
 #[allow(clippy::too_many_lines)] // linear sequence of lowering passes
-fn finish<'a>(
-    c: Collected<'a>,
-    programs: [&'a Program; 2],
-    raw_uses: &[(String, Visibility, nabic_ast::UseTree)],
-    at: &Stage<'a>,
-) -> HirModule {
+fn finish<'a>(c: Collected<'a>, programs: [&'a Program; 2], at: &Stage<'a>) -> HirModule {
     let Stage {
         prec,
         input,
@@ -789,7 +784,7 @@ fn finish<'a>(
     let incr = input.bodies.as_ref().map(|b| {
         nabic_diagnostic::time("hir interface", || {
             let lib_decls = lib_decl.iter().take_while(|&&l| l).count();
-            crate::lower::incr::Incr::new(&env, &*b.0, &programs, raw_uses, input, lib_decls)
+            crate::lower::incr::Incr::new(&env, &*b.0, input, lib_decls)
         })
     });
     // The package's own generic bodies (a dependency's when
