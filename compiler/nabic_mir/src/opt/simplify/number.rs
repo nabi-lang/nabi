@@ -82,7 +82,17 @@ impl State {
         if *e == Eff::None {
             return;
         }
-        let hit = |rv: &RValue| alias::load(rv).is_some_and(|a| alias::clobbers(e, &a, fresh));
+        let offs = match e {
+            Eff::Write(w) if w.part == alias::Part::Raw => offsets(&self.exprs, self.pw),
+            _ => Vec::new(),
+        };
+        let pw = self.pw;
+        let hit = |rv: &RValue| {
+            alias::load(rv).is_some_and(|a| {
+                alias::clobbers(e, &a, fresh)
+                    && !matches!(e, Eff::Write(w) if alias::apart(&w.view(), &a, pw, |o| split(&offs, o)))
+            })
+        };
         // A pure call may read any memory but a fresh object's (no call
         // reaches one).
         let to_fresh =
@@ -107,6 +117,13 @@ impl State {
                 fresh,
             ),
         });
+    }
+
+    /// A local in memory was written: forget what raw loads read.
+    pub(crate) fn clobber_raw(&mut self) {
+        let raw = |rv: &RValue| matches!(rv, RValue::RawLoad { .. });
+        self.exprs.retain(|(rv, _, _)| !raw(rv));
+        self.stored.retain(|(rv, _)| !raw(rv));
     }
 
     /// What of this state, at the end of the immediate dominator of a
@@ -171,6 +188,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) extra: Vec<OnceCell<MirTy>>,
     pub(crate) made: Cell<usize>,
     pub(crate) pinned: &'a HashSet<LocalId>,
+    /// Addressed locals: a store through a pointer may change one.
+    pub(crate) addressed: &'a HashSet<LocalId>,
     pub(crate) fresh: &'a HashSet<LocalId>,
     /// Locals some state ever named: a kill of any other finds nothing.
     pub(crate) ever: Vec<Cell<bool>>,
@@ -239,15 +258,27 @@ pub(crate) const MAX_SPAN: usize = 256;
 /// More distinct stores than this between them count as any write.
 pub(crate) const MAX_EFFS: usize = 64;
 
-/// What block `b` assigns (parameters included) and may write.
-pub(crate) fn summary(b: &crate::BasicBlock, ro: &HashSet<FunctionId>) -> (Vec<LocalId>, Vec<Eff>) {
+/// What block `b` assigns (parameters included) and may write; a write
+/// of an `addressed` local is a write of memory a pointer may read.
+pub(crate) fn summary(
+    b: &crate::BasicBlock,
+    ro: &HashSet<FunctionId>,
+    addressed: &HashSet<LocalId>,
+) -> (Vec<LocalId>, Vec<Eff>) {
     let mut kills: Vec<LocalId> = b.params.clone();
     let mut effs = Vec::new();
     for s in &b.stmts {
-        match s {
-            Statement::Assign { target, .. } => kills.push(*target),
-            Statement::StorageDead(l) | Statement::ArrayWrite { array: l, .. } => kills.push(*l),
-            _ => {}
+        let set = match s {
+            Statement::Assign { target: l, .. }
+            | Statement::StorageDead(l)
+            | Statement::ArrayWrite { array: l, .. } => Some(*l),
+            _ => None,
+        };
+        if let Some(l) = set {
+            kills.push(l);
+            if addressed.contains(&l) && !effs.contains(&Eff::Any) {
+                effs.push(Eff::Any);
+            }
         }
         let e = alias::effect(s, ro);
         if e != Eff::None && !effs.contains(&e) {
@@ -339,10 +370,14 @@ pub(crate) fn blocks(f: &mut MirFunction, sh: &Shape<'_>, pw: u32, k: &alias::Ca
     let order = crate::opt::rpo(f, idx);
     let facts = entry_facts(f, idx, pinned, pw);
     let fresh = alias::fresh(f);
+    let addressed = crate::addressed(f);
     // Only a block of several predecessors reads them.
     let merges = (1..f.blocks.len()).any(|b| preds[b].len() > 1);
     let sums: Vec<(Vec<LocalId>, Vec<Eff>)> = if merges {
-        f.blocks.iter().map(|b| summary(b, &k.ro)).collect()
+        f.blocks
+            .iter()
+            .map(|b| summary(b, &k.ro, &addressed))
+            .collect()
     } else {
         Vec::new()
     };
@@ -357,6 +392,7 @@ pub(crate) fn blocks(f: &mut MirFunction, sh: &Shape<'_>, pw: u32, k: &alias::Ca
         extra: (0..MAX_MADE).map(|_| OnceCell::new()).collect(),
         made: Cell::new(0),
         pinned,
+        addressed: &addressed,
         fresh: &fresh,
         ever: (0..n + MAX_MADE).map(|_| Cell::new(false)).collect(),
     };
@@ -812,7 +848,9 @@ fn load_ty(rv: &RValue) -> Option<&MirTy> {
             index,
             ..
         } => fs.get(*index as usize),
-        RValue::BufLoad { elem_ty: ty, .. } | RValue::HeapLoad { ty, .. } => Some(ty),
+        RValue::BufLoad { elem_ty: ty, .. }
+        | RValue::HeapLoad { ty, .. }
+        | RValue::RawLoad { ty, .. } => Some(ty),
         _ => None,
     }
 }
@@ -962,6 +1000,7 @@ pub(crate) fn walk(cx: &Ctx<'_>, st: &mut State, bb: &mut crate::BasicBlock) -> 
                 unread.remove(&r);
             });
         }
+        read_memory(cx, s, &mut pending);
         match s {
             Statement::Assign { target, rvalue } => {
                 let t = *target;
@@ -976,7 +1015,7 @@ pub(crate) fn walk(cx: &Ctx<'_>, st: &mut State, bb: &mut crate::BasicBlock) -> 
                     changed = true;
                 }
                 if let Some(a) = alias::load(rvalue) {
-                    pending.retain(|(_, w)| !alias::may_alias(&w.view(), &a, cx.fresh));
+                    read_by(cx, st, &a, &mut pending);
                 } else if !pure(rvalue, pw) {
                     // A call, a trap, an allocation: a store may be seen.
                     pending.clear();
@@ -991,6 +1030,9 @@ pub(crate) fn walk(cx: &Ctx<'_>, st: &mut State, bb: &mut crate::BasicBlock) -> 
                 }
                 st.kill(t, &cx.ever);
                 st.clobber(&alias::effect(s, cx.ro), cx.fresh);
+                if cx.addressed.contains(&t) {
+                    st.clobber_raw();
+                }
                 let Statement::Assign { rvalue, .. } = &*s else {
                     unreachable!()
                 };
@@ -1010,29 +1052,23 @@ pub(crate) fn walk(cx: &Ctx<'_>, st: &mut State, bb: &mut crate::BasicBlock) -> 
             }
             Statement::ArrayWrite { array, .. } => {
                 let a = *array;
+                if cx.addressed.contains(&a) {
+                    st.clobber_raw();
+                }
                 st.kill(a, &cx.ever);
                 unread.remove(&a);
                 pending.retain(|(_, w)| !w.reads(a));
             }
-            Statement::BufStore { value, .. } | Statement::HeapStore { value, .. } => {
+            Statement::BufStore { value, .. }
+            | Statement::HeapStore { value, .. }
+            | Statement::RawStore {
+                value,
+                volatile: false,
+                ..
+            } => {
                 let value = value.clone();
                 let e = alias::effect(s, cx.ro);
-                st.clobber(&e, cx.fresh);
-                let Eff::Write(w) = e else { unreachable!() };
-                // Overwritten before any read.
-                if let Some(k) = pending.iter().position(|(_, p)| *p == w) {
-                    dead_stores.push(pending.swap_remove(k).0);
-                }
-                if !matches!(&value, Operand::Copy(v) if cx.pinned.contains(v)) {
-                    if st.stored.len() >= 16 {
-                        st.stored.remove(0);
-                    }
-                    let pl = place(&w);
-                    cx.mark_rv(&pl);
-                    cx.mark_op(&value);
-                    st.stored.push((Rc::new(pl), value));
-                }
-                pending.push((si, w));
+                stored(cx, st, si, e, value, &mut pending, &mut dead_stores);
             }
             Statement::Loc(..) => {}
             s => {
@@ -1155,6 +1191,135 @@ pub(crate) fn step_of(
     })
 }
 
+/// Store `si` (effect `e`, of `value`) happened: forget what it may
+/// change, make an earlier store of `pending` it overwrites dead, and
+/// let later loads of the place read `value`.
+fn stored(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    si: usize,
+    e: Eff,
+    value: Operand,
+    pending: &mut Vec<(usize, Acc)>,
+    dead_stores: &mut Vec<usize>,
+) {
+    st.clobber(&e, cx.fresh);
+    let Eff::Write(w) = e else { unreachable!() };
+    // A place named through a local in memory moves under a store
+    // through a pointer: not followed.
+    if w_reads(&w, cx.addressed) {
+        return;
+    }
+    // Overwritten before any read.
+    if let Some(k) = pending.iter().position(|(_, p)| *p == w) {
+        dead_stores.push(pending.swap_remove(k).0);
+    }
+    if !matches!(&value, Operand::Copy(v) if cx.pinned.contains(v)) {
+        if st.stored.len() >= 16 {
+            st.stored.remove(0);
+        }
+        let pl = place(&w);
+        cx.mark_rv(&pl);
+        cx.mark_op(&value);
+        st.stored.push((Rc::new(pl), value));
+    }
+    pending.push((si, w));
+}
+
+/// Statement `s` read a local in memory: it may read what a raw store
+/// of `pending` wrote.
+fn read_memory(cx: &Ctx<'_>, s: &Statement, pending: &mut Vec<(usize, Acc)>) {
+    if cx.addressed.is_empty() || pending.is_empty() {
+        return;
+    }
+    let mut mem = false;
+    crate::stmt_reads(s, &mut |r| mem |= cx.addressed.contains(&r));
+    if mem {
+        pending.retain(|(_, w)| w.part != alias::Part::Raw);
+    }
+}
+
+/// Load `a` read what the stores of `pending` it may overlap wrote.
+fn read_by(cx: &Ctx<'_>, st: &State, a: &alias::View<'_>, pending: &mut Vec<(usize, Acc)>) {
+    let offs = if matches!(a.part, alias::PartRef::Raw) {
+        offsets(&st.exprs, cx.pw)
+    } else {
+        Vec::new()
+    };
+    pending.retain(|(_, w)| {
+        !alias::may_alias(&w.view(), a, cx.fresh)
+            || alias::apart(&w.view(), a, cx.pw, |o| split(&offs, o))
+    });
+}
+
+/// Whether access `w` names a local of `ls`.
+fn w_reads(w: &Acc, ls: &HashSet<LocalId>) -> bool {
+    !ls.is_empty() && ls.iter().any(|l| w.reads(*l))
+}
+
+/// The raw addresses `exprs` know as a local plus a constant: `(x, y,
+/// c)` for `x = y + c` (pointer-sized integers; a subtraction or a sign
+/// change too).
+pub(crate) fn offsets(
+    exprs: &[(Rc<RValue>, LocalId, bool)],
+    pw: u32,
+) -> Vec<(LocalId, Operand, i128)> {
+    let word = |t: &MirTy| matches!(t, MirTy::Prim(PrimTy::Usize | PrimTy::Isize));
+    let k = |c: &ConstVal, t: &MirTy| match t {
+        MirTy::Prim(p) => int_val(c, *p, pw),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for (rv, h, load) in exprs {
+        if *load {
+            continue;
+        }
+        let one = match &**rv {
+            RValue::BinOp {
+                op: op @ (PrimOp::Add | PrimOp::WrappingAdd | PrimOp::Sub | PrimOp::WrappingSub),
+                op_ty,
+                lhs,
+                rhs,
+            } if word(op_ty) => {
+                let add = matches!(op, PrimOp::Add | PrimOp::WrappingAdd);
+                match (lhs, rhs) {
+                    (x @ Operand::Copy(_), Operand::Const(c)) => {
+                        k(c, op_ty).map(|v| (x.clone(), if add { v } else { -v }))
+                    }
+                    (Operand::Const(c), x @ Operand::Copy(_)) if add => {
+                        k(c, op_ty).map(|v| (x.clone(), v))
+                    }
+                    _ => None,
+                }
+            }
+            RValue::Cast {
+                source: x @ Operand::Copy(_),
+                from_ty,
+                to_ty,
+            } if word(from_ty) && word(to_ty) => Some((x.clone(), 0)),
+            _ => None,
+        };
+        if let Some((x, c)) = one {
+            out.push((*h, x, c));
+        }
+    }
+    out
+}
+
+/// Address `o` as a base and a constant offset (`offsets`).
+pub(crate) fn split(offs: &[(LocalId, Operand, i128)], o: &Operand) -> (Operand, i128) {
+    let (mut o, mut c) = (o.clone(), 0i128);
+    for _ in 0..8 {
+        let Operand::Copy(x) = o else { break };
+        let Some((_, y, d)) = offs.iter().find(|(h, _, _)| *h == x) else {
+            break;
+        };
+        o = y.clone();
+        c += d;
+    }
+    (o, c)
+}
+
 /// The load reading what store `w` wrote.
 pub(crate) fn place(w: &Acc) -> RValue {
     match &w.part {
@@ -1167,6 +1332,11 @@ pub(crate) fn place(w: &Acc) -> RValue {
             buf: w.base.clone(),
             index: i.clone(),
             elem_ty: w.ty.clone(),
+        },
+        alias::Part::Raw => RValue::RawLoad {
+            addr: w.base.clone(),
+            ty: w.ty.clone(),
+            volatile: false,
         },
     }
 }
@@ -1219,6 +1389,11 @@ fn one_field(st: &State, s: &Statement) -> Option<Statement> {
 
 /// What `t = rv` lets later statements know.
 pub(crate) fn record(cx: &Ctx<'_>, st: &mut State, t: LocalId, rv: &RValue) {
+    // A local in memory may change under a store through a pointer or a
+    // call: what reads one holds for this statement only.
+    if !cx.addressed.is_empty() && rv_reads_any(rv, &|l| cx.addressed.contains(l)) {
+        return;
+    }
     let tt = cx.ty(t);
     match rv {
         RValue::Use(o) => {
@@ -1271,10 +1446,7 @@ pub(crate) fn record(cx: &Ctx<'_>, st: &mut State, t: LocalId, rv: &RValue) {
         _ => {}
     }
     // A pure call reads memory as a load does (`clobber`).
-    let load = matches!(
-        rv,
-        RValue::BufLoad { .. } | RValue::HeapField { .. } | RValue::HeapLoad { .. }
-    ) || cx.pure_call(rv);
+    let load = alias::load(rv).is_some() || cx.pure_call(rv);
     if (load || pure(rv, cx.pw) || arith(rv)) && !matches!(rv, RValue::ArrayInit { .. }) {
         if st.exprs.len() >= 48 {
             st.exprs.remove(0);
@@ -1304,10 +1476,8 @@ pub(crate) const fn arith(rv: &RValue) -> bool {
 pub(crate) fn simplify_rv(cx: &Ctx<'_>, st: &State, t: LocalId, rv: &RValue) -> Option<RValue> {
     let tt = cx.ty(t);
     // An expression some local already holds.
-    let cse = matches!(
-        rv,
-        RValue::BufLoad { .. } | RValue::HeapField { .. } | RValue::HeapLoad { .. }
-    ) || arith(rv)
+    let cse = alias::load(rv).is_some()
+        || arith(rv)
         || cx.pure_call(rv)
         || (pure(rv, cx.pw) && !matches!(rv, RValue::Use(_) | RValue::ArrayInit { .. }));
     if cse {
@@ -1731,5 +1901,441 @@ mod tests {
         );
         crate::opt::simplify::run(&mut f, 64, &calls(&[]));
         assert_eq!(count(&f, |rv| matches!(rv, RValue::BinOp { .. })), 1);
+    }
+
+    // Raw memory (`bare::ptr`): `_0`, `_1` addresses (`usize`), `_2` a
+    // GC object, `_3.._9` values, `_10` an addressed `i64`.
+    const USZ: MirTy = MirTy::Prim(PrimTy::Usize);
+
+    const fn uint(v: u128) -> Operand {
+        Operand::Const(ConstVal::UInt {
+            value: v,
+            ty: PrimTy::Usize,
+        })
+    }
+
+    const fn rload(addr: Operand, volatile: bool) -> RValue {
+        RValue::RawLoad {
+            addr,
+            ty: I64,
+            volatile,
+        }
+    }
+
+    const fn rstore(addr: Operand, value: Operand, volatile: bool) -> Statement {
+        Statement::RawStore {
+            addr,
+            value,
+            ty: I64,
+            volatile,
+        }
+    }
+
+    /// `_4 = add(_3, 8)`-like address arithmetic on `usize`.
+    const fn at(t: u32, base: u32, off: u128) -> Statement {
+        set(
+            t,
+            RValue::BinOp {
+                op: PrimOp::Add,
+                op_ty: USZ,
+                lhs: x(base),
+                rhs: uint(off),
+            },
+        )
+    }
+
+    fn raw(stmts: Vec<Statement>) -> MirFunction {
+        let mut tys = vec![USZ, USZ, MirTy::GcRef];
+        tys.extend([I64, I64, I64, I64, USZ, USZ, I64, I64]);
+        func(
+            &tys,
+            &[0, 1, 2],
+            vec![block(0, vec![], stmts, Terminator::Return(Some(x(9))))],
+        )
+    }
+
+    fn raw_loads(f: &MirFunction) -> usize {
+        count(f, |rv| matches!(rv, RValue::RawLoad { .. }))
+    }
+
+    fn raw_stores(f: &MirFunction) -> usize {
+        f.blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter(|s| matches!(s, Statement::RawStore { .. }))
+            .count()
+    }
+
+    /// `_3 = *a; between; _4 = *a; _9 = _3 + _4`.
+    fn load_twice(a: u32, between: Vec<Statement>) -> MirFunction {
+        let mut stmts = vec![set(3, rload(x(a), false))];
+        stmts.extend(between);
+        stmts.push(set(4, rload(x(a), false)));
+        stmts.push(set(9, bin(PrimOp::Add, x(3), x(4))));
+        raw(stmts)
+    }
+
+    fn simplified(mut f: MirFunction, ro: &[u32]) -> MirFunction {
+        crate::opt::simplify::run(&mut f, 64, &calls(ro));
+        f
+    }
+
+    #[test]
+    fn a_raw_load_again_is_the_first() {
+        assert_eq!(raw_loads(&simplified(load_twice(0, vec![]), &[])), 1);
+    }
+
+    #[test]
+    fn a_raw_load_reads_what_a_raw_store_wrote() {
+        let f = simplified(
+            raw(vec![
+                rstore(x(0), int(7), false),
+                set(9, rload(x(0), false)),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_loads(&f), 0);
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(Operand::Const(_)))
+        ));
+    }
+
+    #[test]
+    fn a_raw_store_overwritten_unread_goes() {
+        let f = simplified(
+            raw(vec![
+                rstore(x(0), int(1), false),
+                rstore(x(0), int(2), false),
+                set(9, int_use(0)),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_stores(&f), 1);
+    }
+
+    const fn int_use(v: i128) -> RValue {
+        RValue::Use(int(v))
+    }
+
+    #[test]
+    fn a_raw_store_through_another_address_may_change_it() {
+        // Unknown provenance: `_1` may be `_0`.
+        let f = simplified(load_twice(0, vec![rstore(x(1), int(5), false)]), &[]);
+        assert_eq!(raw_loads(&f), 2);
+    }
+
+    #[test]
+    fn a_raw_store_at_an_offset_apart_leaves_it() {
+        // `_7 = _0 + 8`: an `i64` at `_0` and one at `_0 + 8` share no byte.
+        let f = simplified(
+            load_twice(0, vec![at(7, 0, 8), rstore(x(7), int(5), false)]),
+            &[],
+        );
+        assert_eq!(raw_loads(&f), 1);
+    }
+
+    #[test]
+    fn a_raw_store_at_an_overlapping_offset_changes_it() {
+        // `_7 = _0 + 4`: the two `i64`s share four bytes.
+        let f = simplified(
+            load_twice(0, vec![at(7, 0, 4), rstore(x(7), int(5), false)]),
+            &[],
+        );
+        assert_eq!(raw_loads(&f), 2);
+        // Below it too: `_7 = _0 - 4` (wrapping).
+        let f = simplified(
+            load_twice(
+                0,
+                vec![
+                    at(7, 0, u128::from(u64::MAX) - 3),
+                    rstore(x(7), int(5), false),
+                ],
+            ),
+            &[],
+        );
+        assert_eq!(raw_loads(&f), 2);
+    }
+
+    #[test]
+    fn offsets_from_a_base_assigned_again_tell_nothing() {
+        // `_8 = _0 + 16; *_8; _0 = _0 + 8; _7 = _0 + 8; *_7 = 5`: the
+        // store hits `_8`, though both seem 8 apart from some `_0`.
+        let f = simplified(
+            raw(vec![
+                at(8, 0, 16),
+                set(3, rload(x(8), false)),
+                at(0, 0, 8),
+                at(7, 0, 8),
+                rstore(x(7), int(5), false),
+                set(4, rload(x(8), false)),
+                set(9, bin(PrimOp::Add, x(3), x(4))),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_loads(&f), 2);
+    }
+
+    #[test]
+    fn a_raw_store_at_an_offset_apart_is_no_dead_store() {
+        let f = simplified(
+            raw(vec![
+                at(7, 0, 8),
+                rstore(x(0), int(1), false),
+                rstore(x(7), int(2), false),
+                set(9, int_use(0)),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_stores(&f), 2);
+    }
+
+    #[test]
+    fn a_volatile_raw_load_is_made_each_time() {
+        let mut stmts = vec![set(3, rload(x(0), true)), set(4, rload(x(0), true))];
+        stmts.push(set(9, bin(PrimOp::Add, x(3), x(4))));
+        assert_eq!(raw_loads(&simplified(raw(stmts), &[])), 2);
+        // Nor forwarded from, nor through.
+        let f = simplified(
+            raw(vec![
+                rstore(x(0), int(7), true),
+                set(3, rload(x(0), false)),
+                set(4, rload(x(0), true)),
+                set(9, bin(PrimOp::Add, x(3), x(4))),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_loads(&f), 2);
+    }
+
+    #[test]
+    fn volatile_raw_stores_all_stay() {
+        let f = simplified(
+            raw(vec![
+                rstore(x(0), int(1), true),
+                rstore(x(0), int(2), true),
+                set(9, int_use(0)),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_stores(&f), 2);
+        // A volatile load between two plain stores reads the first.
+        let f = simplified(
+            raw(vec![
+                rstore(x(0), int(1), false),
+                set(9, rload(x(1), true)),
+                rstore(x(0), int(2), false),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_stores(&f), 2);
+    }
+
+    #[test]
+    fn a_call_between_raw_loads_may_change_it() {
+        let f = simplified(load_twice(0, vec![set(5, call(1, vec![]))]), &[]);
+        assert_eq!(raw_loads(&f), 2);
+        // A call between two raw stores may read the first.
+        let f = simplified(
+            raw(vec![
+                rstore(x(0), int(1), false),
+                set(5, call(1, vec![])),
+                rstore(x(0), int(2), false),
+                set(9, int_use(0)),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_stores(&f), 2);
+    }
+
+    #[test]
+    fn a_readonly_call_between_raw_loads_leaves_it() {
+        let f = simplified(load_twice(0, vec![set(5, call(1, vec![]))]), &[1]);
+        assert_eq!(raw_loads(&f), 1);
+    }
+
+    #[test]
+    fn an_atomic_between_raw_loads_may_change_it() {
+        let atomic = set(
+            5,
+            RValue::BufAtomic {
+                op: "add",
+                buf: x(2),
+                index: uint(0),
+                args: vec![int(1)],
+                elem_ty: I64,
+                order: ["seqcst", "seqcst"],
+            },
+        );
+        assert_eq!(raw_loads(&simplified(load_twice(0, vec![atomic]), &[])), 2);
+    }
+
+    #[test]
+    fn a_raw_store_may_change_a_gc_object() {
+        let field = || RValue::BufLoad {
+            buf: x(2),
+            index: uint(0),
+            elem_ty: I64,
+        };
+        let f = simplified(
+            raw(vec![
+                set(3, field()),
+                rstore(x(0), int(5), false),
+                set(4, field()),
+                set(9, bin(PrimOp::Add, x(3), x(4))),
+            ]),
+            &[],
+        );
+        assert_eq!(count(&f, |rv| matches!(rv, RValue::BufLoad { .. })), 2);
+        // And a GC store what a raw load read.
+        let f = simplified(
+            load_twice(
+                0,
+                vec![Statement::BufStore {
+                    buf: x(2),
+                    index: uint(0),
+                    value: int(1),
+                    elem_ty: I64,
+                }],
+            ),
+            &[],
+        );
+        assert_eq!(raw_loads(&f), 2);
+    }
+
+    /// `_10` addressed (`_7 = &_10`), and statements over it.
+    fn addressed(stmts: Vec<Statement>) -> MirFunction {
+        let mut f = raw(Vec::new());
+        f.locals.push(LocalDecl {
+            id: LocalId(10),
+            name: None,
+            ty: I64,
+        });
+        let mut all = vec![
+            set(10, RValue::Use(x(3))),
+            set(7, RValue::AddrOf(LocalId(10))),
+        ];
+        all.extend(stmts);
+        f.blocks[0].stmts = all;
+        f
+    }
+
+    #[test]
+    fn what_reads_an_addressed_local_is_not_kept_past_a_raw_store() {
+        // `a = x + 1; *&x = 9; b = x + 1`: `b` is computed again.
+        let f = simplified(
+            addressed(vec![
+                set(4, bin(PrimOp::Add, x(10), int(1))),
+                rstore(x(7), int(9), false),
+                set(5, bin(PrimOp::Add, x(10), int(1))),
+                set(9, bin(PrimOp::Add, x(4), x(5))),
+            ]),
+            &[],
+        );
+        assert_eq!(
+            count(
+                &f,
+                |rv| matches!(rv, RValue::BinOp { op: PrimOp::Add, lhs, .. } if *lhs == x(10))
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn a_raw_store_read_back_through_its_local_stays() {
+        let f = simplified(
+            addressed(vec![
+                rstore(x(7), int(1), false),
+                set(4, RValue::Use(x(10))),
+                rstore(x(7), int(2), false),
+                set(9, RValue::Use(x(4))),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_stores(&f), 2);
+    }
+
+    #[test]
+    fn a_raw_load_is_not_kept_past_an_assignment_of_its_local() {
+        let f = simplified(
+            addressed(vec![
+                set(4, rload(x(7), false)),
+                set(10, RValue::Use(int(3))),
+                set(5, rload(x(7), false)),
+                set(9, bin(PrimOp::Add, x(4), x(5))),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_loads(&f), 2);
+    }
+
+    #[test]
+    fn a_raw_load_that_may_read_it_keeps_a_store() {
+        let f = simplified(
+            raw(vec![
+                rstore(x(0), int(1), false),
+                set(3, rload(x(1), false)),
+                rstore(x(0), int(2), false),
+                set(9, RValue::Use(x(3))),
+            ]),
+            &[],
+        );
+        assert_eq!(raw_stores(&f), 2);
+    }
+
+    #[test]
+    fn a_raw_load_both_ways_hold_comes_in_a_parameter() {
+        // `if c { _3 = *a } else { _3 = *a }; _4 = *a`: the join knows it.
+        let tys = [USZ, MirTy::Prim(PrimTy::Bool), I64, I64, I64];
+        let mut f = func(
+            &tys,
+            &[0, 1],
+            vec![
+                block(0, vec![], vec![], branch(1, 1, 2)),
+                block(1, vec![], vec![set(2, rload(x(0), false))], goto(3, vec![])),
+                block(2, vec![], vec![set(3, rload(x(0), false))], goto(3, vec![])),
+                block(
+                    3,
+                    vec![],
+                    vec![set(4, rload(x(0), false))],
+                    Terminator::Return(Some(x(4))),
+                ),
+            ],
+        );
+        crate::opt::simplify::run(&mut f, 64, &calls(&[]));
+        assert_eq!(raw_loads(&f), 2);
+    }
+
+    #[test]
+    fn a_pin_keeps_its_assignments() {
+        // `_2 = _3_obj; _2 = other`: a pin assigned twice, never read.
+        let tys = [MirTy::GcRef, MirTy::GcRef, MirTy::GcRef, I64];
+        let mut f = func(
+            &tys,
+            &[0, 1],
+            vec![block(
+                0,
+                vec![],
+                vec![
+                    set(2, RValue::Use(x(0))),
+                    set(2, RValue::Use(x(1))),
+                    set(3, RValue::Use(int(0))),
+                ],
+                Terminator::Return(Some(x(3))),
+            )],
+        );
+        f.pins = vec![LocalId(2)];
+        crate::opt::simplify::run(&mut f, 64, &calls(&[]));
+        assert_eq!(
+            count(&f, |rv| matches!(rv, RValue::Use(Operand::Copy(_)))),
+            2
+        );
+        // Without the pin both go.
+        f.pins.clear();
+        crate::opt::simplify::run(&mut f, 64, &calls(&[]));
+        assert_eq!(
+            count(&f, |rv| matches!(rv, RValue::Use(Operand::Copy(_)))),
+            0
+        );
     }
 }

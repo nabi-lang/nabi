@@ -10,7 +10,10 @@
 //!   value of it is ever forwarded or its stores dropped;
 //! - after `StorageDead(l)` the slot of `l` may be cleared: no read of
 //!   `l` is ever moved past one;
-//! - a function holding `bare::ptr` values (`pins`) is left alone;
+//! - a local of `pins` (a GC reference in a function where a
+//!   `bare::ptr` value can appear) is `held` as an addressed one is:
+//!   its stores stay, its reads read it, and an inlined body's pins
+//!   are the caller's;
 //! - `blocks[0]` is the entry, block ids are names (not indices), and a
 //!   header in `strips` keeps its id.
 
@@ -293,7 +296,7 @@ fn short_arrays(f: &MirFunction) -> bool {
 
 /// A function the passes may change.
 fn eligible(f: &MirFunction) -> bool {
-    !f.blocks.is_empty() && f.pins.is_empty()
+    !f.blocks.is_empty()
 }
 
 /// Value and CFG cleanup to a fixed point (a few rounds at most);
@@ -638,15 +641,33 @@ pub fn use_counts(f: &MirFunction) -> Vec<u32> {
     uses
 }
 
-/// Locals no value of which may be forwarded: taken by address, written
-/// in part (`ArrayWrite`), or block / function parameters.
-pub fn pinned(f: &MirFunction) -> HashSet<LocalId> {
+/// Locals that live in their slot (`addressed`), and those holding a
+/// GC reference in a function where a `bare::ptr` value can appear
+/// (`pins`): a pointer derived from what one holds stays valid while it
+/// is in scope, so each keeps every value assigned to it, read where
+/// the source reads it, until its scope ends.
+pub fn held(f: &MirFunction) -> HashSet<LocalId> {
+    let mut out = crate::addressed(f);
+    out.extend(&f.pins);
+    out
+}
+
+/// Locals whose value may change without an assignment: addressed, or
+/// written in part (`ArrayWrite`).
+pub fn memory(f: &MirFunction) -> HashSet<LocalId> {
     let mut out = crate::addressed(f);
     for s in f.blocks.iter().flat_map(|b| &b.stmts) {
         if let Statement::ArrayWrite { array, .. } = s {
             out.insert(*array);
         }
     }
+    out
+}
+
+/// Locals no value of which may be forwarded: `memory`, or `held`.
+pub fn pinned(f: &MirFunction) -> HashSet<LocalId> {
+    let mut out = memory(f);
+    out.extend(&f.pins);
     out
 }
 
@@ -763,12 +784,18 @@ pub fn pure(rv: &RValue, pw: u32) -> bool {
 }
 
 /// `rv` may be dropped when its value is unused: pure, or a load from
-/// a GC object.
+/// a GC object or (not volatile) from raw memory.
 pub fn removable(rv: &RValue, pw: u32) -> bool {
     pure(rv, pw)
         || matches!(
             rv,
-            RValue::BufLoad { .. } | RValue::HeapField { .. } | RValue::HeapLoad { .. }
+            RValue::BufLoad { .. }
+                | RValue::HeapField { .. }
+                | RValue::HeapLoad { .. }
+                | RValue::RawLoad {
+                    volatile: false,
+                    ..
+                }
         )
         || matches!(rv, RValue::AddrOf(_))
         || alloc(rv, pw)

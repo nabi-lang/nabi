@@ -13,7 +13,14 @@
 //! only as the base of accesses) is reached through that local alone:
 //! no other base and no call touches it.
 //!
-//! Calls, raw memory, statics and atomics may touch anything; a call to
+//! Raw memory (`RawLoad`, `RawStore`) is bytes at an address: one may
+//! be any object's but a fresh one's (nothing takes a fresh object's
+//! address), so types tell nothing there. Two raw accesses overlap
+//! unless their addresses are one base plus constants whose byte ranges
+//! do not meet (`apart`). A volatile access is kept as written: it may
+//! touch anything.
+//!
+//! Calls, statics and atomics may touch anything; a call to
 //! a function that writes nothing its caller can see (`readonly`, from
 //! its body or its summary) touches nothing. One that also reads no
 //! state but memory and makes no object (`pure`) gives equal results
@@ -35,6 +42,8 @@ pub enum Part {
     Field(u32),
     /// Element `i`.
     Elem(Operand),
+    /// The bytes at address `base` (raw memory).
+    Raw,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +67,7 @@ pub enum PartRef<'a> {
     Field(u32),
     Whole,
     Elem(&'a Operand),
+    Raw,
 }
 
 impl Acc {
@@ -68,6 +78,7 @@ impl Acc {
             part: match &self.part {
                 Part::Field(k) => PartRef::Field(*k),
                 Part::Elem(i) => PartRef::Elem(i),
+                Part::Raw => PartRef::Raw,
             },
         }
     }
@@ -109,6 +120,15 @@ pub const fn load(rv: &RValue) -> Option<View<'_>> {
             ty: elem_ty,
             part: PartRef::Elem(index),
         },
+        RValue::RawLoad {
+            addr,
+            ty,
+            volatile: false,
+        } => View {
+            base: addr,
+            ty,
+            part: PartRef::Raw,
+        },
         _ => return None,
     })
 }
@@ -141,6 +161,16 @@ pub fn effect(s: &Statement, ro: &HashSet<FunctionId>) -> Eff {
             ty: ty.clone(),
             part: Part::Field(*index),
         }),
+        Statement::RawStore {
+            addr,
+            ty,
+            volatile: false,
+            ..
+        } => Eff::Write(Acc {
+            base: addr.clone(),
+            ty: ty.clone(),
+            part: Part::Raw,
+        }),
         Statement::RawStore { .. } | Statement::StaticStore { .. } => Eff::Any,
         Statement::ArrayWrite { .. } | Statement::StorageDead(_) | Statement::Loc(..) => Eff::None,
     }
@@ -166,6 +196,12 @@ fn konst(o: &Operand) -> Option<i128> {
 /// Whether accesses `a` and `b` may overlap; `fresh`: the fresh objects
 /// (`fresh`).
 pub fn may_alias(a: &View<'_>, b: &View<'_>, fresh: &HashSet<LocalId>) -> bool {
+    let raw = |v: &View<'_>| matches!(v.part, PartRef::Raw);
+    if raw(a) || raw(b) {
+        // No pointer reaches a fresh object; raw bytes may be any other.
+        let own = |v: &View<'_>| !raw(v) && matches!(v.base, Operand::Copy(x) if fresh.contains(x));
+        return !own(a) && !own(b);
+    }
     if let (Operand::Copy(x), Operand::Copy(y)) = (a.base, b.base) {
         if x != y && (fresh.contains(x) || fresh.contains(y)) {
             return false;
@@ -186,6 +222,47 @@ pub fn may_alias(a: &View<'_>, b: &View<'_>, fresh: &HashSet<LocalId>) -> bool {
         },
         _ => true,
     }
+}
+
+/// The bytes a raw access of a `ty` covers, when known without a layout.
+fn raw_size(ty: &MirTy, pw: u32) -> Option<i128> {
+    Some(match ty {
+        MirTy::Prim(PrimTy::I8 | PrimTy::U8 | PrimTy::Bool | PrimTy::CChar) => 1,
+        MirTy::Prim(PrimTy::I16 | PrimTy::U16) => 2,
+        MirTy::Prim(PrimTy::I32 | PrimTy::U32 | PrimTy::F32 | PrimTy::Char) => 4,
+        MirTy::Prim(PrimTy::I64 | PrimTy::U64 | PrimTy::F64) => 8,
+        MirTy::Prim(PrimTy::Isize | PrimTy::Usize) => i128::from(pw / 8),
+        // A pointer struct is its address.
+        MirTy::Struct(_, fs) | MirTy::Tuple(fs) if fs.len() == 1 => raw_size(&fs[0], pw)?,
+        _ => return None,
+    })
+}
+
+/// Whether raw accesses `a` and `b` share no byte: `at` gives each
+/// address as a base and a constant offset, both bases are the same
+/// value, and the byte ranges do not meet (modulo the address space).
+pub fn apart(
+    a: &View<'_>,
+    b: &View<'_>,
+    pw: u32,
+    at: impl Fn(&Operand) -> (Operand, i128),
+) -> bool {
+    if !matches!((a.part, b.part), (PartRef::Raw, PartRef::Raw)) {
+        return false;
+    }
+    let (Some(sa), Some(sb)) = (raw_size(a.ty, pw), raw_size(b.ty, pw)) else {
+        return false;
+    };
+    let ((ra, oa), (rb, ob)) = (at(a.base), at(b.base));
+    if ra != rb {
+        return false;
+    }
+    // `b` starts `d` bytes after `a`, `d` taken in [-2^(pw-1), 2^(pw-1)).
+    let m = 1i128 << pw;
+    let half = m >> 1;
+    let d = (ob - oa).rem_euclid(m);
+    let d = if d >= half { d - m } else { d };
+    d >= sa || d <= -sb
 }
 
 /// Whether effect `e` may change what `a` reads.
@@ -217,7 +294,7 @@ pub fn fresh(f: &MirFunction) -> HashSet<LocalId> {
     let n = f.locals.len();
     let mut alloc = vec![0u32; n];
     let mut bad = vec![false; n];
-    for l in crate::addressed(f)
+    for l in crate::opt::held(f)
         .into_iter()
         .chain(f.params.iter().copied())
     {

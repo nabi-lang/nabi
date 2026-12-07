@@ -1,0 +1,50 @@
+// `bare::ptr` loops in functions that also hold GC values: a list
+// copied out to raw memory and summed back, a raw scale table read
+// every step, a string's bytes hashed through its address.
+use bare::alloc::{Layout, alloc, dealloc};
+use bare::ptr::{CPtr, ConstPtr, Ptr};
+
+fn copy_out(xs: List<i64>, p: Ptr<i64>, r: i64) {
+    for i in 0..xs.len() {
+        unsafe { p.add(i).write(xs[i] + r); }
+    }
+}
+
+fn sum_back(xs: List<i64>, p: Ptr<i64>, scale: Ptr<i64>) -> i64 {
+    let t: i64 = 0;
+    for i in 0..xs.len() {
+        t = t.wrapping_add(unsafe { p.add(i).read() } * unsafe { scale.read() });
+    }
+    t
+}
+
+fn hash(s: str) -> u64 {
+    let p: ConstPtr<u8> = s.as_ptr();
+    let h: u64 = 1469598103934665603;
+    for i in 0..s.len() {
+        h = (h ^ unsafe { p.add(i).read() } as u64).wrapping_mul(1099511628211);
+    }
+    h
+}
+
+fn main() {
+    let n: usize = 1 << 16;
+    let layout = try! Layout::array::<i64>(n + 1);
+    let raw: CPtr<u8> = unsafe { alloc(layout) };
+    let bytes: Ptr<u8> = raw.as_ptr() ?? panic("alloc failed");
+    let p = bare::ptr_cast::<i64>(bytes);
+    let scale = p.add(n);
+    unsafe { scale.write(3); }
+    let xs: List<i64> = List::new();
+    for i in 0..n { xs.push((i * 7 % 1000) as i64); }
+    let t: i64 = 0;
+    for r in 0..300 {
+        copy_out(xs, p, r);
+        t = t.wrapping_add(sum_back(xs, p, scale));
+    }
+    let s = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(2048);
+    let h: u64 = 0;
+    for _ in 0..100 { h = h.wrapping_add(hash(s)); }
+    println(f"{t} {h}");
+    unsafe { dealloc(bytes, layout) };
+}

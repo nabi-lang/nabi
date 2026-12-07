@@ -1,0 +1,170 @@
+// only-pointer-width: 64
+// gc-stress: 20
+// expect-exit: 0
+// expect-stdout:
+// fwd 7 9 16
+// apart 1 2 3
+// overlap 4294967298
+// volatile 5 6
+// addr 3 7 12 200
+// call 10 11
+// sum 16773120 8394752
+// scan 4950 1392191629697
+// list 4096 8390656
+
+// Raw pointer reads and writes in functions that also hold GC values:
+// what the optimizer forwards, keeps apart and leaves in place. Every
+// level prints the same.
+use bare::alloc::{Layout, alloc, dealloc};
+use bare::ptr::{CPtr, ConstPtr, Ptr, addr_of};
+
+#[inline(never)]
+fn poke(p: Ptr<i64>, v: i64) { unsafe { p.write(v); } }
+
+fn churn(n: i64) -> i64 {
+    let t: i64 = 0;
+    for i in 0..n {
+        let s = f"junk {i}";
+        t += s.len() as i64;
+    }
+    t
+}
+
+fn block(n: usize) -> Ptr<i64> {
+    let layout = try! Layout::array::<i64>(n);
+    let raw: CPtr<u8> = unsafe { alloc(layout) };
+    let bytes: Ptr<u8> = raw.as_ptr() ?? panic("alloc failed");
+    bare::ptr_cast::<i64>(bytes)
+}
+
+fn free(p: Ptr<i64>, n: usize) {
+    let layout = try! Layout::array::<i64>(n);
+    unsafe { dealloc(p.cast::<u8>(), layout) };
+}
+
+// A store read back, two stores to one place, a store at another place.
+fn forward(p: Ptr<i64>, label: str) -> str {
+    unsafe {
+        p.write(7);
+        let a = p.read();
+        p.write(1);
+        p.write(9);
+        let b = p.read();
+        p.add(1).write(a + b);
+        f"{label} {a} {b} {p.add(1).read()}"
+    }
+}
+
+// Writes 8 bytes apart do not change each other; a write 4 bytes in
+// changes both words it touches.
+fn offsets(p: Ptr<i64>, label: str) -> str {
+    unsafe {
+        p.write(1);
+        p.add(1).write(2);
+        let a = p.read();
+        p.add(2).write(a + p.add(1).read());
+        let s = f"{label} {p.read()} {p.add(1).read()} {p.add(2).read()}";
+        p.write(0);
+        p.add(1).write(0);
+        let before = p.read();
+        p.byte_offset(4).cast::<i32>().write(1);
+        let half = p.cast::<i32>().read();
+        p.byte_offset(8).cast::<i32>().write(2);
+        println(s);
+        f"overlap {p.read() + before + half as i64 + p.add(1).read()}"
+    }
+}
+
+// Volatile accesses all happen.
+fn volatile(p: Ptr<i64>) -> str {
+    unsafe {
+        p.write_volatile(5);
+        let a = p.read_volatile();
+        p.write_volatile(6);
+        let b = p.read();
+        f"volatile {a} {b}"
+    }
+}
+
+// A local whose address is taken changes under a raw store.
+fn addressed(k: i64, label: str) -> str {
+    let x: i64 = k;
+    let p = addr_of(x);
+    let a = x + 1;
+    unsafe { p.write(k * 3); }
+    let b = x + 1;
+    let c = x * 2;
+    poke(p, 100);
+    let d = x * 2;
+    f"{label} {a} {b} {c} {d}"
+}
+
+// A call between two reads may write.
+fn call(p: Ptr<i64>) -> str {
+    unsafe {
+        p.write(10);
+        let a = p.read();
+        poke(p, 11);
+        f"call {a} {p.read()}"
+    }
+}
+
+// A read the loop never writes, and a list beside it.
+fn sum(p: Ptr<i64>, n: usize, xs: List<i64>) -> str {
+    unsafe { p.write(2); }
+    let t: i64 = 0;
+    let u: i64 = 0;
+    for i in 0..n {
+        let k = unsafe { p.read() };
+        t += xs[i] * k;
+        u += xs[i] + k;
+    }
+    f"sum {t} {u}"
+}
+
+// Bytes of a string read through its address while garbage piles up: the
+// string stays put while its variable is in scope.
+fn scan(n: i64) -> str {
+    let s = f"{n}{"hello"}";
+    let p: ConstPtr<u8> = s.as_ptr();
+    let t: i64 = 0;
+    for i in 0..n {
+        t += churn(3) - churn(3) + i;
+    }
+    let len = s.len();
+    let bytes: u64 = 0;
+    for i in 0..len {
+        bytes = bytes * 31 + unsafe { p.add(i).read() } as u64;
+    }
+    f"scan {t} {bytes}"
+}
+
+// A list copied out to raw memory and summed back.
+fn roundtrip(xs: List<i64>, p: Ptr<i64>) -> str {
+    let n = xs.len();
+    for i in 0..n {
+        unsafe { p.add(i).write(xs[i] + 1); }
+    }
+    let t: i64 = 0;
+    for i in 0..n {
+        t += unsafe { p.add(i).read() };
+    }
+    f"list {n} {t}"
+}
+
+fn main() {
+    let n: usize = 4096;
+    let p = block(n);
+    println(forward(p, "fwd"));
+    println(offsets(p, "apart"));
+    println(volatile(p));
+    println(addressed(std::env::args().len() as i64 + 1, "addr"));
+    println(call(p));
+    let xs: List<i64> = List::new();
+    for i in 0..n { xs.push(i as i64); }
+    println(sum(p, n, xs));
+    println(scan(100));
+    println(roundtrip(xs, p));
+    _ = churn(10);
+    free(p, n);
+}

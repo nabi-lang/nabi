@@ -139,7 +139,7 @@ fn plan(
     }
     // The counter stepped there only, the limit never written, the test
     // read by the branch alone.
-    let pinned = crate::addressed(f);
+    let pinned = crate::opt::held(f);
     if pinned.contains(ctr) || pinned.contains(lim) || pinned.contains(c) {
         return None;
     }

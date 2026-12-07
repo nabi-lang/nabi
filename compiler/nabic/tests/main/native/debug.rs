@@ -619,8 +619,10 @@ fn main() {
 }
 
 #[inline(never)] fn held(w: any) -> i32 {
-    core::hint::black_box(w); return 1;
+    keep(w); return 1;
 }
+
+#[inline(never)] fn keep(w: any) { core::hint::black_box(w); }
 ";
 
 /// `-g` at `-O0` and `-O2`: coroutine locals, closures and nested `any`;
