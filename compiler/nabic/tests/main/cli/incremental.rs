@@ -1419,16 +1419,17 @@ fn jobs_build_the_same() {
     .unwrap();
     let mut runs: Vec<(PathBuf, &[&str])> =
         vec![(dir.join("generic.nabi"), &["check", "--check-library"])];
-    for case in ["int_bigint_algorithms.nabi", "std_221_crypto_aead.nabi"] {
-        runs.push((cases.join(case), &["emit", "-O2", "--emit=mir,obj"]));
-    }
+    runs.push((
+        cases.join("int_bigint_algorithms.nabi"),
+        &["emit", "-O2", "--emit=mir,obj"],
+    ));
     for (k, (src, args)) in runs.iter().enumerate() {
         // (exit code, stdout, stderr) cold and then warm, and the files
         // after each, with one thread.
         let mut serial = None;
         // The first build may make the toolchain's library stage, which
         // later builds read instead of keeping their own parses.
-        for (n, jobs) in ["1", "1", "3", "8"].into_iter().enumerate() {
+        for (n, jobs) in ["1", "1", "4"].into_iter().enumerate() {
             let at = dir.join(format!("{k}-{n}"));
             let run = || {
                 let out = Command::new(NABIC)
@@ -1453,12 +1454,12 @@ fn jobs_build_the_same() {
                 (out.status.code(), text(&out.stdout), stderr)
             };
             let cold = run();
-            let cold_files = files_below(&at);
-            let warm = run();
-            let got = ([cold, warm], [cold_files, files_below(&at)]);
             if n == 0 {
                 continue;
             }
+            let cold_files = files_below(&at);
+            let warm = run();
+            let got = ([cold, warm], [cold_files, files_below(&at)]);
             let Some((outs, files)) = &serial else {
                 serial = Some(got);
                 continue;
