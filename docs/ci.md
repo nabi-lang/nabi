@@ -199,6 +199,14 @@ and `filter`). Each job runs the `integration::` and `differential::` corpora un
 - `freebsd-dist` (linux-x64): the FreeBSD host archive, as `release-build.yml` builds it: `scripts/dist/freebsd.sh`
   runs `dist/native.sh` in the VM, installs the archive there and builds and runs a `nabi new` project. No
   corpus runs in it.
+- `android` (linux-x64), per level (`-O0`, `-O2`): `x86_64-linux-android` on a headless API 29 emulator under
+  KVM, with the runner image's SDK and NDK (`scripts/test/android.sh`: `up` installs the emulator and the
+  system image and boots it, `down` stops it). `NABI_TEST_RUNNER` is `targets/android/adb.sh emulator-5560`:
+  each executable is pushed to `/data/local/tmp`, run in the device's shell and removed.
+- `ios-sim` (macos-arm64), per level (`-O0`, `-O2`): `aarch64-apple-ios-sim` on an iPhone simulator of the
+  newest iOS runtime of the runner's Xcode (`scripts/test/ios-sim.sh`: `up` creates and boots the device and
+  prints its UDID, `down` deletes it). `NABI_TEST_RUNNER` is `targets/ios/simrun.sh <udid>`: `xcrun simctl
+  spawn` runs each executable in the simulator, with the harness's environment.
 - `opts` (linux-x64, macos-arm64), per level and shard (2): `-O1`, `-O3`, `-Os` and `-O2 -g`.
 - `gc-stress` (linux-x64, linux-arm64), per shard (4): the `integration::` corpus at `-O2` with
   `NABIR_GC_STRESS=50 NABIR_GC_EVAC=always`.

@@ -1,10 +1,13 @@
 // needs: fs os
+// skip-target: aarch64-apple-ios-sim
 // expect-exit: 0
 // expect-stdout:
 // starts in PWD: true
 
 // A program starts in the working directory its runner names in `PWD`,
 // on WASI too: it has none of its own, and the runtime moves there.
+// Not on the iOS simulator: `xcrun simctl spawn` (targets/ios/simrun.sh)
+// starts the program in the simulator's directory, not the caller's.
 
 use std::env;
 

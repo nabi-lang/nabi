@@ -16,9 +16,17 @@ use core::io::IoError;
 use core::time::Duration;
 
 /// Whether process `pid` still runs: `ps` lists it, and not as a
-/// zombie (one nobody reaps, where no init does).
+/// zombie (one nobody reaps, where no init does). Android's toybox ps
+/// prints a blank header line for `stat=`: only a state counts.
 fn alive(pid: str) throws (IoError) -> bool {
-    let script = "ps -o stat= -p $1 | grep -qv Z";
+    let script = "ps -o stat= -p $1 | grep -q '^ *[^Z ]'";
+    try Command::new("sh").args(["-c", script, "sh", pid]).stderr(Stdio::Null).status().success()
+}
+
+/// Whether process `pid` runs `sleep` yet: until its exec, the shell's
+/// fork may catch the signal and lose it (Android's mksh does).
+fn exec_done(pid: str) throws (IoError) -> bool {
+    let script = "ps -o args= -p $1 | grep -q '^ *sleep'";
     try Command::new("sh").args(["-c", script, "sh", pid]).stderr(Stdio::Null).status().success()
 }
 
@@ -41,6 +49,10 @@ fn main() throws (IoError) {
     while (try out.read(one)) == 1usize && one[0] != 10u8 { line.push(one[0]); }
     try out.close();
     let pid = try str::from_utf8(line);
+    for _ in 0..500 {
+        if (try exec_done(pid)) { break; }
+        thread::sleep(Duration::ms(10));
+    }
     try c.signal_group(Signal::Terminate);
     let sig = (try c.wait()).signal();
     println(f"leader: {sig:?}");
