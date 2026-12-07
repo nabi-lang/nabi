@@ -18,6 +18,16 @@
 //! same place and make an earlier store there with no read between
 //! dead.
 //!
+//! When all its predecessors come before it, such a block also takes
+//! what holds at the end of each (`join`): a value every way in gives a
+//! local or a parameter, and an expression, load or store every
+//! predecessor has, read through the parameters the edges pass. Held
+//! in a different local on each way, it comes in a new parameter; one
+//! nothing reads is dropped. A loop header joins nothing.
+//!
+//! A call of a pure function (`alias::pure`) is an expression that any
+//! write but one to a fresh object ends, as a load is.
+//!
 //! Relations (`a < b`) come from a forward dataflow over the branches
 //! (`facts`): they decide comparisons (a bounds check against a length
 //! the loop test already checked) and prove `+ 1` / `- 1` of a counter
@@ -41,11 +51,11 @@ use crate::{MirFunction, MirTy, Operand, RValue, Statement, Terminator};
 use PrimOp::{BitAnd, BitOr, BitXor, Eq, Ge, Gt, Le, LogicalAnd, LogicalOr, Lt, Ne};
 use nabic_core::{HashMap, HashSet};
 use nabic_ir_common::{ConstVal, FunctionId, LocalId, PrimOp, PrimTy};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
-/// `ro`: the functions whose calls write nothing (`alias::readonly`).
-pub fn run(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>) -> bool {
+/// `k`: what calls do (`alias::Calls`).
+pub fn run(f: &mut MirFunction, pw: u32, k: &alias::Calls) -> bool {
     // Neither pass changes the blocks or what is addressed.
     let idx = crate::opt::index(f);
     let preds = crate::opt::preds(f, &idx);
@@ -58,7 +68,7 @@ pub fn run(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>) -> bool {
         pinned: &pinned,
     };
     let mut changed = once(f, &sh);
-    changed |= blocks(f, &sh, pw, ro);
+    changed |= blocks(f, &sh, pw, k);
     changed |= dead(f, pw);
     changed
 }

@@ -82,6 +82,26 @@ const READONLY: &[&str] = &[
     "nabi_time_boot_ns",
 ];
 
+/// Runtime functions of `READONLY` whose result is a function of their
+/// arguments (and of the bytes of a `str` they read) alone: no clock,
+/// no thread or process state, no scratch handed back. Two calls with
+/// equal arguments are one (`opt::alias::pure`).
+const PURE: &[&str] = &[
+    "nabi_str_len",
+    "nabi_str_cmp",
+    "nabi_str_eq",
+    "nabi_str_char_count",
+    "nabi_char_props",
+    "nabi_char_to_case",
+    "nabi_char_width",
+    "nabi_f16_from_f32",
+    "nabi_f16_to_f32",
+    "nabi_f16_from_f64",
+    "nabi_bf16_from_f64",
+    "nabi_bf16_from_i64",
+    "nabi_bf16_from_u64",
+];
+
 /// `f32` / `f64` methods of `math.rs`, `nabi_<ty>_<name>`.
 const MATH: &[&str] = &[
     "floor", "ceil", "round", "trunc", "abs", "cbrt", "exp", "exp2", "exp_m1", "ln", "ln_1p",
@@ -89,17 +109,26 @@ const MATH: &[&str] = &[
     "acosh", "atanh", "pow", "powi", "atan2", "hypot", "copysign", "min", "max", "mul_add",
 ];
 
+fn is_math(name: &str) -> bool {
+    name.strip_prefix("nabi_f64_")
+        .or_else(|| name.strip_prefix("nabi_f32_"))
+        .is_some_and(|m| MATH.contains(&m))
+}
+
 /// The summary of `extern "nabi"` runtime function `name`.
 #[must_use]
 pub fn runtime(name: &str) -> Option<Summary> {
-    let math = name
-        .strip_prefix("nabi_f64_")
-        .or_else(|| name.strip_prefix("nabi_f32_"))
-        .is_some_and(|m| MATH.contains(&m));
-    (math || READONLY.contains(&name)).then_some(Summary {
+    (is_math(name) || READONLY.contains(&name)).then_some(Summary {
         flags: Summary::READONLY,
         ..Summary::default()
     })
+}
+
+/// Whether `extern "nabi"` runtime function `name` is pure (`PURE`, or
+/// a `MATH` one).
+#[must_use]
+pub fn pure(name: &str) -> bool {
+    is_math(name) || PURE.contains(&name)
 }
 
 /// Set the runtime's summaries (`runtime`) on `m`'s declarations of them.
@@ -428,6 +457,13 @@ mod tests {
         for name in READONLY.iter().map(|n| (*n).to_owned()).chain(math) {
             assert!(rt.contains(&format!("    fn {name}(")), "{name}");
             assert!(runtime(&name).is_some_and(|s| s.has(Summary::READONLY)));
+        }
+        for name in PURE {
+            assert!(READONLY.contains(name), "{name}");
+            assert!(pure(name), "{name}");
+        }
+        for name in ["nabi_time_now_ns", "nabi_thread_id", "nabi_str_trim"] {
+            assert!(!pure(name), "{name}");
         }
         for name in [
             "nabi_buf_copy",

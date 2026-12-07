@@ -91,6 +91,106 @@ fn main() -> i32 {
     assert_eq!(square.matches(", 8usize)").count(), 2, "{square}");
 }
 
+/// The text of `fn name` in MIR `mir`.
+fn mir_fn<'a>(mir: &'a str, name: &str) -> &'a str {
+    let f = &mir[mir.find(&format!("fn {name}(")).unwrap()..];
+    &f[..f.find("\nfn ").unwrap_or(f.len())]
+}
+
+/// At `-O2` a product both arms of an `if` computed is passed to the
+/// join, a pure call made twice is made once, and a method of an `any`
+/// value built in the function is that type's, inlined.
+#[cfg(unix)]
+#[test]
+fn gvn_and_devirtualization() {
+    let env = setup();
+    let dir = scratch("gvndevirt");
+    fs::write(
+        dir.join("main.nabi"),
+        r#"
+trait Op { fn run(self, x: i64) -> i64; }
+struct A { k: i64; }
+struct B { k: i64; }
+struct C { k: i64; }
+struct D { k: i64; }
+struct E { k: i64; }
+struct F { k: i64; }
+impl Op for A { fn run(self, x: i64) -> i64 { return x + self.k; } }
+impl Op for B { fn run(self, x: i64) -> i64 { return x - self.k; } }
+impl Op for C { fn run(self, x: i64) -> i64 { return x * self.k; } }
+impl Op for D { fn run(self, x: i64) -> i64 { return x / self.k; } }
+impl Op for E { fn run(self, x: i64) -> i64 { return x % self.k; } }
+impl Op for F { fn run(self, x: i64) -> i64 { return x ^ self.k; } }
+
+fn pick(i: i64) -> any Op {
+    if i == 0 { return A { k: 1 }; }
+    if i == 1 { return B { k: 2 }; }
+    if i == 2 { return C { k: 3 }; }
+    if i == 3 { return D { k: 4 }; }
+    if i == 4 { return E { k: 5 }; }
+    return F { k: 6 };
+}
+
+fn known(n: i64) -> i64 {
+    let op: any Op = C { k: 3 };
+    let s: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        s = op.run(s) % 1000003 + i;
+        i += 1;
+    }
+    return s;
+}
+
+#[inline(never)]
+fn weight(x: i64, k: i64) -> i64 { return x * k + 7; }
+
+fn twice(x: i64, k: i64) -> i64 { return weight(x, k) + weight(x, k); }
+
+fn diamond(a: i64, b: i64, c: bool) -> i64 {
+    let x: i64 = 0;
+    if c { x = a * b + 1; } else { x = a * b - 1; }
+    return x + a * b;
+}
+
+fn main() -> i32 {
+    let t: i64 = 0;
+    let i: i64 = 0;
+    while i < 6 {
+        t += pick(i).run(100);
+        i += 1;
+    }
+    println(f"{t} {known(10)} {twice(5, 3)} {diamond(3, 5, true)}");
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let path = dir.join("main.mir");
+    ok(&build(
+        &env,
+        &dir.join("main.nabi"),
+        &["-O2", "--emit=mir", "-o", path.to_str().unwrap()],
+    ));
+    let mir = fs::read_to_string(path).unwrap();
+    let known = mir_fn(&mir, "known");
+    assert!(!known.contains("call "), "{known}");
+    assert!(known.contains("Mul<i64>"), "{known}");
+    let twice = mir_fn(&mir, "twice");
+    assert_eq!(twice.matches("call ").count(), 1, "{twice}");
+    let diamond = mir_fn(&mir, "diamond");
+    assert_eq!(diamond.matches("Mul<i64>").count(), 2, "{diamond}");
+    let exe = dir.join("out");
+    ok(&build(
+        &env,
+        &dir.join("main.nabi"),
+        &["-O2", "-o", exe.to_str().unwrap()],
+    ));
+    let run = Command::new(&exe).output().unwrap();
+    ok(&run);
+    assert_eq!(text(&run.stdout), "622 14757 44 31\n");
+}
+
 /// `print` / `println` take any `Display` value and default the argument to
 /// the empty string, so `println()` writes a blank line.
 #[cfg(unix)]
