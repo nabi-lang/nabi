@@ -156,6 +156,24 @@ impl Client {
             .map(|m| m.get("body").clone())
     }
 
+    /// The stop after `what` on `thread`; none: panics with the session
+    /// and, paused, where the thread is.
+    #[track_caller]
+    fn stop(&mut self, thread: u32, what: &str) -> Json {
+        if let Some(stop) = self.stopped() {
+            return stop;
+        }
+        self.send("pause", Json::obj([("threadId", Json::num(thread))]));
+        let at = match self.stopped() {
+            Some(_) => format!("{:?}", self.frames(thread)),
+            None => "(no stop after pause either)".to_owned(),
+        };
+        panic!(
+            "no stop after {what}; paused at {at}\n{}",
+            self.log.join("\n")
+        )
+    }
+
     /// The stopped thread's frames.
     fn frames(&mut self, thread: u32) -> Vec<Json> {
         let body = self.call(
@@ -356,7 +374,7 @@ fn start(c: &mut Client, dir: &Path, src: &Path) -> Option<u32> {
 /// Step into `show`; its frames.
 fn step_in(c: &mut Client, thread: u32) -> Vec<Json> {
     c.call("stepIn", Json::obj([("threadId", Json::num(thread))]));
-    let stop = c.stopped().expect("no stop after stepIn");
+    let stop = c.stop(thread, "stepIn");
     assert_eq!(stop.get("reason").as_str(), Some("step"), "{stop}");
     let f = c.frames(thread);
     assert_eq!(name(&f[0]), "show", "{f:?}");
@@ -404,13 +422,13 @@ fn values(c: &mut Client, debugger: &str, frame: u32) {
 /// Over the first line of `show` (at `line`), then out to `main`.
 fn step_over_and_out(c: &mut Client, thread: u32, line: u32) {
     c.call("next", Json::obj([("threadId", Json::num(thread))]));
-    let stop = c.stopped().expect("no stop after next");
+    let stop = c.stop(thread, "next");
     assert_eq!(stop.get("reason").as_str(), Some("step"), "{stop}");
     let f = c.frames(thread);
     assert_eq!(name(&f[0]), "show");
     assert!(f[0].get("line").as_u32().unwrap() > line, "{f:?}");
     c.call("stepOut", Json::obj([("threadId", Json::num(thread))]));
-    c.stopped().expect("no stop after stepOut");
+    c.stop(thread, "stepOut");
     let f = c.frames(thread);
     assert_eq!(name(&f[0]), "main", "{f:?}");
 }
@@ -418,11 +436,11 @@ fn step_over_and_out(c: &mut Client, thread: u32, line: u32) {
 /// The function breakpoint, then the panic as an exception stop.
 fn panics(c: &mut Client, thread: u32) {
     c.call("continue", Json::obj([("threadId", Json::num(thread))]));
-    let stop = c.stopped().expect("no stop at `boom`");
+    let stop = c.stop(thread, "continue to `boom`");
     assert_eq!(stop.get("reason").as_str(), Some("breakpoint"), "{stop}");
     assert_eq!(name(&c.frames(thread)[0]), "boom");
     c.call("continue", Json::obj([("threadId", Json::num(thread))]));
-    let stop = c.stopped().expect("no stop at the panic");
+    let stop = c.stop(thread, "continue to the panic");
     assert_eq!(stop.get("reason").as_str(), Some("exception"), "{stop}");
     assert_eq!(stop.get("description").as_str(), Some("panic"));
     let want = "panicked at main.nabi:20:12: index 5 out of bounds for length 2";
