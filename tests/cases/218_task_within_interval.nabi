@@ -6,7 +6,7 @@
 // within a task: 7
 // cancelled awaiting within: cleanup ran: true
 // ticks: 3, on the grid: true
-// late tick at once: true, next waits: true
+// late tick at once: true, next waits: true, on the grid: true
 // reset: true
 // registrations left: 0
 
@@ -72,22 +72,34 @@ let took = start.elapsed().as_ms();
 println(f"ticks: {ticks}, on the grid: {took >= 85}");
 
 // Busy past five periods: the late tick completes at once, the missed
-// ones are skipped, and the next waits for its grid point.
-// The next is judged from the interval's start, not from the late tick:
-// a busy runner's sleep may overshoot past a grid point or to just
-// before one, so the next lands on whichever 200 ms point follows.
+// ones are skipped, and the next waits for its grid point. A busy
+// runner may stop the task anywhere and wake it any time late, so no
+// check reads a wake's lateness: from the late tick, the first grid
+// point lies in [lo, hi]; `a`'s next tick never comes before `lo`, and
+// `b`'s is due by `hi` (one counted a period from the late tick, about
+// 100 ms later, would still wait).
 let made = Instant::now();
-let slow = task::interval(Duration::ms(200));
+let a = task::interval(Duration::ms(200));
+let b = task::interval(Duration::ms(200));
+// Both grids start by here.
+let spread = made.elapsed().as_us();
 await task::sleep(Duration::ms(1100));
-let t0 = Instant::now();
-await slow.tick();
-let late = t0.elapsed().as_ms();
-let before = made.elapsed().as_ms();
-await slow.tick();
-let next = made.elapsed().as_ms();
-let off = next % 200;
-let on_grid = next > before && next >= 1195 && (off < 60 || off > 195);
-println(f"late tick at once: {late < 50}, next waits: {on_grid}");
+let t0 = made.elapsed().as_us();
+await a.tick();
+await b.tick();
+let t1 = made.elapsed().as_us();
+let lo = ((t0 - spread) / 200000 + 1) * 200000;
+let hi = (t1 / 200000 + 1) * 200000 + spread;
+let due = task::spawn_local(async {
+    await task::sleep_until(made + Duration::us(hi));
+    let t = Instant::now();
+    await b.tick();
+    t.elapsed().as_ms()
+});
+await a.tick();
+let next = made.elapsed().as_us();
+let waited = await due;
+println(f"late tick at once: {t1 - t0 < 50000}, next waits: {next >= lo}, on the grid: {waited < 50}");
 
 // `reset` starts the grid again from now.
 let ri = task::interval(Duration::ms(40));
