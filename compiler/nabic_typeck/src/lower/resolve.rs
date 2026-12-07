@@ -538,6 +538,35 @@ pub fn set_own_library(name: Option<String>) {
     OWN_LIBRARY.with(|l| *l.borrow_mut() = name);
 }
 
+/// This thread's tables above: shadows, packages, modules without the
+/// implicit import, scopes, own library.
+pub(crate) type Scoping = (
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Option<Vec<(String, DepScope)>>,
+    Option<String>,
+);
+
+/// A copy of this thread's tables, for another (`fork`).
+pub(crate) fn scoping() -> Scoping {
+    (
+        SHADOWS.with(|s| s.borrow().clone()),
+        PACKAGES.with(|p| p.borrow().clone()),
+        NO_IMPLICIT.with(|n| n.borrow().clone()),
+        SCOPES.with(|s| s.borrow().clone()),
+        OWN_LIBRARY.with(|l| l.borrow().clone()),
+    )
+}
+
+pub(crate) fn set_scoping((shadows, packages, no_implicit, scopes, own): Scoping) {
+    set_shadows(shadows);
+    set_packages(packages);
+    set_no_implicit(no_implicit);
+    set_scopes(scopes);
+    set_own_library(own);
+}
+
 /// The help for an item of `def_module` the executable may not see,
 /// when that is in its package's own library.
 pub(crate) fn own_library_privacy(def_module: &str) -> Option<String> {

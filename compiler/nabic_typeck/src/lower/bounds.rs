@@ -632,6 +632,31 @@ fn own_assoc(key: &str, info: &TraitInfo, name: &str) -> Ty {
     }
 }
 
+/// One generic body to check (`check_all`).
+struct Check<'e> {
+    f: &'e FnDef,
+    module: String,
+    self_of: SelfOf<'e>,
+    /// How many leading parameters are the impl's.
+    outer: usize,
+    generics: Vec<&'e nabic_ast::GenericParam>,
+    /// The store key's owner part.
+    owner: Vec<u8>,
+}
+
+impl Check<'_> {
+    fn run(&self, env: &Env<'_>) -> Vec<nabic_diagnostic::NabiDiagnostic> {
+        check_one(
+            env,
+            self.f,
+            self.module.clone(),
+            &self.generics,
+            &self.self_of,
+            self.outer,
+        )
+    }
+}
+
 /// Is `f` checked per instance only (an implicit parameter)?
 fn implicit(f: &FnDef) -> bool {
     f.generics.params.iter().any(
@@ -688,31 +713,55 @@ pub(crate) fn check_all(
     todo.sort_by(|a, b| a.0.name.cmp(&b.0.name));
     todo.dedup_by(|a, b| a.0.name == b.0.name && a.0.span == b.0.span);
     todo.sort_by_key(|(f, ..)| (f.span.file, f.span.start));
-    for (f, module, self_of, outer) in todo {
-        let generics: Vec<&nabic_ast::GenericParam> = match self_of {
-            SelfOf::Trait(key) => env.trait_info[key].generics.params.iter().collect(),
-            _ => Vec::new(),
-        };
-        let generics: Vec<_> = generics.into_iter().chain(&f.generics.params).collect();
-        // What the body's key leaves out: its `Self`, its module and how
-        // many of its parameters are the impl's.
-        let mut owner = nabic_core::codec::Enc::new(true);
-        match &self_of {
-            SelfOf::None => owner.u(0),
-            SelfOf::Impl(t) => {
-                owner.u(1);
-                nabic_core::codec::Codec::enc(*t, &mut owner);
+    let todo: Vec<Check<'_>> = todo
+        .into_iter()
+        .map(|(f, module, self_of, outer)| {
+            let generics: Vec<&nabic_ast::GenericParam> = match self_of {
+                SelfOf::Trait(key) => env.trait_info[key].generics.params.iter().collect(),
+                _ => Vec::new(),
+            };
+            let generics: Vec<_> = generics.into_iter().chain(&f.generics.params).collect();
+            // What the body's key leaves out: its `Self`, its module and
+            // how many of its parameters are the impl's.
+            let mut owner = nabic_core::codec::Enc::new(true);
+            match &self_of {
+                SelfOf::None => owner.u(0),
+                SelfOf::Impl(t) => {
+                    owner.u(1);
+                    nabic_core::codec::Codec::enc(*t, &mut owner);
+                }
+                SelfOf::Trait(k) => {
+                    owner.u(2);
+                    owner.buf.extend_from_slice(k.as_bytes());
+                }
             }
-            SelfOf::Trait(k) => {
-                owner.u(2);
-                owner.buf.extend_from_slice(k.as_bytes());
+            owner.bytes(module.as_bytes());
+            owner.u(outer as u64);
+            Check {
+                f,
+                module,
+                self_of,
+                outer,
+                generics,
+                owner: owner.buf,
             }
-        }
-        owner.bytes(module.as_bytes());
-        owner.u(outer as u64);
-        let run = || check_one(env, f, module.clone(), &generics, &self_of, outer);
+        })
+        .collect();
+    // Checked ahead on workers; taken below where the unit holds here.
+    let mut ahead = match incr {
+        Some(incr) => crate::lower::fork::ahead(env, incr, &todo, |env, incr, c| {
+            incr.ahead_check(env, c.f, &c.owner, || c.run(env))
+        }),
+        None => Vec::new(),
+    };
+    for (k, c) in todo.iter().enumerate() {
+        let f = c.f;
+        let run = || c.run(env);
         let errors = match incr {
-            Some(incr) => incr.checked(env, f, &owner.buf, run),
+            Some(incr) => {
+                let ahead = ahead.get_mut(k).and_then(Option::take);
+                incr.checked(env, f, &c.owner, ahead, run)
+            }
             None => run(),
         };
         if errors

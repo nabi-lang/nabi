@@ -59,6 +59,10 @@ pub(crate) fn set_hot(packages: Vec<String>) {
     HOT.with(|h| *h.borrow_mut() = packages);
 }
 
+pub(crate) fn hot() -> Vec<String> {
+    HOT.with(|h| h.borrow().clone())
+}
+
 /// Item `path` belongs to a hot package.
 pub(crate) fn is_hot(path: &str) -> bool {
     HOT.with(|h| {

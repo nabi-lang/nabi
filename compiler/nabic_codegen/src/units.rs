@@ -402,11 +402,11 @@ pub fn plan(module: &MirModule, opts: &PlanOptions<'_>) -> Plan {
         salt: opts.salt,
         debug: opts.debug,
     };
-    // Each unit's key, on a thread per core.
+    // Each unit's key, on `NABI_JOBS` threads.
     let next = std::sync::atomic::AtomicUsize::new(0);
     let keys: Vec<std::sync::Mutex<String>> =
         units.iter().map(|_| std::sync::Mutex::default()).collect();
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let cores = nabic_core::jobs();
     std::thread::scope(|s| {
         for _ in 0..cores.min(units.len()) {
             s.spawn(|| {

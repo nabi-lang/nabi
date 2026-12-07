@@ -428,8 +428,11 @@ impl TypeNames {
             return hit.clone();
         }
         let errors = self.diags.borrow().len();
+        let mark = incr::reads_mark();
         let out = self.canon_uncached(segments, module, local_uses, at);
         if self.diags.borrow().len() == errors {
+            // The `Canon` read stands for these, as on a memo hit.
+            incr::forget_reads(mark);
             self.canon_memo.borrow_mut().insert(key, out.clone());
         }
         out

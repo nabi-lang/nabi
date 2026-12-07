@@ -781,16 +781,21 @@ fn finish<'a>(c: Collected<'a>, programs: [&'a Program; 2], at: &Stage<'a>) -> H
     nabic_diagnostic::time("hir consts", || {
         crate::lower::consteval::check_user_consts(&env);
     });
+    let lib_decls = lib_decl.iter().take_while(|&&l| l).count();
     let incr = input.bodies.as_ref().map(|b| {
         nabic_diagnostic::time("hir interface", || {
-            let lib_decls = lib_decl.iter().take_while(|&&l| l).count();
             crate::lower::incr::Incr::new(&env, &*b.0, input, lib_decls)
         })
+    });
+    // Without a store, generic body checks still run ahead on workers:
+    // their units live for this compile.
+    let spare = (incr.is_none() && nabic_core::jobs() > 1).then(|| {
+        crate::lower::incr::Incr::new(&env, &crate::lower::incr::NoStore, input, lib_decls)
     });
     // The package's own generic bodies (a dependency's when
     // it is built prebuilt); every library's with `--check-library`.
     nabic_diagnostic::time("hir generic bodies", || {
-        crate::lower::bounds::check_all(&env, incr.as_ref(), |module| {
+        crate::lower::bounds::check_all(&env, incr.as_ref().or(spare.as_ref()), |module| {
             let pkg = package_of(module);
             pkg.is_empty() || check_library || lib_pkg.as_ref().is_some_and(|p| within(pkg, p))
         });

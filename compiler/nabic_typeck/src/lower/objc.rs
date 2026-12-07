@@ -16,6 +16,10 @@ pub(crate) fn set_deployment(v: Deployment) {
     DEPLOYMENT.set(v);
 }
 
+pub(crate) fn deployment() -> Deployment {
+    DEPLOYMENT.get()
+}
+
 /// The build's platform as `objc::available` names it: `ios` or `macos`.
 fn platform() -> &'static str {
     match DEPLOYMENT.get() {

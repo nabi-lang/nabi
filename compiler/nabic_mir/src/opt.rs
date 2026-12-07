@@ -228,9 +228,9 @@ pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
     crate::summary::set_echoes(m);
 }
 
-/// `job(i, f)` of each function `f` (index `i`) of `fs`, on a few
-/// threads: a job reads only its own function and what the closure
-/// shares, so the result is the same in any order.
+/// `job(i, f)` of each function `f` (index `i`) of `fs`, on up to
+/// `NABI_JOBS` threads: a job reads only its own function and what the
+/// closure shares, so the result is the same in any order.
 pub(crate) fn each<T: Send>(
     fs: &mut [MirFunction],
     job: impl Fn(usize, &mut MirFunction) -> T + Sync,
@@ -238,12 +238,7 @@ pub(crate) fn each<T: Send>(
     // Below this many functions threads cost more than they save.
     const MIN: usize = 64;
     const CHUNK: usize = 4;
-    // More threads gain little here and cost the other jobs of a busy
-    // machine.
-    const THREADS: usize = 4;
-    let cores = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(THREADS);
+    let cores = nabic_core::jobs();
     let n = fs.len();
     if n < MIN || cores < 2 {
         return fs.iter_mut().enumerate().map(|(i, f)| job(i, f)).collect();

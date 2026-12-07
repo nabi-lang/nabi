@@ -58,6 +58,15 @@ pub(crate) fn of(path: &str) -> Option<TypeAttrs> {
     TYPES.with(|t| t.borrow().get(path).cloned())
 }
 
+/// Every type's attributes, for another thread (`fork`).
+pub(crate) fn all() -> HashMap<String, TypeAttrs> {
+    TYPES.with(|t| t.borrow().clone())
+}
+
+pub(crate) fn set_all(types: HashMap<String, TypeAttrs>) {
+    TYPES.with(|t| *t.borrow_mut() = types);
+}
+
 /// The descriptors of `uses`.
 pub(crate) fn resolve(ctx: &mut LowerCtx<'_>, uses: &[Use], span: Span) -> Vec<AttrDesc> {
     let mut out = Vec::new();

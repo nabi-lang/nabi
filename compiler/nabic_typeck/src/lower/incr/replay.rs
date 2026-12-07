@@ -138,7 +138,7 @@ impl Incr<'_> {
         let ids = self.holds(env, &u.head)?;
         let map = |kind, id| ids.map(kind, id);
         let mut d = Dec::new(&u.body);
-        d.files = Some(&u.files);
+        d.files = (!u.fresh).then_some(&u.files[..]);
         d.ids = Some(&map);
         let errors = Vec::<NabiDiagnostic>::dec(&mut d)?;
         d.done().then_some(errors)

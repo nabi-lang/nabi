@@ -126,20 +126,31 @@ type ImplIndex = (
 /// deep as they parsed).
 const STACK: usize = 1 << 30;
 
-type Job<'s, T> = Option<std::thread::ScopedJoinHandle<'s, Option<T>>>;
+enum Job<'s, T> {
+    Running(std::thread::ScopedJoinHandle<'s, Option<T>>),
+    Done(Option<T>),
+}
 
+/// `f` on a thread of its own; with `NABI_JOBS=1` done before the next.
 fn spawn<'s, T: Send + 's>(
     s: &'s std::thread::Scope<'s, '_>,
     f: impl FnOnce() -> Option<T> + Send + 's,
 ) -> Job<'s, T> {
-    std::thread::Builder::new()
+    let j = std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn_scoped(s, f)
-        .ok()
+        .spawn_scoped(s, f);
+    match j {
+        Ok(j) if nabic_core::jobs() > 1 => Job::Running(j),
+        Ok(j) => Job::Done(j.join().ok().flatten()),
+        Err(_) => Job::Done(None),
+    }
 }
 
 fn join<T>(j: Job<'_, T>) -> Option<T> {
-    j?.join().ok().flatten()
+    match j {
+        Job::Running(j) => j.join().ok().flatten(),
+        Job::Done(v) => v,
+    }
 }
 
 /// What `write` writes, as bytes of its own (decoded apart, `dec_blob`).

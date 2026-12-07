@@ -1381,3 +1381,99 @@ fn clean_builds_are_byte_identical() {
         assert!(a == b, "{} differs between two clean builds", p.display());
     }
 }
+
+/// Every file under `at` but the build fingerprints, by path below it.
+fn files_below(at: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut todo = vec![at.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_none_or(|x| x != "fp") {
+                let bytes = fs::read(&p).unwrap();
+                files.push((p.strip_prefix(at).unwrap().to_path_buf(), bytes));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Any `NABI_JOBS` builds what one thread builds: the library checked
+/// whole with errors in generic bodies, and corpus programs at `-O2`
+/// with their MIR and objects, give the same output, files and
+/// incremental store, cold and then warm.
+#[test]
+fn jobs_build_the_same() {
+    let dir = scratch("jobs");
+    let cases = workspace().join("tests/cases");
+    put(
+        dir.join("generic.nabi"),
+        "fn add<T>(x: T) -> T {\n    x + x\n}\n\n\
+         fn name<T: Copy>(x: T) -> str {\n    x\n}\n\n\
+         fn unused<T>(x: T) {\n    let y = 1;\n}\n\n\
+         println(f\"{add(1)}\");\n",
+    )
+    .unwrap();
+    let mut runs: Vec<(PathBuf, &[&str])> =
+        vec![(dir.join("generic.nabi"), &["check", "--check-library"])];
+    runs.push((
+        cases.join("int_bigint_algorithms.nabi"),
+        &["emit", "-O2", "--emit=mir,obj"],
+    ));
+    for (k, (src, args)) in runs.iter().enumerate() {
+        // (exit code, stdout, stderr) cold and then warm, and the files
+        // after each, with one thread.
+        let mut serial = None;
+        // The first build may make the toolchain's library stage, which
+        // later builds read instead of keeping their own parses.
+        for (n, jobs) in ["1", "1", "4"].into_iter().enumerate() {
+            let at = dir.join(format!("{k}-{n}"));
+            let run = || {
+                let out = Command::new(NABIC)
+                    .current_dir(&dir)
+                    .env("NABI_HOME", workspace())
+                    .env("NABI_JOBS", jobs)
+                    .env("NABI_INCREMENTAL", at.join("incremental"))
+                    .env_remove("CLICOLOR_FORCE")
+                    .args(*args)
+                    .arg(src)
+                    .arg("--target-dir")
+                    .arg(at.join("target"))
+                    .output()
+                    .unwrap();
+                // Paths into this run's directory read alike in each.
+                let here = at.display().to_string();
+                let stderr: Vec<String> = text(&out.stderr)
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("Finished"))
+                    .map(|l| l.replace(&here, "<dir>"))
+                    .collect();
+                (out.status.code(), text(&out.stdout), stderr)
+            };
+            let cold = run();
+            if n == 0 {
+                continue;
+            }
+            let cold_files = files_below(&at);
+            let warm = run();
+            let got = ([cold, warm], [cold_files, files_below(&at)]);
+            let Some((outs, files)) = &serial else {
+                serial = Some(got);
+                continue;
+            };
+            let what = format!("{} with NABI_JOBS={jobs}", src.display());
+            assert_eq!(*outs, got.0, "{what}");
+            for (a, b) in files.iter().zip(&got.1) {
+                let names =
+                    |f: &[(PathBuf, Vec<u8>)]| f.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+                assert_eq!(names(a), names(b), "{what}");
+                for ((p, x), (_, y)) in a.iter().zip(b) {
+                    assert!(x == y, "{} differs: {what}", p.display());
+                }
+            }
+        }
+    }
+}
