@@ -69,8 +69,8 @@ pub(pkg) use core::task::combine::first_done;
 pub use core::task::combine::{SelectFuture, Within, join, race, select, spawn_local, within};
 pub use core::task::group::{JoinNext, TaskGroup};
 pub use core::task::handle::{CancellationError, Join, TaskId, current_id, id};
-pub(pkg) use core::task::parking::{park, unpark};
 pub use core::task::parking::{completion, readable, registrations, wake_io, writable};
+pub(pkg) use core::task::parking::{park, unpark};
 pub use core::task::timer::{Interval, Tick, TimeoutError, interval, sleep, sleep_until, timeout, yield_now};
 
 use core::collections::raw::{GcBuf, buf_new, buf_same};
