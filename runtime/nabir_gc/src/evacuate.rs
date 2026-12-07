@@ -150,54 +150,111 @@ pub(crate) fn evacuate() {
 // point into candidates during the mark needs the candidates before
 // the mark, from stale line states (young objects refill the holes and
 // look live, so sparse blocks are rarely seen).
-#[allow(clippy::cast_ptr_alignment)] // reference words are 8-aligned
+//
+// In parallel ([`parallel::for_each_index`]): one index per block, the
+// last for the LOS list. Each reference word belongs to one object and
+// each object to one index, so no word is written by two threads; the
+// lookups read only the candidates' start bits and the old copies'
+// headers, which nobody writes until the pass is over.
 pub(crate) fn fix_references() {
-    let fix = |o: *mut u8| {
-        for_each_ref(o, 0, usize::MAX, |off, kind| {
-            if kind == AMBIGUOUS {
+    let h = heap();
+    FIX.base.store(h.base, Ordering::Relaxed);
+    FIX.nblocks.store(h.nblocks, Ordering::Relaxed);
+    FIX.meta.store(h.meta, Ordering::Relaxed);
+    FIX.los.store(h.los, Ordering::Relaxed);
+    let n = h.nblocks + 1;
+    // A small heap is not worth waking the workers for.
+    if n < FIX_PARALLEL_MIN {
+        (0..n).for_each(fix_index);
+    } else {
+        parallel::for_each_index(n, fix_index);
+    }
+}
+
+/// Blocks from which [`fix_references`] runs in parallel.
+const FIX_PARALLEL_MIN: usize = 64;
+
+/// The heap as [`fix_references`] found it, for its threads (which may
+/// not call [`heap`]): every block, copies' included.
+struct Fix {
+    base: AtomicUsize,
+    nblocks: AtomicUsize,
+    meta: AtomicPtr<BlockMeta>,
+    los: AtomicPtr<u8>,
+}
+
+static FIX: Fix = Fix {
+    base: AtomicUsize::new(0),
+    nblocks: AtomicUsize::new(0),
+    meta: AtomicPtr::new(ptr::null_mut()),
+    los: AtomicPtr::new(ptr::null_mut()),
+};
+
+/// Fix the survivors of block `b`, or (`b == nblocks`) the LOS objects.
+fn fix_index(b: usize) {
+    let (base, nblocks) = (
+        FIX.base.load(Ordering::Relaxed),
+        FIX.nblocks.load(Ordering::Relaxed),
+    );
+    let meta = FIX.meta.load(Ordering::Relaxed);
+    if b == nblocks {
+        // SAFETY: walks the LOS list.
+        unsafe {
+            let mut o = FIX.los.load(Ordering::Relaxed);
+            while !o.is_null() {
+                fix_object(o);
+                o = (*prefix(o)).next;
+            }
+        }
+        return;
+    }
+    // SAFETY: `b < nblocks`; the table is only read meanwhile.
+    let (used, lines, starts) = unsafe {
+        let m = &*meta.add(b);
+        (m.used, m.lines, m.starts)
+    };
+    if !used {
+        return;
+    }
+    let block = base + b * BLOCK_SIZE;
+    for_each_start(&lines, &starts, true, |off| {
+        let obj = (block + off) as *mut u8;
+        // SAFETY: a survivor's (or an old copy's) header.
+        if unsafe { (*header(obj)).gc_flags.load(Ordering::Relaxed) } & FLAG_FORWARDED == 0 {
+            fix_object(obj);
+        }
+    });
+}
+
+/// Point every precise reference word of `o` into a moved object at its
+/// copy.
+#[allow(clippy::cast_ptr_alignment)] // reference words are 8-aligned
+fn fix_object(o: *mut u8) {
+    let (base, nblocks) = (
+        FIX.base.load(Ordering::Relaxed),
+        FIX.nblocks.load(Ordering::Relaxed),
+    );
+    let meta = FIX.meta.load(Ordering::Relaxed);
+    for_each_ref(o, 0, usize::MAX, |off, kind| {
+        if kind == AMBIGUOUS {
+            return;
+        }
+        // SAFETY: `off` is a reference word inside the live `o`; a
+        // candidate's metadata is inside the table.
+        unsafe {
+            let slot = o.add(off).cast::<usize>();
+            let w = slot.read_unaligned();
+            if w < base
+                || w >= base + nblocks * BLOCK_SIZE
+                || !(*meta.add((w - base) / BLOCK_SIZE)).evac
+            {
                 return;
             }
-            // SAFETY: `off` is a reference word inside the live `o`.
-            unsafe {
-                let slot = o.add(off).cast::<usize>();
-                let w = slot.read_unaligned();
-                if !in_candidate(w) {
-                    return;
-                }
-                if let Some(old) = object_in::<true>(w, false, true) {
-                    slot.write_unaligned(forwarded(old as usize) + (w - old as usize));
-                }
+            if let Some(old) = object_in::<true>(w, false, true) {
+                slot.write_unaligned(forwarded(old as usize) + (w - old as usize));
             }
-        });
-    };
-    let h = heap();
-    let (base, nblocks) = (h.base, h.nblocks);
-    for b in 0..nblocks {
-        // SAFETY: `b < nblocks`; `fix` only reads the table.
-        let (used, lines, starts) = unsafe {
-            let m = &*heap().meta.add(b);
-            (m.used, m.lines, m.starts)
-        };
-        if !used {
-            continue;
         }
-        let block = base + b * BLOCK_SIZE;
-        for_each_start(&lines, &starts, true, |off| {
-            let obj = (block + off) as *mut u8;
-            // SAFETY: a survivor's (or an old copy's) header.
-            if unsafe { (*header(obj)).gc_flags.load(Ordering::Relaxed) } & FLAG_FORWARDED == 0 {
-                fix(obj);
-            }
-        });
-    }
-    // SAFETY: walks the LOS list.
-    unsafe {
-        let mut o = heap().los;
-        while !o.is_null() {
-            fix(o);
-            o = (*prefix(o)).next;
-        }
-    }
+    });
 }
 
 /// The new address of the object at `o` if it was evacuated, else `o`.

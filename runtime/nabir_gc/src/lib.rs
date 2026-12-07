@@ -26,18 +26,20 @@
 //! minor collection runs once the young budget ([`young_budget`]) is
 //! handed out, a full one when old bytes exceed `max(4 MiB, 2 x live)`; past
 //! [`CONCURRENT_MIN`] it marks concurrently (no evacuation then), its
-//! blocks swept after its last pause while mutators run. Stop-the-world
-//! marks run on worker threads too ([`parallel`]).
+//! blocks swept after its last pause while mutators run. Marks of both
+//! kinds run on worker threads too ([`parallel`]).
 //!
 //! Evacuation (full stop-the-world collections only): when a quarter of
 //! used lines are free, blocks at most half occupied are candidates
 //! ([`select_candidates`]); survivors move into holes elsewhere and one
-//! pass rewrites every precise reference ([`evacuate::fix_references`]).
-//! An object reached by a root or an ambiguous word, pinned, or `NOMOVE`
-//! stays put: compiled code and runtime calls derive raw pointers from
-//! rooted values. Free pages beyond the next cycle's budget go back to
-//! the OS. Block objects are remembered whole; evacuation runs in
-//! pauses.
+//! pass, on the worker threads too, rewrites every precise reference
+//! ([`evacuate::fix_references`]). An object reached by a root or an
+//! ambiguous word, pinned, or `NOMOVE` stays put: compiled code and
+//! runtime calls derive raw pointers from rooted values. Free pages
+//! beyond the next cycle's budget go back to the OS. Block objects are
+//! remembered whole; evacuation runs in pauses: compiled code reads and
+//! writes objects with no read barrier, so an object may move only while
+//! every mutator is stopped.
 //!
 //! A program steers it through [`control`]: a pause goal, minor
 //! collections on demand, no-collect regions, a heap limit.
@@ -518,7 +520,8 @@ struct Mark {
     marked_bytes: usize,
 }
 
-/// Marker thread CPU time (`NABIR_GC_STATS`).
+/// CPU time of concurrent marking: the marker thread's and the
+/// parallel markers' in its phases (`NABIR_GC_STATS`).
 static MARKER_CPU_NS: nabir_common::AtomicU64 = nabir_common::AtomicU64::new(0);
 
 static MARK: Global<Mark> = Global(UnsafeCell::new(Mark {
@@ -638,6 +641,7 @@ pub fn moved_bytes() -> u64 {
 )]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
 
     #[repr(C)]
     struct Frame {
@@ -712,6 +716,7 @@ mod tests {
         pins_count_per_object();
         pause_histogram_percentiles();
         parallel_mark_keeps_every_object();
+        mutators_keep_graphs_through_parallel_concurrent_marks();
         // A thread that ends attached would stall every later stop.
         world::detach();
     }
@@ -772,6 +777,232 @@ mod tests {
             *stack = ptr::null_mut();
         }
         heap().stress = 0;
+    }
+
+    /// Node of [`churn_graph`]: `next` (a reference) at 16, a value at 24.
+    const NODE: u32 = USER_TYPE_BASE + 15;
+    /// A buffer of references, one per word after the header.
+    const SLOTS: u32 = USER_TYPE_BASE + 16;
+
+    /// A reference store as compiled code does it: the barrier, then the
+    /// word (atomic: the markers read it meanwhile).
+    fn store_ref(o: *mut u8, off: usize, v: usize) {
+        // SAFETY: tests store into words inside their own live objects.
+        unsafe {
+            write_barrier(o, o.add(off));
+            core::sync::atomic::AtomicUsize::from_ptr(o.add(off).cast())
+                .store(v, Ordering::Relaxed);
+        }
+    }
+
+    /// One mutator of [`mutators_keep_graphs_through_parallel_concurrent_marks`]:
+    /// `slots` chains of nodes hang off a rooted buffer; each round
+    /// pushes a node onto a chain, cuts one in half or drops one, and
+    /// every chain is checked against a shadow copy now and then. Returns
+    /// the mismatches.
+    #[allow(clippy::many_single_char_names)]
+    fn churn_graph(seed: usize, rounds: usize, slots: usize) -> usize {
+        nabir_common::tls::thread_init();
+        world::attach_current();
+        let mut bad = 0;
+        // A chain holds exactly its shadow's values, in order.
+        let whole = |head: usize, want: &VecDeque<usize>| {
+            let mut n = head;
+            for &v in want {
+                // SAFETY: a node of this thread's graph (no collection
+                // runs while it is walked).
+                if n == 0
+                    || unsafe { (*header(n as *mut u8)).type_id } != NODE
+                    || word(n as *mut u8, 24) != v
+                {
+                    return false;
+                }
+                n = word(n as *mut u8, 16);
+            }
+            n == 0
+        };
+        let check = |buf: *mut u8, shadow: &[VecDeque<usize>]| {
+            (0..shadow.len())
+                .filter(|&i| !whole(word(buf, 16 + 8 * i), &shadow[i]))
+                .count()
+        };
+        let buf = alloc(16 + 8 * slots, 8, SLOTS);
+        // SAFETY: the frame (the buffer, a node being linked) is unlinked
+        // before it dies.
+        unsafe {
+            let (mut rb, mut rn) = (buf as usize, 0usize);
+            let mut frame: (Frame, *mut usize, *mut usize) = (
+                Frame {
+                    prev: ptr::null_mut(),
+                    count: 2,
+                },
+                &mut rb,
+                &mut rn,
+            );
+            let top = nabir_common::tls::shadow_stack_top();
+            *top = (&raw mut frame).cast();
+            let mut shadow = vec![VecDeque::new(); slots];
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            for r in 0..rounds {
+                x = x
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let i = (x >> 33) % slots;
+                let len = shadow[i].len();
+                match (x >> 20) % 16 {
+                    0 => {
+                        store_ref(buf, 16 + 8 * i, 0);
+                        shadow[i].clear();
+                    }
+                    1 | 2 if len > 1 => {
+                        // The roots pin the buffer only: walk the chain
+                        // anew (an evacuation may have moved it).
+                        let mut n = word(buf, 16 + 8 * i) as *mut u8;
+                        for _ in 1..len / 2 {
+                            n = word(n, 16) as *mut u8;
+                        }
+                        store_ref(n, 16, 0);
+                        shadow[i].truncate(len / 2);
+                    }
+                    _ => {
+                        let n = alloc(32, 8, NODE);
+                        *frame.2 = n as usize;
+                        let v = (seed << 32) | r;
+                        set(n, 24, v);
+                        store_ref(n, 16, word(buf, 16 + 8 * i));
+                        store_ref(buf, 16 + 8 * i, n as usize);
+                        *frame.2 = 0;
+                        shadow[i].push_front(v);
+                        // A long chain loses its tail.
+                        if len >= 48 {
+                            let mut m = n;
+                            for _ in 1..len {
+                                m = word(m, 16) as *mut u8;
+                            }
+                            store_ref(m, 16, 0);
+                            shadow[i].truncate(len);
+                        }
+                    }
+                }
+                if r % 64 == 0 {
+                    world::safepoint();
+                }
+                if r % 4096 == 4095 {
+                    bad += check(buf, &shadow);
+                }
+            }
+            world::safepoint();
+            bad += check(buf, &shadow);
+            *top = ptr::null_mut();
+        }
+        world::detach();
+        bad
+    }
+
+    /// Threads push, cut and drop chains of nodes while concurrent marks
+    /// run on the marker and the parallel markers, interleaved with
+    /// stop-the-world full collections that move what they can: every
+    /// chain stays whole after every cycle, and once the threads are gone
+    /// a full collection frees all they made.
+    fn mutators_keep_graphs_through_parallel_concurrent_marks() {
+        static N: [u32; 4] = [32, 1 | (1 << 16), 16, STRONG_REF];
+        static R: [u32; 4] = [8, 1 | TABLE_ARRAY as u32 | (1 << 16), 0, STRONG_REF];
+        register_type(NODE, N.as_ptr().cast());
+        register_type(SLOTS, R.as_ptr().cast());
+        let (threads, rounds, ballast) = if cfg!(miri) {
+            (2, 600, 64)
+        } else {
+            (4, 300_000, 1 << 16)
+        };
+        collect();
+        let base = live_bytes();
+        // Old objects that keep each mark busy a while: a buffer of
+        // two-node chains, rooted here.
+        let keep = alloc(16 + 8 * ballast, 8, SLOTS);
+        let (mut root, mut tmp) = (keep as usize, 0usize);
+        let mut frame: (Frame, *mut usize, *mut usize) = (
+            Frame {
+                prev: ptr::null_mut(),
+                count: 2,
+            },
+            &mut root,
+            &mut tmp,
+        );
+        let stack = nabir_common::tls::shadow_stack_top();
+        // SAFETY: the frame is unlinked before it dies.
+        unsafe { *stack = (&raw mut frame).cast() };
+        for i in 0..ballast {
+            let a = alloc(32, 8, NODE);
+            set(a, 24, i);
+            // SAFETY: the frame's slot.
+            unsafe { *frame.2 = a as usize };
+            let b = alloc(32, 8, NODE);
+            set(b, 24, !i);
+            store_ref(a, 16, b as usize);
+            store_ref(keep, 16 + 8 * i, a as usize);
+        }
+        // SAFETY: as above.
+        unsafe { *frame.2 = 0 };
+        world::lock();
+        let h = heap();
+        let saved = (h.young, h.stress, h.evac_always);
+        // Small young budgets: the mark's budget runs out (assists and
+        // forced finishes); share work from a few queued objects on.
+        (h.young, h.stress, h.evac_always) = (256 << 10, 1 << 40, true);
+        h.concurrent = Concurrent::Always;
+        world::unlock();
+        collect();
+        let done = std::sync::Arc::new(AtomicUsize::new(0));
+        // Every thread starts before the collections below.
+        #[allow(clippy::needless_collect)]
+        let hs: Vec<_> = (0..threads)
+            .map(|t| {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    let bad = churn_graph(t + 1, rounds, 128);
+                    done.fetch_add(1, Ordering::Release);
+                    bad
+                })
+            })
+            .collect();
+        let mut cycles = 0u64;
+        while done.load(Ordering::Acquire) < threads {
+            world::lock();
+            if !heap().marking {
+                collect_locked(true, true);
+            }
+            world::unlock();
+            cycles += 1;
+            // Let the mark run beside the threads, then now and then
+            // finish it and collect stop-the-world (evacuating).
+            world::enter_native();
+            std::thread::sleep(std::time::Duration::from_micros(500));
+            world::leave_native();
+            if cycles % 8 == 0 {
+                collect();
+            }
+        }
+        world::enter_native();
+        let bad: usize = hs.into_iter().map(|h| h.join().unwrap()).sum();
+        world::leave_native();
+        assert_eq!(bad, 0, "chains broken");
+        if parallel::worker_count() > 0 {
+            assert!(parallel::CONCURRENT_PHASES.load(Ordering::Relaxed) > 0);
+        }
+        for i in 0..ballast {
+            let a = word(keep, 16 + 8 * i) as *mut u8;
+            assert_eq!(word(a, 24), i);
+            assert_eq!(word(word(a, 16) as *mut u8, 24), !i);
+        }
+        // SAFETY: the frame's own.
+        unsafe { *stack = ptr::null_mut() };
+        world::lock();
+        let h = heap();
+        (h.young, h.stress, h.evac_always) = saved;
+        h.concurrent = Concurrent::Auto;
+        world::unlock();
+        collect();
+        assert_eq!(live_bytes(), base);
     }
 
     /// Pins nest per object; the table survives growth and removals in
