@@ -750,7 +750,7 @@ pub(crate) fn compile_unit_in(
         sources.retain(|f| f.package.is_empty());
     }
     if let Some(i) = incr::current() {
-        i.bodies_reused(hir.reuse.replayed, hir.reuse.lowered);
+        i.bodies_reused(hir.reuse);
     }
     // Warnings go out with the errors (a failed build still shows them).
     if diags.iter().any(NabiDiagnostic::is_error) {

@@ -684,6 +684,175 @@ fn incremental_checks_generic_bodies() {
     assert_eq!(text(&out.stdout), "6 2\n");
 }
 
+/// Generic body checks, `const` fns and trait default bodies replay
+/// like plain bodies: an edit checks and lowers again only what read
+/// it, the result is a clean build's, and a new cfg, another compiler
+/// or a deleted store replays nothing.
+#[test]
+#[allow(clippy::too_many_lines)] // one edit sequence
+fn incremental_generic_const_and_default_bodies() {
+    let env = setup();
+    let dir = scratch("incr-typeck");
+    let app = dir.join("app");
+    let src = app.join("src");
+    put(
+        src.join("main.nabi"),
+        "mod g;\nmod p;\n\nuse g::{Named, Tag};\n\nconst NINE: i64 = p::three() * 3;\n\n\
+         fn main() {\n    let u = g::Unit { v: 1 };\n    \
+         println(f\"{g::twice(3)} {g::scaled(2)} {u.name()} {u.tag(4)} {p::three()} {NINE}\");\n}\n",
+    )
+    .unwrap();
+    let g = "use core::ops::Add;\nuse pkg::p;\n\n\
+             pub fn twice<T: Add<T, Output = T> + Copy>(x: T) -> T {\n    x + x\n}\n\n\
+             pub fn scaled<T: Copy>(x: T) -> i64 {\n    let k = x;\n    (p::factor() as i64) * 2\n}\n\n\
+             pub trait Named {\n    fn name(self) -> str {\n        \"unit\"\n    }\n}\n\n\
+             pub trait Tag<T> {\n    fn tag(self, x: T) -> T {\n        x\n    }\n}\n\n\
+             pub struct Unit {\n    pub v: i64;\n}\n\n\
+             impl Named for Unit {}\n\nimpl Tag<i64> for Unit {}\n";
+    let p = "pub fn factor() -> i64 {\n    10\n}\n\n\
+             pub const fn three() -> i64 {\n    1 + 2\n}\n";
+    put(src.join("g.nabi"), g).unwrap();
+    put(src.join("p.nabi"), p).unwrap();
+    let nabic_with = |vars: &[(&str, &str)], args: &[&str]| {
+        let out = Command::new(NABIC)
+            .current_dir(&app)
+            .env("NABI_HOME", workspace())
+            .env("NABI_INCREMENTAL_VERIFY", "1")
+            .envs(vars.iter().copied())
+            .args(args)
+            .arg("--nabir")
+            .arg(&env.nabir)
+            .output()
+            .unwrap();
+        assert_exit(&out, 0);
+        out
+    };
+    let warnings = |out: &Output| -> Vec<String> {
+        text(&out.stderr)
+            .lines()
+            .filter(|l| l.starts_with("warning"))
+            .map(str::to_owned)
+            .collect()
+    };
+    // (bodies replayed, bodies, checks replayed, checks); the warnings
+    // must be a clean build's.
+    let check = |cfg: &[&str]| {
+        let out = nabic_with(&[], &[&["check", "-v"], cfg].concat());
+        let stderr = text(&out.stderr);
+        let n: Vec<usize> = stderr
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Reused: "))
+            .unwrap_or_else(|| panic!("{stderr}"))
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        let clean = nabic_with(&[("NABI_INCREMENTAL", "0")], &[&["check"], cfg].concat());
+        assert_eq!(warnings(&out), warnings(&clean));
+        (n[2], n[3], n[4], n[5])
+    };
+    let run = || {
+        nabic_with(&[], &["build", "-q"]);
+        let exe = app.join("target/debug").join(exe_name("app"));
+        text(&Command::new(exe).output().unwrap().stdout)
+    };
+    let (_, bodies, _, checks) = check(&[]);
+    assert_eq!(checks, 4, "twice, scaled, Named::name, Tag::tag");
+    assert_eq!(check(&[]), (bodies, bodies, 4, 4));
+    assert_eq!(run(), "6 20 unit 4 3 9\n");
+    // A generic body: its check again, and the bodies instantiating it
+    // or naming a position past it.
+    put(src.join("g.nabi"), g.replace("as i64) * 2", "as i64) * 3")).unwrap();
+    let n = check(&[]);
+    assert_eq!((n.2, n.3), (3, 4));
+    assert!(n.0 < bodies && n.0 + 3 >= bodies, "{n:?}");
+    assert_eq!(run(), "6 30 unit 4 3 9\n");
+    // A plain body no check reads: every check replays.
+    put(src.join("p.nabi"), p.replace("    10\n", "    11\n")).unwrap();
+    let n = check(&[]);
+    assert_eq!((n.2, n.3), (4, 4));
+    assert!(n.0 < bodies && n.0 + 2 >= bodies, "{n:?}");
+    assert_eq!(run(), "6 33 unit 4 3 9\n");
+    // A pub signature: the generic body that calls it is checked again.
+    let sig = p
+        .replace("    10\n", "    11\n")
+        .replace("factor() -> i64", "factor() -> i32");
+    put(src.join("p.nabi"), &sig).unwrap();
+    let n = check(&[]);
+    assert_eq!((n.2, n.3), (3, 4));
+    assert!(n.0 < bodies, "{n:?}");
+    assert_eq!(run(), "6 33 unit 4 3 9\n");
+    // A trait default body: its check, and its copy in the impl.
+    let g2 = g
+        .replace("as i64) * 2", "as i64) * 3")
+        .replace("        x\n", "        let y = x;\n        y\n");
+    put(src.join("g.nabi"), &g2).unwrap();
+    assert_eq!(check(&[]), (bodies - 1, bodies, 3, 4));
+    // A `const fn` body: it is lowered again, no check is.
+    put(src.join("p.nabi"), sig.replace("1 + 2", "2 + 1")).unwrap();
+    let n = check(&[]);
+    assert_eq!((n.2, n.3), (4, 4));
+    assert!(n.0 < bodies && n.0 + 2 >= bodies, "{n:?}");
+    assert_eq!(run(), "6 33 unit 4 3 9\n");
+    // Another cfg: nothing replays, then all of it does.
+    assert_eq!(check(&["--cfg", "x"]), (0, bodies, 0, 4));
+    assert_eq!(check(&["--cfg", "x"]), (bodies, bodies, 4, 4));
+    // Another compiler wrote the stores (one per kind of build):
+    // nothing replays.
+    let incr = app.join("target/debug/incremental");
+    assert!(another_compiler(&incr) > 0);
+    assert_eq!(check(&["--cfg", "x"]), (0, bodies, 0, 4));
+    // No store: nothing replays, and the output is the same.
+    fs::remove_dir_all(&incr).unwrap();
+    assert_eq!(check(&[]), (0, bodies, 0, 4));
+    assert_eq!(check(&[]), (bodies, bodies, 4, 4));
+    assert_eq!(run(), "6 33 unit 4 3 9\n");
+    // Builds at the same time write the store whole: each reads the old
+    // one or a new one, never a torn one.
+    put(src.join("g.nabi"), g).unwrap();
+    checks_at_once(&app, 4);
+    assert_eq!(check(&[]), (bodies, bodies, 4, 4));
+}
+
+/// Mark the body stores under `incr` (one per kind of build) as another
+/// compiler's; how many there were.
+fn another_compiler(incr: &Path) -> usize {
+    let mut stores = 0;
+    for root in fs::read_dir(incr).unwrap() {
+        for kind in fs::read_dir(root.unwrap().path()).unwrap() {
+            let store = kind.unwrap().path().join("bodies.nabibody");
+            let Ok(old) = fs::read(&store) else { continue };
+            // The second line names the compiler.
+            let at = old.iter().position(|b| *b == b'\n').unwrap() + 1;
+            let end = at + old[at..].iter().position(|b| *b == b'\n').unwrap();
+            let mut other = old[..at].to_vec();
+            other.extend_from_slice(b"nabic 0.0.0 (other)");
+            other.extend_from_slice(&old[end..]);
+            fs::write(&store, other).unwrap();
+            stores += 1;
+        }
+    }
+    stores
+}
+
+/// `n` checks of the package at `app` at the same time, each passing.
+fn checks_at_once(app: &Path, n: usize) {
+    let builds: Vec<_> = (0..n)
+        .map(|_| {
+            Command::new(NABIC)
+                .current_dir(app)
+                .env("NABI_HOME", workspace())
+                .env("NABI_INCREMENTAL_VERIFY", "1")
+                .args(["check", "-q"])
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for b in builds {
+        assert_exit(&b.wait_with_output().unwrap(), 0);
+    }
+}
+
 /// A body that calls a `-> some Tr` fn is checked again with an opaque
 /// type in its place; what that check made is not kept with the body,
 /// so a rebuild lowers the body again instead of replaying it.

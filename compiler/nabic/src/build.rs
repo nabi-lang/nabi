@@ -120,11 +120,13 @@ pub fn session(a: &Args, pkg: &Package) -> Session {
 pub fn reused(a: &Args, result: &CompileResult) {
     if let Some(r) = result.reuse.filter(|_| a.verbose > 0 && !a.quiet) {
         eprintln!(
-            "      Reused: {} of {} files parsed, {} of {} bodies lowered{}",
+            "      Reused: {} of {} files parsed, {} of {} bodies lowered, {} of {} generic bodies checked{}",
             r.files.0,
             r.files.1,
             r.bodies.0,
             r.bodies.1,
+            r.checks.0,
+            r.checks.1,
             if r.library {
                 ", the library's items collected"
             } else {

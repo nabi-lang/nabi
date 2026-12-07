@@ -212,7 +212,8 @@ environment:
   NABI_INCREMENTAL  where the front end keeps parses and lowered bodies
                     (default: target/<profile>/incremental/; 0: nowhere)
   NABI_INCREMENTAL_VERIFY
-                    1: lower every body again and fail on a difference
+                    1: lower and check every body again and fail on a
+                    difference
   NABI_FN_CACHE     0: keep no standard library code in the toolchain's
                     cache (`nabi cache`) and take none from it
   NABI_HOME         the toolchains, environments and caches (default:

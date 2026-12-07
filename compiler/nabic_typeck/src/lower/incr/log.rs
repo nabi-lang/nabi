@@ -370,6 +370,7 @@ codec_struct!(Body {
 });
 
 /// A lowering being recorded.
+#[derive(Default)]
 pub(crate) struct Rec {
     pub(crate) lookups: Vec<Lookup>,
     /// Keys looked up so far (the first answer is the one that counts).

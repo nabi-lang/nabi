@@ -11,10 +11,16 @@
 //! unchanged; the functions, types and inference variables it made are
 //! renumbered from this build's counters. A miss lowers again.
 //!
-//! Only plain bodies (not generic, `const` or a trait default) make units.
-//! An inferred return type stays in the interface (`interface_key`) and
-//! the unit records it. A lowering that errors or touches unlogged state
-//! makes no unit.
+//! Every declaration with a body makes units: plain functions and
+//! methods, `const` fns, and trait default bodies copied into an impl (the
+//! declaration, its trait arguments included, joins the key). A lowering
+//! that errors or touches unlogged state makes no unit.
+//!
+//! A generic body's check against its bounds (`checked`) is kept the
+//! same way: keyed by `global_key`, its owner and its body, with the
+//! reads it made and the errors it gave. It replays when every read
+//! answers alike, so an edit of one generic body checks that body again,
+//! not every other.
 
 mod interface;
 mod log;
@@ -29,19 +35,17 @@ use crate::lower::{
     AliasUse, Env, FnSig, GenericMethod, MethodInfo, MethodOrFn, RefOut, TraitInfo, mangle_inst,
 };
 use crate::{BodyReuse, EnumId, HirEnumDef, HirFunction, HirStructDef, HirTy, StructId};
-use nabic_ast::{FnDef, ImplItem, Item, Program};
+use nabic_ast::FnDef;
 use nabic_core::codec::{Codec, Dec, Enc, IdKind};
 use nabic_core::{HashMap, HashSet, codec_enum, codec_struct};
 use nabic_diagnostic::{NabiDiagnostic, Span};
 use nabic_ir_common::FunctionId;
 
-/// Where an embedder keeps units between builds, and the errors of
-/// generic body checks (`bounds`).
+/// Where an embedder keeps units between builds: lowered bodies and
+/// generic body checks (`bounds`), by key.
 pub trait BodyCache {
     fn get(&self, key: u64) -> Option<Unit>;
     fn put(&self, key: u64, unit: &Unit);
-    fn get_check(&self, key: u64) -> Option<Vec<NabiDiagnostic>>;
-    fn put_check(&self, key: u64, errors: &[NabiDiagnostic]);
 }
 
 /// A `BodyCache` for `HirInput::bodies`.
@@ -92,12 +96,10 @@ thread_local! {
 /// The incremental state of one `lower_full`.
 pub(crate) struct Incr<'a> {
     cache: &'a dyn BodyCache,
-    /// `interface_key` (generic body checks).
-    interface: u64,
-    /// `global_key` (units).
+    /// `global_key`.
     global: u64,
-    /// Per declaration: plain (see the module doc).
-    plain: Vec<bool>,
+    /// Per declaration: makes a unit (`kept_decl`).
+    kept: Vec<bool>,
     /// The kept library stage's key and the declarations it made (the
     /// first ones): theirs are named by it.
     library: Option<(u64, usize)>,
@@ -224,32 +226,13 @@ impl<'a> Incr<'a> {
     pub(crate) fn new(
         env: &Env<'_>,
         cache: &'a dyn BodyCache,
-        programs: &[&Program],
-        raw_uses: &[(String, nabic_core::Visibility, nabic_ast::UseTree)],
         input: &crate::HirInput,
         lib_decls: usize,
     ) -> Self {
-        let plain: Vec<bool> = (0..env.decls.len()).map(|i| is_plain(env, i)).collect();
-        // An inferred return is part of the interface (callers and
-        // generic bodies read it): its body stays in the key.
-        let bodies: HashSet<(&str, Span)> = env
-            .decls
-            .iter()
-            .zip(&plain)
-            .enumerate()
-            .filter(|(i, (_, p))| {
-                **p && !env
-                    .infer_ret
-                    .contains(&FunctionId(u32::try_from(*i).unwrap_or(u32::MAX)))
-            })
-            .map(|(_, (d, _))| (d.def().name.as_str(), d.def().span))
-            .collect();
-        let interface = interface_key(env, &bodies, programs, raw_uses, input);
         Self {
             cache,
-            interface,
             global: global_key(env, input),
-            plain,
+            kept: (0..env.decls.len()).map(|i| kept_decl(env, i)).collect(),
             library: input.library.map(|k| (k, lib_decls)),
             answers: std::cell::RefCell::new(HashMap::default()),
             impl_fps: std::cell::RefCell::new(HashMap::default()),
@@ -284,9 +267,9 @@ impl<'a> Incr<'a> {
     }
 
     /// The errors of checking generic body `f` (`owner`: its impl's
-    /// target or its trait), from the store or from `check`. They follow
-    /// from the interface and the body (positions in), so they are kept
-    /// unless one points outside the body.
+    /// target or its trait), replayed from its unit or from `check`. The
+    /// check restores the shared state, so a unit holds its reads and
+    /// its errors only.
     pub(crate) fn checked(
         &self,
         env: &Env<'_>,
@@ -299,24 +282,23 @@ impl<'a> Incr<'a> {
         let path = env.sources.path(f.span.file).unwrap_or_default();
         let key = [b"check".as_slice(), path.as_bytes(), owner, &e.buf]
             .iter()
-            .fold(self.interface, |h, part| {
-                nabic_core::hash::fast_add(h, part)
-            });
-        if let Some(errors) = self.cache.get_check(key) {
+            .fold(self.global, |h, part| nabic_core::hash::fast_add(h, part));
+        let mut r = self.reuse.get();
+        r.checked += 1;
+        if let Some(errors) = self.cache.get(key).and_then(|u| self.replay_check(env, &u)) {
+            r.checks_replayed += 1;
+            self.reuse.set(r);
             return errors;
         }
+        self.reuse.set(r);
+        let start = counts(env);
+        let before = Sizes::of(env);
+        let outer = REC.with(|r| r.borrow_mut().replace(Rec::default()));
         let errors = check();
-        let inside =
-            |s: &Span| s.file == f.span.file && s.start >= f.span.start && s.end <= f.span.end;
-        let local = errors.iter().all(|d| {
-            d.primary
-                .iter()
-                .map(|l| &l.span)
-                .chain(d.secondary.iter().map(|l| &l.span))
-                .all(inside)
-        });
-        if local {
-            self.cache.put_check(key, &errors);
+        let rec = REC.with(|r| std::mem::replace(&mut *r.borrow_mut(), outer));
+        let unit = rec.and_then(|rec| self.record_check(env, f.span, &errors, start, &before, rec));
+        if let Some(unit) = unit {
+            self.cache.put(key, &unit);
         }
         errors
     }
@@ -324,7 +306,7 @@ impl<'a> Incr<'a> {
     /// Lower declaration `i` (not a stub): replayed from its unit, or
     /// lowered and kept as one.
     pub(crate) fn lower(&self, env: &Env<'_>, i: usize) -> HirFunction {
-        if !self.plain[i] {
+        if !self.kept[i] {
             return crate::lower::collect::lower_decl(env, i, false);
         }
         let def = env.decls[i].def();
@@ -335,7 +317,22 @@ impl<'a> Incr<'a> {
                 e.u(k);
                 e.u(i as u64);
             }
-            _ => def.enc(&mut e),
+            _ => {
+                def.enc(&mut e);
+                // A default body copied into an impl lowers under the
+                // impl's trait arguments: the declaration is the key.
+                if !is_plain(env, i) {
+                    let mut f = Fp::new();
+                    fp_decl(&mut f, &env.decls[i]);
+                    let mut names = self.names.borrow_mut();
+                    names.update(env);
+                    let Some(h) = f.finish(&names) else {
+                        drop(names);
+                        return crate::lower::collect::lower_decl(env, i, false);
+                    };
+                    e.u(h);
+                }
+            }
         }
         let path = env.sources.path(def.span.file).unwrap_or_default();
         let id = FunctionId(u32::try_from(i).unwrap_or(u32::MAX));
@@ -357,17 +354,7 @@ impl<'a> Incr<'a> {
         self.reuse.set(r);
         let start = counts(env);
         let before = Sizes::of(env);
-        REC.with(|r| {
-            *r.borrow_mut() = Some(Rec {
-                lookups: Vec::new(),
-                seen: HashSet::default(),
-                reads: Vec::new(),
-                read_seen: HashSet::default(),
-                warns: Vec::new(),
-                touched: Vec::new(),
-                keys: Vec::new(),
-            });
-        });
+        REC.with(|r| *r.borrow_mut() = Some(Rec::default()));
         let f = crate::lower::collect::lower_decl(env, i, false);
         let rec = REC.with(|r| r.borrow_mut().take());
         let unit = rec.and_then(|rec| self.record(env, i, &f, start, &before, rec));
