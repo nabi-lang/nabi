@@ -189,9 +189,9 @@ fn main() {
         (try! ae.seal(nonce12, "", pt)).len() > 0
     });
 
-    // AES rounds and SHA-256 compressions on the data: all-zero blocks
-    // vs random ones, under one key (on the CPU's instructions where
-    // `hardware` names them).
+    // AES rounds on the data: all-zero blocks vs random ones, under one
+    // key; then SHA-256 (on the CPU's instructions where `hardware` names
+    // them).
     let zero_data: List<u8> = [];
     for _ in 0..1024 { zero_data.push(0u8); }
     let rand_data: List<List<u8>> = [];
@@ -202,10 +202,18 @@ fn main() {
     probe("aes128gcm_seal_data", 50000 * k, pick_data, |_c, _i| {
         (try! ae_fixed.seal(nonce12, "", data)).len() > 0
     });
-    probe("sha256_data", 50000 * k, pick_data, |_c, _i| {
+    // SHA-256 (fixed vs random, as dudect): the fixed class is one random
+    // block, not zeros. SHA-256 has no secret-dependent branch or index,
+    // and all-zero input alone moves |t| past 10 on an x86_64 VM, likely
+    // through power-dependent clocking: fewer bits flip.
+    let fixed_data = random::bytes(1024);
+    let fixed_key = random::bytes(32);
+    let pick_data_fixed = |c: bool, i: usize| { load(data, if c { rand_data[i % n_keys] } else { fixed_data }); };
+    let pick_key_fixed = |c: bool, i: usize| { load(kk, if c { rand_keys[i % n_keys] } else { fixed_key }); };
+    probe("sha256_data", 50000 * k, pick_data_fixed, |_c, _i| {
         HashAlgorithm::Sha256.digest(data)[0] == 0u8
     });
-    probe("sha256_hmac_key", 50000 * k, pick_key, |_c, _i| {
+    probe("sha256_hmac_key", 50000 * k, pick_key_fixed, |_c, _i| {
         Hmac::mac(HashAlgorithm::Sha256, kk, data)[0] == 0u8
     });
 
