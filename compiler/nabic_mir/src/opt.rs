@@ -68,7 +68,8 @@ pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         tables::run(m);
     }
     crate::summary::set_runtime(m);
-    let ro = &alias::readonly(m);
+    let k = &alias::Calls::of(m);
+    let (ro, pure) = (&k.ro, &k.pure);
     for f in &mut m.functions {
         if ro.contains(&f.id) {
             f.facts.summary.flags |= Summary::READONLY;
@@ -81,12 +82,12 @@ pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
     let prep = |f: &mut MirFunction| {
         let go = |f: &mut MirFunction| {
             sroa::run(f, &t);
-            let done = clean(f, pw, ro);
+            let done = clean(f, pw, k);
             // Fill loops, rotated by cleanup, become literals.
-            if fill::run(f) { clean(f, pw, ro) } else { done }
+            if fill::run(f) { clean(f, pw, k) } else { done }
         };
         match &steps {
-            Some(s) => s.run(b'p', f, false, &memo::facts(f, &[ro]), go),
+            Some(s) => s.run(b'p', f, false, &memo::facts(f, &[ro, pure]), go),
             None => go(f),
         }
     };
@@ -120,54 +121,54 @@ pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
             sroa::run(f, &t);
         }
         if !stable {
-            clean(f, pw, ro);
+            clean(f, pw, k);
         } else if threaded {
-            simplify::run(f, pw, ro);
+            simplify::run(f, pw, k);
             cfg::run(f);
         }
         if range::run(f, pw, &bounds) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
         }
         // Loops over `[T; N]` cleanup unrolled index the arrays at
         // constants now: those split, their elements are values the
         // ranges see.
         if short_arrays(f) && sroa::run(f, &t) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
             if range::run(f, pw, &bounds) {
-                clean(f, pw, ro);
+                clean(f, pw, k);
             }
         }
         // Its bounds checks gone, a loop may poll no more.
         if crate::strip::strip_quiet(f, &nosp) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
         }
         if licm::hoist(f, pw, ro) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
         }
         // What the ranges and hoisting folded may index short arrays at
         // constants only now.
         if short_arrays(f) && sroa::run(f, &t) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
             if range::run(f, pw, &bounds) {
-                clean(f, pw, ro);
+                clean(f, pw, k);
             }
             if licm::hoist(f, pw, ro) {
-                clean(f, pw, ro);
+                clean(f, pw, k);
             }
         }
         if threaded && counted::run(f, &nosp) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
         }
         // Whole strips of scalar loops, unrolled.
         if opt == Opt::Speed(3) && unroll::run(f, pw, &decls) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
         }
         if simplify::pair(f, pw) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
         }
         // Last: nothing takes these structs apart again.
         if rebuild::run(f, &t) {
-            clean(f, pw, ro);
+            clean(f, pw, k);
         }
         false
     };
@@ -178,7 +179,7 @@ pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         let stable = grown[i].unwrap_or(stable[i]);
         match &steps {
             Some(s) => {
-                let facts = memo::facts(f, &[ro, &nosp, &decls]);
+                let facts = memo::facts(f, &[ro, &nosp, &decls, pure]);
                 s.run(b'l', f, stable, &facts, |f| local(f, stable))
             }
             None => local(f, stable),
@@ -259,10 +260,10 @@ fn eligible(f: &MirFunction) -> bool {
 }
 
 /// Value and CFG cleanup to a fixed point (a few rounds at most);
-/// whether it got there. `ro`: `alias::readonly`.
-fn clean(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>) -> bool {
+/// whether it got there.
+fn clean(f: &mut MirFunction, pw: u32, k: &alias::Calls) -> bool {
     for _ in 0..4 {
-        let a = escape::run(f, pw) | simplify::run(f, pw, ro);
+        let a = escape::run(f, pw) | simplify::run(f, pw, k);
         let b = cfg::run(f);
         if !a && !b {
             return true;

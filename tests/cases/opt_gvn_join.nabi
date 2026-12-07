@@ -1,0 +1,59 @@
+// nabic-arg: -O2
+// expect-exit: 0
+// expect-stdout:
+// 31 5
+// 7 11
+// 3 3
+// false true
+// 10 4
+
+// Values every way into a block has, numbered once: a product both
+// arms of an `if` computed (in a local of each), a list element both
+// stored, a parameter given one value on every edge. A loop's header
+// joins nothing: the latch changes what the entry had.
+
+fn diamond(a: i64, b: i64, c: bool) -> i64 {
+    let x: i64 = 0;
+    if c { x = a * b + 1; } else { x = a * b - 1; }
+    return x + a * b;
+}
+
+fn stored(xs: List<i64>, c: bool) -> i64 {
+    if c { xs[0] = 7; } else { xs[0] = 11; }
+    return xs[0];
+}
+
+fn same(a: i64, c: bool) -> i64 {
+    let y = if c { a } else { a };
+    return y;
+}
+
+fn nan_join(x: f64, c: bool) -> bool {
+    let y: f64 = 0.0;
+    if c { y = x * 2.0; } else { y = x * 2.0; }
+    return y == x * 2.0;
+}
+
+fn looped(a: i64, n: i64) -> i64 {
+    let s: i64 = 0;
+    let k: i64 = a;
+    let i: i64 = 0;
+    while i < n {
+        s += k * 2;
+        k = 1;
+        i += 1;
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    println(f"{diamond(3, 5, true)} {diamond(1, 3, false)}");
+    let xs: List<i64> = [0, 0];
+    let a = stored(xs, true);
+    let b = stored(xs, false);
+    println(f"{a} {b}");
+    println(f"{same(3, true)} {same(3, false)}");
+    println(f"{nan_join(0.0 / 0.0, true)} {nan_join(1.5, false)}");
+    println(f"{looped(4, 2)} {looped(1, 2)}");
+    return 0;
+}

@@ -21,7 +21,7 @@ type Env = HashMap<LocalId, Iv>;
 const MAX_BLOCKS: usize = 4000;
 
 /// Passes to a fixed point before giving up.
-const MAX_PASSES: usize = 40;
+const MAX_PASSES: usize = 96;
 
 /// Narrowing passes at most.
 const NARROW_PASSES: usize = 6;

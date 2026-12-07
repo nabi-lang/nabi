@@ -15,7 +15,9 @@
 //!
 //! Calls, raw memory, statics and atomics may touch anything; a call to
 //! a function that writes nothing its caller can see (`readonly`, from
-//! its body or its summary) touches nothing. A safepoint (poll,
+//! its body or its summary) touches nothing. One that also reads no
+//! state but memory and makes no object (`pure`) gives equal results
+//! for equal arguments while memory is unchanged. A safepoint (poll,
 //! allocation) changes no value a load reads: the collector never moves an object a root reaches, and
 //! codegen roots every GC reference live across a safepoint, so a
 //! reference loaded into a local keeps matching the field it came from
@@ -24,7 +26,7 @@
 
 use crate::{MirFunction, MirModule, MirTy, Operand, RValue, Statement, Terminator};
 use nabic_core::{HashMap, HashSet};
-use nabic_ir_common::{FnRole, FunctionId, Linkage, LocalId, PrimTy, Summary};
+use nabic_ir_common::{Abi, FnRole, FunctionId, Linkage, LocalId, PrimTy, Summary};
 
 /// The part of an object an access touches.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,6 +303,12 @@ pub fn readonly(m: &MirModule) -> HashSet<FunctionId> {
             calls.insert(f.id, cs);
         }
     }
+    closed(calls)
+}
+
+/// The candidates of `calls` (each with the functions it calls) that
+/// call candidates only: the greatest fixed point.
+fn closed(mut calls: HashMap<FunctionId, Vec<FunctionId>>) -> HashSet<FunctionId> {
     loop {
         let gone: Vec<FunctionId> = calls
             .iter()
@@ -378,4 +386,226 @@ fn local_writes(f: &MirFunction, lazy: &HashSet<&str>) -> Option<Vec<FunctionId>
         }
     }
     Some(calls)
+}
+
+/// What the passes know of the functions a body calls.
+pub struct Calls {
+    /// `readonly`.
+    pub ro: HashSet<FunctionId>,
+    /// `pure`.
+    pub pure: HashSet<FunctionId>,
+}
+
+impl Calls {
+    pub fn of(m: &MirModule) -> Self {
+        let ro = readonly(m);
+        let pure = pure(m, &ro);
+        Self { ro, pure }
+    }
+}
+
+/// Functions of `ro` (`readonly`) whose result is a function of their
+/// arguments and of the memory they read alone: on every way that
+/// returns they allocate nothing (each object a call makes is another),
+/// take no address, read no raw memory and no static that may change or
+/// start, and call only such functions (the runtime's: `summary::pure`,
+/// no clock or thread state). A call of one with the arguments of an
+/// earlier call, no write between, has its result: had the earlier one
+/// trapped, panicked or never returned, the later one would not run.
+pub fn pure(m: &MirModule, ro: &HashSet<FunctionId>) -> HashSet<FunctionId> {
+    let fixed: HashSet<&str> = m
+        .statics
+        .iter()
+        .filter(|s| !s.is_mut && !s.is_extern && s.init_fn.is_none() && s.c.is_none())
+        .map(|s| s.name.as_str())
+        .collect();
+    let mut calls: HashMap<FunctionId, Vec<FunctionId>> = HashMap::default();
+    for f in m.functions.iter().filter(|f| ro.contains(&f.id)) {
+        let cs = if f.blocks.is_empty() {
+            let rt = f.facts.linkage == Linkage::Extern
+                && f.facts.abi == Abi::Nabi
+                && f.facts.link_name.is_none()
+                && f.facts.wasm_import.is_none()
+                && crate::summary::pure(&f.name);
+            rt.then(Vec::new)
+        } else if matches!(f.facts.linkage, Linkage::Defined | Linkage::Prebuilt)
+            && f.facts.role == FnRole::Plain
+            && f.pins.is_empty()
+        {
+            pure_calls(f, &fixed)
+        } else {
+            None
+        };
+        if let Some(cs) = cs {
+            calls.insert(f.id, cs);
+        }
+    }
+    closed(calls)
+}
+
+/// The functions `f` calls if the rest of its body is pure (`pure`;
+/// `fixed`: the statics that never change), else `None`.
+fn pure_calls(f: &MirFunction, fixed: &HashSet<&str>) -> Option<Vec<FunctionId>> {
+    let mut calls = Vec::new();
+    for b in &f.blocks {
+        match b.terminator {
+            Terminator::Unreachable => continue,
+            Terminator::Suspend { .. } => return None,
+            _ => {}
+        }
+        for s in &b.stmts {
+            let ok = match s {
+                Statement::Assign { rvalue, .. } => match rvalue {
+                    RValue::Call { callee, .. } => {
+                        calls.push(*callee);
+                        true
+                    }
+                    RValue::StaticLoad { name, .. } => fixed.contains(name.as_str()),
+                    RValue::Use(_)
+                    | RValue::BinOp { .. }
+                    | RValue::UnaryOp { .. }
+                    | RValue::StructInit { .. }
+                    | RValue::FieldRead { .. }
+                    | RValue::Cast { .. }
+                    | RValue::Bitcast { .. }
+                    | RValue::WithField { .. }
+                    | RValue::ArrayInit { .. }
+                    | RValue::ArrayIndex { .. }
+                    | RValue::FnAddr { .. }
+                    | RValue::SizeOf { .. }
+                    | RValue::BufLoad { .. }
+                    | RValue::HeapLoad { .. }
+                    | RValue::HeapField { .. } => true,
+                    _ => false,
+                },
+                Statement::ArrayWrite { .. } | Statement::StorageDead(_) | Statement::Loc(..) => {
+                    true
+                }
+                _ => false,
+            };
+            if !ok {
+                return None;
+            }
+        }
+    }
+    Some(calls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BasicBlock, LocalDecl};
+    use nabic_ir_common::{BlockId, ConstVal, FnFacts, PrimOp};
+
+    const I64: MirTy = MirTy::Prim(PrimTy::I64);
+
+    /// Function `id`: `_1 = rv; more; return _1`, of parameter `_0`.
+    fn func(id: u32, rv: RValue, more: Vec<Statement>) -> MirFunction {
+        let mut stmts = vec![Statement::Assign {
+            target: LocalId(1),
+            rvalue: rv,
+        }];
+        stmts.extend(more);
+        MirFunction {
+            id: FunctionId(id),
+            def_id: None,
+            name: format!("f{id}"),
+            params: vec![LocalId(0)],
+            locals: [MirTy::GcRef, I64]
+                .into_iter()
+                .enumerate()
+                .map(|(i, ty)| LocalDecl {
+                    id: LocalId(i as u32),
+                    name: None,
+                    ty,
+                })
+                .collect(),
+            blocks: vec![BasicBlock {
+                id: BlockId(0),
+                params: Vec::new(),
+                stmts,
+                terminator: Terminator::Return(Some(Operand::Copy(LocalId(1)))),
+            }],
+            param_tys: vec![MirTy::GcRef],
+            ret_ty: I64,
+            span: nabic_diagnostic::Span::default(),
+            facts: FnFacts::default(),
+            strips: Vec::new(),
+            pins: Vec::new(),
+            dbg: crate::FnDbg::default(),
+        }
+    }
+
+    const fn call(callee: u32) -> RValue {
+        RValue::Call {
+            callee: FunctionId(callee),
+            args: Vec::new(),
+            ret_ty: I64,
+        }
+    }
+
+    /// A runtime declaration.
+    fn runtime(id: u32, name: &str) -> MirFunction {
+        let mut f = func(id, RValue::Use(Operand::Const(ConstVal::Unit)), Vec::new());
+        f.name = name.into();
+        f.blocks.clear();
+        f.facts.linkage = Linkage::Extern;
+        f
+    }
+
+    #[test]
+    fn pure_functions() {
+        let field = MirTy::Tuple(vec![I64]);
+        let load = RValue::HeapField {
+            ptr: Operand::Copy(LocalId(0)),
+            ty: field.clone(),
+            index: 0,
+        };
+        let sum = RValue::BinOp {
+            op: PrimOp::Add,
+            op_ty: I64,
+            lhs: Operand::Const(ConstVal::Int {
+                value: 1,
+                ty: PrimTy::I64,
+            }),
+            rhs: Operand::Const(ConstVal::Int {
+                value: 2,
+                ty: PrimTy::I64,
+            }),
+        };
+        let store = Statement::HeapStore {
+            ptr: Operand::Copy(LocalId(0)),
+            ty: field,
+            index: 0,
+            value: Operand::Copy(LocalId(1)),
+        };
+        let mut m = MirModule {
+            functions: vec![
+                // A load and arithmetic.
+                func(0, load, vec![]),
+                // Calls of pure ones, two of them a cycle.
+                func(1, call(0), vec![]),
+                func(2, call(3), vec![]),
+                func(3, call(2), vec![]),
+                // An allocation: each call's is another object.
+                func(4, RValue::HeapAlloc { ty: I64 }, vec![]),
+                // A clock, and what calls it.
+                runtime(5, "nabi_time_now_ns"),
+                func(6, call(5), vec![]),
+                // Math.
+                runtime(7, "nabi_f64_sin"),
+                func(8, call(7), vec![]),
+                // A store.
+                func(9, sum, vec![store]),
+            ],
+            ..MirModule::default()
+        };
+        crate::summary::set_runtime(&mut m);
+        let k = Calls::of(&m);
+        let mut pure: Vec<u32> = k.pure.iter().map(|f| f.0).collect();
+        pure.sort_unstable();
+        assert_eq!(pure, [0, 1, 2, 3, 7, 8]);
+        assert!(k.ro.contains(&FunctionId(4)) && k.ro.contains(&FunctionId(6)));
+        assert!(!k.ro.contains(&FunctionId(9)));
+    }
 }

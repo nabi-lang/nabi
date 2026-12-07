@@ -18,6 +18,12 @@
 //! generic instances and the inline copies of a prebuilt dependency's
 //! functions.
 //!
+//! Devirtualization: a call of an `any` dispatcher whose receiver the
+//! caller built from a constant tag, here or in a body inlined before
+//! the call (`known_tag`), is weighed and copied as the dispatcher for
+//! that tag alone (`specialize`): its one arm, a direct call of that
+//! type's method, which inlining then weighs as any other.
+//!
 //! The copy runs in the caller's frame: its locals are the caller's, so
 //! codegen roots them where a collection can see them, as any other.
 
@@ -27,7 +33,9 @@ use crate::{
     Terminator,
 };
 use nabic_core::{HashMap, HashSet};
-use nabic_ir_common::{Abi, BlockId, ConstVal, FnRole, FunctionId, Inline, Linkage, LocalId};
+use nabic_ir_common::{
+    Abi, BlockId, ConstVal, FnRole, FunctionId, Inline, Linkage, LocalId, PrimTy,
+};
 
 /// Call sites a body may have and still be copied into a loop as one
 /// called from one place.
@@ -218,6 +226,111 @@ fn callees(f: &MirFunction) -> Vec<FunctionId> {
     out
 }
 
+/// Dispatchers specialized to one receiver tag, by dispatcher and tag.
+type Spec = std::sync::Mutex<HashMap<(FunctionId, i128), Option<std::sync::Arc<MirFunction>>>>;
+
+/// The tag of the `any` value operand `o` holds at statement `si` of
+/// block `bi` of `f`, when built there from a constant one: followed
+/// back through copies, in the block and up through blocks of one
+/// predecessor.
+fn known_tag(f: &MirFunction, bi: usize, si: usize, o: &Operand) -> Option<i128> {
+    let Operand::Copy(mut want) = *o else {
+        return None;
+    };
+    let addressed = crate::addressed(f);
+    let mut preds: Option<Vec<Vec<usize>>> = None;
+    let (mut b, mut end) = (bi, si);
+    for _ in 0..16 {
+        for s in f.blocks[b].stmts[..end].iter().rev() {
+            if addressed.contains(&want) {
+                return None;
+            }
+            match s {
+                Statement::Assign { target, rvalue } if *target == want => match rvalue {
+                    RValue::Use(Operand::Copy(y)) => want = *y,
+                    RValue::StructInit { ty, fields } if *ty == crate::any_ty() => {
+                        return match fields.first() {
+                            Some(Operand::Const(ConstVal::Int {
+                                value,
+                                ty: PrimTy::I32,
+                            })) => Some(*value),
+                            _ => None,
+                        };
+                    }
+                    _ => return None,
+                },
+                Statement::ArrayWrite { array: l, .. } | Statement::StorageDead(l)
+                    if *l == want =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        if b == 0 || f.blocks[b].params.contains(&want) {
+            return None;
+        }
+        let ps = preds.get_or_insert_with(|| crate::opt::preds(f, &crate::opt::index(f)));
+        let [p] = ps[b][..] else {
+            return None;
+        };
+        b = p;
+        end = f.blocks[b].stmts.len();
+    }
+    None
+}
+
+/// Dispatcher `d` for a receiver of tag `tag` alone: each read of the
+/// receiver's tag is `tag`, and cleanup (`post`) leaves the one arm, a
+/// call of that type's method. Inlined, a dynamic call becomes a direct
+/// one. `None` when the receiver is written or its tag never read.
+fn specialize(
+    d: &MirFunction,
+    tag: i128,
+    post: &(dyn Fn(&mut MirFunction) -> bool + Sync),
+) -> Option<MirFunction> {
+    let &p = d.params.first()?;
+    if d.param_tys.first() != Some(&crate::any_ty()) || crate::addressed(d).contains(&p) {
+        return None;
+    }
+    for b in &d.blocks {
+        if b.params.contains(&p) {
+            return None;
+        }
+        for s in &b.stmts {
+            if let Statement::Assign { target: l, .. } | Statement::ArrayWrite { array: l, .. } = s
+            {
+                if *l == p {
+                    return None;
+                }
+            }
+        }
+    }
+    let mut s = d.clone();
+    let mut read = false;
+    for st in s.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let Statement::Assign { rvalue, .. } = st {
+            if matches!(rvalue, RValue::FieldRead {
+                target: Operand::Copy(x),
+                index: 0,
+                field_ty: MirTy::Prim(PrimTy::I32),
+            } if *x == p)
+            {
+                *rvalue = RValue::Use(Operand::Const(ConstVal::Int {
+                    value: tag,
+                    ty: PrimTy::I32,
+                }));
+                read = true;
+            }
+        }
+    }
+    if !read {
+        return None;
+    }
+    post(&mut s);
+    Some(s)
+}
+
 /// Strongly connected components of the call graph (Tarjan), in the
 /// order they complete: callees before callers. Component per function.
 fn components(m: &MirModule, pos: &HashMap<FunctionId, usize>) -> (Vec<Vec<usize>>, Vec<usize>) {
@@ -336,6 +449,8 @@ pub fn inline(
     }
     // Callees are done before their callers: `checks` holds once known.
     let checked: std::sync::Mutex<HashMap<FunctionId, bool>> = std::sync::Mutex::default();
+    // Dispatchers for one receiver tag (`specialize`), by both.
+    let specs: Spec = std::sync::Mutex::default();
     let grown = std::sync::Mutex::new(grown);
     // One function: the copies of its callees in it, and the `-g` types
     // of their locals.
@@ -430,6 +545,29 @@ pub fn inline(
                 continue;
             };
             let callee = &m.functions[ci];
+            // An `any` dispatcher whose receiver's tag is known here: its
+            // one arm (`specialize`).
+            let spec = (callee.facts.role == FnRole::AnyDispatcher
+                && comp[ci] != comp[fi]
+                && has_body(callee, library)
+                && callee.params.len() == args.len())
+            .then(|| known_tag(caller, bi, si, args.first()?))
+            .flatten()
+            .and_then(|tag| {
+                let key = (callee.id, tag);
+                let lock = || {
+                    specs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                };
+                if let Some(s) = lock().get(&key) {
+                    return s.clone();
+                }
+                let s = specialize(callee, tag, post).map(std::sync::Arc::new);
+                lock().insert(key, s.clone());
+                s
+            });
+            let callee: &MirFunction = spec.as_deref().unwrap_or(callee);
             let in_loop = hot.contains(&b.id.0);
             if callee.params.len() != args.len() || !decide(callee, size, in_loop) {
                 si += 1;
@@ -729,4 +867,280 @@ fn remap_stmt(
         }
     });
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::opt::alias::Calls;
+    use nabic_ir_common::{FnFacts, PrimOp};
+
+    const I64: MirTy = MirTy::Prim(PrimTy::I64);
+    const I32: MirTy = MirTy::Prim(PrimTy::I32);
+    const BOOL: MirTy = MirTy::Prim(PrimTy::Bool);
+
+    const fn x(l: u32) -> Operand {
+        Operand::Copy(LocalId(l))
+    }
+
+    const fn tag(v: i128) -> Operand {
+        Operand::Const(ConstVal::Int {
+            value: v,
+            ty: PrimTy::I32,
+        })
+    }
+
+    const fn set(t: u32, rvalue: RValue) -> Statement {
+        Statement::Assign {
+            target: LocalId(t),
+            rvalue,
+        }
+    }
+
+    const fn block(id: u32, stmts: Vec<Statement>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            id: BlockId(id),
+            params: Vec::new(),
+            stmts,
+            terminator,
+        }
+    }
+
+    fn func(id: u32, tys: &[MirTy], params: usize, blocks: Vec<BasicBlock>) -> MirFunction {
+        MirFunction {
+            id: FunctionId(id),
+            def_id: None,
+            name: format!("f{id}"),
+            params: (0..params as u32).map(LocalId).collect(),
+            locals: tys
+                .iter()
+                .enumerate()
+                .map(|(i, t)| LocalDecl {
+                    id: LocalId(i as u32),
+                    name: None,
+                    ty: t.clone(),
+                })
+                .collect(),
+            param_tys: tys[..params].to_vec(),
+            blocks,
+            ret_ty: I64,
+            span: nabic_diagnostic::Span::default(),
+            facts: FnFacts::default(),
+            strips: Vec::new(),
+            pins: Vec::new(),
+            dbg: crate::FnDbg::default(),
+        }
+    }
+
+    /// Tags 1..=`arms`, each arm calling `impl` `10 + tag` with the
+    /// payload; any other tag traps. The dispatcher is function 1.
+    fn dispatcher(arms: u32) -> MirFunction {
+        // _0 receiver, _1 its tag, _2 payload, then per arm a test and
+        // a result.
+        let mut tys = vec![crate::any_ty(), I32, MirTy::GcRef];
+        let mut blocks = vec![block(
+            0,
+            vec![
+                set(
+                    1,
+                    RValue::FieldRead {
+                        target: x(0),
+                        index: 0,
+                        field_ty: I32,
+                    },
+                ),
+                set(
+                    2,
+                    RValue::FieldRead {
+                        target: x(0),
+                        index: 1,
+                        field_ty: MirTy::GcRef,
+                    },
+                ),
+            ],
+            Terminator::Goto {
+                target: BlockId(1),
+                args: Vec::new(),
+            },
+        )];
+        for k in 1..=arms {
+            let (test, res) = (tys.len() as u32, tys.len() as u32 + 1);
+            tys.extend([BOOL, I64]);
+            let next = if k == arms { 1000 } else { 2 * k + 1 };
+            blocks.push(block(
+                2 * k - 1,
+                vec![set(
+                    test,
+                    RValue::BinOp {
+                        op: PrimOp::Eq,
+                        op_ty: I32,
+                        lhs: x(1),
+                        rhs: tag(i128::from(k)),
+                    },
+                )],
+                Terminator::If {
+                    cond: x(test),
+                    then_bb: BlockId(2 * k),
+                    then_args: Vec::new(),
+                    else_bb: BlockId(next),
+                    else_args: Vec::new(),
+                },
+            ));
+            blocks.push(block(
+                2 * k,
+                vec![set(
+                    res,
+                    RValue::Call {
+                        callee: FunctionId(10 + k),
+                        args: vec![x(2)],
+                        ret_ty: I64,
+                    },
+                )],
+                Terminator::Return(Some(x(res))),
+            ));
+        }
+        blocks.push(block(1000, Vec::new(), Terminator::Unreachable));
+        let mut d = func(1, &tys, 1, blocks);
+        d.facts.role = FnRole::AnyDispatcher;
+        d
+    }
+
+    /// `_2 = any{tag, _0}; _3 = __any_m(_2)` (`tag`: `None`, the
+    /// receiver is the parameter `_1`).
+    fn caller(tag_: Option<i128>) -> MirFunction {
+        let tys = [MirTy::GcRef, crate::any_ty(), crate::any_ty(), I64];
+        let mut stmts = Vec::new();
+        let recv = match tag_ {
+            Some(t) => {
+                stmts.push(set(
+                    2,
+                    RValue::StructInit {
+                        ty: crate::any_ty(),
+                        fields: vec![tag(t), x(0)],
+                    },
+                ));
+                2
+            }
+            None => 1,
+        };
+        stmts.push(set(
+            3,
+            RValue::Call {
+                callee: FunctionId(1),
+                args: vec![x(recv)],
+                ret_ty: I64,
+            },
+        ));
+        func(
+            0,
+            &tys,
+            2,
+            vec![block(0, stmts, Terminator::Return(Some(x(3))))],
+        )
+    }
+
+    /// The impls, declared only.
+    fn impls(arms: u32) -> Vec<MirFunction> {
+        (1..=arms)
+            .map(|k| {
+                let mut f = func(10 + k, &[MirTy::GcRef], 1, Vec::new());
+                f.facts.linkage = Linkage::Extern;
+                f
+            })
+            .collect()
+    }
+
+    fn module(fs: Vec<MirFunction>) -> MirModule {
+        MirModule {
+            functions: fs,
+            ..MirModule::default()
+        }
+    }
+
+    fn callees_of(f: &MirFunction) -> Vec<u32> {
+        callees(f).into_iter().map(|c| c.0).collect()
+    }
+
+    fn run(m: &mut MirModule) {
+        let k = Calls::of(m);
+        inline(m, Opt::Speed(2), &|f| crate::opt::clean(f, 64, &k));
+    }
+
+    #[test]
+    fn a_tag_built_here_is_followed_through_copies() {
+        let mut f = caller(Some(5));
+        f.locals.push(LocalDecl {
+            id: LocalId(4),
+            name: None,
+            ty: crate::any_ty(),
+        });
+        let b = &mut f.blocks[0];
+        b.stmts.insert(1, set(4, RValue::Use(x(2))));
+        if let Statement::Assign {
+            rvalue: RValue::Call { args, .. },
+            ..
+        } = &mut b.stmts[2]
+        {
+            args[0] = x(4);
+        }
+        assert_eq!(known_tag(&f, 0, 2, &x(4)), Some(5));
+        // Before the copy, `_4` holds nothing known.
+        assert_eq!(known_tag(&f, 0, 1, &x(4)), None);
+    }
+
+    #[test]
+    fn a_parameter_has_no_known_tag() {
+        let f = caller(None);
+        assert_eq!(known_tag(&f, 0, 0, &x(1)), None);
+    }
+
+    #[test]
+    fn a_dispatcher_for_one_tag_is_its_arm() {
+        let d = dispatcher(6);
+        let k = Calls {
+            ro: HashSet::default(),
+            pure: HashSet::default(),
+        };
+        let s = specialize(&d, 4, &|f| crate::opt::clean(f, 64, &k)).expect("specialized");
+        assert_eq!(callees_of(&s), [14]);
+        assert!(
+            !s.blocks
+                .iter()
+                .any(|b| matches!(b.terminator, Terminator::If { .. }))
+        );
+    }
+
+    #[test]
+    fn a_dispatcher_that_writes_its_receiver_is_not_specialized() {
+        let mut d = dispatcher(2);
+        d.blocks[0].stmts.push(set(0, RValue::Use(x(0))));
+        assert!(specialize(&d, 1, &|_| true).is_none());
+    }
+
+    /// A caller of a known tag, one of an unknown one (function 2), the
+    /// dispatcher too big to inline at either and its impls.
+    fn program() -> MirModule {
+        let mut other = caller(None);
+        other.id = FunctionId(2);
+        let mut fs = vec![caller(Some(5)), dispatcher(6), other];
+        fs.extend(impls(6));
+        module(fs)
+    }
+
+    #[test]
+    fn a_call_on_a_known_tag_goes_to_its_method() {
+        let mut m = program();
+        run(&mut m);
+        assert_eq!(callees_of(&m.functions[0]), [15]);
+        // Not on a tag unknown.
+        assert_eq!(callees_of(&m.functions[2]), [1]);
+    }
+
+    #[test]
+    fn a_library_dispatcher_is_left_alone() {
+        let mut m = program();
+        m.link.lib = Some("lib".into());
+        run(&mut m);
+        assert_eq!(callees_of(&m.functions[0]), [1]);
+    }
 }

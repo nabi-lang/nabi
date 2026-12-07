@@ -1,0 +1,67 @@
+// nabic-arg: -O2
+// gc-stress: 40
+// expect-exit: 0
+// expect-stdout:
+// 44
+// 10 12
+// 1 9
+// false true
+// 3 3
+
+// A call of a function whose result is its arguments' and the memory it
+// reads alone is made once for equal arguments, unless a store came
+// between. One that allocates is made each time: each call's object is
+// another. A NaN is never equal to itself.
+
+struct Cell { v: i64; }
+
+#[inline(never)]
+fn weight(c: Cell, k: i64) -> i64 { return c.v * k + 7; }
+
+#[inline(never)]
+fn first(xs: List<i64>) -> i64 { return xs[0] + 1; }
+
+#[inline(never)]
+fn fresh(n: i64) -> List<i64> { return [n]; }
+
+#[inline(never)]
+fn hyp(x: f64, y: f64) -> f64 { return (x * x + y * y).sqrt(); }
+
+#[inline(never)]
+fn checked(a: i64, b: i64) -> i64 { return a / b; }
+
+fn twice(c: Cell, k: i64) -> i64 {
+    let a = weight(c, k);
+    let b = weight(c, k);
+    return a + b;
+}
+
+fn around_store(xs: List<i64>) -> str {
+    let a = first(xs);
+    xs[0] = 11;
+    let b = first(xs);
+    return f"{a} {b}";
+}
+
+fn identity() -> str {
+    let a = fresh(1);
+    let b = fresh(1);
+    b[0] = 9;
+    return f"{a[0]} {b[0]}";
+}
+
+fn nan_twice(x: f64) -> bool {
+    let a = hyp(x, 1.0);
+    let b = hyp(x, 1.0);
+    return a == b;
+}
+
+fn main() -> i32 {
+    println(f"{twice(Cell { v: 5 }, 3)}");
+    let xs: List<i64> = [9];
+    println(around_store(xs));
+    println(identity());
+    println(f"{nan_twice(0.0 / 0.0)} {nan_twice(2.0)}");
+    println(f"{checked(7, 2) + checked(7, 2) - checked(7, 2)} {checked(9, 3)}");
+    return 0;
+}
