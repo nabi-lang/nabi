@@ -203,7 +203,7 @@ pub(crate) enum Acc {
 }
 
 /// Every memory operand of `i`, with its size, class and access.
-fn operands(i: &Inst, ptr: u32, out: &mut Vec<(Mem, u32, Class, Acc)>) {
+pub(crate) fn operands(i: &Inst, ptr: u32, out: &mut Vec<(Mem, u32, Class, Acc)>) {
     let v = |out: &mut Vec<_>, x: &V, k: K| {
         if let V::M(m) = x {
             out.push((*m, k.size(), class(k), Acc::Read));
@@ -1518,14 +1518,19 @@ mod tests {
             "{:?}",
             f.insts
         );
-        // The edge in: the first loop's branch sent through a new block.
-        let Inst::Br { f: out, .. } = f.insts[l1 - 1] else {
+        // The edge in: the first loop's branch sent through a new block,
+        // laid out right before the loop so the branch still falls in.
+        let Inst::Label(out) = f.insts[l1 - 3] else {
             panic!("{:?}", f.insts)
         };
         assert_ne!(out, 1);
-        let at = label(&f, out);
+        assert!(
+            matches!(f.insts[l1 - 4], Inst::Br { f: o, .. } if o == out),
+            "{:?}",
+            f.insts
+        );
         assert_eq!(
-            dbg(&f.insts[at + 1..at + 3]),
+            dbg(&f.insts[l1 - 2..l1]),
             dbg(&[mov(t, m(0)), Inst::Jmp(1)])
         );
         let b = allocate(&f, &ONE);

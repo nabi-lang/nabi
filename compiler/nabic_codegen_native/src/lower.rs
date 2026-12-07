@@ -188,6 +188,8 @@ pub struct FnLower<'c, 'a> {
     /// The shadow-stack frame: its slot and the TLS slot of the top.
     gc_frame: Option<(Slot, Mem)>,
     rooted: HashSet<u32>,
+    /// The shadow-stack frame is described by a stack map (`maps`).
+    maps: bool,
     deaths: nabic_mir::Deaths,
     back_edges: HashSet<u32>,
     panics: Vec<(Panic, Label)>,
@@ -887,6 +889,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             lowering: false,
             gc_frame: None,
             rooted: HashSet::default(),
+            maps: false,
             deaths: nabic_mir::Deaths::default(),
             back_edges,
             panics: Vec::new(),

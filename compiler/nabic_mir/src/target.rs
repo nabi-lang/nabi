@@ -285,21 +285,36 @@ impl Target {
     /// word any variant of it may hold a reference in.
     #[must_use]
     pub fn root_offsets(&self, ty: &MirTy) -> Vec<u32> {
+        self.root_kinds(ty).into_iter().map(|w| w.0).collect()
+    }
+
+    /// `root_offsets`, each with whether the word is exact: a `GcRef`
+    /// (an object's start, or null) in every view of `ty`, never a `str`'s
+    /// bytes, an `any` payload or a union's other variant. A collection
+    /// may move what an exact root word holds and rewrite the word; any
+    /// other root word pins what it points into.
+    #[must_use]
+    pub fn root_kinds(&self, ty: &MirTy) -> Vec<(u32, bool)> {
         let mut out = Vec::new();
         if may_ref(ty) {
-            self.root_words(ty, 0, &mut out);
+            self.root_words(ty, 0, true, &mut out);
             out.sort_unstable();
-            out.dedup();
+            out.dedup_by(|b, a| {
+                let same = a.0 == b.0;
+                a.1 &= !same || b.1;
+                same
+            });
         }
         out
     }
 
     /// `flat_words` of what `gc_offsets` finds, unsorted, without
-    /// building the slots.
-    fn root_words(&self, ty: &MirTy, at: u32, out: &mut Vec<u32>) {
+    /// building the slots; `exact`: outside every union.
+    fn root_words(&self, ty: &MirTy, at: u32, exact: bool, out: &mut Vec<(u32, bool)>) {
         match ty {
-            MirTy::GcRef | MirTy::Prim(PrimTy::Str) => out.push(at),
-            MirTy::Struct(crate::ANY_STRUCT, _) => out.push(at + self.pointer_width / 8),
+            MirTy::GcRef => out.push((at, exact)),
+            MirTy::Prim(PrimTy::Str) => out.push((at, false)),
+            MirTy::Struct(crate::ANY_STRUCT, _) => out.push((at + self.pointer_width / 8, false)),
             MirTy::Tuple(ps)
                 if matches!(
                     ps.as_slice(),
@@ -315,12 +330,12 @@ impl Target {
                         .0
                         .next_multiple_of(self.size_align(&ps[1]).1);
                 for (_, t) in vs {
-                    self.root_words(t, payload, out);
+                    self.root_words(t, payload, false, out);
                 }
             }
             MirTy::Union(vs, _, _) => {
                 for (_, t) in vs {
-                    self.root_words(t, at, out);
+                    self.root_words(t, at, false, out);
                 }
             }
             MirTy::Tuple(ps) | MirTy::Struct(_, ps) => {
@@ -338,7 +353,7 @@ impl Target {
                     let (s, a) = self.size_align(t);
                     off = off.next_multiple_of(if packed { 1 } else { a });
                     if may_ref(t) {
-                        self.root_words(t, at + off, out);
+                        self.root_words(t, at + off, exact && !packed, out);
                     }
                     off += s;
                 }
@@ -349,7 +364,7 @@ impl Target {
                 }
                 let s = self.size_align(t).0;
                 for i in 0..*n {
-                    self.root_words(t, at + i * s, out);
+                    self.root_words(t, at + i * s, exact, out);
                 }
             }
             _ => {}

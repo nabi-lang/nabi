@@ -10,7 +10,7 @@
 // run-env: NABIR_DYNAMIC_WORKERS=true
 // expect-exit: 0
 // expect-stderr: nabi: warning: ignoring NABIR_GC_STRESS=often (expected a number)
-// expect-stderr: nabi: warning: ignoring NABIR_GC_EVAC=never (expected always)
+// expect-stderr: nabi: warning: ignoring NABIR_GC_EVAC=never (expected always|poison)
 // expect-stderr: nabi: warning: ignoring NABIR_GC_CONCURRENT=never (expected auto|always|off)
 // expect-stderr: nabi: warning: ignoring NABIR_GC_STATS=yes (expected 0|1)
 // expect-stderr: nabi: warning: ignoring NABIR_GC_LOG=2 (expected 0|1)

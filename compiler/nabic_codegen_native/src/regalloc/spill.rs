@@ -74,7 +74,9 @@ pub(crate) fn cacheable(f: &Func, regs: &Regs) -> Vec<((Slot, u32), u32)> {
 /// instead: written through to the root on every write, reloaded from it
 /// after every call (a collection may run there), set to zero where the
 /// root is cleared. A root is thus always current in memory, and its
-/// temporary may live in a register.
+/// temporary may live in a register. With a stack map (`Func::gc_maps`)
+/// a root need only be current at a safepoint: the temporary is written
+/// back before each one it may have changed since (`write_back`).
 pub(crate) fn cache_roots(f: &Func, regs: &Regs, cache: &[((Slot, u32), u32)]) -> Func {
     // Which parts are live after each call: only those reload.
     let cands = cache.iter().map(|c| (c.0, c.1, false)).collect();
@@ -100,11 +102,25 @@ pub(crate) fn cache_roots(f: &Func, regs: &Regs, cache: &[((Slot, u32), u32)]) -
         let t = out.slot(size, size);
         tmp.insert(p, (t, scalar(size).unwrap_or(K::I64)));
     }
+    let back = f
+        .gc_maps
+        .is_some()
+        .then(|| write_back(f, regs, cache, &lv.cfg));
     let frame = f.gc_frame.as_ref().map(|g| g.0);
     let mut held = Vec::new();
     for (at, i) in f.insts.iter().enumerate() {
         let mut i = i.clone();
         let mut after = Vec::new();
+        let spill = back.as_ref().and_then(|b| b.get(&at));
+        for &n in spill.map_or(&[][..], Vec::as_slice) {
+            let (s, o) = cache[n].0;
+            let (t, k) = tmp[&(s, o)];
+            out.insts.push(Inst::Mov {
+                k,
+                dst: Mem::Frame(s, o),
+                src: V::M(Mem::Frame(t, 0)),
+            });
+        }
         let reg = matches!(i, Inst::Addr { dst: Mem::Frame(d, _), .. } if Some(d) == frame);
         if let Inst::Zero {
             dst: Mem::Frame(s, o),
@@ -127,12 +143,14 @@ pub(crate) fn cache_roots(f: &Func, regs: &Regs, cache: &[((Slot, u32), u32)]) -
                 Mem::Frame(s, o) => {
                     if let Some(&(t, k)) = tmp.get(&(s, o)) {
                         *m = Mem::Frame(t, 0);
-                        if acc == Acc::Write {
+                        if acc == Acc::Write && back.is_none() {
                             after.push(Inst::Mov {
                                 k,
                                 dst: Mem::Frame(s, o),
                                 src: V::M(Mem::Frame(t, 0)),
                             });
+                        }
+                        if acc == Acc::Write {
                             written.push((s, o));
                         }
                     }
@@ -169,6 +187,113 @@ pub(crate) fn cache_roots(f: &Func, regs: &Regs, cache: &[((Slot, u32), u32)]) -
         }
     }
     out.insts.append(&mut held);
+    out
+}
+
+/// Where `cache_roots` writes cached parts back with a stack map: before
+/// each safepoint (`maps::spill_points`) and each instruction after
+/// which it reloads (`clobbers`: a vector loop too), the parts some path
+/// there may have written since the last write-back, reload or clear. By
+/// instruction, the parts' indices in `cache`.
+fn write_back(
+    f: &Func,
+    regs: &Regs,
+    cache: &[((Slot, u32), u32)],
+    cfg: &Cfg,
+) -> HashMap<usize, Vec<usize>> {
+    let np = cache.len();
+    let index: HashMap<(Slot, u32), usize> =
+        cache.iter().enumerate().map(|(n, c)| (c.0, n)).collect();
+    let mut points = crate::maps::spill_points(f, regs.ptr);
+    for (at, i) in f.insts.iter().enumerate() {
+        points[at] |= clobbers(i);
+    }
+    // Per instruction, the parts it writes (`true`: with their roots,
+    // a clear).
+    let mut writes: Vec<Vec<(usize, bool)>> = vec![Vec::new(); f.insts.len()];
+    let mut ops = Vec::new();
+    for (at, i) in f.insts.iter().enumerate() {
+        if let Inst::Zero {
+            dst: Mem::Frame(s, o),
+            size,
+        } = *i
+        {
+            for (&(ps, po), &n) in &index {
+                if ps == s && o <= po && po + cache[n].1 <= o + size {
+                    writes[at].push((n, true));
+                }
+            }
+            continue;
+        }
+        ops.clear();
+        operands(i, regs.ptr, &mut ops);
+        for (m, _, _, acc) in &ops {
+            if let (Mem::Frame(s, o), Acc::Write) = (m, acc) {
+                if let Some(&n) = index.get(&(*s, *o)) {
+                    writes[at].push((n, false));
+                }
+            }
+        }
+    }
+    let nb = cfg.starts.len();
+    let all = {
+        let mut b = Bits::new(np);
+        (0..np).for_each(|n| b.set(n));
+        b
+    };
+    // Parts that may be dirty on entry to each block; `None`: unseen.
+    let mut dirty: Vec<Option<Bits>> = vec![None; nb];
+    dirty[0] = Some(Bits::new(np));
+    let mut work = vec![0];
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::default();
+    let run = |b: usize, d: &mut Bits, out: &mut HashMap<usize, Vec<usize>>| {
+        for at in cfg.starts[b]..cfg.end(b) {
+            if points[at] {
+                let ns: Vec<usize> = d.iter().collect();
+                if !ns.is_empty() {
+                    let e = out.entry(at).or_default();
+                    e.extend(ns);
+                    e.sort_unstable();
+                    e.dedup();
+                }
+                *d = Bits::new(np);
+            }
+            for &(n, clear) in &writes[at] {
+                if clear {
+                    d.clear(n);
+                } else {
+                    d.set(n);
+                }
+            }
+        }
+    };
+    while let Some(b) = work.pop() {
+        let mut d = dirty[b].clone().unwrap_or_else(|| all.clone());
+        run(b, &mut d, &mut out);
+        for &s in &cfg.succ[b] {
+            let next = match &dirty[s] {
+                None => d.clone(),
+                Some(old) => {
+                    let mut m = old.clone();
+                    for n in d.iter() {
+                        m.set(n);
+                    }
+                    if m == *old {
+                        continue;
+                    }
+                    m
+                }
+            };
+            dirty[s] = Some(next);
+            work.push(s);
+        }
+    }
+    // Blocks no path from the entry reaches: anything may be dirty.
+    for (b, d) in dirty.iter().enumerate() {
+        if d.is_none() {
+            run(b, &mut all.clone(), &mut out);
+        }
+    }
     out
 }
 
@@ -580,9 +705,16 @@ pub(crate) fn place(
                         Inst::Jmp(x) => *x = new,
                         _ => {}
                     }
-                    tail.push(Inst::Label(new));
-                    tail.extend(code);
-                    tail.push(Inst::Jmp(l));
+                    // Right before `s` when it follows: the branch still
+                    // falls into it, and the jump to `s` is dropped.
+                    let to = if start == last + 1 {
+                        after.entry(last).or_default()
+                    } else {
+                        &mut tail
+                    };
+                    to.push(Inst::Label(new));
+                    to.extend(code);
+                    to.push(Inst::Jmp(l));
                 }
                 // The fall-through edge: the copies go between.
                 None => after.entry(last).or_default().extend(code),
