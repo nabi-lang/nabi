@@ -8,6 +8,8 @@
 // GC: a function's top-level `let`s and temporaries stop being roots
 // right after their last use (MIR liveness), not at function end; a
 // value still used later - after a loop, or on one branch - stays live.
+use core::hint::black_box;
+
 extern "C" {
     fn nabi_gc_collect();
     fn nabi_gc_stats_live_bytes() -> usize;
@@ -19,10 +21,10 @@ impl Val for Box2 { fn val(self) -> i64 { return self.a + self.b; } }
 
 fn mk(a: i64, b: i64) -> any Val { return Box2 { a: a, b: b }; }
 
-// Passed through a call the box is an object: the optimizer cannot
-// keep its fields as values instead.
+// Passed through `black_box` the box is a heap object: the optimizer
+// can neither keep its fields as values nor move it into the frame.
 #[inline(never)]
-fn keep(x: any Val) -> any Val { return x; }
+fn keep(x: any Val) -> any Val { return black_box(x); }
 
 fn live() -> usize {
     unsafe { nabi_gc_collect() };

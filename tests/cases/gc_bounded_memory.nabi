@@ -8,7 +8,10 @@
 // GC: two million boxed `any` payloads (48 bytes each, ~96 MB total)
 // are created and dropped; the collector keeps the heap bounded and an
 // explicit collection leaves only what is still reachable. Every box
-// may outlive its iteration (`last`), so none is optimized away.
+// goes through `black_box`, so none is optimized away (one that only
+// `last` keeps would be made only when it does).
+use core::hint::black_box;
+
 extern "C" {
     fn nabi_gc_collect();
     fn nabi_gc_stats_live_bytes() -> usize;
@@ -28,7 +31,7 @@ fn main() -> i32 {
     let peak: usize = 0usize;
     let i: i64 = 0;
     while i < 2000000 {
-        let x = make(i);
+        let x = black_box(make(i));
         total += x.w();
         if i % 500000 == 0 { last = x; }
         let live = unsafe { nabi_gc_stats_live_bytes() };
