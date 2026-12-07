@@ -94,7 +94,7 @@ pub(crate) fn template_refs(defs: &[MetaDef], deps: &[String]) -> Vec<nabic_type
 /// Pre-pass parses by path, with their file ids.
 pub(crate) type PreFiles = nabic_core::HashMap<PathBuf, (u32, Prepassed)>;
 
-/// `job(i)` for each `i < n` on a thread per core (`stack` bytes each);
+/// `job(i)` for each `i < n` on `NABI_JOBS` threads (`stack` bytes each);
 /// `None` where no thread got to it.
 pub(crate) fn on_cores<T: Send>(
     n: usize,
@@ -102,7 +102,7 @@ pub(crate) fn on_cores<T: Send>(
     job: impl Fn(usize) -> T + Sync,
 ) -> std::io::Result<Vec<Option<T>>> {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let cores = nabic_core::jobs();
     let results: Vec<std::sync::Mutex<Option<T>>> =
         (0..n).map(|_| std::sync::Mutex::new(None)).collect();
     // Workers' passes nest under the caller's.

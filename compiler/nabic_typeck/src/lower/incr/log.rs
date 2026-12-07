@@ -397,6 +397,26 @@ pub fn log(key: impl FnOnce() -> String, answer: impl FnOnce() -> Lookup) {
     });
 }
 
+/// How many reads are logged so far (`forget_reads`).
+pub(crate) fn reads_mark() -> usize {
+    REC.with(|r| r.borrow().as_ref().map_or(0, |rec| rec.reads.len()))
+}
+
+/// Drop the reads logged since `mark`: a read logged before stands
+/// for them. Memoized answers log only that read, so a unit's reads
+/// are the same whatever was lowered before it.
+pub(crate) fn forget_reads(mark: usize) {
+    REC.with(|r| {
+        if let Some(rec) = r.borrow_mut().as_mut() {
+            for r in rec.reads.drain(mark.min(rec.reads.len())..) {
+                let mut e = Enc::new(true);
+                r.enc(&mut e);
+                rec.read_seen.remove(&e.buf);
+            }
+        }
+    });
+}
+
 /// Log a read of the interface (while a unit is recorded).
 pub(crate) fn read(r: impl FnOnce() -> Read) {
     REC.with(|rec| {

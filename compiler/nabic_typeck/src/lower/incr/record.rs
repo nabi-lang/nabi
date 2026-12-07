@@ -243,6 +243,7 @@ impl Incr<'_> {
             head,
             body: e.buf,
             files: e.files,
+            fresh: true,
         })
     }
 
@@ -321,6 +322,7 @@ impl Incr<'_> {
             head,
             body: e.buf,
             files: e.files,
+            fresh: true,
         })
     }
 

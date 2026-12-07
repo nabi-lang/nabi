@@ -63,6 +63,19 @@ pub fn env_knob<T>(
     r
 }
 
+/// Threads the compiler's parallel passes use: `NABI_JOBS`, else the
+/// available parallelism. 1 runs every pass on the calling thread.
+#[must_use]
+pub fn jobs() -> usize {
+    static JOBS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *JOBS.get_or_init(|| {
+        env_knob("NABI_JOBS", "a positive number", |v| {
+            v.parse().ok().filter(|&n: &usize| n > 0)
+        })
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+    })
+}
+
 /// Exit code of an internal compiler error (`EX_SOFTWARE`), apart from a
 /// program panic's 101.
 pub const ICE_EXIT: i32 = 70;

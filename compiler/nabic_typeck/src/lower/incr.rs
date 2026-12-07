@@ -48,6 +48,16 @@ pub trait BodyCache {
     fn put(&self, key: u64, unit: &Unit);
 }
 
+/// A store that keeps nothing: units that live for one compile.
+pub(crate) struct NoStore;
+
+impl BodyCache for NoStore {
+    fn get(&self, _: u64) -> Option<Unit> {
+        None
+    }
+    fn put(&self, _: u64, _: &Unit) {}
+}
+
 /// A `BodyCache` for `HirInput::bodies`.
 #[derive(Clone)]
 pub struct Bodies(pub std::sync::Arc<dyn BodyCache + Send + Sync>);
@@ -66,6 +76,8 @@ pub struct Unit {
     /// The files `body`'s spans name (encoding), or the old -> new file
     /// ids to read it with (decoding).
     files: Vec<u32>,
+    /// Made by this build: its file ids are this build's.
+    fresh: bool,
 }
 
 impl Codec for Unit {
@@ -85,6 +97,7 @@ impl Codec for Unit {
             head,
             body,
             files: d.files.map(<[u32]>::to_vec).unwrap_or_default(),
+            fresh: false,
         })
     }
 }
@@ -95,7 +108,7 @@ thread_local! {
 
 /// The incremental state of one `lower_full`.
 pub(crate) struct Incr<'a> {
-    cache: &'a dyn BodyCache,
+    cache: &'a (dyn BodyCache + Sync),
     /// `global_key`.
     global: u64,
     /// Per declaration: makes a unit (`kept_decl`).
@@ -225,7 +238,7 @@ impl Names {
 impl<'a> Incr<'a> {
     pub(crate) fn new(
         env: &Env<'_>,
-        cache: &'a dyn BodyCache,
+        cache: &'a (dyn BodyCache + Sync),
         input: &crate::HirInput,
         lib_decls: usize,
     ) -> Self {
@@ -266,8 +279,38 @@ impl<'a> Incr<'a> {
         (!exact || found.0 == end).then_some(found)
     }
 
+    /// The same state for another environment forked from `env`'s (a
+    /// worker's, `fork`): the store is shared, the memos are not.
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            cache: self.cache,
+            global: self.global,
+            kept: self.kept.clone(),
+            library: self.library,
+            answers: std::cell::RefCell::new(HashMap::default()),
+            impl_fps: std::cell::RefCell::new(HashMap::default()),
+            impls_by: std::cell::OnceCell::new(),
+            raw_keys: std::cell::OnceCell::new(),
+            lines: std::cell::RefCell::new(HashMap::default()),
+            names: std::cell::RefCell::new(Names::default()),
+            reuse: std::cell::Cell::new(BodyReuse::default()),
+        }
+    }
+
+    /// The store key of checking generic body `f` (`owner`: its impl's
+    /// target or its trait).
+    fn check_key(&self, env: &Env<'_>, f: &FnDef, owner: &[u8]) -> u64 {
+        let mut e = Enc::new(true);
+        f.enc(&mut e);
+        let path = env.sources.path(f.span.file).unwrap_or_default();
+        [b"check".as_slice(), path.as_bytes(), owner, &e.buf]
+            .iter()
+            .fold(self.global, |h, part| nabic_core::hash::fast_add(h, part))
+    }
+
     /// The errors of checking generic body `f` (`owner`: its impl's
-    /// target or its trait), replayed from its unit or from `check`. The
+    /// target or its trait), replayed from its unit, else from `ahead`
+    /// (the unit a worker made, `ahead_check`), else from `check`. The
     /// check restores the shared state, so a unit holds its reads and
     /// its errors only.
     pub(crate) fn checked(
@@ -275,14 +318,10 @@ impl<'a> Incr<'a> {
         env: &Env<'_>,
         f: &FnDef,
         owner: &[u8],
+        ahead: Option<Unit>,
         check: impl FnOnce() -> Vec<NabiDiagnostic>,
     ) -> Vec<NabiDiagnostic> {
-        let mut e = Enc::new(true);
-        f.enc(&mut e);
-        let path = env.sources.path(f.span.file).unwrap_or_default();
-        let key = [b"check".as_slice(), path.as_bytes(), owner, &e.buf]
-            .iter()
-            .fold(self.global, |h, part| nabic_core::hash::fast_add(h, part));
+        let key = self.check_key(env, f, owner);
         let mut r = self.reuse.get();
         r.checked += 1;
         if let Some(errors) = self.cache.get(key).and_then(|u| self.replay_check(env, &u)) {
@@ -291,6 +330,14 @@ impl<'a> Incr<'a> {
             return errors;
         }
         self.reuse.set(r);
+        // A worker's unit holds when it answers here as it did there:
+        // the check would give the same errors and the same unit.
+        if let Some(u) = ahead {
+            if let Some(errors) = self.replay_check(env, &u) {
+                self.cache.put(key, &u);
+                return errors;
+            }
+        }
         let start = counts(env);
         let before = Sizes::of(env);
         let outer = REC.with(|r| r.borrow_mut().replace(Rec::default()));
@@ -301,6 +348,26 @@ impl<'a> Incr<'a> {
             self.cache.put(key, &unit);
         }
         errors
+    }
+
+    /// On a worker: the unit of checking `f` with `check`, unless the
+    /// store has one or the check makes none.
+    pub(crate) fn ahead_check(
+        &self,
+        env: &Env<'_>,
+        f: &FnDef,
+        owner: &[u8],
+        check: impl FnOnce() -> Vec<NabiDiagnostic>,
+    ) -> Option<Unit> {
+        if self.cache.get(self.check_key(env, f, owner)).is_some() {
+            return None;
+        }
+        let start = counts(env);
+        let before = Sizes::of(env);
+        let outer = REC.with(|r| r.borrow_mut().replace(Rec::default()));
+        let errors = check();
+        let rec = REC.with(|r| std::mem::replace(&mut *r.borrow_mut(), outer));
+        rec.and_then(|rec| self.record_check(env, f.span, &errors, start, &before, rec))
     }
 
     /// Lower declaration `i` (not a stub): replayed from its unit, or

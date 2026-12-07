@@ -209,6 +209,9 @@ environment:
   NABI_TARGET_DIR   target/ location (default: inside the package)
   NABI_VERBOSE      1: same as --verbose
   NABI_TIME_PASSES  1: same as -Z time-passes
+  NABI_JOBS         threads for type checking, optimization and code
+                    generation (default: the available cores; 1: the
+                    calling thread only); any count builds the same output
   NABI_INCREMENTAL  where the front end keeps parses and lowered bodies
                     (default: target/<profile>/incremental/; 0: nowhere)
   NABI_INCREMENTAL_VERIFY

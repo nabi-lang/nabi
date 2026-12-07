@@ -10,6 +10,15 @@ thread_local! {
         std::cell::RefCell::default();
 }
 
+/// The trailing closures seen so far, for another thread (`fork`).
+pub(crate) fn trailing_closures() -> nabic_core::HashSet<(u32, u32)> {
+    TRAILING_CLOSURES.with(|t| t.borrow().clone())
+}
+
+pub(crate) fn set_trailing_closures(spans: nabic_core::HashSet<(u32, u32)>) {
+    TRAILING_CLOSURES.with(|t| *t.borrow_mut() = spans);
+}
+
 pub(crate) fn is_trailing_closure(e: &Expr) -> bool {
     TRAILING_CLOSURES.with(|t| t.borrow().contains(&(e.span.file, e.span.start)))
 }

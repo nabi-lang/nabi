@@ -22,6 +22,7 @@ mod desugar;
 mod diag;
 mod env;
 mod fixes;
+mod fork;
 mod fstring;
 mod half;
 mod hot;
