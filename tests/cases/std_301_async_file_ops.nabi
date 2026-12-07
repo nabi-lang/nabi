@@ -1,0 +1,72 @@
+// needs: process threads fs
+// only-os: macos linux
+// expect-exit: 0
+// expect-stdout:
+// cancelled read: TimeoutError, cleanup ran: true
+// buffer untouched: true
+// after the cancel: ok
+// registrations left: 0
+// wrote 11, at 11
+// read back: [hello world] then 0
+// appended: [hello world!]
+// all at once: 1000000 bytes, same: true
+
+// A `File`'s `read_async` / `write_async` / `write_all_async` (an
+// `io_uring` op on Linux, the blocking lane on macOS). A read cancelled
+// mid-way (`task::within` runs out while the pipe is empty) finishes in
+// the background into its own copy of the bytes: the caller's buffer is
+// never written. Reads and writes move the file's position as the sync
+// calls do, appends included. `std_301_async_file_ops_lane` is the same
+// with `NABIR_IO_LANE=1`.
+use std::process::{ChildStdout, Command, Stdio};
+use std::fs;
+use std::fs::{CreateFlags, File};
+use std::env;
+use std::path::Path;
+use core::io::{AsyncRead, AsyncSeek, AsyncWrite, IoError, SeekFrom};
+
+async fn main() throws (IoError) {
+    let c = try Command::new("/bin/sh").args(["-c", "sleep 0.3; echo late"]).stdout(Stdio::Piped).spawn();
+    let out: ChildStdout = match c.take_stdout() { o: ChildStdout => o, none => panic("no pipe") };
+    let buf = List::filled(16, 0u8);
+    let cleaned = Atomic::new(0);
+    _ = try await task::within(Duration::ms(50), async {
+        let _ = { try await out.read_async(buf) catch _ { 0 } } finally { cleaned.fetch_add(1); };
+        1
+    }) catch e: task::TimeoutError { println(f"cancelled read: {e:?}, cleanup ran: {cleaned.load() == 1}"); 0 };
+    _ = try await c.wait_async();
+    // Long enough for the orphaned read to have landed somewhere.
+    await task::sleep(Duration::ms(100));
+    let untouched = true;
+    for b in buf { if b != 0u8 { untouched = false; } }
+    println(f"buffer untouched: {untouched}");
+    let n = try await out.read_async(buf);
+    // 0: the cancelled read took the line; 5: it was cancelled before
+    // the lane ran it, so it never read.
+    println(f"after the cancel: {if n == 0 || n == 5 { "ok" } else { f"{n}" }}");
+    println(f"registrations left: {task::registrations()}");
+
+    let p = env::temp_dir().join(Path::new(f"nabi-async-ops-{std::process::id()}.txt"));
+    let f = try await File::create_async(p, CreateFlags { read: true });
+    let w = try await f.write_async("hello world");
+    println(f"wrote {w}, at {try await f.seek_async(SeekFrom::Current(0))}");
+    _ = try await f.seek_async(SeekFrom::Start(0));
+    let rb = List::filled(32, 0u8);
+    let k = try await f.read_async(rb);
+    let eof = try await f.read_async(rb);
+    println(f"read back: [{try! str::from_utf8(rb[0:k])}] then {eof}");
+    try f.close();
+    let a = try await File::append_async(p);
+    try await a.write_all_async("!");
+    try a.close();
+    println(f"appended: [{try fs::read_to_str(p)}]");
+
+    let big = List::filled(1000000, 0u8);
+    for i in 0..big.len() { big[i] = (i % 251) as u8; }
+    let g = try await File::create_async(p);
+    try await g.write_all_async(big);
+    try g.close();
+    let back = try fs::read(p);
+    println(f"all at once: {back.len()} bytes, same: {back == big}");
+    try fs::remove_file(p);
+}

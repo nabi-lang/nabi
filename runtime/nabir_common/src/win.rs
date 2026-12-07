@@ -39,6 +39,7 @@ pub const ERROR_HANDLE_DISK_FULL: i32 = 39;
 pub const ERROR_NOT_SUPPORTED: i32 = 50;
 pub const ERROR_FILE_EXISTS: i32 = 80;
 pub const ERROR_INVALID_PARAMETER: i32 = 87;
+pub const ERROR_HANDLE_EOF: i32 = 38;
 pub const ERROR_BROKEN_PIPE: i32 = 109;
 pub const ERROR_DISK_FULL: i32 = 112;
 pub const ERROR_CALL_NOT_IMPLEMENTED: i32 = 120;
@@ -291,7 +292,9 @@ pub const FILE_FLAG_OPEN_REPARSE_POINT: DWORD = 0x0020_0000;
 pub const FILE_FLAG_OVERLAPPED: DWORD = 0x4000_0000;
 pub const SECURITY_SQOS_PRESENT: DWORD = 0x0010_0000;
 
+pub const FILE_TYPE_DISK: DWORD = 1;
 pub const FILE_TYPE_CHAR: DWORD = 2;
+pub const FILE_CURRENT: DWORD = 1;
 
 pub const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
 pub const STD_OUTPUT_HANDLE: DWORD = -11i32 as DWORD;
@@ -454,6 +457,8 @@ pub struct OBJECT_ATTRIBUTES {
 
 pub const STATUS_PENDING: NTSTATUS = 0x103;
 pub const STATUS_CANCELLED: NTSTATUS = 0xC000_0120_u32 as NTSTATUS;
+pub const STATUS_END_OF_FILE: NTSTATUS = 0xC000_0011_u32 as NTSTATUS;
+pub const STATUS_PIPE_BROKEN: NTSTATUS = 0xC000_014B_u32 as NTSTATUS;
 pub const FILE_OPEN: u32 = 1;
 
 pub type ThreadProc = unsafe extern "system" fn(*mut c_void) -> DWORD;
@@ -765,6 +770,12 @@ unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> HANDLE;
 
     pub fn CreateIoCompletionPort(h: HANDLE, port: HANDLE, key: usize, threads: DWORD) -> HANDLE;
+    pub fn PostQueuedCompletionStatus(
+        port: HANDLE,
+        n: DWORD,
+        key: usize,
+        ov: *mut OVERLAPPED,
+    ) -> BOOL;
     pub fn GetQueuedCompletionStatusEx(
         port: HANDLE,
         entries: *mut OVERLAPPED_ENTRY,

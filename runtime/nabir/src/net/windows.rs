@@ -1298,7 +1298,7 @@ pub extern "C" fn nabi_io_poller() -> i32 {
                 ptr::null_mut(),
                 0,
             );
-            if port == 0 || s < 0 || win::CreateIoCompletionPort(afd, port, 0, 0) == 0 {
+            if port == 0 || s < 0 || win::CreateIoCompletionPort(afd, port, KEY_AFD, 0) == 0 {
                 nabir_common::fatal(b"nabi: cannot create the I/O poller");
             }
             AFD.store(afd, Ordering::Relaxed);
@@ -1495,9 +1495,29 @@ fn forget(fd: i32) {
     DRIVER.lock.unlock();
 }
 
+/// The completion key of the AFD handle.
+const KEY_AFD: usize = 0;
+/// The completion key of a bare wake: `lpOverlapped` is a parking key.
+const KEY_WAKE: usize = 1;
+
+/// Wake parking key `key` from any thread (a thread-pool wait's
+/// callback): the driver dequeues it and unparks the key.
+pub fn post_wake(key: usize) {
+    // SAFETY: plain call; the port lives as long as the process.
+    unsafe {
+        win::PostQueuedCompletionStatus(
+            nabi_io_poller() as HANDLE,
+            0,
+            KEY_WAKE,
+            key as *mut win::OVERLAPPED,
+        )
+    };
+}
+
 /// Block (parked for the GC) until watched sockets change; up to `max`
-/// events go to the `GcBuf<i64>` `out` as `fd * 2 + (0 read | 1 write)`.
-/// The count, or `-error`.
+/// events go to the `GcBuf<i64>` `out` as `fd * 2 + (0 read | 1 write)`,
+/// or as `-key` for a parking key to wake (a file op's completion, a
+/// child's end). The count, or `-error`.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_io_poll(out: *mut u8, max: usize) -> i32 {
     const N: usize = 64;
@@ -1521,8 +1541,26 @@ pub extern "C" fn nabi_io_poll(out: *mut u8, max: usize) -> i32 {
     }
     let mut keys = [0i64; 2 * N];
     let mut n = 0;
+    // Not AFD polls: file ops (`aio::iocp`) and wakes (`post_wake`), each
+    // one key at most, so they fit beside the polls' two.
+    for ev in &evs[..got as usize] {
+        let key = match ev.lpCompletionKey {
+            crate::aio::iocp::KEY_FILE => {
+                crate::aio::iocp::finish(ev.lpOverlapped, ev.dwNumberOfBytesTransferred)
+            }
+            KEY_WAKE => ev.lpOverlapped as usize,
+            _ => continue,
+        };
+        if key != 0 {
+            keys[n] = -(key as i64);
+            n += 1;
+        }
+    }
     DRIVER.lock.lock();
     for ev in &evs[..got as usize] {
+        if ev.lpCompletionKey != KEY_AFD {
+            continue;
+        }
         // An `Op` from `malloc`, aligned for it.
         #[allow(clippy::cast_ptr_alignment)]
         let op = ev.lpOverlapped.cast::<Op>();

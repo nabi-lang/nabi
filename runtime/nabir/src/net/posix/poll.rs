@@ -96,15 +96,166 @@ pub extern "C" fn nabi_io_watch(fd: i32, _interest: u32) -> i32 {
     }
 }
 
+/// epoll data of the `io_uring`'s fd; an fd's data is the fd itself.
+#[cfg(target_os = "linux")]
+const RING_TAG: u64 = 1 << 63;
+/// epoll data of a child's pidfd: the tag and the pid.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const CHILD_TAG: u64 = 1 << 62;
+
+/// Watch the `io_uring`'s fd (`aio::uring`), level-triggered: the driver
+/// reaps whenever CQEs are there.
+#[cfg(target_os = "linux")]
+pub fn watch_ring(fd: i32) {
+    let mut ev = libc::epoll_event {
+        events: libc::EPOLLIN as u32,
+        u64: RING_TAG,
+    };
+    // SAFETY: a valid event. Without it CQEs would never be reaped, and
+    // there is no way on without the driver.
+    if unsafe { libc::epoll_ctl(nabi_io_poller(), libc::EPOLL_CTL_ADD, fd, &raw mut ev) } < 0
+        && errno() != libc::EEXIST
+    {
+        nabir_common::fatal(b"nabi: cannot watch the io_uring");
+    }
+}
+
+/// Wake the parking key `aio::child_key(pid)` once child `pid` ends: a
+/// token for [`nabi_io_child_unwatch`] (`>= 0`), or `-errno` when the
+/// library must wait on the blocking lane (no pidfd, completions off).
+/// Linux: a duplicate of `pidfd` on epoll, one-shot. The caller holds
+/// the pid (`io::use_begin`), so it is not reaped meanwhile.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_io_child_watch(pid: i32, pidfd: i32) -> i64 {
+    if pidfd < 0 || !crate::aio::enabled() {
+        return -i64::from(libc::ENOSYS);
+    }
+    // SAFETY: plain libc call on the child's live pidfd.
+    let fd = unsafe { libc::fcntl(pidfd, libc::F_DUPFD_CLOEXEC, 0) };
+    if fd < 0 {
+        return -i64::from(errno());
+    }
+    let mut ev = libc::epoll_event {
+        events: (libc::EPOLLIN | libc::EPOLLONESHOT) as u32,
+        u64: CHILD_TAG | u64::from(pid as u32),
+    };
+    // SAFETY: a valid event on our own fd.
+    if unsafe { libc::epoll_ctl(nabi_io_poller(), libc::EPOLL_CTL_ADD, fd, &raw mut ev) } < 0 {
+        let e = errno();
+        // SAFETY: our own fd.
+        unsafe { libc::close(fd) };
+        return -i64::from(e);
+    }
+    i64::from(fd)
+}
+
+/// kqueue posts a child's `NOTE_EXIT` a moment before `waitid` sees it
+/// ended (the exit is still tearing the process down): wait that out,
+/// so the woken waiter finds it. `WNOHANG` and bounded, so a pid reaped
+/// and reused meanwhile cannot hold the driver. Whether it is waitable
+/// (or gone: reaped already).
+#[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
+fn settle(pid: i32) -> bool {
+    let flags = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+    for _ in 0..10_000 {
+        // SAFETY: a zeroed `siginfo_t` is valid; `waitid` fills it.
+        let mut info: libc::siginfo_t = unsafe { zeroed() };
+        // SAFETY: plain libc call into `info`.
+        let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &raw mut info, flags) };
+        // SAFETY: filled by `waitid`, or still zeroed.
+        if (r < 0 && errno() != libc::EINTR) || (r >= 0 && unsafe { info.si_pid() } == pid) {
+            return true;
+        }
+        // SAFETY: plain libc call.
+        unsafe { libc::sched_yield() };
+    }
+    false
+}
+
+/// macOS / FreeBSD: a one-shot `EVFILT_PROC` / `NOTE_EXIT` on the
+/// kqueue, keyed by pid (`pidfd` unused); the token is 0. A child that
+/// is already exiting cannot be watched (`ESRCH`): once `waitid` sees
+/// it ended, 0 too (the caller looks after this); else `-ESRCH`, and
+/// the lane waits.
+#[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_io_child_watch(pid: i32, _pidfd: i32) -> i64 {
+    if !crate::aio::enabled() {
+        return -i64::from(libc::ENOSYS);
+    }
+    // SAFETY: a zeroed kevent is valid; filled below.
+    let mut k: libc::kevent = unsafe { zeroed() };
+    k.ident = pid as libc::uintptr_t;
+    k.filter = libc::EVFILT_PROC;
+    k.flags = libc::EV_ADD | libc::EV_ONESHOT;
+    k.fflags = libc::NOTE_EXIT;
+    k.udata = crate::aio::child_key(pid) as *mut libc::c_void;
+    // SAFETY: one valid change, no event buffer.
+    let r = unsafe {
+        libc::kevent(
+            nabi_io_poller(),
+            &raw const k,
+            1,
+            core::ptr::null_mut(),
+            0,
+            core::ptr::null(),
+        )
+    };
+    if r < 0 {
+        let e = errno();
+        if e != libc::ESRCH || !settle(pid) {
+            return -i64::from(e);
+        }
+    }
+    0
+}
+
+/// WASI: no processes to wait for.
+#[cfg(target_os = "wasi")]
+#[unsafe(no_mangle)]
+pub const extern "C" fn nabi_io_child_watch(_pid: i32, _pidfd: i32) -> i64 {
+    -libc::ENOSYS as i64
+}
+
+/// Undo a watch the waiter no longer needs (it ended, or the wait was
+/// cancelled): take the duplicate pidfd off epoll (closing it alone would
+/// not, while the child's own pidfd keeps the file open) and close it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_io_child_unwatch(token: i64) {
+    if token >= 0 {
+        let fd = token as i32;
+        // SAFETY: the duplicate `nabi_io_child_watch` made, undone once.
+        unsafe {
+            libc::epoll_ctl(
+                nabi_io_poller(),
+                libc::EPOLL_CTL_DEL,
+                fd,
+                core::ptr::null_mut(),
+            );
+            libc::close(fd);
+        }
+    }
+}
+
+/// kqueue: nothing to undo (the one-shot note fires once at the end and
+/// goes; a late wake is spurious). WASI: no watches.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[unsafe(no_mangle)]
+pub const extern "C" fn nabi_io_child_unwatch(_token: i64) {}
+
 #[cfg(not(target_os = "wasi"))]
 /// Block (parked for the GC) until watched fds change; up to `max`
-/// events go to the `GcBuf<i64>` `out` as `fd * 2 + (0 read | 1 write)`.
-/// The count, or `-errno`.
+/// events go to the `GcBuf<i64>` `out` as `fd * 2 + (0 read | 1 write)`,
+/// or as `-key` for a parking key to wake (an `io_uring` completion, a
+/// child's end). The count, or `-errno`.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_io_poll(out: *mut u8, max: usize) -> i32 {
     const N: usize = 64;
     let p = nabi_io_poller();
-    let mut keys = [0i64; 2 * N];
+    // Two per fd event, plus room for io_uring completions.
+    let mut keys = [0i64; 3 * N];
     let (n, e) = native(|| {
         let mut n = 0usize;
         #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
@@ -126,8 +277,16 @@ pub extern "C" fn nabi_io_poll(out: *mut u8, max: usize) -> i32 {
                 return -1;
             }
             for ev in &evs[..r as usize] {
-                let dir = i64::from(ev.filter == libc::EVFILT_WRITE);
-                keys[n] = ev.ident as i64 * 2 + dir;
+                if ev.filter == libc::EVFILT_PROC {
+                    // A child ended (`nabi_io_child_watch`): its key, once
+                    // its waiter can see that (past the bound the waiter
+                    // looks again on a timer).
+                    settle(ev.ident as i32);
+                    keys[n] = -(ev.udata as usize as i64);
+                } else {
+                    let dir = i64::from(ev.filter == libc::EVFILT_WRITE);
+                    keys[n] = ev.ident as i64 * 2 + dir;
+                }
                 n += 1;
             }
         }
@@ -140,8 +299,21 @@ pub extern "C" fn nabi_io_poll(out: *mut u8, max: usize) -> i32 {
             if r < 0 {
                 return -1;
             }
+            #[cfg(target_os = "linux")]
+            let mut ring = false;
             for ev in &evs[..r as usize] {
-                let fd = ev.u64 as i64;
+                let data = ev.u64;
+                #[cfg(target_os = "linux")]
+                if data == RING_TAG {
+                    ring = true;
+                    continue;
+                }
+                if data & CHILD_TAG != 0 {
+                    keys[n] = -(crate::aio::child_key(data as u32 as i32) as i64);
+                    n += 1;
+                    continue;
+                }
+                let fd = data as i64;
                 let bits = ev.events;
                 let err = (libc::EPOLLERR | libc::EPOLLHUP) as u32;
                 if bits & (libc::EPOLLIN as u32 | libc::EPOLLRDHUP as u32 | err) != 0 {
@@ -151,6 +323,15 @@ pub extern "C" fn nabi_io_poll(out: *mut u8, max: usize) -> i32 {
                 if bits & (libc::EPOLLOUT as u32 | err) != 0 {
                     keys[n] = fd * 2 + 1;
                     n += 1;
+                }
+            }
+            // After the fd events, in the room they left: CQEs that do
+            // not fit stay for the next poll.
+            #[cfg(target_os = "linux")]
+            if ring {
+                let cap = max.min(keys.len());
+                if n < cap {
+                    n += crate::aio::uring::reap(&mut keys[n..cap]);
                 }
             }
         }
@@ -327,5 +508,67 @@ pub extern "C" fn nabi_io_wait(out: *mut u8, max: usize, timeout_ns: i64) -> i32
             nabir_common::sys::sleep_ns(timeout_ns as u64);
             0
         }
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd"
+    )
+))]
+mod tests {
+    use super::*;
+
+    /// The driver's poll wakes a child's key once it ends, and the child
+    /// can be waited for then (kqueue: past the settle).
+    #[test]
+    fn child_end_wakes_its_key() {
+        // The poll would take another test's ring completions.
+        let _serial = crate::aio::TEST_LOCK.lock();
+        let mut c = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 0.1"])
+            .spawn()
+            .unwrap();
+        let pid = c.id() as i32;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // SAFETY: plain syscall.
+        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let pidfd = -1;
+        let token = nabi_io_child_watch(pid, pidfd);
+        if token < 0 {
+            // No pidfd (a kernel before 5.3, a sandbox): the lane covers it.
+            c.wait().unwrap();
+            return;
+        }
+        let want = -(crate::aio::child_key(pid) as i64);
+        let words = HEADER_SIZE / 8;
+        let mut buf = vec![0i64; words + 64];
+        loop {
+            let n = nabi_io_poll(buf.as_mut_ptr().cast(), 64);
+            if (0..n.max(0) as usize).any(|i| buf[words + i] == want) {
+                break;
+            }
+        }
+        let flags = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+        // SAFETY: a zeroed `siginfo_t` is valid; `waitid` fills it.
+        let mut info: libc::siginfo_t = unsafe { core::mem::zeroed() };
+        // SAFETY: plain libc call into `info`.
+        let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &raw mut info, flags) };
+        // SAFETY: filled by `waitid`.
+        assert!(
+            r == 0 && unsafe { info.si_pid() } == pid,
+            "woken before it ended"
+        );
+        nabi_io_child_unwatch(token);
+        if pidfd >= 0 {
+            // SAFETY: our own pidfd.
+            unsafe { libc::close(pidfd) };
+        }
+        assert!(c.wait().unwrap().success());
     }
 }

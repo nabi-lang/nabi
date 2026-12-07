@@ -30,6 +30,12 @@ pub extern "C" fn nabi_lock_notes() -> i32 {
     i32::from(NOTES.load(Ordering::SeqCst))
 }
 
+/// Whether this process is a REPL session host (it is, from before its
+/// first cell): `aio` keeps its requests out of saved sessions.
+pub fn hosting() -> bool {
+    NOTES.load(Ordering::Relaxed)
+}
+
 struct Gate {
     lock: sys::Lock,
     cond: sys::Cond,

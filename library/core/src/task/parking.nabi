@@ -5,7 +5,7 @@ use core::collections::raw::{GcBuf, buf_new, buf_same};
 use core::future::{Context, Future, Poll, Waker};
 use core::rt::{atomic_add, atomic_xchg, key};
 use core::sync::{Atomic, Mutex};
-use core::task::{EXEC, Pool, SEARCHING, TaskRef, WOKEN, add_timer, executor, is_done, start_monitor, start_worker};
+use core::task::{EXEC, Pool, SEARCHING, TaskRef, WOKEN, add_timer, executor, is_done, now_ns, start_monitor, start_worker};
 
 /// Tasks waiting on a key (a primitive's GC address, or an fd's
 /// `io_key`): `Mutex::lock_async`, `Receiver::recv_async`, socket I/O
@@ -148,8 +148,9 @@ pub fn wake_io(fd: i32) {
     unpark(io_key(fd, 1));
 }
 
-/// Start the driver thread once: it blocks in kqueue / epoll and
-/// unparks the tasks waiting on each fd that became ready.
+/// Start the driver thread once: it blocks in kqueue / epoll / IOCP and
+/// unparks the tasks waiting on each fd that became ready, and those
+/// waiting on a completion's key.
 fn start_driver() {
     // Solo: the guest polls (`solo_wait`).
     if executor().solo {
@@ -168,7 +169,12 @@ fn spawn_driver(pool: Pool) {
                 unsafe { nabi_session_enter() };
                 for i in 0..n {
                     let k = evs[i as usize];
-                    unpark(io_key((k / 2) as i32, (k % 2) as i32));
+                    if k < 0 {
+                        // A completion's own key (`completion`).
+                        unpark((0 - k) as usize);
+                    } else {
+                        unpark(io_key((k / 2) as i32, (k % 2) as i32));
+                    }
                 }
                 unsafe { nabi_session_leave() };
             }
@@ -296,6 +302,63 @@ impl Future for IoReady {
             return Poll::Ready(());
         }
         self.armed = true;
+        Poll::Pending
+    }
+}
+
+/// Completes once `done()` holds. Between looks the task parks on
+/// `key`, which the I/O driver unparks when the runtime reports a
+/// completion for it: an `io_uring` / IOCP file op (the op's address),
+/// a child's end (`pid * 8 + 4`). `arm` runs once, after the first
+/// park, to start what reports it (so a report cannot come before the
+/// task is parked); `false` from it completes at once, the caller then
+/// knowing nothing will come. A wake may be spurious: `done` decides.
+/// `retry_ns > 0`: a report may come a moment before `done` sees it (a
+/// child's exit before it can be waited for), so after a wake that
+/// finds it not done the task looks again on a timer, from `retry_ns`
+/// doubling to 64 times that. Dropped or cancelled, it leaves nothing
+/// behind but the parking entry (and a timer), which go with the task.
+#[internal]
+pub const fn completion(key: usize, arm: fn() -> bool + Send, done: fn() -> bool + Send, retry_ns: i64) -> Completion {
+    Completion { key: key, arm: arm, done: done, retry: retry_ns, max: retry_ns * 64, polls: 0 }
+}
+
+/// The future `completion` returns.
+#[must_use("future is never awaited, so its body never runs: write `await {}`")]
+pub(pkg) struct Completion {
+    key: usize;
+    arm: fn() -> bool + Send;
+    done: fn() -> bool + Send;
+    retry: i64;
+    max: i64;
+    polls: i32;
+}
+
+impl Future for Completion {
+    type Output = ();
+    fn poll(ref self, ref ctx: Context) -> Poll<()> {
+        if self.polls > 0 && (self.done)() {
+            return Poll::Ready(());
+        }
+        start_driver();
+        // Park first, then arm and look: a report after this look
+        // unparks us.
+        park(self.key, ctx.waker);
+        if self.polls == 0 && !(self.arm)() {
+            unpark(self.key);
+            return Poll::Ready(());
+        }
+        if (self.done)() {
+            // Done before the driver's wake: take the entry back now (the
+            // wake may never come once the waiter undoes its watch).
+            unpark(self.key);
+            return Poll::Ready(());
+        }
+        if self.polls > 0 && self.retry > 0 {
+            add_timer(now_ns() + self.retry, ctx.waker);
+            if self.retry < self.max { self.retry *= 2; }
+        }
+        self.polls += 1;
         Poll::Pending
     }
 }

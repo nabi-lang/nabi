@@ -22,6 +22,8 @@ mod transfer;
 mod unix;
 mod zerocopy;
 
+#[cfg(target_os = "linux")]
+pub use crate::net::posix::poll::watch_ring;
 #[cfg(not(target_os = "wasi"))]
 pub use crate::net::posix::poll::{nabi_io_watch, reset_poller};
 
