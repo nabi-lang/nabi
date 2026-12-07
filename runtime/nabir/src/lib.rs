@@ -986,9 +986,52 @@ fn panic_parts(msg: &[&[u8]], at: Option<&[u8]>) -> ! {
     parts[6..6 + n].copy_from_slice(&msg[..n]);
     parts[6 + n] = b"\n";
     nabir_common::write_all(2, &parts[..=6 + n]);
+    debug_panic(&msg[..n], at_of(sep, at));
     backtrace::report();
     catch::unwind(&msg[..n], at_of(sep, at));
     exit(101)
+}
+
+/// `panicked at <at>: <msg>`, cut and NUL-terminated, of the first
+/// thread that panicked: a debugger stopped in `nabi_debug_panic` reads
+/// it (`nabi debug`).
+pub struct PanicText(core::cell::UnsafeCell<[u8; 1024]>);
+
+// SAFETY: one writer, the thread that wins `PANIC_TEXT_TAKEN`.
+unsafe impl Sync for PanicText {}
+
+#[unsafe(export_name = "nabi_debug_panic_message")]
+pub static PANIC_TEXT: PanicText = PanicText(core::cell::UnsafeCell::new([0; 1024]));
+
+static PANIC_TEXT_TAKEN: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Fill `nabi_debug_panic_message`, then call `nabi_debug_panic`.
+fn debug_panic(msg: &[&[u8]], at: Option<&[u8]>) {
+    if !PANIC_TEXT_TAKEN.swap(true, Ordering::AcqRel) {
+        // SAFETY: only the thread that took the flag writes.
+        let buf = unsafe { &mut *PANIC_TEXT.0.get() };
+        let mut n = 0;
+        let head: [&[u8]; 3] = match at {
+            Some(a) => [b"panicked at ", a, b": "],
+            None => [b"panicked: ", b"", b""],
+        };
+        for p in head.iter().chain(msg) {
+            let k = p.len().min(buf.len() - 1 - n);
+            buf[n..n + k].copy_from_slice(&p[..k]);
+            n += k;
+        }
+        buf[n] = 0;
+    }
+    nabi_debug_panic();
+}
+
+/// Called on every panic, before its backtrace: a debugger's breakpoint
+/// here stops the program where it panicked.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_debug_panic() {
+    core::hint::black_box(&PANIC_TEXT);
 }
 
 /// The location `panic_parts` printed, if any.

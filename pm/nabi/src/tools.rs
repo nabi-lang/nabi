@@ -13,6 +13,7 @@ mod repl;
 mod run;
 
 pub(crate) use crate::tools::dev::{cmd_dev, watch};
+pub(crate) use crate::tools::inspect::demangle_text;
 
 use crate::tools::bindgen::cmd_bindgen;
 use crate::tools::doc::cmd_doc;
