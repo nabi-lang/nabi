@@ -1,0 +1,90 @@
+// gc-stress: 40
+// expect-exit: 0
+// expect-stdout:
+// 239940
+// 9030 12
+// 800
+// 66 66 21
+// 120 3
+
+// At -O2 and up an object whose reference stays in the function lives
+// in its frame, and one only some ways use is made on those ways. The
+// collector runs (and moves objects) while frame objects are in use;
+// objects that are returned, stored, captured, handed to a thread or
+// boxed into an `any` stay on the heap and keep their values.
+use std::thread;
+
+trait Shape { fn area(self) -> i64; }
+struct Rect { w: i64; h: i64; }
+struct Label { name: str; w: i64; }
+impl Shape for Rect { fn area(self) -> i64 { return self.w * self.h; } }
+impl Shape for Label { fn area(self) -> i64 { return self.w * (self.name.len() as i64); } }
+
+struct Holder { s: any Shape; k: i64; }
+trait Held { fn total(self) -> i64; }
+impl Held for Holder { fn total(self) -> i64 { return self.s.area() + self.k; } }
+
+// Reads its object before and after an allocation (a safepoint).
+#[inline(never)]
+fn describe(s: any Shape, tag: str) -> str {
+    let a = s.area();
+    let t = f"{tag}{a}";
+    return f"{t}/{s.area()}";
+}
+
+// Hands its object back: the caller's object stays its own.
+#[inline(never)]
+fn same(s: any Shape) -> any Shape { return s; }
+
+fn make(i: i64) -> any Shape { return Rect { w: i, h: 2 }; }
+
+fn main() -> i32 {
+    // Frame objects: read here and by callees that keep nothing.
+    let total: i64 = 0;
+    let i: i64 = 0;
+    while i < 3000 {
+        let r: any Shape = Rect { w: i % 50, h: 3 };
+        let back = same(r);
+        total += describe(back, "r").len() as i64 + back.area();
+        i += 1;
+    }
+    println(f"{total}");
+
+    // Made only on the way that keeps it.
+    let ring: List<any Shape> = [];
+    let sum: i64 = 0;
+    let j: i64 = 0;
+    while j < 3000 {
+        let x: any Shape = Rect { w: j % 7, h: 1 };
+        sum += x.area();
+        if j % 250 == 0 { ring.push(x); }
+        j += 1;
+    }
+    for x in ring { sum += x.area(); }
+    println(f"{sum} {ring.len()}");
+
+    // A payload holding a GC reference stays on the heap.
+    let named: i64 = 0;
+    let k: i64 = 0;
+    while k < 200 {
+        let l: any Shape = Label { name: f"n{k}", w: 3 };
+        named += describe(l, "").len() as i64;
+        k += 1;
+    }
+    println(f"{named}");
+
+    // Returned, captured, handed to a thread.
+    let made = make(33);
+    let r2: any Shape = Rect { w: 6, h: 11 };
+    let f = || r2.area();
+    let rect = Rect { w: 4, h: 5 };
+    let h = thread::spawn(|| rect.area() + 1);
+    let got = try! h.join();
+    println(f"{made.area()} {f()} {got}");
+
+    // Boxed into another `any`.
+    let inner: any Shape = Rect { w: 9, h: 13 };
+    let outer: any Held = Holder { s: inner, k: 3 };
+    println(f"{outer.total()} {outer.total() - inner.area()}");
+    return 0;
+}

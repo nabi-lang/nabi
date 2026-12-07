@@ -214,6 +214,30 @@ fn addressy(t: &MirTy) -> bool {
 /// (`addressy`), `(keeps_none, returns)` (`Summary`): the greatest fixed
 /// point, a parameter kept only when shown to be.
 fn keeps(m: &MirModule) -> HashMap<FunctionId, (u64, u64)> {
+    let which: HashSet<FunctionId> = (m.functions.iter())
+        .filter(|f| exported(f))
+        .map(|f| f.id)
+        .collect();
+    keeps_of(m, &which, &addressy, None)
+}
+
+/// `(keeps_none, returns)` of the functions in `which`, of every
+/// parameter (`keeps`): what `opt::stack` may hand a frame object to.
+/// Only the bodies seen count, not a declaration's summary, and a store
+/// of GC references into what a parameter points at keeps it too: the
+/// collector never scans a frame object.
+pub(crate) fn kept(m: &MirModule, which: &HashSet<FunctionId>) -> HashMap<FunctionId, (u64, u64)> {
+    keeps_of(m, which, &|_| true, Some(&m.target))
+}
+
+/// `keeps` of the functions in `which`, of their parameters `wanted`
+/// picks; `gc`: as `kept` does.
+fn keeps_of(
+    m: &MirModule,
+    which: &HashSet<FunctionId>,
+    wanted: &dyn Fn(&MirTy) -> bool,
+    gc: Option<&crate::Target>,
+) -> HashMap<FunctionId, (u64, u64)> {
     let index: HashMap<FunctionId, usize> = m
         .functions
         .iter()
@@ -222,9 +246,9 @@ fn keeps(m: &MirModule) -> HashMap<FunctionId, (u64, u64)> {
         .collect();
     let mut state: HashMap<FunctionId, (u64, u64)> = HashMap::default();
     let mut callers: HashMap<FunctionId, Vec<FunctionId>> = HashMap::default();
-    for f in m.functions.iter().filter(|f| exported(f)) {
+    for f in m.functions.iter().filter(|f| which.contains(&f.id)) {
         let wanted = (f.param_tys.iter().take(64).enumerate())
-            .filter(|(_, t)| addressy(t))
+            .filter(|(_, t)| wanted(t))
             .fold(0u64, |v, (i, _)| v | (1 << i));
         if wanted == 0 {
             continue;
@@ -248,11 +272,15 @@ fn keeps(m: &MirModule) -> HashMap<FunctionId, (u64, u64)> {
     let mut work: Vec<FunctionId> = state.keys().copied().collect();
     let mut queued: HashSet<FunctionId> = work.iter().copied().collect();
     let mut sc = Scratch::default();
+    let mut seeds = Vec::new();
     while let Some(id) = work.pop() {
         queued.remove(&id);
         let f = &m.functions[index[&id]];
         let callee = |c: FunctionId| {
             state.get(&c).copied().unwrap_or_else(|| {
+                if gc.is_some() {
+                    return (0, 0);
+                }
                 let s = index
                     .get(&c)
                     .map(|&i| m.functions[i].facts.summary)
@@ -261,7 +289,9 @@ fn keeps(m: &MirModule) -> HashMap<FunctionId, (u64, u64)> {
             })
         };
         let old = state[&id];
-        let (esc, ret) = sc.run(f, old.0, &callee);
+        seeds.clear();
+        seeds.extend((f.params.iter().take(64).enumerate()).map(|(i, p)| (*p, old.0 & (1 << i))));
+        let (esc, ret) = sc.run(f, &seeds, &callee, gc);
         let new = (old.0 & !esc, old.1 | ret);
         if new != old {
             state.insert(id, new);
@@ -277,7 +307,7 @@ fn keeps(m: &MirModule) -> HashMap<FunctionId, (u64, u64)> {
 
 /// Buffers `Scratch::run` reuses.
 #[derive(Default)]
-struct Scratch {
+pub(crate) struct Scratch {
     /// Per local: the parameters whose value it may hold (or derive from).
     from: Vec<u64>,
     /// Block index by block id.
@@ -285,20 +315,23 @@ struct Scratch {
 }
 
 impl Scratch {
-    /// Of the parameters `of` of `f`, those that may be kept past a
-    /// call, and those that may be returned; `callee`: a callee's
-    /// `(keeps_none, returns)`.
-    fn run(
+    /// Of the values `seeds` gives each a bit of (a parameter, an
+    /// allocation), those that may be kept past a call, and those that
+    /// may be returned; `callee`: a callee's `(keeps_none, returns)`;
+    /// `gc`: a store of GC references into what a value points at keeps
+    /// the value (`kept`).
+    pub(crate) fn run(
         &mut self,
         f: &MirFunction,
-        of: u64,
+        seeds: &[(LocalId, u64)],
         callee: &dyn Fn(FunctionId) -> (u64, u64),
+        gc: Option<&crate::Target>,
     ) -> (u64, u64) {
         let from = &mut self.from;
         from.clear();
         from.resize(f.locals.len(), 0);
-        for (i, p) in f.params.iter().take(64).enumerate() {
-            from[p.0 as usize] |= of & (1 << i);
+        for &(l, bit) in seeds {
+            from[l.0 as usize] |= bit;
         }
         let at = &mut self.at;
         at.clear();
@@ -362,6 +395,7 @@ impl Scratch {
             }
         }
         // Where they may be kept.
+        let refs = |t: &MirTy| gc.is_some_and(|g| g.has_gc_ref(t));
         let (mut esc, mut ret) = (0u64, 0u64);
         for b in &f.blocks {
             for s in &b.stmts {
@@ -386,19 +420,42 @@ impl Scratch {
                             }
                         }
                         RValue::HeapBox { value, .. } => esc |= get(from, value),
-                        RValue::BufAtomic { args, .. } => {
+                        RValue::BufAtomic {
+                            buf, args, elem_ty, ..
+                        } => {
                             for a in args {
                                 esc |= get(from, a);
+                            }
+                            if refs(elem_ty) {
+                                esc |= get(from, buf);
                             }
                         }
                         RValue::AddrOf(l) => esc |= from[l.0 as usize],
                         _ => {}
                     },
-                    Statement::ArrayWrite { value, .. }
-                    | Statement::BufStore { value, .. }
-                    | Statement::HeapStore { value, .. }
-                    | Statement::RawStore { value, .. }
-                    | Statement::StaticStore { value, .. } => esc |= get(from, value),
+                    Statement::BufStore {
+                        buf: at,
+                        value,
+                        elem_ty: ty,
+                        ..
+                    }
+                    | Statement::HeapStore {
+                        ptr: at, value, ty, ..
+                    }
+                    | Statement::RawStore {
+                        addr: at,
+                        value,
+                        ty,
+                        ..
+                    } => {
+                        esc |= get(from, value);
+                        if refs(ty) {
+                            esc |= get(from, at);
+                        }
+                    }
+                    Statement::ArrayWrite { value, .. } | Statement::StaticStore { value, .. } => {
+                        esc |= get(from, value);
+                    }
                     Statement::StorageDead(_) | Statement::Loc(..) => {}
                 }
             }
@@ -409,6 +466,11 @@ impl Scratch {
             }
         }
         (esc, ret)
+    }
+
+    /// After `run`: the seeds local `l` may hold or derive from.
+    pub(crate) fn holds(&self, l: LocalId) -> u64 {
+        self.from.get(l.0 as usize).copied().unwrap_or(0)
     }
 }
 
@@ -427,6 +489,8 @@ fn flow(
         | RValue::Bitcast { source: o, .. } => get(from, o),
         RValue::BinOp { lhs, rhs, .. } => get(from, lhs) | get(from, rhs),
         RValue::WithField { source, value, .. } => get(from, source) | get(from, value),
+        // An array local's element is what it was built of.
+        RValue::ArrayIndex { array, .. } => from[array.0 as usize],
         RValue::StructInit { fields: xs, .. } | RValue::ArrayInit { elements: xs, .. } => {
             xs.iter().fold(0, |v, x| v | get(from, x))
         }

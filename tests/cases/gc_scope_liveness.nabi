@@ -7,6 +7,8 @@
 // GC: a block's `let`s and temporaries stop being roots when the block
 // ends, even though the function (and its shadow-stack frame) goes on;
 // the block's value still escapes intact.
+use core::hint::black_box;
+
 extern "C" {
     fn nabi_gc_collect();
     fn nabi_gc_stats_live_bytes() -> usize;
@@ -28,7 +30,8 @@ fn main() -> i32 {
     if unsafe { nabi_gc_stats_live_bytes() } != base { return 1; }
     println(f"{v}");
 
-    // Block value escapes; the block's other boxes do not.
+    // Block value escapes; the block's other boxes do not. `black_box`
+    // makes it a heap object here, not one made where it is first read.
     let kept: any Val = if v > 0 {
         let junk: any Val = Box2 { a: 100, b: 100 };
         let r: any Val = Box2 { a: 3, b: 4 };
@@ -36,6 +39,7 @@ fn main() -> i32 {
     } else {
         Box2 { a: 0, b: 0 }
     };
+    kept = black_box(kept);
     unsafe { nabi_gc_collect() };
     if unsafe { nabi_gc_stats_live_bytes() } - base != 32usize { return 2; }
     println(f"{kept.val()}");

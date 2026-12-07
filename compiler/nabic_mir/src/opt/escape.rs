@@ -89,7 +89,7 @@ const fn zero(p: PrimTy) -> ConstVal {
 }
 
 /// Locals assigned exactly once, by an `Assign`, and no parameter.
-fn single_defs(f: &MirFunction) -> HashMap<LocalId, RValue> {
+pub(crate) fn single_defs(f: &MirFunction) -> HashMap<LocalId, RValue> {
     let mut defs: HashMap<LocalId, Option<RValue>> = HashMap::default();
     for p in &f.params {
         defs.insert(*p, None);

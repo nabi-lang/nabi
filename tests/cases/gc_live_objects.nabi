@@ -14,6 +14,10 @@
 // GC: objects reachable only from locals (directly, through heap
 // fields, block params, arrays and throwing calls) survive many
 // collections with their values intact; garbage between them is freed.
+// `black_box` makes objects the optimizer would make later, or not at
+// all, heap objects where the test counts them.
+use core::hint::black_box;
+
 extern "C" {
     fn nabi_gc_collect();
     fn nabi_gc_stats_live_bytes() -> usize;
@@ -49,13 +53,14 @@ impl Debug for Bad { fn fmt(self, ref f: Formatter) throws (FmtError) { try f.wr
 impl Error for Bad {}
 
 // Allocates ~24 MB of garbage: several automatic collections. Every
-// object may outlive its iteration (`last`), so none is optimized away.
+// object goes through `black_box`, so none is optimized away.
 fn churn() -> i64 {
     let s: i64 = 0;
     let i: i64 = 0;
     let last: any Link = 0i64;
     while i < 500000 {
-        let g: any Link = Cons { v: i, rest: none };
+        let c: any Link = Cons { v: i, rest: none };
+        let g = black_box(c);
         s += g.val();
         if i % 100000 == 0 { last = g; }
         i += 1;
@@ -130,7 +135,7 @@ fn main() -> i32 {
     // Only the union slot references the 48-byte `Cons` made in `mk`.
     unsafe { nabi_gc_collect() };
     let before = unsafe { nabi_gc_stats_live_bytes() };
-    let s1 = mk();
+    let s1 = black_box(mk());
     let s2 = Slot::Pair(1, 2);
     churn();
     unsafe { nabi_gc_collect() };

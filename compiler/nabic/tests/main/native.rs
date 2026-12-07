@@ -192,6 +192,89 @@ fn main() -> i32 {
     assert_eq!(text(&run.stdout), "622 14757 44 31\n");
 }
 
+/// At `-O2` a box handed only to a callee that keeps nothing lives in
+/// the frame, one a callee keeps stays on the heap, and one only a
+/// branch keeps is made in that branch.
+#[cfg(unix)]
+#[test]
+fn stack_objects_and_sunk_allocations() {
+    let env = setup();
+    let dir = scratch("stackobjects");
+    fs::write(
+        dir.join("main.nabi"),
+        r#"
+trait Shape { fn area(self) -> i64; }
+struct Rect { w: i64; h: i64; }
+struct Sq { s: i64; }
+impl Shape for Rect { fn area(self) -> i64 { return self.w * self.h; } }
+impl Shape for Sq { fn area(self) -> i64 { return self.s * self.s; } }
+
+#[inline(never)]
+fn twice(s: any Shape) -> i64 { return s.area() + s.area(); }
+
+#[inline(never)]
+fn keep(s: any Shape, into: List<any Shape>) { into.push(s); }
+
+fn frame(n: i64) -> i64 {
+    let t: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        let r: any Shape = Rect { w: i, h: 2 };
+        t += twice(r);
+        i += 1;
+    }
+    return t;
+}
+
+fn escapes(n: i64, out: List<any Shape>) -> i64 {
+    let r: any Shape = Rect { w: n, h: 2 };
+    keep(r, out);
+    return twice(r);
+}
+
+fn sunk(n: i64, out: List<any Shape>) -> i64 {
+    let r: any Shape = Sq { s: n };
+    if n > 100 { out.push(r); }
+    return n;
+}
+
+fn main() -> i32 {
+    let out: List<any Shape> = [];
+    let t = frame(10) + escapes(5, out) + sunk(3, out) + sunk(200, out);
+    println(f"{t} {out.len()} {out[1].area()}");
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let path = dir.join("main.mir");
+    ok(&build(
+        &env,
+        &dir.join("main.nabi"),
+        &["-O2", "--emit=mir", "-o", path.to_str().unwrap()],
+    ));
+    let mir = fs::read_to_string(path).unwrap();
+    let frame = mir_fn(&mir, "frame");
+    assert!(!frame.contains("heap_box"), "{frame}");
+    assert!(frame.contains("addr_of"), "{frame}");
+    let escapes = mir_fn(&mir, "escapes");
+    assert!(escapes.contains("heap_box"), "{escapes}");
+    assert!(!escapes.contains("addr_of"), "{escapes}");
+    // Made after the test, in the branch that keeps it.
+    let sunk = mir_fn(&mir, "sunk");
+    let test = sunk.find("if ").unwrap();
+    assert!(sunk.rfind("heap_box").is_some_and(|b| b > test), "{sunk}");
+    let exe = dir.join("out");
+    ok(&build(
+        &env,
+        &dir.join("main.nabi"),
+        &["-O2", "-o", exe.to_str().unwrap()],
+    ));
+    let run = Command::new(&exe).output().unwrap();
+    ok(&run);
+    assert_eq!(text(&run.stdout), "403 2 40000\n");
+}
+
 /// `print` / `println` take any `Display` value and default the argument to
 /// the empty string, so `println()` writes a blank line.
 #[cfg(unix)]

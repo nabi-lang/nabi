@@ -29,6 +29,7 @@ mod range;
 mod rebuild;
 mod simplify;
 mod sroa;
+mod stack;
 mod tables;
 mod tail;
 mod thread;
@@ -108,6 +109,37 @@ pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         .filter(|f| f.facts.linkage == Linkage::Extern && f.facts.no_safepoint)
         .map(|f| f.id)
         .collect();
+    // What promotion may hand a frame object to: the functions the
+    // bodies making one call, and those they call.
+    let kept = matches!(opt, Opt::Speed(n) if n >= 2).then(|| {
+        let index: HashMap<FunctionId, usize> = (m.functions.iter().enumerate())
+            .map(|(i, f)| (f.id, i))
+            .collect();
+        let mut work: Vec<FunctionId> = (m.functions.iter())
+            .filter(|f| eligible(f) && stack::has_candidate(f, &t))
+            .map(|f| f.id)
+            .collect();
+        let mut which: HashSet<FunctionId> = HashSet::default();
+        while let Some(id) = work.pop() {
+            let f = &m.functions[index[&id]];
+            for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+                let Statement::Assign {
+                    rvalue: RValue::Call { callee, .. },
+                    ..
+                } = s
+                else {
+                    continue;
+                };
+                let Some(g) = index.get(callee).map(|&i| &m.functions[i]) else {
+                    continue;
+                };
+                if stack::analyzable(g, m.link.lib.is_some()) && which.insert(g.id) {
+                    work.push(g.id);
+                }
+            }
+        }
+        crate::summary::kept(m, &which)
+    });
     let local = |f: &mut MirFunction, mut stable: bool| -> bool {
         if tail::self_calls(f) {
             prep(f);
@@ -184,6 +216,10 @@ pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
             }
             None => local(f, stable),
         };
+        // Last, and not kept with the step: it reads the callees' bodies.
+        if let Some(kept) = &kept {
+            stack::run(f, &t, kept);
+        }
     });
     crate::summary::set_echoes(m);
 }
