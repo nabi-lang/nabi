@@ -1,28 +1,38 @@
-// std::net::tls::conn::keys: the key schedule (RFC 8446 7.1) and one
-// direction of the record layer.
+// std::net::tls::conn::keys: the key schedules (TLS 1.3: RFC 8446 7.1;
+// TLS 1.2: the PRF of RFC 5246 5 with the extended master secret of
+// RFC 7627) and one direction of the record layer.
 
 use core::crypto::HashAlgorithm;
 use core::crypto::Secret;
 use core::crypto::aead::{Aead, AeadAlgorithm};
 use core::crypto::hkdf;
+use core::crypto::hmac::Hmac;
 use core::crypto::sha2::Digest;
 use std::net::tls::CipherSuite;
 use std::net::tls::conn::wire::{put, put_u16, vec8};
 
 // key schedule (RFC 8446 7.1)
 
+/// The suite's hash: the transcript hash and HKDF's (TLS 1.3), the
+/// PRF's (TLS 1.2).
 pub(pkg) const fn suite_hash(s: CipherSuite) -> HashAlgorithm {
     match s {
         CipherSuite::Aes256GcmSha384 => HashAlgorithm::Sha384,
+        CipherSuite::EcdheEcdsaAes256GcmSha384 => HashAlgorithm::Sha384,
+        CipherSuite::EcdheRsaAes256GcmSha384 => HashAlgorithm::Sha384,
         _ => HashAlgorithm::Sha256,
     }
 }
 
-const fn suite_aead(s: CipherSuite) -> AeadAlgorithm {
+pub(pkg) const fn suite_aead(s: CipherSuite) -> AeadAlgorithm {
     match s {
         CipherSuite::Aes128GcmSha256 => AeadAlgorithm::Aes128Gcm,
+        CipherSuite::EcdheEcdsaAes128GcmSha256 => AeadAlgorithm::Aes128Gcm,
+        CipherSuite::EcdheRsaAes128GcmSha256 => AeadAlgorithm::Aes128Gcm,
         CipherSuite::Aes256GcmSha384 => AeadAlgorithm::Aes256Gcm,
-        CipherSuite::ChaCha20Poly1305Sha256 => AeadAlgorithm::ChaCha20Poly1305,
+        CipherSuite::EcdheEcdsaAes256GcmSha384 => AeadAlgorithm::Aes256Gcm,
+        CipherSuite::EcdheRsaAes256GcmSha384 => AeadAlgorithm::Aes256Gcm,
+        _ => AeadAlgorithm::ChaCha20Poly1305,
     }
 }
 
@@ -54,9 +64,15 @@ pub(pkg) struct Dir {
     iv: List<u8>;
     pub(pkg) seq: u64;
     pub(pkg) secret: Secret;
+    /// TLS 1.2 records: the real content type outside, the sequence
+    /// number and header in the additional data (RFC 5246 6.2.3.3).
+    pub(pkg) v12: bool;
+    /// TLS 1.2 AES-GCM: an 8-byte explicit nonce (the sequence number)
+    /// before the ciphertext, after a 4-byte implicit one (RFC 5288).
+    pub(pkg) explicit: bool;
 }
 
-pub(pkg) fn plain_dir() -> Dir { Dir { aead: none, iv: [], seq: 0u64, secret: Secret::zeroed(0) } }
+pub(pkg) fn plain_dir() -> Dir { Dir { aead: none, iv: [], seq: 0u64, secret: Secret::zeroed(0), v12: false, explicit: false } }
 
 pub(pkg) fn dir_of(suite: CipherSuite, secret: Secret) -> Dir {
     let h = suite_hash(suite);
@@ -66,7 +82,83 @@ pub(pkg) fn dir_of(suite: CipherSuite, secret: Secret) -> Dir {
     // The key has the suite's length.
     let aead = try Aead::new(alg, key) catch _ { panic("AEAD key length") };
     key.wipe();
-    Dir { aead, iv, seq: 0u64, secret: Secret::new(secret) }
+    Dir { aead, iv, seq: 0u64, secret: Secret::new(secret), v12: false, explicit: false }
+}
+
+/// TLS 1.2's PRF (RFC 5246 5): P_hash of `secret` over `label || seed`,
+/// `len` bytes.
+pub(pkg) fn prf(h: HashAlgorithm, secret: Secret, label: str, seed: List<u8>, len: usize) -> Secret {
+    let ls: List<u8> = [];
+    put(ls, label.as_bytes());
+    for b in seed { ls.push(b); }
+    let out = Secret::zeroed(len);
+    let a = Hmac::mac(h, secret, ls);
+    let at = 0usize;
+    while at < len {
+        let m = Hmac::new(h, secret);
+        m.update(a);
+        m.update(ls);
+        let b = m.finish();
+        for i in 0..b.len() {
+            if at + i < len { out[at + i] = b[i]; }
+        }
+        at += b.len();
+        a = Hmac::mac(h, secret, a);
+    }
+    out
+}
+
+/// The two directions of a TLS 1.2 connection from its master secret
+/// (RFC 5246 6.3): `(client write, server write)`. AES-GCM takes a
+/// 4-byte implicit IV (RFC 5288), ChaCha20-Poly1305 a 12-byte one
+/// (RFC 7905).
+pub(pkg) fn dirs12(suite: CipherSuite, master: Secret, client_random: List<u8>, server_random: List<u8>) -> (Dir, Dir) {
+    let h = suite_hash(suite);
+    let alg = suite_aead(suite);
+    let kl = alg.key_len();
+    let il = if alg == AeadAlgorithm::ChaCha20Poly1305 { 12 } else { 4 };
+    let seed: List<u8> = [];
+    for b in server_random { seed.push(b); }
+    for b in client_random { seed.push(b); }
+    let kb = prf(h, master, "key expansion", seed, 2 * kl + 2 * il);
+    let b = kb.as_bytes();
+    let c = dir12(alg, b[0:kl], b[2 * kl:2 * kl + il]);
+    let s = dir12(alg, b[kl:2 * kl], b[2 * kl + il:2 * kl + 2 * il]);
+    kb.wipe();
+    (c, s)
+}
+
+fn dir12(alg: AeadAlgorithm, key: Slice<u8>, iv: Slice<u8>) -> Dir {
+    let aead = try Aead::new(alg, key) catch _ { panic("AEAD key length") };
+    let explicit = alg != AeadAlgorithm::ChaCha20Poly1305;
+    Dir { aead, iv: iv.to_list(), seq: 0u64, secret: Secret::zeroed(0), v12: true, explicit }
+}
+
+/// The nonce of a received TLS 1.2 AES-GCM record: the implicit IV and
+/// the record's explicit part.
+pub(pkg) const fn nonce_with(d: Dir, explicit: Slice<u8>) -> List<u8> {
+    let n = d.iv.clone();
+    for b in explicit { n.push(b); }
+    n
+}
+
+/// The additional data of a TLS 1.2 record (RFC 5246 6.2.3.3): the
+/// sequence number, type, version and plaintext length.
+pub(pkg) const fn aad12(d: Dir, typ: u8, len: usize) -> List<u8> {
+    let a = seq_bytes(d);
+    a.push(typ);
+    a.push(3u8);
+    a.push(3u8);
+    a.push((len >> 8) as u8);
+    a.push(len as u8);
+    a
+}
+
+/// The 8-byte big-endian sequence number of `d`.
+pub(pkg) const fn seq_bytes(d: Dir) -> List<u8> {
+    let b: List<u8> = List::with_capacity(8);
+    for i in 0..8 { b.push((d.seq >> (8 * (7 - i)) as u64) as u8); }
+    b
 }
 
 impl Dir {
@@ -84,7 +176,15 @@ pub(pkg) fn joined(a: Secret, b: Secret) -> Secret {
     s
 }
 
+/// The record nonce of `d`'s next record: the IV XOR the sequence
+/// number (TLS 1.3, TLS 1.2 ChaCha20-Poly1305), or the implicit IV and
+/// the sequence number (TLS 1.2 AES-GCM).
 pub(pkg) const fn nonce(d: Dir) -> List<u8> {
+    if d.explicit {
+        let n = d.iv.clone();
+        for b in seq_bytes(d) { n.push(b); }
+        return n;
+    }
     let n: List<u8> = List::with_capacity(12);
     for i in 0..12 {
         let b = d.iv[i];

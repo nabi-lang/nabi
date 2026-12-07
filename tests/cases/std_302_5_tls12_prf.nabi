@@ -1,0 +1,208 @@
+// needs: threads net
+// expect-exit: 0
+// expect-stdout:
+// P_SHA256 known answer: true
+// P_SHA384 known answer: true
+// server Finished as computed here: true
+// reply: echo:ping
+
+// The TLS 1.2 PRF (RFC 5246 5): this file's own P_hash, from public
+// HMAC, against the published known answers; then a scripted TLS 1.2
+// client that keys and finishes with it against `Server`, so the
+// library's extended master secret (RFC 7627), key expansion and both
+// Finished messages must agree with it byte for byte.
+use std::net::{tcp_listen, tcp_connect, TcpListener, TcpStream};
+use std::net::tls::{Server, ServerConfig, Certificate, PrivateKey, TlsVersion};
+use std::thread;
+use core::crypto::HashAlgorithm;
+use core::crypto::hmac::Hmac;
+use core::crypto::aead::{Aead, AeadAlgorithm};
+use core::crypto::x25519;
+use core::crypto::Secret;
+
+const EC: str = "-----BEGIN CERTIFICATE-----
+MIIB1TCCAXugAwIBAgIULlcKq19fK8nf1ScNZsJbt3xZaTswCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSbmFiaSB0bHMxMiB0ZXN0IENBMCAXDTI2MTIwNzA1NTYyNFoY
+DzIxMjYxMTEzMDU1NjI0WjANMQswCQYDVQQDDAJlYzBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABM/TiMP8TCNdsky1iBzu0sVuGXHCfF3MvuBTmAcbTH8+h05wfcla
+QyjfJcgItknkzGXnLq2nouCrxFM+Sp3j0QSjgaYwgaMwJwYDVR0RBCAwHoIJbG9j
+YWxob3N0ggsqLm5hYmkudGVzdIcEfwAAATAdBgNVHSUEFjAUBggrBgEFBQcDAQYI
+KwYBBQUHAwIwDgYDVR0PAQH/BAQDAgeAMAkGA1UdEwQCMAAwHQYDVR0OBBYEFDkb
+NOC4qoG2xMVYML/nKCKrWeD3MB8GA1UdIwQYMBaAFLGVbAIgJ2TZi+xlVlDyW4Q8
+MPRHMAoGCCqGSM49BAMCA0gAMEUCIFa23u+5AO174D9fz8WLwaeKXt4cJdxerEhX
+FVKt5zv4AiEAwB0dkaiubDu2AKdeHVLaYm1poXrVsXsnI6mLoVjYW9A=
+-----END CERTIFICATE-----
+";
+
+const EC_KEY: str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgKFGzlu9Uz5f8egEw
+hIhYtKCxH2VVrlZPaitrDbdzU6KhRANCAATP04jD/EwjXbJMtYgc7tLFbhlxwnxd
+zL7gU5gHG0x/PodOcH3JWkMo3yXICLZJ5Mxl5y6tp6Lgq8RTPkqd49EE
+-----END PRIVATE KEY-----
+";
+
+const KAT256: str = "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66";
+
+const KAT384: str = "7b0c18e9ced410ed1804f2cfa34a336a1c14dffb4900bb5fd7942107e81c83cde9ca0faa60be9fe34f82b1233c9146a0e534cb400fed2700884f9dc236f80edd8bfa961144c9e8d792eca722a7b32fc3d416d473ebc2c5fd4abfdad05d9184259b5bf8cd4d90fa0d31e2dec479e4f1a26066f2eea9a69236a3e52655c9e9aee691c8f3a26854308d5eaa3be85e0990703d73e56f";
+
+fn cat(a: List<u8>, b: List<u8>) -> List<u8> {
+    let o = a.clone();
+    o.extend(b);
+    o
+}
+
+fn nib(c: u8) -> u8 { if c <= 0x39u8 { c - 0x30u8 } else { c - 0x61u8 + 10u8 } }
+
+fn unhex(s: str) -> List<u8> {
+    let o: List<u8> = [];
+    let b = s.as_bytes();
+    let i = 0usize;
+    while i + 1 < b.len() {
+        o.push((nib(b[i]) << 4u8) | nib(b[i + 1]));
+        i += 2;
+    }
+    o
+}
+
+fn u16b(v: usize) -> List<u8> { [(v >> 8) as u8, v as u8] }
+fn u24b(v: usize) -> List<u8> { [(v >> 16) as u8, (v >> 8) as u8, v as u8] }
+fn v8(b: List<u8>) -> List<u8> { cat([b.len() as u8], b) }
+fn v16(b: List<u8>) -> List<u8> { cat(u16b(b.len()), b) }
+fn msg(t: u8, body: List<u8>) -> List<u8> { cat([t], cat(u24b(body.len()), body)) }
+fn ext(t: usize, body: List<u8>) -> List<u8> { cat(u16b(t), v16(body)) }
+fn u16at(b: List<u8>, i: usize) -> usize { ((b[i] as usize) << 8) | (b[i + 1] as usize) }
+fn u24at(b: List<u8>, i: usize) -> usize { ((b[i] as usize) << 16) | u16at(b, i + 1) }
+
+/// P_hash of `secret` over `label || seed`, `n` bytes.
+fn prf(h: HashAlgorithm, secret: List<u8>, label: str, seed: List<u8>, n: usize) -> List<u8> {
+    let ls = cat(label.as_bytes().to_list(), seed);
+    let out: List<u8> = [];
+    let a = Hmac::mac(h, secret, ls);
+    while out.len() < n {
+        out.extend(Hmac::mac(h, secret, cat(a, ls)));
+        a = Hmac::mac(h, secret, a);
+    }
+    out[0:n].to_list()
+}
+
+/// One record: `(type, body)`.
+fn record(s: TcpStream) -> (u8, List<u8>) {
+    let hdr: List<u8> = [0u8, 0u8, 0u8, 0u8, 0u8];
+    try! s.read_exact(hdr);
+    let body: List<u8> = [];
+    for _ in 0..u16at(hdr, 3) { body.push(0u8); }
+    try! s.read_exact(body);
+    (hdr[0], body)
+}
+
+fn serve(l: TcpListener) {
+    let (s, _) = try! l.accept();
+    try! l.close();
+    let cfg = ServerConfig {
+        cert_chain: try! Certificate::from_pem(EC),
+        private_key: try! PrivateKey::from_pem(EC_KEY),
+        min_version: TlsVersion::Tls12,
+        max_version: TlsVersion::Tls12,
+        ticket_store: none,
+    };
+    let srv = try Server::new(s, cfg) catch e {
+        println(f"server: {e.kind():?} {e.message()}");
+        return;
+    };
+    let buf: List<u8> = [];
+    for _ in 0..64 { buf.push(0u8); }
+    let k = try srv.read(buf) catch e { println(f"server read: {e}"); try! srv.close(); return; };
+    try srv.write_all(cat("echo:".as_bytes().to_list(), buf[0:k].to_list())) catch _ {};
+    try! srv.close();
+}
+
+/// A TLS 1.2 ECDHE-ECDSA-AES128-GCM-SHA256 handshake and one exchange
+/// keyed by `prf`.
+fn client(port: u16) {
+    let h = HashAlgorithm::Sha256;
+    let s = try! tcp_connect(f"127.0.0.1:{port}");
+    let c_random: List<u8> = [];
+    for i in 0..32 { c_random.push(i as u8); }
+    let x = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    let x_pub = (try! x25519::PrivateKey::from_bytes(x)).public_key().to_bytes()[0:32].to_list();
+    let exts = cat(ext(0x000a, v16(u16b(0x001d))), ext(0x000d, v16(u16b(0x0403))));
+    exts = cat(exts, cat(ext(0x000b, [1u8, 0u8]), cat(ext(0x0017, []), ext(0xff01, [0u8]))));
+    let hello = msg(1u8, cat(cat([3u8, 3u8], c_random), cat(cat([0u8], v16(u16b(0xc02b))), cat([1u8, 0u8], v16(exts)))));
+    try! s.write_all(cat(cat([22u8, 3u8, 1u8], u16b(hello.len())), hello));
+    let tr = hello.clone();
+
+    // ServerHello .. ServerHelloDone, possibly over several records.
+    let hs: List<u8> = [];
+    let s_random: List<u8> = [];
+    let s_pub: List<u8> = [];
+    let done = false;
+    while !done {
+        let (t, body) = record(s);
+        if t != 22u8 { println(f"client: record type {t} before ServerHelloDone"); try! s.close(); return; }
+        hs.extend(body);
+        while hs.len() >= 4 && hs.len() >= 4 + u24at(hs, 1) {
+            let n = 4 + u24at(hs, 1);
+            let m = hs[0:n].to_list();
+            hs = hs[n:hs.len()].to_list();
+            tr.extend(m);
+            if m[0] == 2u8 { s_random = m[6:38].to_list(); }
+            // named curve (3), the group, the point
+            if m[0] == 12u8 { s_pub = m[8:8 + (m[7] as usize)].to_list(); }
+            if m[0] == 14u8 { done = true; }
+        }
+    }
+    let cke = msg(16u8, v8(x_pub));
+    tr.extend(cke);
+    let shared = (try! x25519::PrivateKey::from_bytes(x)).diffie_hellman(try! x25519::PublicKey::from_bytes(s_pub));
+    let sh: Secret = shared else { println("client: X25519 gave zero"); try! s.close(); return; };
+    let z = sh.as_bytes().to_list();
+    let master = prf(h, z, "extended master secret", h.digest(tr), 48);
+    let kb = prf(h, master, "key expansion", cat(s_random, c_random), 40);
+    let c_aead = try! Aead::new(AeadAlgorithm::Aes128Gcm, kb[0:16]);
+    let s_aead = try! Aead::new(AeadAlgorithm::Aes128Gcm, kb[16:32]);
+    let c_iv = kb[32:36].to_list();
+    let s_iv = kb[36:40].to_list();
+    let fin = msg(20u8, prf(h, master, "client finished", h.digest(tr), 12));
+    tr.extend(fin);
+    let seq0: List<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+    let seq1: List<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8];
+    let ct = try! c_aead.seal(cat(c_iv, seq0), cat(seq0, cat([22u8, 3u8, 3u8], u16b(fin.len()))), fin);
+    let flight = cat(cat([22u8, 3u8, 3u8], u16b(cke.len())), cke);
+    flight = cat(flight, [20u8, 3u8, 3u8, 0u8, 1u8, 1u8]);
+    flight = cat(flight, cat(cat([22u8, 3u8, 3u8], u16b(8 + ct.len())), cat(seq0, ct)));
+    try! s.write_all(flight);
+
+    let (t, body) = record(s);
+    if t != 20u8 {
+        println(f"client: server sent record type {t} ({body.len()} bytes), not ChangeCipherSpec");
+        try! s.close();
+        return;
+    }
+    let (_, sealed) = record(s);
+    let explicit = sealed[0:8].to_list();
+    let plain = try! s_aead.open(cat(s_iv, explicit), cat(seq0, cat([22u8, 3u8, 3u8], u16b(sealed.len() - 24))), sealed[8:sealed.len()]);
+    let want = msg(20u8, prf(h, master, "server finished", h.digest(tr), 12));
+    println(f"server Finished as computed here: {plain == want}");
+
+    let data = "ping".as_bytes().to_list();
+    let ct2 = try! c_aead.seal(cat(c_iv, seq1), cat(seq1, cat([23u8, 3u8, 3u8], u16b(data.len()))), data);
+    try! s.write_all(cat(cat([23u8, 3u8, 3u8], u16b(8 + ct2.len())), cat(seq1, ct2)));
+    let (_, r) = record(s);
+    let got = try! s_aead.open(cat(s_iv, r[0:8].to_list()), cat(seq1, cat([23u8, 3u8, 3u8], u16b(r.len() - 24))), r[8:r.len()]);
+    let text = match got { b: List<u8> => try! str::from_utf8(b), none => "bad record" };
+    println(f"reply: {text}");
+    try! s.close();
+}
+
+fn main() {
+    let h = HashAlgorithm::Sha256;
+    let out = prf(h, unhex("9bbe436ba940f017b17652849a71db35"), "test label", unhex("a0ba9f936cda311827a6f796ffd5198c"), 100);
+    println(f"P_SHA256 known answer: {out == unhex(KAT256)}");
+    let out384 = prf(HashAlgorithm::Sha384, unhex("b80b733d6ceefcdc71566ea48e5567df"), "test label", unhex("cd665cf6a8447dd6ff8b27555edb7465"), 148);
+    println(f"P_SHA384 known answer: {out384 == unhex(KAT384)}");
+    let l = try! tcp_listen("127.0.0.1:0");
+    let port = (try! l.local_addr()).port();
+    let t = thread::spawn(|| serve(l));
+    client(port);
+    try! t.join();
+}

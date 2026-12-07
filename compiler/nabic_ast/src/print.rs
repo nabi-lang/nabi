@@ -1233,10 +1233,15 @@ impl Printer {
                     self.s(" else ");
                     match &e.kind {
                         ExprKind::If { .. } | ExprKind::Block(_) => self.expr(e),
+                        // Printed as the block the parser reads it back as.
                         _ => {
-                            self.s("{ ");
-                            self.expr(e);
-                            self.s(" }");
+                            self.s("{");
+                            self.indent += 1;
+                            self.nl();
+                            self.stmt_expr(e);
+                            self.indent -= 1;
+                            self.nl();
+                            self.s("}");
                         }
                     }
                 }

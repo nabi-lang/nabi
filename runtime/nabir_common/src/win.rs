@@ -531,6 +531,7 @@ unsafe extern "system" {
     pub fn GetActiveProcessorCount(group: u16) -> DWORD;
     pub fn GetActiveProcessorGroupCount() -> u16;
     pub fn GetProcessAffinityMask(process: HANDLE, mask: *mut usize, system: *mut usize) -> BOOL;
+    pub fn IsProcessorFeaturePresent(feature: DWORD) -> BOOL;
 
     pub fn AcquireSRWLockExclusive(l: *mut usize);
     pub fn ReleaseSRWLockExclusive(l: *mut usize);

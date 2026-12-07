@@ -1,24 +1,36 @@
-//! std::net::tls - TLS 1.3, implemented here in
+//! std::net::tls - TLS 1.3 and TLS 1.2, implemented here in
 //! Nabi on `core::crypto`: no OS or external TLS library.
 //! Experimental: not independently audited.
 //!
-//! `Client` / `Server` wrap a `TcpStream`; after the handshake they read
-//! and write application data like the stream itself, blocking or, with
-//! the `*_async` methods, suspending only the task. Server certificates
-//! are validated against `ClientConfig::root_certs` (by default the OS
-//! trust store: the macOS keychain anchors, the Windows ROOT store, the
-//! Linux CA bundle files; none on wasm). Key exchange is X25519, or the
-//! X25519MLKEM768 hybrid when `enable_post_quantum` is on. Either side
-//! signs with Ed25519, ECDSA P-256 / P-384 or RSA-PSS; the server may ask
-//! for a client certificate. Sessions resume from single-use tickets
-//! (psk_dhe_ke), optionally with 0-RTT data. A connection has one owner;
-//! `split` gives a read half and a write half that two threads or tasks
-//! use at once.
+//! `Client` / `Server` wrap a `TcpStream`, or any blocking or async
+//! stream (`with_stream`, `with_stream_async`); after the handshake they
+//! read and write application data like the stream itself, blocking or,
+//! with the `*_async` methods, suspending only the task. Server
+//! certificates are validated against `ClientConfig::root_certs` (by
+//! default the OS trust store: the macOS keychain anchors, the Windows
+//! ROOT store, the Linux CA bundle files; none on wasm). Key exchange is
+//! X25519, or the X25519MLKEM768 hybrid when `enable_post_quantum` is on.
+//! Either side signs with Ed25519, ECDSA P-256 / P-384 or RSA-PSS; the
+//! server may ask for a client certificate. Sessions resume from
+//! single-use tickets (psk_dhe_ke), optionally with 0-RTT data. A server
+//! picks its certificate by the name the client asks for (SNI) among
+//! `ServerConfig::certificates`. A connection has one owner; `split`
+//! gives a read half and a write half that two threads or tasks use at
+//! once.
+//!
+//! TLS 1.2 (RFC 5246) is off until `min_version` allows it: ECDHE over
+//! X25519 with AES-GCM or ChaCha20-Poly1305 only (no CBC, no RSA key
+//! exchange, no compression), the extended master secret (RFC 7627) and
+//! the renegotiation_info extension (RFC 5746) required of the peer,
+//! renegotiation refused, no session resumption. A side that allows both
+//! versions uses TLS 1.3 when the peer has it, and a client refuses a
+//! ServerHello that marks a downgrade (RFC 8446 4.1.3).
 
 mod conn;
 mod der;
 mod ocsp;
 mod pem;
+mod stream;
 mod x509;
 
 use bare::mem::{GcBuf, buf_new};
@@ -33,8 +45,9 @@ use std::env;
 use std::fs;
 use std::net::tls::conn::{Conn, OP_CLOSE_NOTIFY, OP_HANDSHAKE, OP_KEY_UPDATE, OP_READ, OP_WRITE, io_tls, new_conn};
 use std::net::tls::der::{Der, INTEGER, OCTET_STRING, OID, SEQUENCE};
+use std::net::tls::stream::Stream;
 use std::net::tls::x509::{CertInfo, PubKey};
-use std::net::{Duplex, ReadHalf, Shutdown, TcpStream, WriteHalf, rejoin};
+use std::net::{Duplex, ReadHalf, Shutdown, Sock, TcpStream, WriteHalf, rejoin};
 use std::sys::{byte_buf, mut_region};
 use std::time::SystemTime;
 
@@ -90,19 +103,59 @@ impl Debug for TlsError {
 
 impl Error for TlsError {}
 
-/// A TLS 1.3 cipher suite.
+/// A protocol version.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum TlsVersion {
+    /// TLS 1.2 (RFC 5246).
+    Tls12,
+    /// TLS 1.3 (RFC 8446).
+    Tls13,
+}
+
+/// A cipher suite: the three of TLS 1.3, and the six ECDHE AEAD suites
+/// of TLS 1.2 (the server's certificate key decides between ECDSA and
+/// RSA; Ed25519 keys take the ECDSA ones).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum CipherSuite {
     Aes128GcmSha256,
     Aes256GcmSha384,
     ChaCha20Poly1305Sha256,
+    /// TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (TLS 1.2).
+    EcdheEcdsaAes128GcmSha256,
+    /// TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 (TLS 1.2).
+    EcdheEcdsaAes256GcmSha384,
+    /// TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 (TLS 1.2).
+    EcdheEcdsaChaCha20Poly1305Sha256,
+    /// TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 (TLS 1.2).
+    EcdheRsaAes128GcmSha256,
+    /// TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 (TLS 1.2).
+    EcdheRsaAes256GcmSha384,
+    /// TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 (TLS 1.2).
+    EcdheRsaChaCha20Poly1305Sha256,
 }
 
 impl CipherSuite {
-    /// All three, in the default preference order.
+    /// Every suite, in the default preference order: TLS 1.3's first.
+    /// A configuration uses those of the versions it allows.
     pub const fn all() -> List<CipherSuite> {
-        [CipherSuite::Aes128GcmSha256, CipherSuite::Aes256GcmSha384, CipherSuite::ChaCha20Poly1305Sha256]
+        [
+            CipherSuite::Aes128GcmSha256, CipherSuite::Aes256GcmSha384, CipherSuite::ChaCha20Poly1305Sha256,
+            CipherSuite::EcdheEcdsaAes128GcmSha256, CipherSuite::EcdheRsaAes128GcmSha256,
+            CipherSuite::EcdheEcdsaAes256GcmSha384, CipherSuite::EcdheRsaAes256GcmSha384,
+            CipherSuite::EcdheEcdsaChaCha20Poly1305Sha256, CipherSuite::EcdheRsaChaCha20Poly1305Sha256,
+        ]
+    }
+
+    /// The protocol version the suite belongs to.
+    pub const fn version(self) -> TlsVersion {
+        match self {
+            CipherSuite::Aes128GcmSha256 => TlsVersion::Tls13,
+            CipherSuite::Aes256GcmSha384 => TlsVersion::Tls13,
+            CipherSuite::ChaCha20Poly1305Sha256 => TlsVersion::Tls13,
+            _ => TlsVersion::Tls12,
+        }
     }
 }
 
@@ -301,8 +354,13 @@ impl PrivateKey {
 pub struct ClientConfig {
     /// Trust anchors for the server's certificate.
     pub root_certs: List<Certificate>;
-    /// In preference order; TLS 1.3 suites only.
+    /// In preference order; those of versions outside `min_version` /
+    /// `max_version` are not offered.
     pub cipher_suites: List<CipherSuite> = CipherSuite::all();
+    /// The oldest version offered: `Tls12` lets a TLS 1.2 server in.
+    pub min_version: TlsVersion = TlsVersion::Tls13;
+    /// The newest version offered.
+    pub max_version: TlsVersion = TlsVersion::Tls13;
     /// ALPN protocols offered, in preference order (`"h2"`, ...).
     pub alpn_protocols: List<List<u8>> = [];
     /// Offer the X25519MLKEM768 hybrid key exchange first.
@@ -337,12 +395,23 @@ impl ClientConfig {
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct ServerConfig {
-    /// The server's certificate first, then intermediates.
+    /// The server's certificate first, then intermediates: the chain
+    /// sent when no entry of `certificates` fits.
     pub cert_chain: List<Certificate>;
     /// The key of `cert_chain[0]`.
     pub private_key: PrivateKey;
+    /// More chains, chosen by the server name the client asks for (SNI):
+    /// the first whose leaf names it (as `Client` checks a name) and
+    /// whose key signs a scheme and suite the client takes; else
+    /// `cert_chain`. Two entries for one name with an ECDSA and an RSA
+    /// key serve TLS 1.2 clients of either suite family.
+    pub certificates: List<CertifiedKey> = [];
     /// Suites accepted, in preference order.
     pub cipher_suites: List<CipherSuite> = CipherSuite::all();
+    /// The oldest version accepted: `Tls12` lets a TLS 1.2 client in.
+    pub min_version: TlsVersion = TlsVersion::Tls13;
+    /// The newest version accepted.
+    pub max_version: TlsVersion = TlsVersion::Tls13;
     /// ALPN protocols accepted, in preference order (`"h2"`, ...).
     pub alpn_protocols: List<List<u8>> = [];
     /// Non-empty: ask for a client certificate and validate it against
@@ -369,10 +438,47 @@ impl ServerConfig {
     }
 }
 
-/// The chain must have a leaf, and the key must be the leaf's.
+/// The chain must have a leaf, and the key must be the leaf's; the
+/// same of every `certificates` entry; and the versions must leave one.
 fn check_server_config(cfg: ServerConfig) throws (TlsError) {
     if cfg.cert_chain.len() == 0 { throw TlsError::certificate("ServerConfig without a certificate"); }
     if !cfg.private_key.matches(cfg.cert_chain[0]) { throw TlsError::certificate("private key does not match the certificate"); }
+    for c in cfg.certificates { try c.check(); }
+    try check_versions(cfg.min_version, cfg.max_version);
+}
+
+fn check_versions(min: TlsVersion, max: TlsVersion) throws (TlsError) {
+    if min == TlsVersion::Tls13 && max == TlsVersion::Tls12 {
+        throw TlsError::new(TlsErrorKind::Protocol, "min_version is above max_version", 80u8);
+    }
+}
+
+/// A certificate chain with the key of its leaf: a
+/// `ServerConfig::certificates` entry.
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct CertifiedKey {
+    /// The leaf first, then intermediates.
+    pub cert_chain: List<Certificate>;
+    /// The key of `cert_chain[0]`.
+    pub private_key: PrivateKey;
+    /// A DER OCSP response for `cert_chain[0]`, stapled when the client
+    /// asks (empty: none).
+    pub ocsp_response: List<u8> = [];
+}
+
+impl CertifiedKey {
+    /// `chain` and `key`, checked now: a leaf, and the key is its key.
+    pub fn new(cert_chain: List<Certificate>, private_key: PrivateKey) throws (TlsError) -> CertifiedKey {
+        let k = CertifiedKey { cert_chain, private_key };
+        try k.check();
+        k
+    }
+
+    fn check(self) throws (TlsError) {
+        if self.cert_chain.len() == 0 { throw TlsError::certificate("CertifiedKey without a certificate"); }
+        if !self.private_key.matches(self.cert_chain[0]) { throw TlsError::certificate("private key does not match the certificate"); }
+    }
 }
 
 /// A ticket the client holds (RFC 8446 4.6.1).
@@ -796,7 +902,7 @@ impl Shared {
         loop {
             let out = self.take_out();
             if out.len() == 0 { return; }
-            try self.conn().sock().write_all(out) catch e { throw self.failed_with(io_tls(e)); };
+            try self.conn().io().write_all(out[0:out.len()]) catch e { throw self.failed_with(io_tls(e)); };
         }
     }
 
@@ -805,10 +911,14 @@ impl Shared {
     /// blocked on a full socket stops reading, and two peers doing that
     /// wait on each other. The caller holds `wl`.
     fn drain_ready(self) throws (TlsError) -> bool {
+        // Another stream has no write that cannot block.
+        let sock: Sock = self.conn().io().sock() else {
+            try self.drain();
+            return true;
+        };
         loop {
             let out = self.take_out();
             if out.len() == 0 { return true; }
-            let sock = self.conn().sock().sock;
             let (b, at, n) = unsafe { out.byte_slice().raw_parts() };
             let done = 0usize;
             while done < n {
@@ -843,7 +953,7 @@ impl Shared {
         loop {
             let out = self.take_out();
             if out.len() == 0 { return; }
-            try await self.conn().sock().write_all_async(out) catch e { throw self.failed_with(io_tls(e)); };
+            try await self.conn().io().write_all_async(out[0:out.len()]) catch e { throw self.failed_with(io_tls(e)); };
         }
     }
 
@@ -873,7 +983,8 @@ impl Shared {
     }
 
     async fn flush_async(self, wait: bool) throws (TlsError) {
-        if wait {
+        // Another stream has no write that cannot block: await it.
+        if wait || self.conn().io().sock() is none {
             using g = await self.wl.lock_async() { try await self.drain_async(); }
         }
         while self.queued() {
@@ -900,7 +1011,7 @@ impl Shared {
             try self.flush(op != OP_READ);
             if let n: usize = st.r { return n; }
             let b = byte_buf(16384 + 2048);
-            let n = try st.c.sock().read(b) catch e { throw self.failed_with(io_tls(e)); };
+            let n = try st.c.io().read(b) catch e { throw self.failed_with(io_tls(e)); };
             self.feed(b[0:n]);
         }
     }
@@ -916,7 +1027,7 @@ impl Shared {
             try await self.flush_async(op != OP_READ);
             if let n: usize = st.r { return n; }
             let b = byte_buf(16384 + 2048);
-            let n = try await st.c.sock().read_async(b) catch e { throw self.failed_with(io_tls(e)); };
+            let n = try await st.c.io().read_async(b) catch e { throw self.failed_with(io_tls(e)); };
             self.feed(b[0:n]);
         }
     }
@@ -963,9 +1074,20 @@ impl Shared {
 
     pub(pkg) async fn close_notify_async(self) throws (IoError) { _ = try await self.op_async(OP_CLOSE_NOTIFY, no_buf(), nothing()); }
 
-    pub(pkg) fn key_update(self) throws (IoError) { _ = try self.op(OP_KEY_UPDATE, no_buf(), nothing()); }
+    pub(pkg) fn key_update(self) throws (IoError) {
+        try self.check_v13();
+        _ = try self.op(OP_KEY_UPDATE, no_buf(), nothing());
+    }
 
-    pub(pkg) async fn key_update_async(self) throws (IoError) { _ = try await self.op_async(OP_KEY_UPDATE, no_buf(), nothing()); }
+    pub(pkg) async fn key_update_async(self) throws (IoError) {
+        try self.check_v13();
+        _ = try await self.op_async(OP_KEY_UPDATE, no_buf(), nothing());
+    }
+
+    /// KeyUpdate is TLS 1.3's; TLS 1.2 renegotiates, which is refused.
+    fn check_v13(self) throws (IoError) {
+        if self.info().v12 { throw IoError::new(IoErrorKind::Unsupported, "tls: KeyUpdate needs TLS 1.3; this connection is TLS 1.2"); }
+    }
 
     /// Whether close_notify belongs before the close: a healthy
     /// connection past its handshake.
@@ -993,7 +1115,7 @@ impl Shared {
         // A failed read's alert may still be queued.
         try self.flush(true) catch _ {};
         let err: IoError | none = none;
-        try self.conn().sock().close() catch e { err = e; };
+        try self.conn().io().close() catch e { err = e; };
         try self.finish(err);
     }
 
@@ -1003,7 +1125,7 @@ impl Shared {
         if self.healthy() { _ = try await self.pump_async(OP_CLOSE_NOTIFY, no_buf(), nothing()) catch _ { 0 }; }
         try await self.flush_async(true) catch _ {};
         let err: IoError | none = none;
-        try await self.conn().sock().close_async() catch e { err = e; };
+        try await self.conn().io().close_async() catch e { err = e; };
         try self.finish(err);
     }
 }
@@ -1028,7 +1150,15 @@ const LINGER: Duration = Duration::secs(1);
 /// Close after a fatal alert: half-close, read what the peer still
 /// sends (for at most `LINGER`), then close. Closing with unread input
 /// would reset the connection and could destroy the alert in flight.
-fn linger_close(s: TcpStream) {
+/// Another stream is just closed.
+fn linger_close(io: Stream) {
+    match io.tcp_stream() {
+        s: TcpStream => linger_tcp(s),
+        none => { try io.close() catch _ {}; },
+    }
+}
+
+fn linger_tcp(s: TcpStream) {
     try s.shutdown(Shutdown::Write) catch _ {};
     let start = Instant::now();
     let buf = byte_buf(16384);
@@ -1051,14 +1181,23 @@ async fn drain_async(s: TcpStream) -> i32 {
 }
 
 /// `linger_close` without blocking the worker.
-async fn linger_close_async(s: TcpStream) {
+async fn linger_close_async(io: Stream) {
+    match io.tcp_stream() {
+        s: TcpStream => await linger_tcp_async(s),
+        none => { try await io.close_async() catch _ {}; },
+    }
+}
+
+async fn linger_tcp_async(s: TcpStream) {
     try s.shutdown(Shutdown::Write) catch _ {};
     let _ = try await task::timeout(LINGER, task::spawn(drain_async(s))) catch _ { 0 };
     try s.close() catch _ {};
 }
 
-/// A configured client key must belong to the client certificate.
+/// A configured client key must belong to the client certificate, and
+/// the versions must leave one.
 fn check_client_key(cfg: ClientConfig) throws (TlsError) {
+    try check_versions(cfg.min_version, cfg.max_version);
     if let k: PrivateKey = cfg.client_key {
         if cfg.client_cert_chain.len() == 0 || !k.matches(cfg.client_cert_chain[0]) {
             throw TlsError::certificate("client key does not match the client certificate");
@@ -1070,6 +1209,91 @@ fn check_client_key(cfg: ClientConfig) throws (TlsError) {
 const fn nothing() -> Slice<u8> {
     let e: List<u8> = [];
     e[0:0]
+}
+
+/// A client handshake on `io`, blocking.
+fn client_over(io: Stream, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+    try check_client_key(cfg) catch e {
+        try io.close() catch _ {};
+        throw e;
+    };
+    let c = new_conn(io, true);
+    try c.client_start(server_name, ip_bytes(server_name), cfg) catch e {
+        c.fail(e);
+        linger_close(c.io());
+        throw e;
+    };
+    try c.handshake() catch e {
+        c.fail(e);
+        linger_close(c.io());
+        throw e;
+    };
+    Client { s: Shared::new(c) }
+}
+
+/// A client handshake on `io` that suspends the task.
+async fn client_over_async(io: Stream, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+    try check_client_key(cfg) catch e {
+        try await io.close_async() catch _ {};
+        throw e;
+    };
+    let c = new_conn(io, true);
+    c.nb = true;
+    let failed: TlsError | none = none;
+    try c.client_start(server_name, ip_bytes(server_name), cfg) catch e {
+        c.fail(e);
+        failed = e;
+    };
+    let s = Shared::new(c);
+    if failed is none {
+        try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
+            failed = e;
+            0
+        };
+    }
+    if let e: TlsError = failed {
+        try await s.flush_async(true) catch _ {};
+        await linger_close_async(s.conn().io());
+        throw e;
+    }
+    Client { s }
+}
+
+/// A server handshake on `io`, blocking.
+fn server_over(io: Stream, cfg: ServerConfig) throws (TlsError) -> Server {
+    try check_server_config(cfg) catch e {
+        try io.close() catch _ {};
+        throw e;
+    };
+    let c = new_conn(io, false);
+    c.server_start(cfg);
+    try c.handshake() catch e {
+        c.fail(e);
+        linger_close(c.io());
+        throw e;
+    };
+    Server { s: Shared::new(c) }
+}
+
+/// A server handshake on `io` that suspends the task.
+async fn server_over_async(io: Stream, cfg: ServerConfig) throws (TlsError) -> Server {
+    try check_server_config(cfg) catch e {
+        try await io.close_async() catch _ {};
+        throw e;
+    };
+    let c = new_conn(io, false);
+    c.server_start(cfg);
+    let s = Shared::new(c);
+    let failed: TlsError | none = none;
+    try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
+        failed = e;
+        0
+    };
+    if let e: TlsError = failed {
+        await linger_close_async(s.conn().io());
+        throw e;
+    }
+    Server { s }
 }
 
 /// A TLS client connection. It has one owner (`let b = a` moves it);
@@ -1098,22 +1322,24 @@ impl Client {
     /// Handshake as `server_name` (a DNS name, or an IP address checked
     /// against the certificate's IP addresses; no SNI is sent for one).
     pub fn with_config(stream: TcpStream, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
-        try check_client_key(cfg) catch e {
-            try stream.close() catch _ {};
-            throw e;
-        };
-        let c = new_conn(stream, true);
-        try c.client_start(server_name, ip_bytes(server_name), cfg) catch e {
-            c.fail(e);
-            linger_close(c.sock());
-            throw e;
-        };
-        try c.handshake() catch e {
-            c.fail(e);
-            linger_close(c.sock());
-            throw e;
-        };
-        Client { s: Shared::new(c) }
+        try client_over(Stream::tcp(stream), server_name, cfg)
+    }
+
+    /// `with_config` over any blocking stream: a pipe, a Unix socket, a
+    /// proxy tunnel, an inner TLS connection. The connection owns the
+    /// stream and closes it. Its `*_async` methods block the worker on
+    /// it. `split` needs a stream whose reads and writes may run at once
+    /// from two threads, as a socket's do.
+    pub fn with_stream<S: Read + Write + Close>(stream: S, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+        try client_over(Stream::blocking(stream), server_name, cfg)
+    }
+
+    /// `with_config` over any async stream, without blocking the worker.
+    /// The connection owns the stream and closes it; only the `*_async`
+    /// methods work on it (the blocking ones throw `Unsupported`; a drop
+    /// does not close it: `close_async` does).
+    pub async fn with_stream_async<S: AsyncRead + AsyncWrite + AsyncClose>(stream: S, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+        try await client_over_async(Stream::nonblocking(stream), server_name, cfg)
     }
 
     /// `new` without blocking the worker.
@@ -1127,34 +1353,14 @@ impl Client {
 
     /// `with_config` without blocking the worker.
     pub async fn with_config_async(stream: TcpStream, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
-        try check_client_key(cfg) catch e {
-            try stream.close() catch _ {};
-            throw e;
-        };
-        let c = new_conn(stream, true);
-        c.nb = true;
-        try c.client_start(server_name, ip_bytes(server_name), cfg) catch e {
-            c.fail(e);
-            linger_close(c.sock());
-            throw e;
-        };
-        let s = Shared::new(c);
-        let failed: TlsError | none = none;
-        try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
-            failed = e;
-            0
-        };
-        if let e: TlsError = failed {
-            await linger_close_async(s.conn().sock());
-            throw e;
-        }
-        Client { s }
+        try await client_over_async(Stream::tcp(stream), server_name, cfg)
     }
 
     /// Tell the server no more data follows (the read side stays open).
     pub fn close_notify(self) throws (IoError) { try self.s.close_notify(); }
 
-    /// Switch to the next write key and ask the peer to do the same.
+    /// Switch to the next write key and ask the peer to do the same
+    /// (TLS 1.3; on TLS 1.2 it throws `Unsupported`).
     pub fn key_update(self) throws (IoError) { try self.s.key_update(); }
 
     /// `close_notify`, awaiting the socket instead of blocking.
@@ -1176,6 +1382,12 @@ impl Client {
     /// Whether the handshake resumed a session.
     pub const fn is_resumed(self) -> bool { self.s.info().resumed }
 
+    /// The protocol version the handshake chose.
+    pub const fn negotiated_version(self) -> TlsVersion { self.s.info().version() }
+
+    /// The cipher suite the handshake chose.
+    pub const fn cipher_suite(self) -> CipherSuite { self.s.info().suite }
+
     /// Whether the server took `ClientConfig::early_data` as 0-RTT data
     /// (else it was sent after the handshake).
     pub const fn is_early_data_accepted(self) -> bool { self.s.info().early_accepted }
@@ -1190,7 +1402,7 @@ impl Client {
     /// again.
     pub fn split(self) -> (ReadHalf<Client>, WriteHalf<Client>) {
         let s = self.s.moved();
-        let d = Duplex::of(s.info().sock().raw_sock(), s);
+        let d = Duplex::of(s.info().io().sock(), s);
         // Already moved: closes nothing, and marks `self` taken.
         try self.close() catch _ {};
         (ReadHalf { d }, WriteHalf { d })
@@ -1208,7 +1420,8 @@ impl ReadHalf<Client> {
 }
 
 impl WriteHalf<Client> {
-    /// Switch to the next write key and ask the peer to do the same.
+    /// Switch to the next write key and ask the peer to do the same
+    /// (TLS 1.3; on TLS 1.2 it throws `Unsupported`).
     pub fn key_update(self) throws (IoError) { try tls_of(self.d).key_update(); }
 
     /// `key_update`, awaiting the socket instead of blocking.
@@ -1278,44 +1491,28 @@ impl !Sync for Server {}
 impl Server {
     /// Handshake with the client on `stream`.
     pub fn new(stream: TcpStream, cfg: ServerConfig) throws (TlsError) -> Server {
-        try check_server_config(cfg) catch e {
-            try stream.close() catch _ {};
-            throw e;
-        };
-        let c = new_conn(stream, false);
-        c.server_start(cfg);
-        try c.handshake() catch e {
-            c.fail(e);
-            linger_close(c.sock());
-            throw e;
-        };
-        Server { s: Shared::new(c) }
+        try server_over(Stream::tcp(stream), cfg)
     }
 
     /// `new` without blocking the worker.
     pub async fn new_async(stream: TcpStream, cfg: ServerConfig) throws (TlsError) -> Server {
-        try check_server_config(cfg) catch e {
-            try stream.close() catch _ {};
-            throw e;
-        };
-        let c = new_conn(stream, false);
-        c.server_start(cfg);
-        let s = Shared::new(c);
-        let failed: TlsError | none = none;
-        try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
-            failed = e;
-            0
-        };
-        if let e: TlsError = failed {
-            await linger_close_async(s.conn().sock());
-            throw e;
-        }
-        Server { s }
+        try await server_over_async(Stream::tcp(stream), cfg)
+    }
+
+    /// `new` over any blocking stream, as `Client::with_stream`.
+    pub fn with_stream<S: Read + Write + Close>(stream: S, cfg: ServerConfig) throws (TlsError) -> Server {
+        try server_over(Stream::blocking(stream), cfg)
+    }
+
+    /// `new` over any async stream, as `Client::with_stream_async`.
+    pub async fn with_stream_async<S: AsyncRead + AsyncWrite + AsyncClose>(stream: S, cfg: ServerConfig) throws (TlsError) -> Server {
+        try await server_over_async(Stream::nonblocking(stream), cfg)
     }
 
     /// Tell the client no more data follows (the read side stays open).
     pub fn close_notify(self) throws (IoError) { try self.s.close_notify(); }
-    /// Switch to the next write key and ask the peer to do the same.
+    /// Switch to the next write key and ask the peer to do the same
+    /// (TLS 1.3; on TLS 1.2 it throws `Unsupported`).
     pub fn key_update(self) throws (IoError) { try self.s.key_update(); }
 
     /// `close_notify`, awaiting the socket instead of blocking.
@@ -1336,6 +1533,12 @@ impl Server {
     /// Whether the handshake resumed a session.
     pub const fn is_resumed(self) -> bool { self.s.info().resumed }
 
+    /// The protocol version the handshake chose.
+    pub const fn negotiated_version(self) -> TlsVersion { self.s.info().version() }
+
+    /// The cipher suite the handshake chose.
+    pub const fn cipher_suite(self) -> CipherSuite { self.s.info().suite }
+
     /// The 0-RTT data accepted from the client (empty: none); `read`
     /// returns what follows it.
     pub const fn early_data(self) -> List<u8> { self.s.info().early }
@@ -1353,7 +1556,7 @@ impl Server {
     /// again.
     pub fn split(self) -> (ReadHalf<Server>, WriteHalf<Server>) {
         let s = self.s.moved();
-        let d = Duplex::of(s.info().sock().raw_sock(), s);
+        let d = Duplex::of(s.info().io().sock(), s);
         // Already moved: closes nothing, and marks `self` taken.
         try self.close() catch _ {};
         (ReadHalf { d }, WriteHalf { d })
@@ -1371,7 +1574,8 @@ impl ReadHalf<Server> {
 }
 
 impl WriteHalf<Server> {
-    /// Switch to the next write key and ask the peer to do the same.
+    /// Switch to the next write key and ask the peer to do the same
+    /// (TLS 1.3; on TLS 1.2 it throws `Unsupported`).
     pub fn key_update(self) throws (IoError) { try tls_of(self.d).key_update(); }
 
     /// `key_update`, awaiting the socket instead of blocking.

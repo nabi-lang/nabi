@@ -438,6 +438,15 @@ extern "nabi" {
     fn nabi_bf16_from_f64(x: f64) -> u16;
     fn nabi_bf16_from_i64(x: i64) -> u16;
     fn nabi_bf16_from_u64(x: u64) -> u16;
+    // AES and SHA-256 on CPU instructions (`core::crypto`): what this
+    // CPU has, then the two kernels, each call on at most `HW_CHUNK`
+    // bytes.
+    fn nabi_crypto_hw() -> u32;
+    fn nabi_aes_ctr(
+        k: GcBuf<u32>, at: usize, rounds: usize, nonce: GcBuf<u8>, noff: usize, ctr: u32,
+        src: GcBuf<u8>, soff: usize, dst: GcBuf<u8>, doff: usize, len: usize,
+    );
+    fn nabi_sha256_blocks(state: GcBuf<u32>, data: GcBuf<u8>, off: usize, blocks: usize);
 }
 
 // Atomics on buffer element `i` (integer or `bool` elements); each

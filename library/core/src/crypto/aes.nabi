@@ -225,9 +225,10 @@ const fn le32(k: Slice<u8>, i: usize) -> u32 {
 }
 
 /// Expand a 16- or 32-byte key (the caller checks the length) into
-/// `sk[0..8 * (rounds + 1)]`: the bitsliced round keys. The number of
-/// rounds.
-pub(pkg) const fn aes_expand(key: Slice<u8>, sk: SecretWords) -> usize {
+/// `sk[0..8 * (rounds + 1)]`: the bitsliced round keys; and, when
+/// `std_at` is not 0, the FIPS 197 words into `sk[std_at..][..4 *
+/// (rounds + 1)]` for the CPU's AES instructions. The number of rounds.
+pub(pkg) const fn aes_expand(key: Slice<u8>, sk: SecretWords, std_at: usize) -> usize {
     let rcon: [u32; 10] = [0x01u32, 0x02u32, 0x04u32, 0x08u32, 0x10u32, 0x20u32, 0x40u32, 0x80u32, 0x1bu32, 0x36u32];
     let nk = key.len() / 4;
     let rounds = nk + 6;
@@ -255,6 +256,9 @@ pub(pkg) const fn aes_expand(key: Slice<u8>, sk: SecretWords) -> usize {
             j = 0;
             k += 1;
         }
+    }
+    if std_at != 0 {
+        for i in 0..nkf { sk[std_at + i] = w[2 * i]; }
     }
     // Each round key orthogonalized, then compressed (one copy per
     // block slot kept) and expanded back to both slots.

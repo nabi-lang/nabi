@@ -22,6 +22,7 @@ mod catch;
 mod cleanup;
 mod coro;
 mod cover;
+mod crypto;
 mod deque;
 mod errno;
 mod fmt;

@@ -47,6 +47,31 @@ use core::sync::{Atomic, LoadOrdering};
 /// optimizer does that to masks it can see are 0 or -1).
 static CT_ZERO: Atomic<u32> = Atomic::new(0u32);
 
+/// `hw()` bit: AES rounds on the CPU (AES-NI, ARMv8 AES).
+pub(pkg) const HW_AES: u32 = 1u32;
+
+/// `hw()` bit: SHA-256 compression on the CPU (SHA-NI, ARMv8 SHA2).
+pub(pkg) const HW_SHA256: u32 = 2u32;
+
+/// Most bytes one runtime kernel call takes: such a call is no
+/// safepoint, so a long input goes in pieces.
+pub(pkg) const HW_CHUNK: usize = 65536;
+
+/// What this CPU runs in hardware (`HW_*` bits), looked up at the
+/// first call; 0 with `NABI_CRYPTO_SOFT=1` in the environment.
+pub(pkg) fn hw() -> u32 { unsafe { nabi_crypto_hw() } }
+
+/// The primitives that run on CPU instructions on this machine:
+/// `"aes"` (AES-NI or ARMv8 AES, for AES-GCM) and `"sha256"` (SHA-NI
+/// or ARMv8 SHA2). They are constant time, as the software paths are;
+/// `NABI_CRYPTO_SOFT=1` in the environment turns them off.
+pub fn hardware_paths() -> List<str> {
+    let out: List<str> = [];
+    if (hw() & HW_AES) != 0 { out.push("aes"); }
+    if (hw() & HW_SHA256) != 0 { out.push("sha256"); }
+    out
+}
+
 /// All ones when `bit` is 1, zero when it is 0.
 pub(pkg) fn ct_mask(bit: u32) -> u32 {
     0u32.wrapping_sub(bit) ^ CT_ZERO.load(LoadOrdering::Relaxed)

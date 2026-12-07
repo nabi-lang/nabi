@@ -1,8 +1,9 @@
 //! SHA-2 (FIPS 180-4): SHA-256, SHA-384 and SHA-512. `Digest` is a
 //! running hash of any `HashAlgorithm`, SHA-2 or SHA-3 (`sha3`).
 
-use core::crypto::HashAlgorithm;
+use core::collections::raw::{GcBuf, buf_new};
 use core::crypto::sha3::Keccak;
+use core::crypto::{HW_CHUNK, HW_SHA256, HashAlgorithm, hw};
 
 const K256: [u32; 64] = [
     0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32, 0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
@@ -108,6 +109,25 @@ pub(pkg) const fn compress256_words(hs: [u32; 8], m: [u32; 16]) -> [u32; 8] {
     hs
 }
 
+/// The SHA-256 compressions of the whole blocks of `s` into `hs`, on
+/// the CPU (`nabi_sha256_blocks`), `HW_CHUNK` bytes a call.
+fn compress256_hw(hs: [u32; 8], s: Slice<u8>) -> [u32; 8] {
+    let st: GcBuf<u32> = unsafe { buf_new(8) };
+    for i in 0..8 { unsafe { st[i] = hs[i]; } }
+    let (b, off, len) = unsafe { s.raw_parts() };
+    let at = 0usize;
+    while at + 64 <= len {
+        let m = if len - at < HW_CHUNK { len - at } else { HW_CHUNK };
+        unsafe { nabi_sha256_blocks(st, b, off + at, m / 64) };
+        at += m - m % 64;
+    }
+    for i in 0..8 {
+        hs[i] = unsafe { st[i] };
+        unsafe { st[i] = 0u32; }
+    }
+    hs
+}
+
 /// One SHA-512 compression of `buf` into `hs`.
 const fn compress512(hs: [u64; 8], buf: [u8; 128]) -> [u64; 8] {
     let m: [u64; 16] = [0u64; 16];
@@ -190,9 +210,20 @@ impl Sha256State {
         let h = self.h;
         let buf = self.buf;
         let n = self.n;
-        for x in s {
-            buf[n] = x;
+        let len = s.len();
+        let i = 0usize;
+        // Whole blocks past the buffered ones go to the CPU, if it can.
+        let fast = len >= 64 && (hw() & HW_SHA256) != 0;
+        while i < len {
+            if fast && n == 0 && len - i >= 64 {
+                let whole = (len - i) - (len - i) % 64;
+                h = compress256_hw(h, s[i:i + whole]);
+                i += whole;
+                continue;
+            }
+            buf[n] = s[i];
             n += 1;
+            i += 1;
             if n == 64 {
                 h = compress256(h, buf);
                 n = 0;
@@ -201,7 +232,7 @@ impl Sha256State {
         self.h = h;
         self.buf = buf;
         self.n = n;
-        self.total = self.total.wrapping_add(s.len() as u64);
+        self.total = self.total.wrapping_add(len as u64);
     }
 
     /// `update` with `b[0:len]`.

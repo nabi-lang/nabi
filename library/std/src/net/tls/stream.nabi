@@ -1,0 +1,189 @@
+// std::net::tls::stream: what a connection reads and writes its
+// records on. A `TcpStream`, or any stream type behind closures: the
+// connection does not know the type, and `Client` / `Server` stay one
+// type. A stream of `Read + Write + Close` serves the blocking methods
+// and, blocking the worker, the async ones; a stream of `AsyncRead +
+// AsyncWrite + AsyncClose` only the async ones.
+
+use bare::mem::{GcBuf, buf_new};
+use core::future::TryAsyncFuture;
+use core::io::{AsyncClose, AsyncRead, AsyncWrite, Close, IoError, IoErrorKind, Read, Write};
+use std::net::{Sock, TcpStream};
+
+type ReadFn = fn(SliceMut<u8>) throws (IoError) -> usize;
+
+type WriteFn = fn(Slice<u8>) throws (IoError);
+
+type CloseFn = fn() throws (IoError);
+
+type ReadAsyncFn = fn(SliceMut<u8>) -> TryAsyncFuture<usize, IoError>;
+
+type WriteAsyncFn = fn(Slice<u8>) -> TryAsyncFuture<(), IoError>;
+
+type CloseAsyncFn = fn() -> TryAsyncFuture<(), IoError>;
+
+/// A connection's transport. Copies share the stream.
+pub(pkg) struct Stream {
+    /// The stream, in a cell, when it is a `TcpStream`.
+    tcp: GcBuf<TcpStream> | none;
+    rd: ReadFn | none;
+    wr: WriteFn | none;
+    cl: CloseFn | none;
+    ard: ReadAsyncFn | none;
+    awr: WriteAsyncFn | none;
+    acl: CloseAsyncFn | none;
+}
+
+const fn no_sync() -> IoError {
+    IoError::new(IoErrorKind::Unsupported, "tls: the connection's stream is async only; use the *_async methods")
+}
+
+const fn no_async() -> IoError {
+    IoError::new(IoErrorKind::Unsupported, "tls: the connection's stream has no async I/O")
+}
+
+impl Stream {
+    pub(pkg) fn tcp(s: TcpStream) -> Stream {
+        // In a cell: the connection's owner closes it, not each copy.
+        let c: GcBuf<TcpStream> = unsafe { buf_new(1) };
+        unsafe { c[0] = s; }
+        Stream {
+            tcp: c,
+            rd: |b: SliceMut<u8>| -> usize { try unsafe { c[0] }.read(b) },
+            wr: |b: Slice<u8>| { try unsafe { c[0] }.write_all(b); },
+            cl: || { try unsafe { c[0] }.close(); },
+            ard: |b: SliceMut<u8>| unsafe { c[0] }.read_async(b),
+            awr: |b: Slice<u8>| unsafe { c[0] }.write_all_async(b),
+            acl: || unsafe { c[0] }.close_async(),
+        }
+    }
+
+    /// The socket, when the stream is a `TcpStream`.
+    pub(pkg) const fn sock(self) -> Sock | none {
+        match self.tcp {
+            c: GcBuf<TcpStream> => unsafe { c[0] }.raw_sock(),
+            none => none,
+        }
+    }
+
+    /// The `TcpStream`, for the caller to close.
+    pub(pkg) const fn tcp_stream(self) -> TcpStream | none {
+        match self.tcp {
+            c: GcBuf<TcpStream> => unsafe { c[0] },
+            none => none,
+        }
+    }
+
+    /// A blocking stream; its async use blocks the worker.
+    pub(pkg) fn blocking<S: Read + Write + Close>(s: S) -> Stream {
+        let cell: GcBuf<S> = unsafe { buf_new(1) };
+        unsafe { cell[0] = s; }
+        Stream {
+            tcp: none,
+            rd: |b: SliceMut<u8>| -> usize { try read_cell(cell, b) },
+            wr: |b: Slice<u8>| { try write_cell(cell, b); },
+            cl: || { try unsafe { cell[0] }.close(); },
+            ard: none,
+            awr: none,
+            acl: none,
+        }
+    }
+
+    /// An async stream; blocking use throws `Unsupported`.
+    pub(pkg) fn nonblocking<S: AsyncRead + AsyncWrite + AsyncClose>(s: S) -> Stream {
+        let cell: GcBuf<S> = unsafe { buf_new(1) };
+        unsafe { cell[0] = s; }
+        Stream {
+            tcp: none,
+            rd: none,
+            wr: none,
+            cl: none,
+            ard: |b: SliceMut<u8>| read_cell_async(cell, b),
+            awr: |b: Slice<u8>| write_cell_async(cell, b),
+            acl: || close_cell_async(cell),
+        }
+    }
+
+    pub(pkg) fn read(self, b: SliceMut<u8>) throws (IoError) -> usize {
+        let f: ReadFn = self.rd else { throw no_sync(); };
+        try f(b)
+    }
+
+    pub(pkg) fn write_all(self, b: Slice<u8>) throws (IoError) {
+        let f: WriteFn = self.wr else { throw no_sync(); };
+        try f(b);
+    }
+
+    pub(pkg) fn close(self) throws (IoError) {
+        let f: CloseFn = self.cl else { throw no_sync(); };
+        try f();
+    }
+
+    pub(pkg) async fn read_async(self, b: SliceMut<u8>) throws (IoError) -> usize {
+        if let f: ReadAsyncFn = self.ard { return try await f(b); }
+        try self.read(b) catch _ { throw no_async(); }
+    }
+
+    pub(pkg) async fn write_all_async(self, b: Slice<u8>) throws (IoError) {
+        if let f: WriteAsyncFn = self.awr {
+            try await f(b);
+            return;
+        }
+        let f: WriteFn = self.wr else { throw no_async(); };
+        try f(b);
+    }
+
+    pub(pkg) async fn close_async(self) throws (IoError) {
+        if let f: CloseAsyncFn = self.acl {
+            try await f();
+            return;
+        }
+        try self.close();
+    }
+
+    /// Whether the blocking methods work.
+    pub(pkg) const fn blocks(self) -> bool { self.rd is ReadFn }
+}
+
+fn read_cell<S: Read>(cell: GcBuf<S>, b: SliceMut<u8>) throws (IoError) -> usize {
+    // A value type keeps its state in the cell: write it back.
+    let s = unsafe { cell[0] };
+    let r = try s.read(b) catch e {
+        unsafe { cell[0] = s; }
+        throw e;
+    };
+    unsafe { cell[0] = s; }
+    r
+}
+
+fn write_cell<S: Write>(cell: GcBuf<S>, b: Slice<u8>) throws (IoError) {
+    let s = unsafe { cell[0] };
+    try s.write_all(b) catch e {
+        unsafe { cell[0] = s; }
+        throw e;
+    };
+    unsafe { cell[0] = s; }
+}
+
+async fn read_cell_async<S: AsyncRead>(cell: GcBuf<S>, b: SliceMut<u8>) throws (IoError) -> usize {
+    let s = unsafe { cell[0] };
+    let r = try await s.read_async(b) catch e {
+        unsafe { cell[0] = s; }
+        throw e;
+    };
+    unsafe { cell[0] = s; }
+    r
+}
+
+async fn write_cell_async<S: AsyncWrite>(cell: GcBuf<S>, b: Slice<u8>) throws (IoError) {
+    let s = unsafe { cell[0] };
+    try await s.write_all_async(b) catch e {
+        unsafe { cell[0] = s; }
+        throw e;
+    };
+    unsafe { cell[0] = s; }
+}
+
+async fn close_cell_async<S: AsyncClose>(cell: GcBuf<S>) throws (IoError) {
+    try await unsafe { cell[0] }.close_async();
+}

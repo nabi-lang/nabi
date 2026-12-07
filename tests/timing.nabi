@@ -4,8 +4,11 @@
 // distributions over several crop levels. |t| stays small when the time
 // does not depend on the class. The `control` probe is an early-exit
 // compare that must show a leak, so a quiet result means something.
-//   timing [scale=1]
-use core::crypto::{constant_time_eq, HashAlgorithm, Hmac, Aead, AeadAlgorithm, EcCurve, Secret};
+// The first line names the primitives on CPU instructions here
+// (`hardware aes sha256`, `hardware none`); timing.rs runs the AES and
+// SHA-256 probes again with NABI_CRYPTO_SOFT=1 when there are any.
+//   timing [scale=1] [only=prefix,prefix]
+use core::crypto::{constant_time_eq, hardware_paths, HashAlgorithm, Hmac, Aead, AeadAlgorithm, EcCurve, Secret};
 use core::crypto::{Blake2b, Blake3};
 use core::crypto::{x25519, ed25519, ecdsa, pbkdf2};
 use core::crypto::mlkem::DecapsulationKey768;
@@ -56,6 +59,7 @@ fn leak(xs: List<i64>, cls: List<bool>) -> f64 {
 /// work for both classes (choosing an input inside `op` is timed, and
 /// alone shows |t| 40). The first tenth warms caches and is dropped.
 fn probe(name: str, n: usize, prep: fn(bool, usize), op: fn(bool, usize) -> bool) {
+    if !wanted(name) { return; }
     let bits = random::bytes(n);
     let xs: List<i64> = [];
     let cls: List<bool> = [];
@@ -70,6 +74,20 @@ fn probe(name: str, n: usize, prep: fn(bool, usize), op: fn(bool, usize) -> bool
         if i >= n / 10 { xs.push(dt); cls.push(c); }
     }
     println(f"{name} {leak(xs, cls):.2} (sink {sink % 2})");
+}
+
+/// Whether `only=` lets probe `name` run (the control always does).
+fn wanted(name: str) -> bool {
+    for a in env::args() {
+        if a.starts_with("only=") {
+            if name == "control" { return true; }
+            for p in a[5:a.len()].split(",") {
+                if name.starts_with(p) { return true; }
+            }
+            return false;
+        }
+    }
+    true
 }
 
 fn arg_scale() -> usize {
@@ -106,6 +124,8 @@ fn flip(b: List<u8>, at: usize) -> List<u8> {
 fn main() {
     let k = arg_scale();
     let reps = 16usize;
+    let hw = hardware_paths();
+    println(if hw.len() == 0 { "hardware none" } else { f"hardware {hw.join(" ")}" });
 
     // Equal vs differing at the first byte: an early exit shows.
     let a = random::bytes(64);
@@ -162,6 +182,39 @@ fn main() {
     probe("aes256gcm_seal_key", 100000 * k, pick_key, |_c, _i| {
         let ae = try! Aead::new(AeadAlgorithm::Aes256Gcm, kk);
         (try! ae.seal(nonce12, "", pt)).len() > 0
+    });
+    let kk16 = random::bytes(16);
+    probe("aes128gcm_seal_key", 100000 * k, |c: bool, i: usize| { load(kk16, if c { rand_keys[i % n_keys][0:16].to_list() } else { zero_key[0:16].to_list() }); }, |_c, _i| {
+        let ae = try! Aead::new(AeadAlgorithm::Aes128Gcm, kk16);
+        (try! ae.seal(nonce12, "", pt)).len() > 0
+    });
+
+    // AES rounds on the data: all-zero blocks vs random ones, under one
+    // key; then SHA-256 (on the CPU's instructions where `hardware` names
+    // them).
+    let zero_data: List<u8> = [];
+    for _ in 0..1024 { zero_data.push(0u8); }
+    let rand_data: List<List<u8>> = [];
+    for _ in 0..n_keys { rand_data.push(random::bytes(1024)); }
+    let data = random::bytes(1024);
+    let pick_data = |c: bool, i: usize| { load(data, if c { rand_data[i % n_keys] } else { zero_data }); };
+    let ae_fixed = try! Aead::new(AeadAlgorithm::Aes128Gcm, random::bytes(16));
+    probe("aes128gcm_seal_data", 50000 * k, pick_data, |_c, _i| {
+        (try! ae_fixed.seal(nonce12, "", data)).len() > 0
+    });
+    // SHA-256 (fixed vs random, as dudect): the fixed class is one random
+    // block, not zeros. SHA-256 has no secret-dependent branch or index,
+    // and all-zero input alone moves |t| past 10 on an x86_64 VM, likely
+    // through power-dependent clocking: fewer bits flip.
+    let fixed_data = random::bytes(1024);
+    let fixed_key = random::bytes(32);
+    let pick_data_fixed = |c: bool, i: usize| { load(data, if c { rand_data[i % n_keys] } else { fixed_data }); };
+    let pick_key_fixed = |c: bool, i: usize| { load(kk, if c { rand_keys[i % n_keys] } else { fixed_key }); };
+    probe("sha256_data", 50000 * k, pick_data_fixed, |_c, _i| {
+        HashAlgorithm::Sha256.digest(data)[0] == 0u8
+    });
+    probe("sha256_hmac_key", 50000 * k, pick_key_fixed, |_c, _i| {
+        Hmac::mac(HashAlgorithm::Sha256, kk, data)[0] == 0u8
     });
 
     // Keyed hashes and PBKDF2: an all-zero key or password vs random
