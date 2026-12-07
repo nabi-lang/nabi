@@ -60,7 +60,7 @@ STW full collection.
 
 ## Protocol
 
-Phases of one evacuation, between two pauses:
+Steps of one evacuation, between two pauses:
 
 1. **Start** (`start`, a pause). The minor collection after a concurrent
    mark's lazy sweep found the heap fragmented (`evac_next`, where
