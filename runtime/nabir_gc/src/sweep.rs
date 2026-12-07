@@ -247,9 +247,14 @@ pub(crate) fn adopt_sweep(h: &mut Heap) {
     h.old_lines = SWEPT_LINES.load(Ordering::Relaxed);
     h.full_lines_at = (h.old_lines * LINE_SIZE * 2).max(MIN_HEAP);
     if SWEPT_FRAG.load(Ordering::Relaxed) {
-        // Fragmented: the next full collection stops the world and
-        // evacuates (fixing references needs every slot stable).
-        h.stw_next = true;
+        // Fragmented: with the barrier in every module, the next minor
+        // collection starts a concurrent evacuation; else the next full
+        // collection stops the world and evacuates.
+        if relocate::enabled() {
+            h.evac_next = true;
+        } else {
+            h.stw_next = true;
+        }
     }
 }
 

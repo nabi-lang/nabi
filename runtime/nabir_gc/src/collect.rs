@@ -11,6 +11,9 @@ pub fn collect() {
     if heap().marking {
         concurrent::finish(false);
     }
+    if relocate::ACTIVE.load(Ordering::Relaxed) {
+        relocate::finish();
+    }
     collect_locked(true, false);
     world::unlock();
 }
@@ -20,6 +23,9 @@ pub fn collect() {
 pub fn collect_young() {
     world::lock();
     configure(heap());
+    if relocate::ACTIVE.load(Ordering::Relaxed) {
+        relocate::finish();
+    }
     if !heap().marking {
         collect_locked(false, false);
     }
@@ -30,7 +36,9 @@ pub fn collect_young() {
 /// While a concurrent mark runs, finish it instead (no minor collection
 /// runs meanwhile). A full collection that `may_concur` marks
 /// concurrently if `NABIR_GC_CONCURRENT` says so: this pause is then a
-/// minor collection that starts the mark.
+/// minor collection that starts the mark. A concurrent evacuation is
+/// finished first (its own pause); a minor collection after a
+/// fragmented concurrent mark starts one ([`relocate`]).
 pub(crate) fn collect_locked(full: bool, may_concur: bool) {
     adopt_sweep(heap());
     if heap().marking {
@@ -39,9 +47,27 @@ pub(crate) fn collect_locked(full: bool, may_concur: bool) {
         }
         return;
     }
+    if relocate::ACTIVE.load(Ordering::Relaxed) {
+        relocate::finish();
+    }
+    let h = heap();
+    let relocate = !full
+        && core::mem::take(&mut h.evac_next)
+        && h.evac_cycle != h.cycles
+        && relocate::enabled();
     let concur = full && may_concur && wants_concurrent();
     let mut p = Pause::begin();
-    if concur {
+    if relocate {
+        mark_sweep(false);
+        p.marked = Some(mark().marked);
+        let started = relocate::start();
+        lap(Phase::Evac);
+        p.end(if started {
+            Kind::EvacStart
+        } else {
+            Kind::Minor
+        });
+    } else if concur {
         mark_sweep(false);
         // The minor's count: the mark starts from zero.
         p.marked = Some(mark().marked);
@@ -159,7 +185,8 @@ impl Pause {
         h.region_room = 0;
         let how = match kind {
             Kind::Minor | Kind::Start => Rebuild::Young,
-            Kind::Full => Rebuild::Full,
+            Kind::Full | Kind::EvacStart => Rebuild::Full,
+            Kind::EvacEnd => Rebuild::Relocated,
             Kind::Finish => Rebuild::Lazy,
         };
         rebuild_claims(h, how);
@@ -251,6 +278,9 @@ pub(crate) fn mark_sweep(full: bool) {
         h.full_at = live.saturating_mul(2).max(MIN_HEAP);
         set_full_lines_at(h);
         h.stw_next = false;
+        // Its evacuation cleared `NOEVAC`: the next concurrent one waits
+        // for the next mark.
+        h.evac_next = false;
     } else {
         h.minors += 1;
     }

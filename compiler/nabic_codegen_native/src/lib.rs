@@ -72,6 +72,9 @@ pub struct Options {
     pub opt_level: OptLevel,
     /// Panic on integer overflow.
     pub overflow_checks: bool,
+    /// `-C gc-load-barrier`: the loaded-value barrier on every heap
+    /// reference load (`Lower::load_barrier`).
+    pub load_barrier: bool,
     /// `-g`: debug info (DWARF; `CodeView` on COFF).
     pub debug: bool,
     /// Generate a REPL cell instead of a program.

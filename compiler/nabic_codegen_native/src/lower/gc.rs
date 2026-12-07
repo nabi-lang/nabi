@@ -2,6 +2,17 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
+use nabic_mir::GcSlot;
+use nabic_mir::gc_abi::{ANY_BOXED, ANY_SLOT, INTERIOR_REF, STRONG_REF};
+
+/// A slot the loaded-value barrier looks at: a precise word, an `any`,
+/// or a sum holding one.
+fn movable(s: &GcSlot) -> bool {
+    match s {
+        GcSlot::Word(_, k) => matches!(*k, STRONG_REF | INTERIOR_REF | ANY_SLOT),
+        GcSlot::Sum(_, vs) => vs.iter().any(|(_, v)| v.iter().any(movable)),
+    }
+}
 
 impl FnLower<'_, '_> {
     /// Slot `slot` of this thread's TLS block `nabi_tls`: the block's address is
@@ -405,6 +416,173 @@ impl FnLower<'_, '_> {
         }
         self.push(Inst::Jmp(ok));
         self.push(Inst::Label(ok));
+    }
+
+    /// The loaded-value barrier (`-C gc-load-barrier`): `ty` was just
+    /// loaded from heap memory `src` into `dst`. While an evacuation runs
+    /// (`nabi_tls_evac_flag`), each reference of `dst` the collector may
+    /// move goes through `nabi_gc_lvb`, which returns the address that
+    /// stays and heals the word in `src`. Ambiguous words need none: what
+    /// they reach never moves.
+    pub(crate) fn load_barrier(&mut self, ty: &MirTy, src: Mem, dst: Mem) {
+        if !self.c.load_barrier || !self.c.t.has_gc_ref(ty) {
+            return;
+        }
+        let mut slots = Vec::new();
+        if let MirTy::Union(vs, _, _) = ty {
+            // A payload loaded away from its tag: the words that hold a
+            // reference in some variant and nothing else in any other.
+            slots = self
+                .union_refs(vs)
+                .into_iter()
+                .map(|o| GcSlot::Word(o, STRONG_REF))
+                .collect();
+        } else {
+            self.c.t.gc_offsets(ty, 0, &mut slots);
+        }
+        if !slots.iter().any(movable) {
+            return;
+        }
+        let (slow, done) = self.evac_test();
+        self.push(Inst::Label(slow));
+        self.lvb_slots(&slots, src, dst);
+        self.push(Inst::Jmp(done));
+        self.push(Inst::Label(done));
+    }
+
+    /// Word offsets of a union's payload where some variant holds a
+    /// precise reference and every other variant either the same or
+    /// nothing (it ends before). Words a variant keeps data in stay
+    /// unhealed: their referents are found by the marks as ambiguous.
+    fn union_refs(&self, vs: &[(u32, MirTy)]) -> Vec<u32> {
+        let t = &self.c.t;
+        let mut refs: Vec<(u32, Vec<u32>)> = Vec::new();
+        for (_, v) in vs {
+            let mut slots = Vec::new();
+            t.gc_offsets(v, 0, &mut slots);
+            let words = slots
+                .iter()
+                .filter_map(|s| match s {
+                    GcSlot::Word(o, STRONG_REF | INTERIOR_REF) => Some(*o),
+                    GcSlot::Word(..) | GcSlot::Sum(..) => None,
+                })
+                .collect();
+            refs.push((t.size_align(v).0, words));
+        }
+        let mut out: Vec<u32> = refs.iter().flat_map(|(_, r)| r.iter().copied()).collect();
+        out.sort_unstable();
+        out.dedup();
+        out.retain(|&o| refs.iter().all(|(size, r)| r.contains(&o) || *size <= o));
+        out
+    }
+
+    /// Before an atomic update of the reference word `slot`: heal it, so
+    /// a compare sees the address that stays.
+    pub(crate) fn heal_slot(&mut self, slot: Mem) {
+        let w = self.word();
+        let (slow, done) = self.evac_test();
+        self.push(Inst::Label(slow));
+        let v = self.word_tmp();
+        self.push(Inst::Mov {
+            k: w,
+            dst: v,
+            src: V::M(slot),
+        });
+        self.lvb_word(slot, v);
+        self.push(Inst::Jmp(done));
+        self.push(Inst::Label(done));
+    }
+
+    /// A branch to a cold label taken while an evacuation runs; that
+    /// label and the one to rejoin at.
+    fn evac_test(&mut self) -> (Label, Label) {
+        let flag = self.tls(tls_abi::EVAC_FLAG);
+        let v = self.tmp_k(K::I8);
+        self.push(Inst::Mov {
+            k: K::I8,
+            dst: v,
+            src: V::M(flag),
+        });
+        let (slow, done) = (self.label(), self.label());
+        self.push(Inst::Br {
+            c: V::M(v),
+            t: slow,
+            f: done,
+        });
+        self.out.cold.push(slow);
+        (slow, done)
+    }
+
+    fn lvb_slots(&mut self, slots: &[GcSlot], src: Mem, dst: Mem) {
+        let w = self.pw() / 8;
+        for s in slots {
+            match s {
+                GcSlot::Word(o, STRONG_REF | INTERIOR_REF) => self.lvb_word(src.at(*o), dst.at(*o)),
+                // A box only when the tag says so.
+                GcSlot::Word(o, ANY_SLOT) => {
+                    let tag = self.tmp_k(K::I32);
+                    self.push(Inst::Mov {
+                        k: K::I32,
+                        dst: tag,
+                        src: V::M(dst.at(*o)),
+                    });
+                    let boxed = self.tmp_k(K::I32);
+                    self.push(Inst::Bin {
+                        op: Bin::And,
+                        k: K::I32,
+                        signed: false,
+                        dst: boxed,
+                        a: V::M(tag),
+                        b: V::I(i64::from(ANY_BOXED)),
+                    });
+                    let c = self.cmp(Cc::Ne, K::I32, false, V::M(boxed), V::I(0));
+                    let (yes, next) = (self.label(), self.label());
+                    self.push(Inst::Br { c, t: yes, f: next });
+                    self.push(Inst::Label(yes));
+                    self.lvb_word(src.at(o + w), dst.at(o + w));
+                    self.push(Inst::Jmp(next));
+                    self.push(Inst::Label(next));
+                }
+                GcSlot::Word(..) => {}
+                // The words of the variant the tag selects.
+                GcSlot::Sum(o, vs) => {
+                    let tag = self.tmp_k(K::I32);
+                    self.push(Inst::Mov {
+                        k: K::I32,
+                        dst: tag,
+                        src: V::M(dst.at(*o)),
+                    });
+                    let end = self.label();
+                    for (t, inner) in vs {
+                        if !inner.iter().any(movable) {
+                            continue;
+                        }
+                        let c = self.cmp(Cc::Eq, K::I32, false, V::M(tag), V::I(i64::from(*t)));
+                        let (yes, no) = (self.label(), self.label());
+                        self.push(Inst::Br { c, t: yes, f: no });
+                        self.push(Inst::Label(yes));
+                        self.lvb_slots(inner, src, dst);
+                        self.push(Inst::Jmp(end));
+                        self.push(Inst::Label(no));
+                    }
+                    self.push(Inst::Jmp(end));
+                    self.push(Inst::Label(end));
+                }
+            }
+        }
+    }
+
+    /// `dst = nabi_gc_lvb(&src, dst)`: the word `dst` was loaded from
+    /// the heap word `src`.
+    fn lvb_word(&mut self, src: Mem, dst: Mem) {
+        let w = self.word();
+        let at = self.word_tmp();
+        self.push(Inst::Addr { dst: at, src });
+        self.call_rt(
+            "nabi_gc_lvb",
+            &[(V::M(at), w), (V::M(dst), w)],
+            Some((dst, w)),
+        );
     }
 
     /// Whether the `len` bytes stored at `at` lie in one card.

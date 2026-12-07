@@ -88,6 +88,9 @@ pub struct BuildOptions {
     /// Integer overflow panics (`-C overflow-checks`, the manifest's
     /// profile `overflow_checks`); on unless turned off.
     pub overflow_checks: bool,
+    /// `-C gc-load-barrier`: every heap reference load goes through the
+    /// loaded-value barrier, so the collector may evacuate concurrently.
+    pub load_barrier: bool,
     /// `-L <dir>`: native library search directories, before the C
     /// driver's `LIBRARY_PATH`.
     pub lib_dirs: Vec<PathBuf>,
@@ -146,6 +149,7 @@ impl Default for BuildOptions {
             debug: false,
             repl: None,
             overflow_checks: true,
+            load_barrier: false,
             lib_dirs: Vec::new(),
             libs: Vec::new(),
             frameworks: Vec::new(),

@@ -411,7 +411,9 @@ pub(crate) fn list_block(b: usize) {
     let m = meta_of(b);
     // SAFETY: a block of the heap nobody claims now.
     let (listed, n) = unsafe { ((*m).listed, free_lines(&(*m).lines)) };
-    if listed {
+    // A concurrent evacuation's candidates and copy blocks are its own.
+    // SAFETY: as above.
+    if listed || unsafe { (*m).evac || (*m).to } {
         return;
     }
     if n == LINES {
@@ -475,6 +477,9 @@ pub(crate) enum Rebuild {
     /// waits for the lazy sweep, which lists them as it goes (the young
     /// blocks stay young: their `BLACK` lines are `TAKEN` now).
     Lazy,
+    /// After a concurrent evacuation: its candidates and copy blocks
+    /// join the lists; the young blocks stay young (unswept).
+    Relocated,
 }
 
 /// At the end of a pause (the world still stopped): the claim lists,
@@ -508,6 +513,13 @@ pub(crate) fn rebuild_claims(h: &mut Heap, how: Rebuild) {
         Rebuild::Lazy => {
             c.free.compact();
             c.recycled.clear();
+        }
+        Rebuild::Relocated => {
+            c.free.compact();
+            c.recycled.compact();
+            for b in 0..h.nblocks {
+                list_block(b);
+            }
         }
     }
     c.young.store(0, Ordering::Relaxed);
@@ -626,6 +638,7 @@ pub(crate) fn configure(h: &mut Heap) {
     h.stress = env_num(c"NABIR_GC_STRESS", false).unwrap_or(0);
     h.young = env_num(c"NABIR_GC_YOUNG", true).map_or(0, |n| n as usize);
     h.evac_always = env_choice(c"NABIR_GC_EVAC", "always").is_some();
+    relocate::configure();
     h.concurrent = match env_choice(c"NABIR_GC_CONCURRENT", "auto|always|off") {
         Some("always") => Concurrent::Always,
         Some("off") => Concurrent::Off,
@@ -707,6 +720,8 @@ pub(crate) fn init_meta(m: *mut BlockMeta, state: u8) {
         (&raw mut (*m).parse).write(0);
         (&raw mut (*m).seeded).write(false);
         (&raw mut (*m).evac).write(false);
+        (&raw mut (*m).to).write(false);
+        (&raw mut (*m).held).write(false);
         (&raw mut (*m).released).write(state != FREE);
         (&raw mut (*m).clean).write(false);
         (&raw mut (*m).listed).write(false);

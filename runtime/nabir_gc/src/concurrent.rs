@@ -160,6 +160,28 @@ extern "C" fn marker() {
     raw_lock();
     loop {
         while !ACTIVE.load(Ordering::Relaxed) {
+            // A concurrent evacuation's copies and fixes, letting a pause
+            // in; once all is done, its last pause.
+            if crate::relocate::pending() && !finishing() {
+                let c0 = sys::thread_cpu_ns() as u64;
+                let done = crate::relocate::work(finishing);
+                MARKER_CPU_NS.fetch_add(
+                    (sys::thread_cpu_ns() as u64).saturating_sub(c0),
+                    Ordering::Relaxed,
+                );
+                if done {
+                    unlock_mark();
+                    world::lock();
+                    if crate::relocate::done() {
+                        crate::relocate::finish();
+                        #[cfg(test)]
+                        crate::relocate::MARKER_ENDS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    world::unlock();
+                    raw_lock();
+                }
+                continue;
+            }
             // Between marks: the lazy sweep, a step at a time, letting a
             // pause in.
             if SWEEPING.load(Ordering::Acquire) && !FINISH.load(Ordering::Relaxed) {
@@ -211,6 +233,15 @@ extern "C" fn marker() {
             wait();
         }
     }
+}
+
+/// In the pause that starts a concurrent evacuation (mark lock held):
+/// the marker thread does its work.
+pub fn wake_relocator() {
+    if !SPAWNED.swap(true, Ordering::Relaxed) {
+        spawn_marker();
+    }
+    broadcast();
 }
 
 /// Objects one mark assist marks.

@@ -81,6 +81,7 @@ pub(crate) fn options(opts: &BuildOptions) -> nabic_codegen_native::Options {
     nabic_codegen_native::Options {
         opt_level: nabic_codegen_native::OptLevel::parse(&opts.opt_level).unwrap_or_default(),
         overflow_checks: opts.overflow_checks,
+        load_barrier: opts.load_barrier,
         debug: opts.debug,
         repl: opts.repl.clone(),
         fresh_fns: None,

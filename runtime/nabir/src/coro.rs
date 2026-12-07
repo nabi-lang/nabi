@@ -20,8 +20,11 @@ const fn payload(obj: *mut u8) -> *mut usize {
 /// `cell` is a live GC buffer whose first element is a `fn` value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nabi_fn_env(cell: *mut u8) -> *mut u8 {
-    // SAFETY: caller contract.
-    unsafe { *payload(cell).add(1) as *mut u8 }
+    // SAFETY: caller contract; the word is a precise reference.
+    unsafe {
+        let at = payload(cell).add(1);
+        nabir_gc::load_ref(at.cast(), *at as usize) as *mut u8
+    }
 }
 
 /// Make `env` the env of the `fn` value in `cell`.

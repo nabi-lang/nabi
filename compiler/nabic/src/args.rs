@@ -444,6 +444,10 @@ pub fn codegen_option(a: &mut Args, v: &str) {
         "overflow-checks=no" | "overflow-checks=off" => {
             a.overflow_checks = Some(false);
         }
+        "gc-load-barrier" | "gc-load-barrier=yes" | "gc-load-barrier=on" => {
+            a.opts.load_barrier = true;
+        }
+        "gc-load-barrier=no" | "gc-load-barrier=off" => a.opts.load_barrier = false,
         "icf" | "icf=yes" | "icf=on" => a.opts.icf = Some(true),
         "icf=no" | "icf=off" => a.opts.icf = Some(false),
         "float-reassoc" | "float-reassoc=yes" | "float-reassoc=on" => {
@@ -478,7 +482,8 @@ pub fn codegen_option(a: &mut Args, v: &str) {
                         cli::did_you_mean(key, CODEGEN, &[])
                     ),
                     "`-C` takes `overflow-checks[=yes|no]`, `icf[=yes|no]`, \
-                     `float-reassoc[=yes|no]`, `target-cpu=<cpu>`, `target-feature=+f1,-f2` or \
+                     `float-reassoc[=yes|no]`, `gc-load-barrier[=yes|no]`, \
+                     `target-cpu=<cpu>`, `target-feature=+f1,-f2` or \
                      `subsystem=console|windows`",
                 )
             }
@@ -504,10 +509,11 @@ pub fn developer_option(v: &str) {
 const DEVELOPER: [&str; 1] = ["time-passes"];
 
 /// The `-C` keys, for "did you mean".
-const CODEGEN: [&str; 6] = [
+const CODEGEN: [&str; 7] = [
     "overflow-checks",
     "icf",
     "float-reassoc",
+    "gc-load-barrier",
     "target-cpu",
     "target-feature",
     "subsystem",

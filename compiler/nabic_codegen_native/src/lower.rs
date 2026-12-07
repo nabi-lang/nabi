@@ -96,6 +96,8 @@ pub struct Ctx<'a> {
     pub overflow_checks: bool,
     /// `MirModule::float_reassoc`: a vector loop may sum floats.
     pub reassoc: bool,
+    /// `-C gc-load-barrier`.
+    pub load_barrier: bool,
     /// Above `-O0`.
     pub opt: bool,
     /// `-O<level>` (`-Os` / `-Oz`: no vector loops).

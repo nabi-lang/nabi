@@ -61,6 +61,7 @@ python3 bench/bench.py --threshold 5   # regression threshold in % (default 3)
 python3 bench/bench.py --compile --scaling --only   # the gates only (CI nightly)
 python3 bench/bench.py --pauses --only     # the GC pause gate
 python3 bench/bench.py --target-dir /tmp/t  # build elsewhere than $CARGO_TARGET_DIR / target/
+python3 bench/bench.py --flags '-C gc-load-barrier' --no-record   # more nabic flags
 ```
 
 The runner builds the release `nabic` and runtime, compiles each

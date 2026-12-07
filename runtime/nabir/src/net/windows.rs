@@ -635,7 +635,8 @@ unsafe fn wsa_bufs(bufs: *mut u8, spans: *mut u8, n: usize) -> ([WsaBuf; MAX_BUF
     for (i, w) in v.iter_mut().take(n).enumerate() {
         // SAFETY: caller contract.
         unsafe {
-            let b = *bufs.add(HEADER_SIZE).cast::<*mut u8>().add(i);
+            let at = bufs.add(HEADER_SIZE).cast::<usize>().add(i);
+            let b = nabir_gc::load_ref(at, *at) as *mut u8;
             w.buf = region(b, *word(spans, 2 * i) as usize);
             w.len = (*word(spans, 2 * i + 1) as usize).min(u32::MAX as usize) as u32;
         }

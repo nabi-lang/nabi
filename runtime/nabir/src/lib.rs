@@ -219,6 +219,29 @@ pub unsafe extern "C" fn nabi_gc_register_type(type_id: u32, scan_table: *const 
     nabir_gc::register_type(type_id, scan_table);
 }
 
+/// A module of the program registers its types: `barrier` nonzero if it
+/// was built with the loaded-value barrier (`-C gc-load-barrier`).
+/// Concurrent evacuation runs only while every module has it.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_module_barrier(barrier: u32) {
+    nabir_gc::note_module(barrier != 0);
+}
+
+/// The loaded-value barrier's slow path.
+///
+/// `v` was loaded from the reference word at `slot` while an evacuation
+/// runs (compiled code calls it when `nabi_tls_evac_flag` is set). The
+/// address to use from now on; `slot` is healed.
+///
+/// # Safety
+/// `v` is a precise reference loaded from `slot`, a word of a live GC
+/// object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nabi_gc_lvb(slot: *mut usize, v: usize) -> usize {
+    // SAFETY: caller contract.
+    unsafe { nabir_gc::load_ref(slot, v) }
+}
+
 /// `nabi_gc_register_type` of each of the `n` `ScanTable`s at `tables`,
 /// type ids `base`, `base + 1`, ...
 ///

@@ -138,7 +138,8 @@ const MAX_IOV: usize = 64;
 unsafe fn span(bufs: *mut u8, spans: *mut u8, i: usize) -> (*mut u8, usize, usize) {
     // SAFETY: caller contract.
     unsafe {
-        let b = *bufs.add(HEADER_SIZE).cast::<*mut u8>().add(i);
+        let at = bufs.add(HEADER_SIZE).cast::<usize>().add(i);
+        let b = nabir_gc::load_ref(at, *at) as *mut u8;
         (
             b,
             *word(spans, 2 * i) as usize,

@@ -181,11 +181,12 @@ fn verify(
 /// paths).
 fn salt(opts: &BuildOptions, t: &nabic_mir::TargetSpec) -> String {
     let mut s = format!(
-        "{}\nopt {}\noverflow {:?}\nreassoc {}\ndebug {}\ntarget {:016x}\n",
+        "{}\nopt {}\noverflow {:?}\nreassoc {}\nlvb {:?}\ndebug {}\ntarget {:016x}\n",
         crate::nabihir::producer(),
         opts.opt_level,
         opts.overflow_checks,
         opts.float_reassoc,
+        opts.load_barrier,
         opts.debug,
         t.hash(),
     );

@@ -24,10 +24,21 @@ pub(crate) enum Kind {
     Start,
     /// A concurrent mark's final pause.
     Finish,
+    /// A concurrent evacuation's first pause (a minor collection).
+    EvacStart,
+    /// A concurrent evacuation's last pause.
+    EvacEnd,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Minor, Self::Full, Self::Start, Self::Finish];
+    const ALL: [Self; 6] = [
+        Self::Minor,
+        Self::Full,
+        Self::Start,
+        Self::Finish,
+        Self::EvacStart,
+        Self::EvacEnd,
+    ];
 
     /// The `NABIR_GC_LOG` line's name.
     pub(crate) const fn label(self) -> &'static str {
@@ -36,6 +47,8 @@ impl Kind {
             Self::Full => "full",
             Self::Start => "minor, concurrent full mark started",
             Self::Finish => "full, concurrent",
+            Self::EvacStart => "minor, concurrent evacuation started",
+            Self::EvacEnd => "concurrent evacuation finished",
         }
     }
 
@@ -45,6 +58,8 @@ impl Kind {
             Self::Full => "full",
             Self::Start => "concurrent start",
             Self::Finish => "concurrent finish",
+            Self::EvacStart => "evacuation start",
+            Self::EvacEnd => "evacuation finish",
         }
     }
 

@@ -17,7 +17,9 @@
 //!
 //! A pause also hands the workers jobs over an index range
 //! ([`for_each_index`]: the reference fixing of an evacuation), each
-//! index taken once from a shared counter.
+//! index taken once from a shared counter; so does a concurrent
+//! evacuation ([`crate::relocate`]), with a stop test as a concurrent
+//! mark has.
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
@@ -286,7 +288,7 @@ extern "C" fn worker() {
         if join {
             let c0 = sys::thread_cpu_ns() as u64;
             if let Some((f, n)) = job {
-                claim(f, n);
+                claim(f, n, stop);
                 POOL_LOCK.lock();
                 let p = pool();
                 p.idle += 1;
@@ -391,9 +393,13 @@ fn wake() {
     WAKE_LOCK.unlock();
 }
 
-/// Run `f(i)` for the indexes of the running job not taken yet.
-fn claim(f: fn(usize), n: usize) {
+/// Run `f(i)` for the indexes of the running job not taken yet, until
+/// `stop` holds.
+fn claim(f: fn(usize), n: usize, stop: Stop) {
     loop {
+        if stopped(stop) {
+            return;
+        }
         let i = CURSOR.fetch_add(1, Ordering::Relaxed);
         if i >= n {
             return;
@@ -407,20 +413,32 @@ fn claim(f: fn(usize), n: usize) {
 /// all are done. `f` must be safe to run for different indexes at once
 /// and must not call [`crate::heap`].
 pub(crate) fn for_each_index(n: usize, f: fn(usize)) {
+    for_each_index_until(0, n, f, None);
+}
+
+/// [`for_each_index`] of `from..n`, also on the marker thread while
+/// mutators run: with `stop`, no index is taken once it holds. Every
+/// index taken is run; the first one not taken (`n` when all were).
+pub(crate) fn for_each_index_until(from: usize, n: usize, f: fn(usize), stop: Stop) -> usize {
     let w = workers();
-    if w == 0 || n < 2 {
-        (0..n).for_each(f);
-        return;
+    if w == 0 || n < from + 2 {
+        for i in from..n {
+            if stopped(stop) {
+                return i;
+            }
+            f(i);
+        }
+        return n;
     }
     wait_out();
-    CURSOR.store(0, Ordering::Relaxed);
+    CURSOR.store(from, Ordering::Relaxed);
     POOL_LOCK.lock();
     let p = pool();
     (p.active, p.idle, p.inside, p.closed) = (1, 0, 0, false);
-    (p.stop, p.job) = (None, Some((f, n)));
+    (p.stop, p.job) = (stop, Some((f, n)));
     POOL_LOCK.unlock();
     wake();
-    claim(f, n);
+    claim(f, n, stop);
     // Every thread that joined has run its last index once it idles.
     POOL_LOCK.lock();
     pool().idle += 1;
@@ -433,6 +451,7 @@ pub(crate) fn for_each_index(n: usize, f: fn(usize)) {
         POOL_COND.wait(&POOL_LOCK);
     }
     POOL_LOCK.unlock();
+    CURSOR.load(Ordering::Relaxed).min(n)
 }
 
 /// In a stop-the-world pause with the mark lock held: [`drain`] the
