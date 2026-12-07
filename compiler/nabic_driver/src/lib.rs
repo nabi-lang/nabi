@@ -81,6 +81,9 @@ pub struct CompilerConfig {
     /// Bench build (`nabic bench`): a test build whose generated `main`
     /// times the `#[bench]` function named by `argv[1]`.
     pub bench: bool,
+    /// `nabic test --coverage`: count the package's own lines
+    /// (`nabic_mir::cover`), `CompiledProject::coverage`.
+    pub coverage: bool,
     /// Keep every parsed file's AST in `CompiledProject::sources`
     /// (`nabi lint` / `nabi doc`).
     pub keep_ast: bool,
@@ -296,6 +299,9 @@ pub struct CompiledProject {
     pub files: Vec<PathBuf>,
     /// What was taken from the incremental directory.
     pub reuse: Option<Reuse>,
+    /// A `CompilerConfig::coverage` build: each counter's source path and
+    /// line, by index.
+    pub coverage: Vec<(String, u32)>,
 }
 
 #[cfg(test)]

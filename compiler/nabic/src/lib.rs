@@ -110,6 +110,9 @@ pub struct Args {
     /// `test --doc` (`Some(true)`: only the doc tests) / `--no-doc`
     /// (`Some(false)`: none); `None`: both kinds.
     pub doc_tests: Option<bool>,
+    /// `test --coverage`: count the lines the tests run
+    /// (`nabic_mir::cover`) and name each harness's map in the manifest.
+    pub coverage: bool,
     /// An `-O` level or `--release` was given.
     pub opt_set: bool,
     /// `-C overflow-checks[=yes|no]`, which beats the manifest's profiles.

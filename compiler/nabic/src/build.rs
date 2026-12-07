@@ -169,6 +169,7 @@ pub fn compile(a: &Args, pkg: &Package, mode: Mode) -> (CompileResult, String, I
     }
     session.set_test(mode == Mode::Test);
     session.set_bench(mode == Mode::Bench);
+    session.set_coverage(a.coverage && mode == Mode::Test);
     // A build lints as `check` does.
     let lints = mode != Mode::Doc;
     let library_files = a.emit.contains(&EmitKind::Expanded) || a.emit.contains(&EmitKind::Ast);
@@ -270,6 +271,12 @@ pub fn mount_library(a: &mut Args, pkg: &Package) {
     let Some(lib) = pkg.library_target() else {
         return;
     };
+    // Under `test --coverage` it compiles with the executable, so its
+    // lines count there too.
+    if a.coverage && a.cmd == "test" {
+        a.externs.push((lib_name(&lib), lib.root.clone()));
+        return;
+    }
     let archive = build_lib(a, &lib, None);
     a.externs.push((
         lib_name(&lib),

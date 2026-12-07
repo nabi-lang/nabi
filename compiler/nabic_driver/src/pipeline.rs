@@ -757,6 +757,7 @@ pub(crate) fn compile_unit_in(
         keep_failed(hir, sources);
         return Err(diags);
     }
+    let own = (config.coverage).then(|| root_own(&mut hir, own_files(&root_dir, &roots, files)));
     let mut mir = nabic_diagnostic::time("mir", || nabic_mir::lower(&hir, &config.target));
     let full = package_hashes(&root_dir, &roots, files, &lib_hashes);
     (mir.link.packages, mir.link.sha256) = split_hashes(full);
@@ -781,6 +782,7 @@ pub(crate) fn compile_unit_in(
         .max()
         .unwrap_or(0);
     plugin_facts(&mut mir, config, path);
+    let coverage = cover(&mut mir, own.as_ref(), files);
     if let Some(h) = &config.hot {
         if let Err(mut e) = crate::hot::prepare(&mut mir, h) {
             diags.append(&mut e);
@@ -812,7 +814,64 @@ pub(crate) fn compile_unit_in(
             .collect(),
         files: READ.with(std::cell::RefCell::take),
         reuse: None,
+        coverage,
     })
+}
+
+/// The ids of the user package's own files: as `package_hashes`, the
+/// closest package directory owns a file.
+fn own_files(user_dir: &Path, roots: &[LibRoot], files: &SourceMap) -> nabic_core::HashSet<u32> {
+    let mut dirs: Vec<&Path> = (roots.iter()).filter_map(|(_, r)| r.parent()).collect();
+    dirs.push(user_dir);
+    (1..=files.len())
+        .filter_map(|i| u32::try_from(i).ok())
+        .filter(|&id| {
+            files.path(id).is_some_and(|p| {
+                let p = Path::new(p);
+                dirs.iter()
+                    .filter(|d| p.starts_with(d))
+                    .max_by_key(|d| d.components().count())
+                    .is_some_and(|d| *d == user_dir)
+            })
+        })
+        .collect()
+}
+
+/// Make every function of the files `own` a root: code, run or not, so
+/// a line no test reaches counts as missed. `own`, back.
+fn root_own(hir: &mut HirModule, own: nabic_core::HashSet<u32>) -> nabic_core::HashSet<u32> {
+    let Some(roots) = &mut hir.roots else {
+        return own;
+    };
+    let unlowered: nabic_core::HashSet<_> = hir.unlowered.iter().copied().collect();
+    roots.extend(
+        (hir.functions.iter())
+            .filter(|f| f.body.is_some() && !unlowered.contains(&f.id))
+            .filter(|f| own.contains(&f.span.file))
+            .map(|f| f.id),
+    );
+    own
+}
+
+/// Count the lines of the files `own` (with `--coverage`) in `mir`
+/// (`nabic_mir::cover`): each counter's absolute path and line.
+fn cover(
+    mir: &mut nabic_mir::MirModule,
+    own: Option<&nabic_core::HashSet<u32>>,
+    files: &SourceMap,
+) -> Vec<(String, u32)> {
+    let Some(own) = own else {
+        return Vec::new();
+    };
+    let lines = nabic_mir::cover::instrument(mir, |id| own.contains(&id));
+    lines
+        .into_iter()
+        .map(|(id, line)| {
+            let p = files.path(id).unwrap_or_default();
+            let p = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
+            (p.display().to_string(), line)
+        })
+        .collect()
 }
 
 /// What a plugin's or host's descriptor carries besides the program:

@@ -1,6 +1,6 @@
 //! `JUnit` XML for `nabi test --format=junit`: a `<testsuite>` per harness
 //! executable, a `<testcase>` per test, its captured output in
-//! `<system-out>`.
+//! `<system-out>` (and a failure's body).
 
 use std::io::Write;
 use std::time::Duration;
@@ -87,11 +87,18 @@ pub fn write(out: &mut dyn Write, suites: &[Suite]) -> std::io::Result<()> {
                 End::Passed => {}
                 End::Failed(ty, why) => {
                     let why = if why.is_empty() { "failed" } else { why };
-                    writeln!(
+                    write!(
                         out,
-                        "      <failure type=\"{ty}\" message=\"{}\"/>",
+                        "      <failure type=\"{ty}\" message=\"{}\"",
                         escape(why)
                     )?;
+                    // The output again as its body: what Jenkins shows
+                    // as the failure's trace.
+                    if c.output.is_empty() {
+                        writeln!(out, "/>")?;
+                    } else {
+                        writeln!(out, ">{}</failure>", escape(&c.output))?;
+                    }
                 }
                 End::Skipped(why) if why.is_empty() => writeln!(out, "      <skipped/>")?,
                 End::Skipped(why) => {
@@ -173,7 +180,9 @@ mod tests {
         let xml = String::from_utf8(out).unwrap();
         assert!(xml.contains("tests=\"3\" failures=\"1\" errors=\"0\" skipped=\"1\""));
         assert!(xml.contains("<testcase name=\"ok\" classname=\"p-test\" time=\"0.005\"/>"));
-        assert!(xml.contains("<failure type=\"failed\" message=\"exit 1\"/>"));
+        assert!(xml.contains(
+            "<failure type=\"failed\" message=\"exit 1\">panicked at &lt;x&gt;\n</failure>"
+        ));
         assert!(xml.contains("<system-out>panicked at &lt;x&gt;\n</system-out>"));
         assert!(xml.contains("<skipped/>"));
     }

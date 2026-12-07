@@ -77,6 +77,9 @@ pub fn build_harness(a: &Args, pkg: &Package, mode: Mode) -> (PathBuf, Vec<Case>
     link_exe(a, pkg, &result, &exe, &unit);
     stage(a, "codegen + link", t);
     finished(a, started);
+    if a.coverage {
+        write_covmap(&exe, &result.coverage);
+    }
     let cases = result
         .tests
         .iter()
@@ -90,13 +93,49 @@ pub fn build_harness(a: &Args, pkg: &Package, mode: Mode) -> (PathBuf, Vec<Case>
     (exe, cases, result.files)
 }
 
+/// Where `exe`'s coverage map is: beside it, `.covmap` added.
+fn covmap(exe: &Path) -> PathBuf {
+    let mut p = exe.as_os_str().to_owned();
+    p.push(".covmap");
+    PathBuf::from(p)
+}
+
+/// Write `exe`'s coverage map: `nabicov 1`, a `file <path>` line per
+/// source file, then a `line <file> <line>` per counter, by index (the
+/// file by its place in the list). None when nothing was counted.
+fn write_covmap(exe: &Path, lines: &[(String, u32)]) {
+    let path = covmap(exe);
+    if lines.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    let mut files: Vec<&str> = Vec::new();
+    let mut body = String::new();
+    for (file, line) in lines {
+        let i = files.iter().position(|f| f == file).unwrap_or_else(|| {
+            files.push(file);
+            files.len() - 1
+        });
+        body.push_str(&format!("line {i} {line}\n"));
+    }
+    let mut m = String::from("nabicov 1\n");
+    for f in &files {
+        m.push_str(&format!("file {f}\n"));
+    }
+    m.push_str(&body);
+    if let Err(e) = std::fs::write(&path, m) {
+        fail(&format!("{}: {e}", path.display()));
+    }
+}
+
 /// Write the harness manifest `nabi` runs.
 ///
 /// Its kind and filter, the output directory (`outdir`, where `nabi bench`
 /// keeps baselines), the runner a non-host target's executables need
 /// (`runner` words, or `norunner` and why none was found), then each
-/// executable with its cases. Without `--emit-harness`, name the built
-/// executables for a human instead.
+/// executable with its coverage map (`covmap`, under `--coverage`) and
+/// its cases. Without `--emit-harness`, name the built executables for a
+/// human instead.
 pub fn write_harness_manifest(
     a: &Args,
     mode: Mode,
@@ -148,6 +187,10 @@ pub fn write_harness_manifest(
         } else {
             let exe = std::path::absolute(exe).unwrap_or_else(|_| exe.clone());
             m.push_str(&format!("exe {}\n", exe.display()));
+            let map = covmap(&exe);
+            if a.coverage && map.is_file() {
+                m.push_str(&format!("covmap {}\n", map.display()));
+            }
         }
         for c in cases {
             m.push_str(&format!("case {}\n", c.name));

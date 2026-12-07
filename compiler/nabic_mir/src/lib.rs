@@ -1,6 +1,7 @@
 //! Mid-level IR. SSA basic blocks; the last representation before
 //! native code generation. Looks at HIR only.
 
+pub mod cover;
 pub mod plugin;
 pub mod summary;
 
