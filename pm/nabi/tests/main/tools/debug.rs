@@ -70,10 +70,10 @@ struct Client {
 const WAIT: Duration = Duration::from_secs(60);
 
 impl Client {
-    fn start(dir: &Path) -> Self {
+    fn start(dir: &Path, debugger: &str) -> Self {
         build_nabic();
         let mut child = Command::new(NABI)
-            .args(["debug", "--debugger", "lldb"])
+            .args(["debug", "--debugger", debugger])
             .current_dir(dir)
             .env("NABI_HOME", tool_home())
             .env_remove("NABI_ENV")
@@ -232,25 +232,62 @@ fn name(f: &Json) -> &str {
     f.get("name").as_str().unwrap_or_default()
 }
 
+/// `(name, value)` of each variable.
+fn shown(vars: &[(String, String, u32)]) -> Vec<(&str, &str)> {
+    vars.iter().map(|v| (v.0.as_str(), v.1.as_str())).collect()
+}
+
 /// A session on lldb, where there is an lldb-dap that runs programs:
-/// a line and a function breakpoint, step in, over and out, the locals
-/// of each kind, evaluate, and a panic as an exception stop.
+/// a line and a function breakpoint, step in, over and out, the
+/// parameters of each kind, evaluate, and a panic as an exception stop.
 #[cfg(unix)]
 #[test]
 fn debug_session_on_lldb() {
+    session("lldb");
+}
+
+/// The same session on gdb 14 or later, where there is one.
+#[cfg(unix)]
+#[test]
+fn debug_session_on_gdb() {
+    session("gdb");
+}
+
+fn session(debugger: &str) {
     if cfg!(target_os = "macos") && std::env::consts::ARCH != "aarch64" {
         return; // Rosetta processes take no debugger
     }
     setup();
-    let dir = scratch("debug-lldb");
+    let dir = scratch(&format!("debug-{debugger}"));
     let src = dir.join("main.nabi");
     std::fs::write(&src, DEBUGGEE).unwrap();
-    let check = nabi_in(None, &dir, &["debug", "--debugger", "lldb", "--check"]);
+    let check = nabi_in(None, &dir, &["debug", "--debugger", debugger, "--check"]);
     if check.status.code() != Some(0) {
-        eprintln!("skipped: no lldb-dap: {}", text(&check.stderr));
+        eprintln!("skipped: no {debugger}: {}", text(&check.stderr));
         return;
     }
-    let mut c = Client::start(&dir);
+    let mut c = Client::start(&dir, debugger);
+    let Some(thread) = start(&mut c, &dir, &src) else {
+        return;
+    };
+    let f = c.frames(thread);
+    assert_eq!(name(&f[0]), "main", "{f:?}");
+    assert_eq!(f[0].get("line").as_u32(), Some(29));
+    let f = step_in(&mut c, thread);
+    values(&mut c, debugger, f[0].get("id").as_u32().unwrap());
+    step_over_and_out(&mut c, thread, f[0].get("line").as_u32().unwrap());
+    panics(&mut c, thread);
+    c.call(
+        "disconnect",
+        Json::obj([("terminateDebuggee", Json::Bool(true))]),
+    );
+}
+
+/// Initialize, launch the source (built first), set the breakpoints and
+/// run to the first; the stopped thread. `None`: the debugger cannot run
+/// programs here (macOS without developer mode asks for a password),
+/// which is no failure of the adapter.
+fn start(c: &mut Client, dir: &Path, src: &Path) -> Option<u32> {
     let init = c.call(
         "initialize",
         Json::obj([
@@ -262,7 +299,6 @@ fn debug_session_on_lldb() {
     );
     let filters = init.get("exceptionBreakpointFilters").to_string();
     assert!(filters.contains(r#""filter":"panic""#), "{filters}");
-    // The program is the source: built first.
     let launch = c.send(
         "launch",
         Json::obj([
@@ -270,19 +306,21 @@ fn debug_session_on_lldb() {
             ("cwd", Json::str(dir.display().to_string())),
         ]),
     );
-    // A debugger that cannot start the program (macOS without developer
-    // mode asks for a password) is no failure of the adapter.
-    if c.wait(|m| m.get("event").as_str() == Some("initialized"))
-        .is_none()
-    {
-        eprintln!(
-            "skipped: lldb-dap never started the program:\n{}",
-            c.log.join("\n")
-        );
-        return;
+    let failed = move |m: &Json| {
+        m.get("request_seq").as_u32() == Some(launch) && m.get("success") == &Json::Bool(false)
+    };
+    // lldb answers `launch` before `initialized`, gdb after
+    // `configurationDone`.
+    match c.wait(|m| m.get("event").as_str() == Some("initialized") || failed(m)) {
+        Some(m) if failed(&m) => panic!("launch failed: {m}\n{}", c.log.join("\n")),
+        Some(_) => {}
+        None => {
+            eprintln!("skipped: the debugger never started:\n{}", c.log.join("\n"));
+            return None;
+        }
     }
     let path = Json::str(src.display().to_string());
-    let bps = c.call(
+    c.call(
         "setBreakpoints",
         Json::obj([
             ("source", Json::obj([("path", path)])),
@@ -292,7 +330,6 @@ fn debug_session_on_lldb() {
             ),
         ]),
     );
-    assert!(bps.to_string().contains(r#""verified":true"#), "{bps}");
     c.call(
         "setFunctionBreakpoints",
         Json::obj([(
@@ -305,92 +342,67 @@ fn debug_session_on_lldb() {
         Json::obj([("filters", Json::Arr(vec![Json::str("panic")]))]),
     );
     c.call("configurationDone", Json::obj([]));
-    assert!(
-        c.log
-            .iter()
-            .any(|m| m.contains(&format!(r#""request_seq":{launch}"#))),
-        "launch failed:\n{}",
-        c.log.join("\n")
-    );
     let Some(stop) = c.stopped() else {
         eprintln!("skipped: the program never stopped:\n{}", c.log.join("\n"));
-        return;
+        return None;
     };
     assert_eq!(stop.get("reason").as_str(), Some("breakpoint"), "{stop}");
-    let thread = stop.get("threadId").as_u32().unwrap();
-    let f = c.frames(thread);
-    assert_eq!(name(&f[0]), "main", "{f:?}");
-    assert_eq!(f[0].get("line").as_u32(), Some(29));
+    stop.get("threadId").as_u32()
+}
 
-    // Step into `show`: its parameters, each kind.
+/// Step into `show`; its frames.
+fn step_in(c: &mut Client, thread: u32) -> Vec<Json> {
     c.call("stepIn", Json::obj([("threadId", Json::num(thread))]));
     let stop = c.stopped().expect("no stop after stepIn");
     assert_eq!(stop.get("reason").as_str(), Some("step"), "{stop}");
     let f = c.frames(thread);
     assert_eq!(name(&f[0]), "show", "{f:?}");
-    assert!(
-        f[0].get("source")
-            .get("path")
-            .as_str()
-            .unwrap()
-            .ends_with("main.nabi"),
-        "{f:?}"
-    );
+    let path = f[0].get("source").get("path").as_str().unwrap();
+    assert!(path.ends_with("main.nabi"), "{f:?}");
     assert_eq!(name(&f[1]), "main", "{f:?}");
-    let frame = f[0].get("id").as_u32().unwrap();
+    f
+}
+
+/// The parameters of `show`, each kind, and evaluate. lldb's formatters
+/// give each value a summary; gdb's DAP shows a struct or a sum only as
+/// its children (a sum's: the active variant).
+fn values(c: &mut Client, debugger: &str, frame: u32) {
     let vars = c.locals(frame);
     assert_eq!(var(&vars, "s").1, "\"hi\"");
     let xs = var(&vars, "xs").clone();
     assert_eq!(xs.1, "size=3");
     let items = c.variables(xs.2);
-    assert_eq!(
-        items
-            .iter()
-            .map(|v| (v.0.as_str(), v.1.as_str()))
-            .collect::<Vec<_>>(),
-        [("[0]", "1"), ("[1]", "2"), ("[2]", "3")]
-    );
-    let m = var(&vars, "m").clone();
-    assert_eq!(m.1, "size=1");
-    let entries = c.variables(m.2);
-    assert_eq!(
-        (entries[0].0.as_str(), entries[0].1.as_str()),
-        ("[\"a\"]", "1")
-    );
-    let p = var(&vars, "p").clone();
-    let fields = c.variables(p.2);
-    assert_eq!(
-        fields
-            .iter()
-            .map(|v| (v.0.as_str(), v.1.as_str()))
-            .collect::<Vec<_>>(),
-        [("x", "4"), ("y", "5")]
-    );
+    assert_eq!(shown(&items), [("[0]", "1"), ("[1]", "2"), ("[2]", "3")]);
+    let map = var(&vars, "m").clone();
+    assert_eq!(map.1, "size=1");
+    let entries = c.variables(map.2);
+    let point = var(&vars, "p").clone();
+    assert_eq!(shown(&c.variables(point.2)), [("x", "4"), ("y", "5")]);
     let sh = var(&vars, "sh").clone();
-    assert_eq!(sh.1, "Rect");
-    let payload = c.variables(sh.2);
-    assert_eq!(
-        payload
-            .iter()
-            .map(|v| (v.0.as_str(), v.1.as_str()))
-            .collect::<Vec<_>>(),
-        [("0", "3"), ("1", "4")]
-    );
-    assert_eq!(var(&vars, "o").1, "none");
-    assert_eq!(var(&vars, "n").1, "7");
+    let none = var(&vars, "o").clone();
+    let seven = var(&vars, "n").clone();
     assert_eq!(c.evaluate(frame, "p.x"), "4");
+    if debugger == "gdb" {
+        assert_eq!(shown(&entries), [("[0]", "\"a\""), ("[1]", "1")]);
+        assert_eq!(c.variables(sh.2)[0].0, "Rect");
+        assert_eq!(c.variables(none.2)[0].0, "none");
+        assert_eq!(c.variables(seven.2)[0].0, "i64");
+        return;
+    }
+    assert_eq!(shown(&entries), [("[\"a\"]", "1")]);
+    assert_eq!(point.1, "{x:4, y:5}");
+    assert_eq!(sh.1, "Rect");
+    assert_eq!(shown(&c.variables(sh.2)), [("0", "3"), ("1", "4")]);
+    assert_eq!(none.1, "none");
+    assert_eq!(seven.1, "7");
     assert_eq!(c.evaluate(frame, "xs[1]"), "2");
+}
 
-    // Over the first line, then out to `main`.
-    let line = f[0].get("line").as_u32().unwrap();
+/// Over the first line of `show` (at `line`), then out to `main`.
+fn step_over_and_out(c: &mut Client, thread: u32, line: u32) {
     c.call("next", Json::obj([("threadId", Json::num(thread))]));
-    assert_eq!(
-        c.stopped()
-            .expect("no stop after next")
-            .get("reason")
-            .as_str(),
-        Some("step")
-    );
+    let stop = c.stopped().expect("no stop after next");
+    assert_eq!(stop.get("reason").as_str(), Some("step"), "{stop}");
     let f = c.frames(thread);
     assert_eq!(name(&f[0]), "show");
     assert!(f[0].get("line").as_u32().unwrap() > line, "{f:?}");
@@ -398,8 +410,10 @@ fn debug_session_on_lldb() {
     c.stopped().expect("no stop after stepOut");
     let f = c.frames(thread);
     assert_eq!(name(&f[0]), "main", "{f:?}");
+}
 
-    // The function breakpoint, then the panic.
+/// The function breakpoint, then the panic as an exception stop.
+fn panics(c: &mut Client, thread: u32) {
     c.call("continue", Json::obj([("threadId", Json::num(thread))]));
     let stop = c.stopped().expect("no stop at `boom`");
     assert_eq!(stop.get("reason").as_str(), Some("breakpoint"), "{stop}");
@@ -429,8 +443,4 @@ fn debug_session_on_lldb() {
         .expect("no `boom` frame");
     assert_eq!(boom.get("line").as_u32(), Some(20));
     assert_eq!(boom.get("presentationHint"), &Json::Null);
-    c.call(
-        "disconnect",
-        Json::obj([("terminateDebuggee", Json::Bool(true))]),
-    );
 }

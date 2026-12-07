@@ -27,6 +27,8 @@ const PANIC_TEXT: &str = "(const char *)&nabi_debug_panic_message";
 enum Pending {
     /// The panic breakpoint was set: its number.
     PanicBreakpoint,
+    /// The panicking frame, for this held `stopped` event.
+    PanicFrame(Json),
     /// The panic's text, for this held `stopped` event.
     PanicStop(Json),
     Ignore,
@@ -249,20 +251,21 @@ fn from_adapter(shared: &Shared, input: &mut impl std::io::BufRead) {
             Some("event") => match msg.get("event").as_str() {
                 Some("initialized") => {
                     shared.to_client(&msg);
-                    let line = match shared.state().kind {
+                    let kind = shared.state().kind;
+                    let line = match kind {
                         Kind::Lldb => format!("breakpoint set -n {PANIC_FN}"),
                         Kind::Gdb => format!("break {PANIC_FN}"),
                     };
                     shared.command(&line, Pending::PanicBreakpoint);
                 }
                 Some("stopped") if is_panic(&shared.state(), &msg) => {
+                    // The text is read in the panicking frame: a debugger
+                    // evaluates in no frame before it lists them.
+                    let thread = msg.get("body").get("threadId").clone();
                     shared.request(
-                        "evaluate",
-                        Json::obj([
-                            ("expression", Json::str(PANIC_TEXT)),
-                            ("context", Json::str("watch")),
-                        ]),
-                        Pending::PanicStop(msg),
+                        "stackTrace",
+                        Json::obj([("threadId", thread), ("levels", Json::num(1))]),
+                        Pending::PanicFrame(msg),
                     );
                 }
                 Some("continued") => {
@@ -305,6 +308,26 @@ fn own_response(shared: &Shared, why: Pending, msg: &Json) {
             } else if !shared.state().panic_on {
                 shared.toggle();
             }
+        }
+        Pending::PanicFrame(stop) => {
+            let frame = match msg.get("body").get("stackFrames") {
+                Json::Arr(f) => f.first().map(|f| f.get("id").clone()),
+                _ => None,
+            };
+            let kind = shared.state().kind;
+            // gdb parses in the frame's language, Rust in the runtime.
+            let (expr, context) = match kind {
+                Kind::Lldb => (PANIC_TEXT.to_owned(), "watch"),
+                Kind::Gdb => (format!("with language c -- print {PANIC_TEXT}"), "repl"),
+            };
+            let mut args = Json::obj([
+                ("expression", Json::str(expr)),
+                ("context", Json::str(context)),
+            ]);
+            if let Some(f) = frame {
+                set(&mut args, "frameId", f);
+            }
+            shared.request("evaluate", args, Pending::PanicStop(stop));
         }
         Pending::PanicStop(mut stop) => {
             let text = c_string(result).unwrap_or_else(|| "panicked".to_owned());
@@ -368,16 +391,22 @@ fn frames(msg: &mut Json) {
     for f in frames {
         let name = f.get("name").as_str().unwrap_or_default();
         let name = strip_hash(&demangle_text(name));
-        let nabi = f
-            .get("source")
+        let src = f.get("source");
+        let ext = src
             .get("path")
             .as_str()
-            .or_else(|| f.get("source").get("name").as_str())
-            .is_some_and(|p| p.ends_with(".nabi"));
-        let runtime = name.starts_with("nabi_") || name.starts_with("nabir");
-        let no_source = matches!(f.get("source"), Json::Null);
+            .or_else(|| src.get("name").as_str())
+            .and_then(|p| std::path::Path::new(p).extension())
+            .map(std::ffi::OsStr::to_ascii_lowercase);
+        // The runtime is Rust (its frames in core:: too, once inlined);
+        // a frame without source is a system library's.
+        let runtime = name.starts_with("nabi_")
+            || name.starts_with("nabir")
+            || ext.as_ref().is_some_and(|x| x == "rs")
+            || matches!(src, Json::Null);
+        let nabi = ext.is_some_and(|x| x == "nabi");
         set(f, "name", Json::str(name));
-        if !nabi && (runtime || no_source) {
+        if !nabi && runtime {
             set(f, "presentationHint", Json::str("subtle"));
             if let Some(src) = member(f, "source") {
                 set(src, "presentationHint", Json::str("deemphasize"));
