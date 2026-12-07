@@ -1,12 +1,13 @@
 //! bare::ffi::objc::vararg - the arguments of a variadic Objective-C
 //! method, past its selector's own (`stringWithFormat:`).
 //!
-//! On arm64 Apple targets (every one Nabi builds for), a C variadic
-//! argument takes one 8-byte stack slot of its own, in order, whatever
-//! its type: integers as C's promotions make them, `float` as a
-//! `double`, pointers and objects as their address. The method's
-//! wrapper writes each argument's slot and sends the message through
-//! `objc_msgSend` declared variadic, as clang calls it.
+//! On arm64 Apple targets, a C variadic argument takes one 8-byte stack
+//! slot of its own, in order, whatever its type: integers as C's
+//! promotions make them, `float` as a `double`, pointers and objects as
+//! their address. The method's wrapper writes each argument's slot and
+//! sends the message through `objc_msgSend` declared variadic, as clang
+//! calls it. `x86_64-apple-darwin` passes them in registers by type: a
+//! variadic method is an error there.
 
 use bare::ffi::objc::{Class, Id, Object, Sel};
 use bare::mem::transmute_unchecked;

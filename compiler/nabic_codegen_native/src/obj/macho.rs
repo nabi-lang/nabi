@@ -1,5 +1,5 @@
-//! Mach-O 64 relocatable object (`MH_OBJECT`) writer, arm64:
-//! one unnamed segment, symbols local / external / undefined
+//! Mach-O 64 relocatable object (`MH_OBJECT`) writer, arm64 and
+//! `x86_64`: one unnamed segment, symbols local / external / undefined
 //! (`LC_DYSYMTAB`), and a compact unwind entry per function (plain frame
 //! pointer frames).
 
@@ -7,6 +7,8 @@ use crate::obj::{Obj, RelKind, SECTS, Sect};
 
 const MH_MAGIC_64: u32 = 0xfeed_facf;
 const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+const CPU_SUBTYPE_X86_64_ALL: u32 = 3;
 const MH_OBJECT: u32 = 1;
 const MH_SUBSECTIONS_VIA_SYMBOLS: u32 = 0x2000;
 const LC_SEGMENT_64: u32 = 0x19;
@@ -24,6 +26,9 @@ const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
 const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
 /// `UNWIND_ARM64_MODE_FRAME`: `fp` / `lr` pushed, `fp` the frame.
 const UNWIND_ARM64_MODE_FRAME: u32 = 0x0400_0000;
+/// `UNWIND_X86_64_MODE_RBP_FRAME`: `rbp` pushed and the frame, the
+/// saved registers in a row below it.
+const UNWIND_X86_64_MODE_RBP_FRAME: u32 = 0x0100_0000;
 
 const ARM64_RELOC_UNSIGNED: u32 = 0;
 const ARM64_RELOC_BRANCH26: u32 = 2;
@@ -33,6 +38,40 @@ const ARM64_RELOC_GOT_LOAD_PAGE21: u32 = 5;
 const ARM64_RELOC_GOT_LOAD_PAGEOFF12: u32 = 6;
 const ARM64_RELOC_TLVP_LOAD_PAGE21: u32 = 8;
 const ARM64_RELOC_TLVP_LOAD_PAGEOFF12: u32 = 9;
+
+const X86_64_RELOC_UNSIGNED: u32 = 0;
+const X86_64_RELOC_SIGNED: u32 = 1;
+const X86_64_RELOC_BRANCH: u32 = 2;
+const X86_64_RELOC_GOT_LOAD: u32 = 3;
+const X86_64_RELOC_TLV: u32 = 9;
+
+/// The `x86_64` compact unwind encoding of a frame whose prologue saved
+/// `regs` (`(DWARF register, offset from the CFA)`): `rbx`, `r12`-`r15`
+/// in consecutive slots below `rbp`. A frame it cannot describe keeps
+/// only `rbp`.
+fn x86_compact(regs: &[(u16, i32)]) -> u32 {
+    let Some(low) = regs.iter().map(|r| r.1 + 16).min() else {
+        return UNWIND_X86_64_MODE_RBP_FRAME;
+    };
+    let mut bits = 0;
+    for &(dw, cfa) in regs {
+        let code = match dw {
+            3 => 1,
+            12..=15 => u32::from(dw) - 10,
+            _ => return UNWIND_X86_64_MODE_RBP_FRAME,
+        };
+        let slot = (cfa + 16 - low) / 8;
+        if !(0..5).contains(&slot) {
+            return UNWIND_X86_64_MODE_RBP_FRAME;
+        }
+        bits |= code << (3 * slot);
+    }
+    let off = (-low / 8) as u32;
+    if low >= 0 || off > 0xff {
+        return UNWIND_X86_64_MODE_RBP_FRAME;
+    }
+    UNWIND_X86_64_MODE_RBP_FRAME | (off << 16) | bits
+}
 
 fn put32(b: &mut Vec<u8>, v: u32) {
     b.extend_from_slice(&v.to_le_bytes());
@@ -112,6 +151,13 @@ pub fn write(obj: &Obj) -> Vec<u8> {
             .iter()
             .map(|r| {
                 let (ty, pcrel, len) = match r.kind {
+                    // The addend in the place, counted from the field's
+                    // end: 0, as ELF's -4.
+                    RelKind::X86Call => (X86_64_RELOC_BRANCH, true, 2),
+                    RelKind::X86Pc32 => (X86_64_RELOC_SIGNED, true, 2),
+                    RelKind::X86GotLoad => (X86_64_RELOC_GOT_LOAD, true, 2),
+                    RelKind::X86Tls => (X86_64_RELOC_TLV, true, 2),
+                    RelKind::Abs64 if obj.x86 => (X86_64_RELOC_UNSIGNED, false, 3),
                     RelKind::Branch26 => (ARM64_RELOC_BRANCH26, true, 2),
                     RelKind::Page21 => (ARM64_RELOC_PAGE21, true, 2),
                     RelKind::PageOff12 => (ARM64_RELOC_PAGEOFF12, false, 2),
@@ -120,11 +166,7 @@ pub fn write(obj: &Obj) -> Vec<u8> {
                     RelKind::TlvPage21 => (ARM64_RELOC_TLVP_LOAD_PAGE21, true, 2),
                     RelKind::TlvPageOff12 => (ARM64_RELOC_TLVP_LOAD_PAGEOFF12, false, 2),
                     RelKind::Abs64 => (ARM64_RELOC_UNSIGNED, false, 3),
-                    RelKind::X86Call
-                    | RelKind::X86Pc32
-                    | RelKind::X86GotLoad
-                    | RelKind::X86Tls
-                    | RelKind::X86TlsGd
+                    RelKind::X86TlsGd
                     | RelKind::TlsDescPage21
                     | RelKind::TlsDescLd
                     | RelKind::TlsDescAdd
@@ -178,7 +220,11 @@ pub fn write(obj: &Obj) -> Vec<u8> {
             name,
             flags,
             data: sec.data.clone(),
-            align: sec.align.max(if s == Sect::Text { 2 } else { 0 }),
+            align: sec.align.max(match s {
+                Sect::Text if obj.x86 => 4,
+                Sect::Text => 2,
+                _ => 0,
+            }),
             relocs,
             addr: 0,
         });
@@ -198,7 +244,14 @@ pub fn write(obj: &Obj) -> Vec<u8> {
             ));
             put64(&mut data, 0);
             put32(&mut data, f.len);
-            put32(&mut data, UNWIND_ARM64_MODE_FRAME | f.saves.compact);
+            put32(
+                &mut data,
+                if obj.x86 {
+                    x86_compact(&f.saves.regs)
+                } else {
+                    UNWIND_ARM64_MODE_FRAME | f.saves.compact
+                },
+            );
             put64(&mut data, 0);
             put64(&mut data, 0);
         }
@@ -336,8 +389,13 @@ pub fn write(obj: &Obj) -> Vec<u8> {
 
     let mut b = Vec::new();
     put32(&mut b, MH_MAGIC_64);
-    put32(&mut b, CPU_TYPE_ARM64);
-    put32(&mut b, 0);
+    if obj.x86 {
+        put32(&mut b, CPU_TYPE_X86_64);
+        put32(&mut b, CPU_SUBTYPE_X86_64_ALL);
+    } else {
+        put32(&mut b, CPU_TYPE_ARM64);
+        put32(&mut b, 0);
+    }
     put32(&mut b, MH_OBJECT);
     put32(&mut b, 4);
     put32(&mut b, sizeofcmds);

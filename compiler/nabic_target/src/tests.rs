@@ -98,6 +98,13 @@ fn builtin_properties() {
         (mac.os.as_str(), mac.runtime_lib().as_str()),
         ("macos", "libnabir.a")
     );
+    let intel = t("x86_64-apple-darwin");
+    assert_eq!(intel.c_triple(), "x86_64-apple-macosx10.12");
+    assert_eq!(
+        (intel.c_abi, intel.pre_link_args.join(" ").as_str()),
+        (CAbi::X86_64SysV, "-arch x86_64")
+    );
+    assert!(intel.native_backend && !intel.repl);
     let musl = t("aarch64-unknown-linux-musl");
     assert_eq!(
         (musl.c_target.as_str(), musl.libc),
@@ -157,8 +164,9 @@ fn target_unavailable_says_why() {
     }
     for (name, want) in [
         (
-            "x86_64-apple-darwin",
-            "target `x86_64-apple-darwin` is not supported (Intel Macs); use `aarch64-apple-darwin`",
+            "x86_64-apple-ios",
+            "target `x86_64-apple-ios` is not supported (the iOS simulator on Intel Macs); use \
+             `aarch64-apple-ios-sim`",
         ),
         (
             "armv7-linux-androideabi",
@@ -195,6 +203,11 @@ fn in_progress_targets_are_refused() {
         "target `aarch64-apple-ios` (iOS devices) is in progress: it is not tested on real \
          hardware yet and comes in a later release; for now build for the simulator with \
          `--target aarch64-apple-ios-sim`"
+    );
+    let e = TargetSpec::resolve(Some("x86_64-apple-darwin")).unwrap_err();
+    assert!(
+        e.starts_with("target `x86_64-apple-darwin` (Intel Macs) is in progress"),
+        "{e}"
     );
     let e = TargetSpec::resolve(Some("s390x-unknown-linux-gnu")).unwrap_err();
     assert!(

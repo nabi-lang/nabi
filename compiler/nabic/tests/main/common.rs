@@ -483,7 +483,8 @@ pub fn target_pointer_width() -> u32 {
 /// through qemu-user, where some syscalls (zerocopy, process and signal
 /// details) are not faithfully emulated. `x86_64` also runs `i686`
 /// natively, and an `aarch64` Linux host with `AArch32` (`CONFIG_COMPAT`)
-/// `armv7` when nothing stands in for it (see [`aarch32_native`]); every
+/// `armv7` when nothing stands in for it (see [`aarch32_native`]), and
+/// Apple silicon `x86_64` macOS through Rosetta 2 ([`rosetta`]); every
 /// other arch mismatch is emulated. wasm runs under its own engine and
 /// is not counted here.
 pub fn emulated() -> bool {
@@ -493,7 +494,16 @@ pub fn emulated() -> bool {
         return false;
     }
     let host = std::env::consts::ARCH;
-    !(arch == host || (host == "x86_64" && arch == "i686") || aarch32_native(host, arch))
+    !(arch == host
+        || (host == "x86_64" && arch == "i686")
+        || aarch32_native(host, arch)
+        || rosetta(host, &t))
+}
+
+/// `x86_64-apple-darwin` executables run under Rosetta 2 on this Apple
+/// silicon Mac: translated code, the system calls the kernel's own.
+fn rosetta(host: &str, t: &str) -> bool {
+    host == "aarch64" && t == "x86_64-apple-darwin" && cfg!(target_os = "macos")
 }
 
 /// `armv7` executables run on this `aarch64` Linux host's own cores:

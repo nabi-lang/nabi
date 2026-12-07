@@ -556,6 +556,7 @@ fn reloc(
                 }
                 RelKind::X86Pc32 => mem(text, &format!("{n}{}", plus(k)))?,
                 RelKind::X86GotLoad => mem(text, &format!("{n}@GOTPCREL{}", plus(k)))?,
+                RelKind::X86Tls if macho => mem(text, &format!("{n}@TLVP{}", plus(k)))?,
                 RelKind::X86Tls => mem(text, &format!("{n}@GOTTPOFF{}", plus(k)))?,
                 RelKind::X86SecRel => mem(text, &format!("{n}@SECREL32{}", plus(inplace)))?,
                 RelKind::I386GotOff => mem(text, &format!("{n}@GOTOFF{}", plus(inplace)))?,

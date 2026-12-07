@@ -3,7 +3,7 @@
 //! `__compact_unwind` and `__eh_frame` into unwind records.
 
 use crate::bytes::{cstr, name16, u16le, u32le, u64le};
-use crate::macho::{Link, a64, unwind};
+use crate::macho::{Link, a64, unwind, x64};
 use crate::symtab::{Atom, AtomId, Def, Fetch, Reloc, SymId, Target};
 
 pub const S_ZEROFILL: u32 = 0x1;
@@ -476,7 +476,7 @@ pub fn parse(
         if s.nreloc == 0 || !matches!(s.kind, Kind::Atoms) {
             continue;
         }
-        let relocs = read_relocs(d, s, &refs, &file, &name)?;
+        let relocs = read_relocs(d, s, &refs, &file, &name, link.x86())?;
         // Every extern target is in this file's symbol table, referenced
         // (and fetched) there already.
         for (atom, r) in relocs {
@@ -585,22 +585,28 @@ fn read_relocs(
     refs: &[SymRef],
     file: &ObjFile,
     name: &str,
+    x86: bool,
 ) -> Result<Vec<(AtomId, Reloc)>, String> {
     let raw = raw_relocs(d, s);
     let mut out = Vec::with_capacity(raw.len());
     let mut addend: i64 = 0;
     let mut sub: Option<(Target, i64)> = None;
+    let subtractor = if x86 {
+        x64::RELOC_SUBTRACTOR
+    } else {
+        a64::SUBTRACTOR
+    };
     for r in &raw {
         if r.addr & 0x8000_0000 != 0 {
             return Err(format!("{name}: scattered relocations are not supported"));
         }
         match r.ty {
-            a64::ADDEND => {
+            a64::ADDEND if !x86 => {
                 // 24-bit signed.
                 addend = i64::from(((r.sym << 8) as i32) >> 8);
                 continue;
             }
-            a64::SUBTRACTOR => {
+            t if t == subtractor => {
                 if !r.ext {
                     return Err(format!(
                         "{name}: section-relative SUBTRACTOR is not supported"
@@ -617,6 +623,10 @@ fn read_relocs(
                 r.addr, s.seg, s.name
             ));
         };
+        if x86 && r.ty != x64::RELOC_UNSIGNED {
+            out.push((atom, x86_pcrel(d, s, r, at, refs, file, name)?));
+            continue;
+        }
         let is_data = r.ty == a64::UNSIGNED;
         let inl = if is_data {
             inline(d, s.offset as usize + r.addr as usize, r.len)
@@ -653,6 +663,50 @@ fn read_relocs(
         addend = 0;
     }
     Ok(out)
+}
+
+/// An `x86_64` PC-relative relocation at atom offset `at`: its addend
+/// the place's value, from the field's end ([`x64`]).
+fn x86_pcrel(
+    d: &[u8],
+    s: &InSect,
+    r: &RawReloc,
+    at: u64,
+    refs: &[SymRef],
+    file: &ObjFile,
+    name: &str,
+) -> Result<Reloc, String> {
+    let (kind, past) = x64::pcrel_kind(r.ty)
+        .filter(|_| r.pcrel && r.len == 2)
+        .ok_or_else(|| {
+            format!(
+                "{name}: x86_64 relocation type {} in {},{} is not supported",
+                r.ty, s.seg, s.name
+            )
+        })?;
+    let inl = inline(d, s.offset as usize + r.addr as usize, 2);
+    let (target, addend) = if r.ext {
+        sym_target(refs, r.sym, inl, name)?
+    } else if kind == x64::SIGNED || kind == x64::BRANCH {
+        // The place points at the target from the instruction's end.
+        let to = s.addr + u64::from(r.addr) + 4;
+        let (t, off) = addr_target(file, r.sym, to.wrapping_add((inl + past) as u64), name)?;
+        (t, off - past)
+    } else {
+        return Err(format!(
+            "{name}: section-relative x86_64 relocation type {} is not supported",
+            r.ty
+        ));
+    };
+    Ok(Reloc {
+        off: at as u32,
+        kind,
+        len: r.len,
+        pcrel: true,
+        target,
+        addend,
+        sub: None,
+    })
 }
 
 /// The first compile unit's source file: `DW_AT_name` under

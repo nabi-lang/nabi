@@ -7,7 +7,7 @@
 
 use crate::bytes::u32le;
 use crate::macho::object::{ObjFile, SymRef, addr_target, inline, raw_relocs, sym_target};
-use crate::macho::{Link, a64};
+use crate::macho::{Link, a64, x64};
 use crate::symtab::{AtomId, Def, Target};
 use nabic_core::HashMap;
 use nabic_core::leb::{read_sleb, read_uleb};
@@ -169,9 +169,15 @@ pub fn read_eh_frame(
         .ok_or_else(|| format!("{name}: __eh_frame out of bounds"))?;
     let mut rels: HashMap<u32, EhRel> = HashMap::default();
     let mut minus = None;
+    // Each architecture's SUBTRACTOR and pointer to a GOT slot.
+    let (subtractor, to_got) = if link.x86() {
+        (x64::RELOC_SUBTRACTOR, x64::RELOC_GOT)
+    } else {
+        (a64::SUBTRACTOR, a64::POINTER_TO_GOT)
+    };
     for r in raw_relocs(d, s) {
         match r.ty {
-            a64::SUBTRACTOR => minus = Some(r.sym),
+            t if t == subtractor => minus = Some(r.sym),
             a64::UNSIGNED if r.ext => {
                 let e = match minus.take() {
                     Some(m) => EhRel::Diff {
@@ -182,7 +188,7 @@ pub fn read_eh_frame(
                 };
                 rels.insert(r.addr, e);
             }
-            a64::POINTER_TO_GOT => {
+            t if t == to_got => {
                 rels.insert(r.addr, EhRel::Got { sym: r.sym });
             }
             _ => {

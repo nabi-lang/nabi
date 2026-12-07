@@ -28,6 +28,7 @@ pub const BUILTIN: &[&str] = &[
     "x86_64-linux-android",
     "aarch64-apple-ios",
     "aarch64-apple-ios-sim",
+    "x86_64-apple-darwin",
 ];
 
 /// The environment variable that lets `--target` take an in-progress
@@ -67,6 +68,12 @@ const IN_PROGRESS: &[(&str, &str, &str)] = &[
         "riscv32imac-unknown-none-elf",
         "32-bit RISC-V bare metal",
         "no supported target stands in for it yet",
+    ),
+    // Tested under Rosetta 2 only.
+    (
+        "x86_64-apple-darwin",
+        "Intel Macs",
+        "for now build for Apple silicon Macs with `--target aarch64-apple-darwin`",
     ),
 ];
 
@@ -120,11 +127,6 @@ const NOT_SUPPORTED: &[(&str, &str, Option<&str>)] = &[
         "x86_64-apple-ios",
         "the iOS simulator on Intel Macs",
         Some("aarch64-apple-ios-sim"),
-    ),
-    (
-        "x86_64-apple-darwin",
-        "Intel Macs",
-        Some("aarch64-apple-darwin"),
     ),
 ];
 
@@ -420,6 +422,16 @@ pub fn spec(name: &str) -> Option<TargetSpec> {
                 ..t
             }
         }
+        // Intel Macs, macOS 10.12 and later (the runtime's floor, as
+        // Rust's); no session host.
+        "x86_64-apple-darwin" => TargetSpec {
+            c_target: s("x86_64-apple-macosx"),
+            deployment_target: s("10.12"),
+            arch: s("x86_64"),
+            pre_link_args: v(&["-arch", "x86_64"]),
+            repl: false,
+            ..x86_64(apple(name))
+        },
         // A9 and later devices; the simulator runs on Apple silicon.
         "aarch64-apple-ios" => ios(name, "", "apple-a7"),
         "aarch64-apple-ios-sim" => ios(name, "sim", "apple-m1"),

@@ -1,6 +1,6 @@
 //! nabi's own linker: a format-neutral core (archives, symbol
-//! resolution, dead stripping, layout), the Mach-O arm64 backend for
-//! macOS executables, the ELF backend for `x86_64` / aarch64 / i686 / armv7 /
+//! resolution, dead stripping, layout), the Mach-O arm64 and `x86_64`
+//! backend for macOS executables, the ELF backend for `x86_64` / aarch64 / i686 / armv7 /
 //! riscv64 Linux ones (glibc and musl), powerpc64le and s390x Linux ones
 //! (glibc), `x86_64` FreeBSD ones and riscv32 images without an OS, and
 //! the COFF backend for `x86_64` / arm64 / i686 Windows ones and the wasm
@@ -31,9 +31,13 @@ use std::path::Path;
 #[must_use]
 pub fn links(t: &TargetSpec) -> bool {
     match t.object_format {
-        ObjectFormat::MachO => {
-            t.arch == "aarch64" && nabic_target::apple::Platform::of(t).is_some()
-        }
+        ObjectFormat::MachO => match nabic_target::apple::Platform::of(t) {
+            Some(nabic_target::apple::Platform::MacOs) => {
+                matches!(t.arch.as_str(), "aarch64" | "x86_64")
+            }
+            Some(_) => t.arch == "aarch64",
+            None => false,
+        },
         ObjectFormat::Elf => match t.os.as_str() {
             "linux" => match t.arch.as_str() {
                 "x86_64" | "aarch64" | "x86" | "arm" | "riscv64" => {

@@ -430,6 +430,21 @@ impl FnLower<'_, '_> {
         dst: Option<Mem>,
     ) {
         let t = self.c.t;
+        // x86_64 Apple: a message whose result is returned in memory is
+        // sent by objc_msgSend_stret, which takes the result's address
+        // first.
+        let callee = match callee {
+            Callee::Sym(s)
+                if abi.ret == RetAbi::Sret
+                    && self.c.obj.x86
+                    && !self.c.obj.elf
+                    && !self.c.obj.coff
+                    && self.c.obj.syms[s as usize].name == "objc_msgSend" =>
+            {
+                Callee::Sym(self.c.sym("objc_msgSend_stret"))
+            }
+            c => c,
+        };
         let str_ty = MirTy::Prim(PrimTy::Str);
         let mut shapes: Vec<Shape> = Vec::new();
         let mut srcs: Vec<Vec<V>> = Vec::new();

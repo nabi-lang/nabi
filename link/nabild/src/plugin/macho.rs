@@ -1,6 +1,6 @@
 //! Mach-O links as plugin linking sees them.
 
-use crate::macho::{Link, object};
+use crate::macho::{Link, object, x64};
 use crate::plugin::{Image, Use};
 use crate::symtab::{Atom, AtomId, Fetch, SymbolTable};
 
@@ -44,6 +44,15 @@ impl Image for Link {
     }
 
     fn classify(&self, kind: u16) -> Use {
+        if self.x86() {
+            return match kind {
+                // The slot's contents, as the `mov` loads them.
+                x64::GOT_LOAD => Use::Got(x64::SIGNED),
+                x64::GOT => Use::BadGot,
+                x64::TLV => Use::Tls,
+                _ => Use::Plain,
+            };
+        }
         match kind {
             ARM64_RELOC_GOT_LOAD_PAGE21 => Use::Got(ARM64_RELOC_PAGE21),
             ARM64_RELOC_GOT_LOAD_PAGEOFF12 => Use::Got(ARM64_RELOC_PAGEOFF12),

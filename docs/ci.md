@@ -233,7 +233,10 @@ The sharded jobs split the corpora with `NABI_TEST_SHARD=i/n`, as ci.yml's `corp
 one test, which nextest's `--partition` cannot split.
 
 Not in CI: `riscv32imac-unknown-none-elf` (in progress; 29 of its cases are expected to fail: they need a C library;
-the cases marked `// needs: os` (a clock, time zones, environment variables, an entropy source) are skipped), the
+the cases marked `// needs: os` (a clock, time zones, environment variables, an entropy source) are skipped),
+`x86_64-apple-darwin` (in progress; its corpora at `-O0` and `-O2` under Rosetta 2 on an Apple silicon Mac:
+`targets/build.sh x86_64-apple-darwin`, then `NABI_TEST_TARGET=x86_64-apple-darwin NABI_TEST_RUNNER="arch -x86_64"`;
+a nightly lane needs an Intel macOS runner or Rosetta on the arm64 ones, neither in use here), the
 workspace tests on the FreeBSD host (`cargo test --workspace` in the FreeBSD VM: GitHub has no FreeBSD runner, and
 a VM build of every test binary does not fit a nightly job), the `-O0` byte-identity and `-O2` / `-O2 -g` code-identity checks against a baseline
 compiler, and the benchmarks. These run on the maintainers' test machines before a release.
