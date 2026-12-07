@@ -1,0 +1,106 @@
+// needs: threads
+// expect-exit: 0
+// gc-stress: 300
+// run-env: NABIR_GC_CONCURRENT=always
+// run-env: NABIR_GC_WORKERS=4
+// run-env: NABIR_GC_YOUNG=2097152
+// expect-stdout:
+// threads 6 ok
+
+// Six threads move strings between old lists (a pop leaves the old
+// value only in the snapshot the barrier logs), replace whole lists and
+// grow new ones while concurrent marks run on the marker and the
+// parallel markers; every list is checked against its shadow of ids
+// after each round of moves.
+use std::thread;
+
+fn name(seed: i64, id: i64) -> str { return f"{seed}:{id}"; }
+
+fn check(seed: i64, lists: List<List<str>>, ids: List<List<i64>>) -> i64 {
+    let bad: i64 = 0;
+    for i in 0..lists.len() {
+        if lists[i].len() != ids[i].len() {
+            bad += 1;
+            continue;
+        }
+        for k in 0..lists[i].len() {
+            if lists[i][k] != name(seed, ids[i][k]) { bad += 1; }
+        }
+    }
+    return bad;
+}
+
+fn worker(seed: i64) -> i64 {
+    let n: i64 = 256;
+    let lists: List<List<str>> = [];
+    let ids: List<List<i64>> = [];
+    let next: i64 = 0;
+    for _ in 0..n {
+        let l: List<str> = [];
+        let d: List<i64> = [];
+        for _ in 0..8 {
+            l.push(name(seed, next));
+            d.push(next);
+            next += 1;
+        }
+        lists.push(l);
+        ids.push(d);
+    }
+    let bad: i64 = 0;
+    let x: i64 = seed * 7919 + 1;
+    for r in 0..40000 {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        let a = (x % n) as usize;
+        let b = ((x / 256) % n) as usize;
+        let op = (x / 65536) % 8;
+        if op < 5 {
+            // The last string of `a` moves to `b`.
+            if let s: str = lists[a].pop() {
+                lists[b].push(s);
+            }
+            if let id: i64 = ids[a].pop() {
+                ids[b].push(id);
+            }
+        } else if op == 5 {
+            // `b` is replaced by a new list of every other string.
+            let nl: List<str> = [];
+            let nd: List<i64> = [];
+            for k in 0..ids[b].len() {
+                if k % 2 == 0 {
+                    nl.push(lists[b][k]);
+                    nd.push(ids[b][k]);
+                }
+            }
+            lists[b] = nl;
+            ids[b] = nd;
+        } else {
+            lists[a].push(name(seed, next));
+            ids[a].push(next);
+            next += 1;
+            if ids[a].len() > 32 {
+                lists[a].truncate(16);
+                ids[a].truncate(16);
+            }
+        }
+        let junk: List<i64> = [r, r + 1, r + 2];
+        if junk[2] != r + 2 { bad += 1; }
+        if r % 4000 == 0 { bad += check(seed, lists, ids); }
+    }
+    return bad + check(seed, lists, ids);
+}
+
+fn main() -> i32 {
+    let hs: List<thread::JoinHandle<i64>> = [];
+    for t in 0..6 {
+        let seed = t;
+        hs.push(thread::spawn(|| worker(seed)));
+    }
+    let bad: i64 = 0;
+    for h in hs { bad += try! h.join(); }
+    if bad != 0 {
+        println(f"bad {bad}");
+        return 1;
+    }
+    println("threads 6 ok");
+    return 0;
+}

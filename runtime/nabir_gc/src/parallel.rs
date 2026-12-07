@@ -1,16 +1,28 @@
-//! Parallel marking in stop-the-world pauses: worker threads drain the
-//! mark stack beside the collector. Each marks from a stack of its own
-//! and shares with the others through one locked pool (the collector's
-//! stack, handed over for the phase); the mark ends when the pool is
-//! empty and every marker idles. Marking itself is already safe to
-//! run on several threads: mark bits are set with `fetch_or`, start
-//! bits atomically, and a block's lines are parsed by one marker while
-//! the others wait ([`crate::object_in`]).
+//! Parallel marking: worker threads drain the mark stack beside the
+//! thread that owns it, in stop-the-world pauses ([`drain_parallel`])
+//! and in concurrent marks ([`drain_concurrent`]). Each marks from a
+//! stack of its own and shares with the others through one locked pool
+//! (the owner's stack, handed over for the phase); the phase ends when
+//! the pool is empty and every marker idles. Marking itself is already
+//! safe to run on several threads: mark bits are set with `fetch_or`,
+//! start bits atomically, and a block's lines are parsed by one marker
+//! while the others wait ([`crate::object_in`]).
+//!
+//! A concurrent phase also ends early once a pause wants the mark lock
+//! (its stop test): each marker looks at the test every [`STEP`]
+//! objects, puts what it still holds back into the pool and idles; the
+//! owner takes the pool back as its mark stack, so nothing queued is
+//! lost. A phase runs only under the mark lock, so phases never overlap
+//! and the workers' slots belong to one phase at a time.
+//!
+//! A pause also hands the workers jobs over an index range
+//! ([`for_each_index`]: the reference fixing of an evacuation), each
+//! index taken once from a shared counter.
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
 
-/// Marking threads besides the collector, at most.
+/// Worker threads besides the collector, at most.
 const WORKERS_MAX: usize = 7;
 /// Queued objects from which a pause marks in parallel (fewer:
 /// waking the workers costs more than it saves).
@@ -21,6 +33,26 @@ const PARALLEL_MIN_STRESS: usize = 64;
 /// its own stack past which it gives half to an idle one.
 const GRAB: usize = 1024;
 const SHARE: usize = 4096;
+/// Objects a concurrent marker marks between two looks at its stop test.
+const STEP: usize = 256;
+
+/// What ends a phase early: nothing in a pause; in a concurrent mark, a
+/// test that holds once a pause waits for the mark lock.
+pub(crate) type Stop = Option<fn() -> bool>;
+
+/// Tests: concurrent phases the workers were woken for.
+#[cfg(test)]
+pub(crate) static CONCURRENT_PHASES: AtomicUsize = AtomicUsize::new(0);
+
+/// Worker threads (started on first use).
+#[cfg(test)]
+pub(crate) fn worker_count() -> usize {
+    workers()
+}
+
+fn stopped(stop: Stop) -> bool {
+    stop.is_some_and(|s| s())
+}
 
 /// A marker's own stack, counts and lists.
 pub(crate) struct Worker {
@@ -121,12 +153,13 @@ impl Out for Worker {
     }
 }
 
-/// The shared pool, guarded by [`POOL_LOCK`]: the collector's mark stack
+/// The shared pool, guarded by [`POOL_LOCK`]: the owner's mark stack
 /// for the phase; how many markers joined it, and how many of those
 /// idle; the workers still inside it; whether it ended (a worker that
-/// wakes late stays out). The phase ends once every marker that joined
-/// idles with the pool empty, so a worker the OS runs late delays
-/// nothing.
+/// wakes late stays out); its stop test; or, instead of a mark, the job
+/// of an [`for_each_index`] phase. The phase ends once every thread
+/// that joined idles with the pool empty (or stopped), so a worker the
+/// OS runs late delays nothing.
 struct Pool {
     stack: *mut *mut u8,
     len: usize,
@@ -135,6 +168,8 @@ struct Pool {
     idle: usize,
     inside: usize,
     closed: bool,
+    stop: Stop,
+    job: Option<(fn(usize), usize)>,
 }
 
 impl Pool {
@@ -163,12 +198,16 @@ static POOL: Global<Pool> = Global(UnsafeCell::new(Pool {
     idle: 0,
     inside: 0,
     closed: true,
+    stop: None,
+    job: None,
 }));
 static POOL_LOCK: sys::Lock = sys::Lock::new();
 /// Idle markers sleep on it until work is shared or the phase ends.
 static POOL_COND: sys::Cond = sys::Cond::new();
 /// `Pool::idle`, for a busy marker to see without the lock.
 static IDLE: AtomicUsize = AtomicUsize::new(0);
+/// The next index of the running [`for_each_index`] job.
+static CURSOR: AtomicUsize = AtomicUsize::new(0);
 
 fn pool() -> &'static mut Pool {
     // SAFETY: callers hold `POOL_LOCK`; no caller keeps the reference
@@ -223,7 +262,7 @@ fn workers() -> usize {
     started
 }
 
-/// A worker thread: marks in every phase from its start on.
+/// A worker thread: takes part in every phase from its start on.
 extern "C" fn worker() {
     let i = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
     WAKE_LOCK.lock();
@@ -238,13 +277,33 @@ extern "C" fn worker() {
         POOL_LOCK.lock();
         let p = pool();
         let join = !p.closed;
+        let (stop, job) = (p.stop, p.job);
         if join {
             p.active += 1;
             p.inside += 1;
         }
         POOL_LOCK.unlock();
         if join {
-            work(slot(i));
+            let c0 = sys::thread_cpu_ns() as u64;
+            if let Some((f, n)) = job {
+                claim(f, n);
+                POOL_LOCK.lock();
+                let p = pool();
+                p.idle += 1;
+                if p.idle == p.active {
+                    POOL_COND.broadcast();
+                }
+                POOL_LOCK.unlock();
+            } else {
+                work(slot(i), stop);
+            }
+            // Concurrent marking time counts as the marker's.
+            if stop.is_some() {
+                MARKER_CPU_NS.fetch_add(
+                    (sys::thread_cpu_ns() as u64).saturating_sub(c0),
+                    Ordering::Relaxed,
+                );
+            }
             POOL_LOCK.lock();
             pool().inside -= 1;
             POOL_LOCK.unlock();
@@ -253,16 +312,41 @@ extern "C" fn worker() {
     }
 }
 
-/// Mark until the pool is empty and every marker idles.
-fn work(w: &mut Worker) {
+/// Mark until the pool is empty and every marker idles, or until the
+/// stop test holds: then what this marker holds goes back to the pool.
+fn work(w: &mut Worker, stop: Stop) {
     loop {
-        drain_into(w, usize::MAX);
+        let quit = match stop {
+            None => {
+                drain_into(w, usize::MAX);
+                false
+            }
+            Some(s) => loop {
+                drain_into(w, STEP);
+                if s() {
+                    break true;
+                }
+                if w.len == 0 {
+                    break false;
+                }
+            },
+        };
         POOL_LOCK.lock();
         let p = pool();
-        if p.len == 0 {
+        if quit {
+            while let Some(o) = w.pop() {
+                p.push(o);
+            }
+        }
+        if p.len == 0 || quit {
             p.idle += 1;
             IDLE.store(p.idle, Ordering::Relaxed);
-            while p.len == 0 {
+            // The pool anew after each wait: others change it meanwhile.
+            loop {
+                let p = pool();
+                if p.len > 0 && !stopped(stop) {
+                    break;
+                }
                 if p.closed || p.idle == p.active {
                     p.closed = true;
                     POOL_COND.broadcast();
@@ -271,9 +355,11 @@ fn work(w: &mut Worker) {
                 }
                 POOL_COND.wait(&POOL_LOCK);
             }
+            let p = pool();
             p.idle -= 1;
             IDLE.store(p.idle, Ordering::Relaxed);
         }
+        let p = pool();
         let take = p.len.min(GRAB);
         for _ in 0..take {
             p.len -= 1;
@@ -284,17 +370,95 @@ fn work(w: &mut Worker) {
     }
 }
 
+/// A worker of the last phase may still be on its way out: wait for it.
+fn wait_out() {
+    loop {
+        POOL_LOCK.lock();
+        let left = pool().inside;
+        POOL_LOCK.unlock();
+        if left == 0 {
+            return;
+        }
+        sys::yield_now();
+    }
+}
+
+/// Wake the workers for a new phase.
+fn wake() {
+    WAKE_LOCK.lock();
+    PHASE.fetch_add(1, Ordering::Release);
+    WAKE.broadcast();
+    WAKE_LOCK.unlock();
+}
+
+/// Run `f(i)` for the indexes of the running job not taken yet.
+fn claim(f: fn(usize), n: usize) {
+    loop {
+        let i = CURSOR.fetch_add(1, Ordering::Relaxed);
+        if i >= n {
+            return;
+        }
+        f(i);
+    }
+}
+
+/// In a stop-the-world pause with the mark lock held: `f(i)` for every
+/// `i < n`, each once, on the collector and the workers; returns when
+/// all are done. `f` must be safe to run for different indexes at once
+/// and must not call [`crate::heap`].
+pub(crate) fn for_each_index(n: usize, f: fn(usize)) {
+    let w = workers();
+    if w == 0 || n < 2 {
+        (0..n).for_each(f);
+        return;
+    }
+    wait_out();
+    CURSOR.store(0, Ordering::Relaxed);
+    POOL_LOCK.lock();
+    let p = pool();
+    (p.active, p.idle, p.inside, p.closed) = (1, 0, 0, false);
+    (p.stop, p.job) = (None, Some((f, n)));
+    POOL_LOCK.unlock();
+    wake();
+    claim(f, n);
+    // Every thread that joined has run its last index once it idles.
+    POOL_LOCK.lock();
+    pool().idle += 1;
+    loop {
+        let p = pool();
+        if p.idle == p.active {
+            (p.closed, p.job) = (true, None);
+            break;
+        }
+        POOL_COND.wait(&POOL_LOCK);
+    }
+    POOL_LOCK.unlock();
+}
+
 /// In a stop-the-world pause with the mark lock held: [`drain`] the
 /// mark stack, with the workers once it holds enough to share.
-#[allow(clippy::many_single_char_names)]
 pub(crate) fn drain_parallel() {
-    let min = if heap().stress != 0 {
+    run(heap().stress != 0, None);
+}
+
+/// In a concurrent mark, on the marker thread with the mark lock held:
+/// [`drain`] the mark stack as [`drain_parallel`] does, until it is
+/// empty or `stop` holds. Whatever is still queued then is back on the
+/// mark stack. `stress`: share from a few objects on
+/// (`NABIR_GC_STRESS`).
+pub(crate) fn drain_concurrent(stress: bool, stop: fn() -> bool) {
+    run(stress, Some(stop));
+}
+
+#[allow(clippy::many_single_char_names)]
+fn run(stress: bool, stop: Stop) {
+    let min = if stress {
         PARALLEL_MIN_STRESS
     } else {
         PARALLEL_MIN
     };
     loop {
-        if mark().len == 0 {
+        if mark().len == 0 || stopped(stop) {
             return;
         }
         if mark().len >= min {
@@ -304,40 +468,37 @@ pub(crate) fn drain_parallel() {
     }
     let n = workers();
     if n == 0 {
-        return drain(usize::MAX);
-    }
-    // A worker of the last phase may still be on its way out.
-    loop {
-        POOL_LOCK.lock();
-        let left = pool().inside;
-        POOL_LOCK.unlock();
-        if left == 0 {
-            break;
+        while mark().len > 0 && !stopped(stop) {
+            drain(if stop.is_some() { STEP } else { usize::MAX });
         }
-        sys::yield_now();
+        return;
     }
-    // The collector's stack becomes the pool for the phase.
+    wait_out();
+    #[cfg(test)]
+    if stop.is_some() {
+        CONCURRENT_PHASES.fetch_add(1, Ordering::Relaxed);
+    }
+    // The owner's stack becomes the pool for the phase.
     let m = mark();
     POOL_LOCK.lock();
     let p = pool();
     (p.stack, p.len, p.cap) = (m.stack, m.len, m.stack_cap);
     (p.active, p.idle, p.inside, p.closed) = (1, 0, 0, false);
+    (p.stop, p.job) = (stop, None);
     POOL_LOCK.unlock();
     (m.stack, m.len, m.stack_cap) = (ptr::null_mut(), 0, 0);
     IDLE.store(0, Ordering::Relaxed);
-    WAKE_LOCK.lock();
-    PHASE.fetch_add(1, Ordering::Release);
-    WAKE.broadcast();
-    WAKE_LOCK.unlock();
-    work(slot(0));
+    wake();
+    work(slot(0), stop);
     // Every marker that joined idles now: its slot is final, though it
     // may not have left `work` yet (the next phase waits for that). A
     // worker woken by the closing broadcast still reads `len` and
-    // `closed` under the lock, so take the stack back under it too.
+    // `closed` under the lock, so take the stack back under it too: all
+    // of it if the phase stopped early.
     let m = mark();
     POOL_LOCK.lock();
     let p = pool();
-    (m.stack, m.len, m.stack_cap) = (p.stack, 0, p.cap);
+    (m.stack, m.len, m.stack_cap) = (p.stack, p.len, p.cap);
     (p.stack, p.len, p.cap) = (ptr::null_mut(), 0, 0);
     POOL_LOCK.unlock();
     for i in 0..=n {

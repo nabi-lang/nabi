@@ -1,5 +1,6 @@
 //! Concurrent marking of full collections: snapshot at the
-//! beginning (SATB, Yuasa), one marker thread.
+//! beginning (SATB, Yuasa), on the marker thread and the parallel
+//! markers ([`crate::parallel`]).
 //!
 //! - Start ([`start`], a pause): a minor collection first, so every
 //!   survivor is old (`UNLOGGED`, LOS also `CARDED`). Roots and pins are
@@ -13,20 +14,28 @@
 //!   next minor collection. A `SCANNED` object logs nothing.
 //! - Finish ([`finish`], a pause): when the marker runs dry or the
 //!   allocation budget does, drain every SATB chunk, requeue the roots,
-//!   complete the mark and sweep the snapshot (`BLACK` lines become
-//!   young `TAKEN`). No evacuation: a fragmented heap waits for the next
-//!   stop-the-world full collection.
+//!   complete the mark (in parallel) and sweep the snapshot (`BLACK`
+//!   lines become young `TAKEN`). No evacuation: a fragmented heap waits
+//!   for the next stop-the-world full collection.
 //!
 //! The mark state ([`crate::Mark`]) belongs to whoever holds the mark
 //! lock: the marker while marking, a pause otherwise (via [`FINISH`]).
-//! The marker never holds it while waiting for the world lock.
+//! The marker never holds it while waiting for the world lock. While
+//! the marker holds it, parallel markers may drain beside it; they
+//! stop and give back what they hold once [`FINISH`] is set, before the
+//! marker lets go. Every marking thread only reads mutator memory, and
+//! the snapshot does not depend on how many there are: an object is
+//! scanned by the one marker whose `fetch_or` set its `MARK`, which sets
+//! `SCANNED` (release) once it has read every word; a store that sees
+//! `SCANNED` (acquire) cannot change a word the scan read, and one that
+//! does not logs the old values.
 
 use crate::{
     BLOCK_SIZE, FLAG_LARGE, FLAG_SATB, FLAG_SCANNED, FLAG_UNLOGGED, Kind, LOG_FULL, LogChunk,
     MARKER_CPU_NS, MIN_HEAP, Pause, Phase, SWEEPING, WEAK_REF, begin_lazy, build_index,
     clear_dead_weak, drain, for_each_logged, for_each_ref, free_listed, free_logs, header, heap,
-    lap, load_word, log_word, mark, mark_roots, prefix, push, push_chunks, retire_log, retire_to,
-    sweep_los, sweep_some, world,
+    lap, load_word, log_word, mark, mark_roots, parallel, prefix, push, push_chunks, retire_log,
+    retire_to, sweep_los, sweep_some, world,
 };
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -40,6 +49,8 @@ pub static MARKING: AtomicBool = AtomicBool::new(false);
 static SATB_FULL: AtomicPtr<LogChunk> = AtomicPtr::new(null_mut());
 /// A pause waits for the mark lock: the marker lets go.
 static FINISH: AtomicBool = AtomicBool::new(false);
+/// `NABIR_GC_STRESS` of the running mark: mark in parallel early.
+static STRESS: AtomicBool = AtomicBool::new(false);
 /// The marker has a mark to work on (under the mark lock).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The running mark (`Heap::cycles`), so the marker finishes only its own.
@@ -75,6 +86,11 @@ fn wait() {
     MARK_COND.wait(&MARK_LOCK);
 }
 
+/// A pause waits for the mark lock (the parallel markers' stop test).
+fn finishing() -> bool {
+    FINISH.load(Ordering::Relaxed)
+}
+
 fn broadcast() {
     MARK_COND.broadcast();
 }
@@ -102,6 +118,7 @@ pub fn start() {
     h.assisted = 0;
     h.cycles += 1;
     CYCLE.store(h.cycles, Ordering::Relaxed);
+    STRESS.store(h.stress != 0, Ordering::Relaxed);
     // Old LOS objects: the first store into each card snapshots that
     // card ([`snapshot_cards`]; then marks the card as always).
     // SAFETY: walks the LOS list.
@@ -154,8 +171,8 @@ extern "C" fn marker() {
         let cycle = CYCLE.load(Ordering::Relaxed);
         let c0 = sys::thread_cpu_ns() as u64;
         let done = loop {
-            drain(256);
-            if FINISH.load(Ordering::Relaxed) {
+            parallel::drain_concurrent(STRESS.load(Ordering::Relaxed), finishing);
+            if finishing() {
                 break false;
             }
             if mark().len == 0 && !take_satb() {
@@ -222,6 +239,8 @@ pub fn assist() -> bool {
     lock_mark();
     drain(ASSIST_OBJECTS);
     let left = mark().len > 0 || take_satb() || mark().len > 0;
+    // Read under the mark lock: the markers count on.
+    let marked = mark().marked;
     unlock_mark();
     broadcast();
     #[cfg(test)]
@@ -234,10 +253,7 @@ pub fn assist() -> bool {
     // mark (as the last mark's count says) over the objects it marked,
     // so the mark ends about when the budget does.
     let h = heap();
-    let left = h
-        .last_marked
-        .saturating_sub(mark().marked)
-        .max(ASSIST_OBJECTS);
+    let left = h.last_marked.saturating_sub(marked).max(ASSIST_OBJECTS);
     let young = h.next_gc.saturating_sub(h.old_bytes);
     let earned = (young / left).saturating_mul(ASSIST_OBJECTS);
     h.assisted += earned.clamp(64 << 10, 16 << 20);
@@ -255,7 +271,7 @@ pub fn finish(forced: bool) {
     // then or are new); queueing them again is cheap and robust.
     mark_roots(false);
     loop {
-        drain(usize::MAX);
+        parallel::drain_parallel();
         if !take_satb() {
             break;
         }
