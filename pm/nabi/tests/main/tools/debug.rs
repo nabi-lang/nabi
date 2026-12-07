@@ -66,6 +66,10 @@ struct Client {
     input: Option<std::process::ChildStdin>,
     rx: Receiver<Json>,
     seq: u32,
+    /// Messages read that no wait took yet: an adapter may send an
+    /// event before the response to the request that caused it (lldb-dap
+    /// a step's `stopped` before the response to `next`).
+    held: Vec<Json>,
     /// Every message read, for the failure messages.
     log: Vec<String>,
 }
@@ -99,6 +103,7 @@ impl Client {
             input,
             rx,
             seq: 0,
+            held: Vec::new(),
             log: Vec::new(),
         }
     }
@@ -115,8 +120,12 @@ impl Client {
         self.seq
     }
 
-    /// The next message `want` takes; `None` after `WAIT` without one.
+    /// The first message `want` takes, held or next; `None` after `WAIT`
+    /// without one. The others are held for later waits.
     fn wait(&mut self, want: impl Fn(&Json) -> bool) -> Option<Json> {
+        if let Some(i) = self.held.iter().position(&want) {
+            return Some(self.held.remove(i));
+        }
         let end = Instant::now() + WAIT;
         loop {
             let left = end.saturating_duration_since(Instant::now());
@@ -126,6 +135,7 @@ impl Client {
                     if want(&m) {
                         return Some(m);
                     }
+                    self.held.push(m);
                 }
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
             }
