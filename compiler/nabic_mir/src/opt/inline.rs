@@ -237,7 +237,7 @@ fn known_tag(f: &MirFunction, bi: usize, si: usize, o: &Operand) -> Option<i128>
     let Operand::Copy(mut want) = *o else {
         return None;
     };
-    let addressed = crate::addressed(f);
+    let addressed = crate::opt::held(f);
     let mut preds: Option<Vec<Vec<usize>>> = None;
     let (mut b, mut end) = (bi, si);
     for _ in 0..16 {
@@ -290,7 +290,7 @@ fn specialize(
     post: &(dyn Fn(&mut MirFunction) -> bool + Sync),
 ) -> Option<MirFunction> {
     let &p = d.params.first()?;
-    if d.param_tys.first() != Some(&crate::any_ty()) || crate::addressed(d).contains(&p) {
+    if d.param_tys.first() != Some(&crate::any_ty()) || crate::opt::held(d).contains(&p) {
         return None;
     }
     for b in &d.blocks {
@@ -676,6 +676,9 @@ fn splice(caller: &mut MirFunction, bi: usize, si: usize, callee: &MirFunction) 
             ty: d.ty.clone(),
         });
     }
+    // A pointer the copy derives stays valid as long as in the callee,
+    // and no longer.
+    caller.pins.extend(callee.pins.iter().map(|l| local(*l)));
     let first = crate::opt::fresh_block(caller).0;
     let block = |b: BlockId| BlockId(first + b.0);
     let rest_id = BlockId(first + callee.blocks.iter().map(|b| b.id.0 + 1).max().unwrap_or(0));
@@ -772,6 +775,10 @@ fn splice(caller: &mut MirFunction, bi: usize, si: usize, callee: &MirFunction) 
     // Back at the caller's position after the copy.
     if let Some((sp, sc)) = scope_at {
         tail.insert(0, Statement::Loc(sp, sc));
+    }
+    // The callee's pins end where it returned: no longer roots after.
+    for l in callee.pins.iter().rev() {
+        tail.insert(0, Statement::StorageDead(local(*l)));
     }
     let rest = BasicBlock {
         id: rest_id,
@@ -1142,5 +1149,60 @@ mod tests {
         m.link.lib = Some("lib".into());
         run(&mut m);
         assert_eq!(callees_of(&m.functions[0]), [1]);
+    }
+
+    #[test]
+    fn an_inlined_body_brings_its_pins() {
+        // f1(_0: gc) { _1 = _0; return 0 } with `_1` pinned, called by f0.
+        let mut callee = func(
+            1,
+            &[MirTy::GcRef, MirTy::GcRef],
+            1,
+            vec![block(
+                0,
+                vec![set(1, RValue::Use(x(0)))],
+                Terminator::Return(Some(Operand::Const(ConstVal::Int {
+                    value: 0,
+                    ty: PrimTy::I64,
+                }))),
+            )],
+        );
+        callee.pins = vec![LocalId(1)];
+        let caller = func(
+            0,
+            &[MirTy::GcRef, I64],
+            1,
+            vec![block(
+                0,
+                vec![set(
+                    1,
+                    RValue::Call {
+                        callee: FunctionId(1),
+                        args: vec![x(0)],
+                        ret_ty: I64,
+                    },
+                )],
+                Terminator::Return(Some(x(1))),
+            )],
+        );
+        let mut m = module(vec![caller, callee]);
+        run(&mut m);
+        let f = &m.functions[0];
+        assert!(callees_of(f).is_empty());
+        // The copy of `_1` is pinned, and still assigned.
+        let [p] = f.pins[..] else {
+            panic!("pins: {:?}", f.pins)
+        };
+        assert_eq!(f.locals[p.0 as usize].ty, MirTy::GcRef);
+        // Its root ends where the callee returned.
+        assert!(
+            f.blocks
+                .iter()
+                .flat_map(|b| &b.stmts)
+                .any(|s| matches!(s, Statement::StorageDead(l) if *l == p))
+        );
+        assert!(f.blocks.iter().flat_map(|b| &b.stmts).any(
+            |s| matches!(s, Statement::Assign { target, rvalue: RValue::Use(Operand::Copy(_)) } if *target == p)
+        ));
     }
 }

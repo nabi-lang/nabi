@@ -4,8 +4,9 @@
 //! recursion that ends in its own call runs in one frame. The jump is a
 //! back edge, so it polls like any loop.
 //!
-//! A function taking a local's address is left alone: a pointer passed
-//! down could point at the frame the loop reuses.
+//! A function taking a local's address or holding pins is left alone:
+//! a pointer passed down could point at the frame the loop reuses, or
+//! at an object only a root of this frame keeps.
 
 use crate::{MirFunction, MirTy, Operand, RValue, Statement, Terminator};
 use nabic_ir_common::{Abi, FnRole};
@@ -14,7 +15,7 @@ pub fn self_calls(f: &mut MirFunction) -> bool {
     if f.facts.abi != Abi::Nabi
         || f.facts.role != FnRole::Plain
         || !f.blocks[0].params.is_empty()
-        || !crate::addressed(f).is_empty()
+        || !crate::opt::held(f).is_empty()
     {
         return false;
     }

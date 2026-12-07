@@ -571,7 +571,7 @@ fn axes(f: &MirFunction, bounds: &Bounds) -> HashMap<LocalId, i128> {
     for p in &f.params {
         put(*p, None);
     }
-    let addr = crate::addressed(f);
+    let addr = crate::opt::held(f);
     out.into_iter()
         .filter(|(l, _)| !addr.contains(l))
         .filter_map(|(l, v)| Some((l, v?)))

@@ -20,7 +20,7 @@ pub fn run(f: &mut MirFunction, t: &Target) -> bool {
     if f.params.is_empty() || !f.pins.is_empty() {
         return false;
     }
-    let addressed = crate::addressed(f);
+    let addressed = crate::opt::held(f);
     let mut defs = vec![0u32; f.locals.len()];
     for b in &f.blocks {
         for p in &b.params {

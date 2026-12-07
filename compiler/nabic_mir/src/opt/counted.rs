@@ -46,7 +46,7 @@ pub fn run(f: &mut MirFunction, leaf: &HashSet<FunctionId>) -> bool {
     }
     let cx = Cx {
         uses: crate::opt::use_counts(f),
-        addressed: crate::addressed(f),
+        addressed: crate::opt::held(f),
         dom: crate::opt::Dom::new(f, &idx, &crate::opt::preds(f, &idx)),
         idx,
     };
@@ -419,7 +419,7 @@ fn merge_ivs(
     if entries.iter().any(|&p| p != c0.0) {
         return;
     }
-    let addressed = crate::addressed(f);
+    let addressed = crate::opt::held(f);
     let mut cands: Vec<(LocalId, usize)> = inside
         .iter()
         .filter(|(v, ds)| {

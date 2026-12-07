@@ -357,7 +357,7 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
         return false;
     }
     let dom = crate::opt::Dom::new(f, &idx, &preds);
-    let pinned = crate::addressed(f);
+    let pinned = crate::opt::held(f);
     let fixed = fixed(f, &pinned);
     let cx = Cx {
         pw,

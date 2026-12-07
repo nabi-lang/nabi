@@ -37,6 +37,7 @@ some of them (same algorithm, same output). Not run by CI.
 | `simd`           | `core::simd`: an `f32x4` dot product, `a * x + y` and a ReLU through a mask, beside the scalar dot product | |
 | `simdlanes`      | `core::simd` vectors of struct fields: `from_array`, a product and `reduce_sum`, `f32` and `f64`, and an accumulator vector through a loop | |
 | `slptile`        | a matrix product in 4 x 4 tiles of C, `f64` and `f32`, each row's four elements updated lane by lane: straight-line vectors | |
+| `ptrloop`        | `bare::ptr` loops beside GC values: a list copied to raw memory and summed back, a string hashed through its address | |
 | `sliceindex`     | indexed loops over a list's `Slice` and over a list at an offset (`x[k + m]`) | |
 | `digitspush`     | decimal digits of `u64`s by `% 10` / `/ 10` into a `StrBuf` with `push_byte` | yes |
 | `ryufmt`         | the Ryu shortest-digits core of an `f64`: high products, `/ 10`, `/ 100`, short loops | yes |

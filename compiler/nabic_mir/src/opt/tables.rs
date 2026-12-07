@@ -23,7 +23,7 @@ const MIN_LEN: u32 = 4;
 /// The parameters of `f` that are arrays it never writes, nor takes the
 /// address of.
 fn read_only_arrays(f: &MirFunction) -> Vec<usize> {
-    let mut written: HashSet<LocalId> = crate::liveness::addressed(f);
+    let mut written: HashSet<LocalId> = crate::opt::held(f);
     for b in &f.blocks {
         written.extend(b.params.iter().copied());
         for s in &b.stmts {
@@ -78,7 +78,7 @@ fn const_arrays(f: &MirFunction) -> HashMap<LocalId, &RValue> {
             }
         }
     }
-    let addressed = crate::liveness::addressed(f);
+    let addressed = crate::opt::held(f);
     defs.into_iter()
         .filter(|(l, _)| !addressed.contains(l))
         .filter_map(|(l, d)| match d? {

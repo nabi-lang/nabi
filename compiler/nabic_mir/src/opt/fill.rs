@@ -105,7 +105,7 @@ pub fn run(f: &mut MirFunction) -> bool {
     let preds = crate::opt::preds(f, &idx);
     // The array is written in place (`pinned` would name it), not its
     // address taken.
-    let addressed = crate::addressed(f);
+    let addressed = crate::opt::held(f);
     let mut changed = false;
     for (l, from) in preds.iter().enumerate() {
         let Some((a, i, t, value, len, elem)) = shape(f, l) else {

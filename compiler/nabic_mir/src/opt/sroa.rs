@@ -109,7 +109,7 @@ fn consts(f: &MirFunction) -> Consts {
     for p in &f.params {
         defs.insert(*p, None);
     }
-    let addr = crate::addressed(f);
+    let addr = crate::opt::held(f);
     defs.into_iter()
         .filter_map(|(l, v)| Some((l, v?)))
         .filter(|(l, _)| !addr.contains(l))
@@ -164,8 +164,8 @@ fn array_field(t: &Target, ty: &MirTy, offset: u32, elem: &MirTy, len: u32) -> O
     matches!(&fs[k], MirTy::Array(e, n) if **e == *elem && *n == len).then_some(k)
 }
 
-/// The locals of `f` its memory identifies: addressed, or arrays written
-/// or read at computed indices.
+/// The locals of `f` its memory identifies: addressed, pinned, or arrays
+/// written or read at computed indices.
 fn held(f: &MirFunction, t: &Target) -> nabic_core::HashSet<LocalId> {
     let cs = consts(f);
     // In-place reads of an array field count as field reads: not what
@@ -177,6 +177,8 @@ fn held(f: &MirFunction, t: &Target) -> nabic_core::HashSet<LocalId> {
             ..
         } if array_field(t, &f.locals[array.0 as usize].ty, *offset, elem_ty, *len).is_some())
     });
+    // A pin keeps its assignments whole (`opt::held`).
+    pinned.extend(&f.pins);
     for s in f.blocks.iter().flat_map(|b| &b.stmts) {
         match s {
             Statement::ArrayWrite {
