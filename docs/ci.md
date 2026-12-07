@@ -183,8 +183,8 @@ The cron schedule runs only where the repository variable `NABI_NIGHTLY` is `on`
 What ci.yml's nightly leaves out, on the same `NABI_NIGHTLY` switch (cron 22:00 UTC; a manual run takes `jobs`
 and `filter`). Each job runs the `integration::` and `differential::` corpora unless it says otherwise.
 
-- `wasm` (linux-x64): `scripts/test/wasm.sh`: the three wasm32 targets at `-O0` and `-O2` under wasmtime and
-  node, then the CLI tests that run wasm modules.
+- `wasm` (linux-x64), per shard (4): `scripts/test/wasm.sh`: the three wasm32 targets at `-O0` and `-O2` under
+  wasmtime and node, then (shard 1 only) the CLI tests that run wasm modules.
 - `qemu` (linux-x64), per target, level (`-O0`, `-O2`) and shard (2): `i686-unknown-linux-gnu` natively with
   the 32-bit loader (`libc6-i386`); `armv7-unknown-linux-gnueabihf`, `riscv64gc-unknown-linux-gnu`,
   `powerpc64le-unknown-linux-gnu` and `s390x-unknown-linux-gnu` under qemu-user (`NABI_TEST_RUNNER=qemu-<arch>
@@ -192,7 +192,8 @@ and `filter`). Each job runs the `integration::` and `differential::` corpora un
   not supported: the job sets `NABI_IN_PROGRESS_TARGETS=1`, the maintainers' switch that lets `--target` take
   them. armv7 is supported: before a release its corpora, and those of `armv7-unknown-linux-musleabihf`, also
   run natively on an arm64 machine whose CPU runs AArch32 code (Neoverse N1), with no runner.
-- `i686-windows` (windows-2022): `i686-pc-windows-msvc` natively (WOW64) at `-O0`, `-O2` and `-O2 -g`.
+- `i686-windows` (windows-2022), per level and shard (2): `i686-pc-windows-msvc` natively (WOW64) at `-O0`,
+  `-O2` and `-O2 -g`.
 - `freebsd` (linux-x64): `x86_64-unknown-freebsd` at `-O2` in a FreeBSD 14.4 VM under KVM
   (`scripts/test/freebsd.sh`: `up` boots it, `run` is `NABI_TEST_RUNNER` and copies each executable in over ssh).
 - `freebsd-dist` (linux-x64): the FreeBSD host archive, as `release-build.yml` builds it: `scripts/dist/freebsd.sh`
@@ -204,7 +205,31 @@ and `filter`). Each job runs the `integration::` and `differential::` corpora un
 - `fuzz` (linux-x64, macos-arm64): every fuzz target for ten minutes, `NABI_FUZZ_SEED` the run number (see
   Fuzzing below). A new crash fails the job and its minimized repro is the `fuzz-crashes-<host>` artifact; the
   corpus carries over from night to night in the Actions cache (`fuzz-corpus-<host>-*`).
+- `incr-verify` (linux-x64), per shard (4): the `integration::` corpus twice through one incremental store
+  (`NABI_INCREMENTAL`) under `NABI_INCREMENTAL_VERIFY=1`; the warm run fails on a reused parse or body that
+  differs from a fresh lowering. Both runs of a job take its shard.
+- `sanitizers` (linux-x64), per sanitizer: the tests on the nightly Rust pinned in `NABI_NIGHTLY_RUST`, with
+  `-Zsanitizer` and std rebuilt instrumented (`-Zbuild-std --target x86_64-unknown-linux-gnu`). ASan: every
+  runtime crate's tests (`nabir_abi`, `nabir_common`, `nabir_gc`, `nabir`) and the `nabic*` crates' unit tests,
+  with leak detection. TSan: the crates that start threads: `nabir_gc` and `nabir`, and the compiler crates
+  with parallel passes. Not the corpora: the programs they build link a plain `libnabir.a`. Instrumented
+  frames are larger: test threads get 64 MiB (`RUST_MIN_STACK`), and the two parser tests that nest to the
+  depth cap (sized for the parser thread's fixed 16 MiB) are skipped. Suppressions, each with its reason, are
+  in `.github/sanitizers/` (`lsan.supp`; TSan has none).
+- `miri` (linux-x64): `nabir_gc`'s tests under Miri on the same nightly (`just miri` locally), with
+  `-Zmiri-permissive-provenance` (the collector works in integer addresses) and `-Zmiri-ignore-leaks` (the
+  marker thread is detached). Under `cfg(miri)` the runtime's TLS block is a Rust thread local, the block
+  reservation is mapped readable from the start (Miri maps nothing `PROT_NONE`), prefetches are no-ops and
+  the CPU count skips the cgroup quota (Miri's isolation opens no files).
+- `coverage-build`, `coverage` (per part, 3) and `coverage-report` (linux-x64): line and region coverage with
+  cargo-llvm-cov 0.9.2 (pinned, checksum-verified). `coverage-build` archives the instrumented workspace tests;
+  `coverage` runs `nextest --partition hash:i/3` of them as ci.yml's `test` does (not the corpora), against a
+  plain `libnabir.a`; `coverage-report` merges the parts' profiles and uploads the `coverage` artifact (the
+  HTML report and `lcov.info`), its total in the run summary. No upload service.
 - `report`: as ci.yml's `nightly-report`, with the issue "Nightly target matrix is failing".
+
+The sharded jobs split the corpora with `NABI_TEST_SHARD=i/n`, as ci.yml's `corpus` does: each corpus is
+one test, which nextest's `--partition` cannot split.
 
 Not in CI: `riscv32imac-unknown-none-elf` (in progress; 29 of its cases are expected to fail: they need a C library;
 the cases marked `// needs: os` (a clock, time zones, environment variables, an entropy source) are skipped), the

@@ -236,7 +236,7 @@ jobs:
               relevant=$(while IFS= read -r f; do
                 [ -n "$f" ] || continue
                 case $f in
-                docs/* | examples/* | *.md | LICENSE* | assets/* | .gitignore | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml | .github/CODEOWNERS | .github/workflows/*) ;;
+                docs/* | examples/* | *.md | LICENSE* | assets/* | .gitignore | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml | .github/CODEOWNERS | .github/workflows/* | .github/sanitizers/*) ;;
                 *)
                   echo relevant
                   break

@@ -3,14 +3,15 @@ name: Nightly / Extended targets
 # What ci.yml's nightly leaves out: the corpora of the targets no gate host
 # runs (wasm32, the qemu-user Linux targets, i686 Windows, FreeBSD), the
 # FreeBSD host archive, the other opt levels, and the GC stress lane. ci.yml's nightly runs -O0 and
-# -O2 on every host; this runs -O1, -O3, -Os and -O2 -g.
+# -O2 on every host; this runs -O1, -O3, -Os and -O2 -g. Also the
+# sanitizer lanes, Miri on the collector, and the coverage report.
 on:
   schedule:
     - cron: "0 22 * * *" # 07:00 KST, an hour after ci.yml's
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Jobs: all, or some of wasm qemu i686-windows freebsd freebsd-dist opts gc-stress timing fuzz incr-verify"
+        description: "Jobs: all, or some of wasm qemu i686-windows freebsd freebsd-dist opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
         default: all
       filter:
         description: "NABI_TEST_FILTER: the integration cases to run (empty: all)"
@@ -26,6 +27,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   NABI_TEST_FILTER: ${{ inputs.filter }}
+  # The nightly Rust of the sanitizer and Miri lanes (and `just miri`),
+  # moved by hand: never a floating nightly.
+  NABI_NIGHTLY_RUST: nightly-2026-12-01
 
 defaults:
   run:
@@ -46,20 +50,27 @@ jobs:
           IN_JOBS: ${{ inputs.jobs }}
         run: |
           jobs=${IN_JOBS:-all}
-          [ "$jobs" = all ] && jobs="wasm qemu i686-windows freebsd freebsd-dist opts gc-stress timing fuzz incr-verify"
+          [ "$jobs" = all ] && jobs="wasm qemu i686-windows freebsd freebsd-dist opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
           echo "jobs= $jobs " | tee -a "$GITHUB_OUTPUT"
 
   # The three wasm32 targets at -O0 and -O2 under wasmtime and node
-  # (scripts/test/wasm.sh pins and checks both downloads).
+  # (scripts/test/wasm.sh pins and checks both downloads). Sharded as
+  # ci.yml's corpus (NABI_TEST_SHARD); the CLI tests run in shard 1.
   wasm:
-    name: Test wasm32 corpus (linux-x64)
     needs: [plan]
     if: contains(needs.plan.outputs.jobs, ' wasm ')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: Test wasm32 corpus (linux-x64, ${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 120
     permissions:
       contents: read
       id-token: write # OIDC -> the sccache role
+    env:
+      NABI_TEST_SHARD: ${{ matrix.shard }}/4
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,7 +153,8 @@ jobs:
       - name: Run the corpora on the target
         run: scripts/test/filter.sh -p nabic --test main -- "integration::" "differential::" "native::abi::" "native::ffi::"
 
-  # i686 Windows runs natively (WOW64) on x64 Windows.
+  # i686 Windows runs natively (WOW64) on x64 Windows. Sharded: -O2 -g
+  # alone took 47 minutes.
   i686-windows:
     needs: [plan]
     if: contains(needs.plan.outputs.jobs, ' i686-windows ')
@@ -150,15 +162,17 @@ jobs:
       fail-fast: false
       matrix:
         opt: ["-O0", "-O2", "-O2 -g"]
-    name: Test corpus (windows-x64, i686-pc-windows-msvc, ${{ matrix.opt }})
+        shard: [1, 2]
+    name: Test corpus (windows-x64, i686-pc-windows-msvc, ${{ matrix.opt }}, ${{ matrix.shard }}/2)
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 120
     permissions:
       contents: read
       id-token: write # OIDC -> the sccache role
     env:
       NABI_TEST_TARGET: i686-pc-windows-msvc
       NABI_TEST_OPT: ${{ matrix.opt != '-O0' && matrix.opt || '' }}
+      NABI_TEST_SHARD: ${{ matrix.shard }}/2
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -435,17 +449,22 @@ jobs:
   # The corpus twice through one incremental store under
   # NABI_INCREMENTAL_VERIFY: the cold run fills it, the warm run replays
   # every reused parse and body and fails on one that differs from a
-  # fresh lowering.
+  # fresh lowering. Sharded: both runs of a job take the same shard.
   incr-verify:
-    name: Verify incremental reuse (linux-x64)
     needs: [plan]
     if: contains(needs.plan.outputs.jobs, ' incr-verify ')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: Verify incremental reuse (linux-x64, ${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 90
     permissions:
       contents: read
     env:
       NABI_INCREMENTAL_VERIFY: "1"
+      NABI_TEST_SHARD: ${{ matrix.shard }}/4
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -464,11 +483,274 @@ jobs:
           scripts/test/filter.sh -p nabic --test main -- "integration::"
           scripts/test/filter.sh -p nabic --test main -- "integration::"
 
+  # The runtime and compiler crates' tests under a sanitizer, on the
+  # pinned nightly: std rebuilt instrumented (-Zbuild-std, which wants
+  # --target; build scripts stay plain). ASan: every runtime crate and the
+  # compiler crates' unit tests. TSan: the crates that start threads
+  # (the collector's marker and parallel mark, the runtime's threads, the
+  # compiler's parallel passes). Not the corpora: the programs they build
+  # link a plain libnabir.a, without the sanitizer runtime.
+  # LSan's suppressions, each with its reason: .github/sanitizers/.
+  sanitizers:
+    needs: [plan]
+    if: contains(needs.plan.outputs.jobs, ' sanitizers ')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - san: address
+            name: ASan
+            runtime: -p nabir_abi -p nabir_common -p nabir_gc -p nabir
+            compiler: -p nabic*
+          - san: thread
+            name: TSan
+            runtime: -p nabir_gc -p nabir
+            compiler: >-
+              -p nabic -p nabic_codegen -p nabic_core -p nabic_diagnostic
+              -p nabic_driver -p nabic_harness -p nabic_hir_check -p nabic_mir
+              -p nabic_mono -p nabic_parser -p nabic_tools -p nabic_typeck
+    name: Test under ${{ matrix.name }} (linux-x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      RUSTFLAGS: -Zsanitizer=${{ matrix.san }} -Cforce-frame-pointers=yes
+      # -Zbuild-std cannot build std for dev's `panic = "abort"`; test
+      # binaries unwind anyway.
+      CARGO_PROFILE_DEV_PANIC: unwind
+      # Instrumented frames are larger: the depth-limit tests (consteval's
+      # 128 nested calls) overflow the 2 MiB test thread under ASan.
+      RUST_MIN_STACK: "67108864"
+      ASAN_OPTIONS: detect_leaks=1
+      LSAN_OPTIONS: suppressions=${{ github.workspace }}/.github/sanitizers/lsan.supp:print_suppressions=0
+      RUNTIME: ${{ matrix.runtime }}
+      COMPILER: ${{ matrix.compiler }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the host environment
+        uses: ./.github/actions/setup-host-env
+      - name: Install the pinned nightly Rust with rust-src
+        run: |
+          rustup toolchain install "$NABI_NIGHTLY_RUST" --profile minimal --component rust-src
+          rustc "+$NABI_NIGHTLY_RUST" -vV
+      # The package lists split into words, unglobbed (`nabic*` is
+      # cargo's pattern).
+      - name: Test the runtime crates
+        run: |
+          set -f
+          # shellcheck disable=SC2086
+          cargo "+$NABI_NIGHTLY_RUST" test -Zbuild-std --target x86_64-unknown-linux-gnu \
+            $RUNTIME --lib --tests
+      # Skipped: the two parser tests that nest as deep as the depth cap
+      # allows, which is sized to fit the parser thread's fixed 16 MiB
+      # stack at plain frame sizes.
+      - name: Test the compiler crates (unit tests)
+        if: ${{ !cancelled() }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086
+          cargo "+$NABI_NIGHTLY_RUST" test -Zbuild-std --target x86_64-unknown-linux-gnu \
+            $COMPILER --lib -- --skip deep_nesting_is_a_diagnostic_not_a_crash --skip printed_ast_parses_back
+
+  # The collector's tests under Miri (the pinned nightly): aliasing, data
+  # races, out-of-bounds and uninitialized reads in its unsafe code. The
+  # runtime's assembly, PROT_NONE reservations, prefetches and cgroup
+  # reads have Miri stand-ins (`cfg(miri)`). Integer addresses are the collector's
+  # currency (roots, logs, the block index): permissive provenance. Its
+  # marker thread is detached for the life of the process: no leak check.
+  miri:
+    name: Test the collector under Miri (linux-x64)
+    needs: [plan]
+    if: contains(needs.plan.outputs.jobs, ' miri ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      MIRIFLAGS: -Zmiri-permissive-provenance -Zmiri-ignore-leaks
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned nightly Rust with Miri
+        run: |
+          rustup toolchain install "$NABI_NIGHTLY_RUST" --profile minimal --component miri,rust-src
+          cargo "+$NABI_NIGHTLY_RUST" miri setup
+      - name: Run the nabir_gc tests under Miri
+        run: cargo "+$NABI_NIGHTLY_RUST" miri test -p nabir_gc
+
+  # Line and region coverage of the workspace tests (not the corpora),
+  # with cargo-llvm-cov, the HTML report and lcov.info as the `coverage`
+  # artifact; no upload service. coverage-build archives the instrumented
+  # tests; coverage runs them in ci.yml test's three nextest partitions,
+  # each against a plain libnabir.a (the programs the tests build link
+  # it, without the profiler runtime); coverage-report merges the parts.
+  coverage-build:
+    name: Build coverage tests (linux-x64)
+    needs: [plan]
+    if: contains(needs.plan.outputs.jobs, ' coverage ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write # OIDC -> the sccache role
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the host environment
+        uses: ./.github/actions/setup-host-env
+      - name: Install Rust from rust-toolchain.toml with llvm-tools
+        run: rustup toolchain install && rustup component add llvm-tools && rustc -vV
+      - name: Configure AWS credentials for sccache writes
+        if: vars.NABI_SCCACHE_ROLE != '' && github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.NABI_SCCACHE_ROLE }}
+          aws-region: us-east-1
+      - name: Set up sccache
+        uses: ./.github/actions/setup-sccache
+      - name: Install cargo-nextest
+        uses: ./.github/actions/setup-nextest
+      - name: Install cargo-llvm-cov 0.9.2
+        run: |
+          a=cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/$a" \
+            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.2/$a"
+          echo "1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff  $RUNNER_TEMP/$a" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$a" -C "$HOME/.cargo/bin" cargo-llvm-cov
+      - name: Build the host C library
+        run: |
+          targets/build.sh "$(rustc -vV | sed -n 's/^host: //p')"
+      # As check's archive, every workspace crate instrumented
+      # (cargo-llvm-cov as rustc wrapper, sccache behind it).
+      - name: Build the instrumented test archive
+        run: |
+          eval "$(cargo llvm-cov show-env --sh)"
+          cargo build -p nabicc -p nabils
+          cargo nextest archive --workspace --archive-file "$RUNNER_TEMP/cov-tests.tar.zst"
+      - name: Upload the test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cov-tests
+          path: ${{ runner.temp }}/cov-tests.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  coverage:
+    needs: [plan, coverage-build]
+    if: ${{ !cancelled() && needs.coverage-build.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    name: Test workspace for coverage (linux-x64, ${{ matrix.part }}/3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      PART: ${{ matrix.part }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the host environment
+        uses: ./.github/actions/setup-host-env
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - name: Install cargo-nextest
+        uses: ./.github/actions/setup-nextest
+      - name: Build the host C library
+        run: |
+          targets/build.sh "$(rustc -vV | sed -n 's/^host: //p')"
+      - name: Download the test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cov-tests
+          path: ${{ runner.temp }}
+      # One profile per binary and part (%m merges the processes of a
+      # binary: the tests start nabic thousands of times).
+      - name: Run the tests
+        run: |
+          cargo build -p nabir
+          export LLVM_PROFILE_FILE="$GITHUB_WORKSPACE/target/nabi-$PART-%m.profraw"
+          NABI_TEST_PREBUILT=1 cargo nextest run --archive-file "$RUNNER_TEMP/cov-tests.tar.zst" \
+            --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --no-tests=fail \
+            --partition "hash:$PART/3" -E 'not (binary_id(nabic::main) & test(/^(integration|differential)::/))'
+      - name: Upload the profiles
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cov-profiles-${{ matrix.part }}
+          path: target/*.profraw
+          retention-days: 1
+          if-no-files-found: error
+
+  coverage-report:
+    name: Report coverage (linux-x64)
+    needs: [plan, coverage-build, coverage]
+    if: ${{ !cancelled() && needs.coverage-build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml with llvm-tools
+        run: rustup toolchain install && rustup component add llvm-tools && rustc -vV
+      - name: Install cargo-nextest
+        uses: ./.github/actions/setup-nextest
+      - name: Install cargo-llvm-cov 0.9.2
+        run: |
+          a=cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/$a" \
+            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.2/$a"
+          echo "1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff  $RUNNER_TEMP/$a" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$a" -C "$HOME/.cargo/bin" cargo-llvm-cov
+      - name: Download the test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cov-tests
+          path: ${{ runner.temp }}
+      - name: Download the profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cov-profiles-*
+          merge-multiple: true
+          path: target
+      # The instrumented binaries back into target/, where report reads
+      # them with the profiles beside.
+      - name: Write the report
+        run: |
+          cargo nextest run --archive-file "$RUNNER_TEMP/cov-tests.tar.zst" \
+            --workspace-remap . --extract-to . --extract-overwrite --no-run
+          eval "$(cargo llvm-cov show-env --sh)"
+          out=$RUNNER_TEMP/coverage
+          cargo llvm-cov report --html --output-dir "$out"
+          cargo llvm-cov report --lcov --output-path "$out/lcov.info"
+          cargo llvm-cov report --summary-only | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/coverage/
+
   # A failing nightly opens one issue, or comments on it while it stays
   # open; the next passing nightly closes it.
   report:
     name: Report nightly result
-    needs: [plan, wasm, qemu, i686-windows, freebsd, freebsd-dist, opts, gc-stress, timing, fuzz, incr-verify]
+    needs: [plan, wasm, qemu, i686-windows, freebsd, freebsd-dist, opts, gc-stress, timing, fuzz, incr-verify, sanitizers, miri, coverage-build, coverage, coverage-report]
     if: always() && github.event_name == 'schedule' && vars.NABI_NIGHTLY == 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

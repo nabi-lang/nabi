@@ -62,6 +62,11 @@ clippy:
 fuzz secs="60":
     NABI_FUZZ_SECS={{secs}} cargo test --release -p nabic --test main -- fuzz:: --include-ignored --test-threads=1
 
+# The collector's tests under Miri, on nightly.yml's pinned nightly
+# (rustup toolchain install nightly-2026-12-01 --component miri,rust-src).
+miri:
+    MIRIFLAGS="-Zmiri-permissive-provenance -Zmiri-ignore-leaks" cargo +nightly-2026-12-01 miri test -p nabir_gc
+
 # Fail on a file or module layout rule (A, B, D, E) over the Rust and Nabi
 # sources; `cargo run -p layout` lists every violation.
 check-layout:

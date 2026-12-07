@@ -95,5 +95,11 @@ for t in "$@"; do
       native::abi:: native::ffi::
   done
 done
-scripts/test/filter.sh -p nabic --test main -- cli::targets::cross_targets_link_from_the_sysroot \
-  cli::targets::browser_module_exports_to_js cli::deps::wit_prebuilt_dependency_carries_its_wit
+# Sharded (NABI_TEST_SHARD=i/n, the corpora only): the CLI tests once, in
+# the first shard.
+case ${NABI_TEST_SHARD:-1/1} in
+  1/*)
+    scripts/test/filter.sh -p nabic --test main -- cli::targets::cross_targets_link_from_the_sysroot \
+      cli::targets::browser_module_exports_to_js cli::deps::wit_prebuilt_dependency_carries_its_wit
+    ;;
+esac
