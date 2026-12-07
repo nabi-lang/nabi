@@ -318,7 +318,10 @@ fn own_response(shared: &Shared, why: Pending, msg: &Json) {
             // gdb parses in the frame's language, Rust in the runtime.
             let (expr, context) = match kind {
                 Kind::Lldb => (PANIC_TEXT.to_owned(), "watch"),
-                Kind::Gdb => (format!("with language c -- print {PANIC_TEXT}"), "repl"),
+                Kind::Gdb => (
+                    format!("with language c -- with print elements 2000 -- print {PANIC_TEXT}"),
+                    "repl",
+                ),
             };
             let mut args = Json::obj([
                 ("expression", Json::str(expr)),
@@ -438,22 +441,38 @@ fn strip_hash(name: &str) -> String {
 /// `0x.. <sym> "text"` (gdb).
 fn c_string(printed: &str) -> Option<String> {
     let start = printed.find('"')?;
-    let end = printed.rfind('"').filter(|&e| e > start)?;
-    let mut out = String::new();
-    let mut chars = printed[start + 1..end].chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some(c) => out.push(c),
-            None => {}
+    let mut out = Vec::new();
+    let mut bytes = printed.as_bytes()[start + 1..].iter().copied().peekable();
+    loop {
+        let b = bytes.next()?;
+        match b {
+            b'"' => break,
+            b'\\' => match bytes.next()? {
+                b'n' => out.push(b'\n'),
+                b't' => out.push(b'\t'),
+                // Octal, \000 the end (gdb).
+                d @ b'0'..=b'7' => {
+                    let mut v = u32::from(d - b'0');
+                    for _ in 0..2 {
+                        match bytes.peek() {
+                            Some(&d @ b'0'..=b'7') => {
+                                v = v * 8 + u32::from(d - b'0');
+                                bytes.next();
+                            }
+                            _ => break,
+                        }
+                    }
+                    if v == 0 {
+                        break;
+                    }
+                    out.push(v as u8);
+                }
+                c => out.push(c),
+            },
+            b => out.push(b),
         }
     }
-    Some(out)
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// An event message.
@@ -497,6 +516,12 @@ mod tests {
             Some("boom")
         );
         assert_eq!(c_string("<error>"), None);
+        assert_eq!(c_string(r#"$1 = 0x10 "ab\000" "#).as_deref(), Some("ab"));
+        assert_eq!(
+            c_string(r#""ab", 'c' <repeats 3 times>"#).as_deref(),
+            Some("ab")
+        );
+        assert_eq!(c_string(r#""\303\251""#).as_deref(), Some("é"));
         assert_eq!(
             strip_hash("nabir::panic_parts::h84496eaf5f3a2c75 [opt]"),
             "nabir::panic_parts [opt]"
