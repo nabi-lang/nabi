@@ -48,6 +48,7 @@ pub const TLSLE_LDST128_TPREL_LO12: u16 = 570;
 pub const TLSLE_LDST128_TPREL_LO12_NC: u16 = 571;
 pub const GLOB_DAT: u32 = 1025;
 pub const RELATIVE: u32 = 1027;
+pub const TLS_DTPMOD: u32 = 1028;
 pub const TLS_DTPREL64: u16 = 1029;
 pub const TLS_TPREL64: u32 = 1030;
 pub const TLSDESC: u32 = 1031;

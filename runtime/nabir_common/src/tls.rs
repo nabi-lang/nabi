@@ -8,9 +8,9 @@
 //! reaches its own block through the hidden `nabi_tls_addr`, another
 //! thread's through the thread registry (`nabir_gc::world`).
 //!
-//! Mach-O: `__thread_vars`. ELF: initial-exec on `x86_64`, local-exec
-//! elsewhere, as the runtime is always linked into the executable (arm
-//! reads `TPIDRURO`; on powerpc64 build.rs writes it). Android: TLS
+//! Mach-O: `__thread_vars`. ELF: initial-exec, as a shared library
+//! links the runtime too (arm reads `TPIDRURO`; on powerpc64 build.rs
+//! writes it); local-exec on riscv32 without an OS. Android: TLS
 //! descriptors (aarch64) and `__tls_get_addr` (`x86_64`), which the
 //! linker relaxes in an executable, as bionic lets no `dlopen`ed library
 //! use initial-exec. COFF: `.tls$` through `_tls_index`, which nabic's startup
@@ -53,14 +53,17 @@ core::arch::global_asm!(include_str!("tls/aarch64/android.s"), size = const SIZE
 #[cfg(all(target_os = "android", target_arch = "x86_64"))]
 core::arch::global_asm!(include_str!("tls/x86_64/android.s"), size = const SIZE);
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
-core::arch::global_asm!(include_str!("tls/x86/elf.s"), size = const SIZE);
+core::arch::global_asm!(
+    include_str!("tls/x86/elf.s"),
+    size = const SIZE,
+    options(att_syntax)
+);
 #[cfg(all(target_os = "linux", target_arch = "arm"))]
 core::arch::global_asm!(include_str!("tls/arm/elf.s"), size = const SIZE);
-#[cfg(any(
-    all(target_os = "linux", target_arch = "riscv64"),
-    all(target_os = "none", target_arch = "riscv32")
-))]
+#[cfg(all(target_os = "linux", target_arch = "riscv64"))]
 core::arch::global_asm!(include_str!("tls/riscv/elf.s"), size = const SIZE);
+#[cfg(all(target_os = "none", target_arch = "riscv32"))]
+core::arch::global_asm!(include_str!("tls/riscv/none.s"), size = const SIZE);
 #[cfg(all(target_os = "linux", target_arch = "s390x"))]
 core::arch::global_asm!(include_str!("tls/s390x/elf.s"), size = const SIZE);
 #[cfg(all(windows, target_arch = "x86_64"))]

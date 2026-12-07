@@ -202,29 +202,28 @@ pub(crate) fn apply_relocs(out: &Out<'_>, buf: &mut [u8]) -> Result<Vec<Rela>, S
                     }
                 }
                 let kind = out.kind(r.target);
-                let own_tls =
-                    o.shared && kind == SymKind::Local && reloc::dynamic_tls(l.arch, r.kind);
+                let (site_kind, dyn_tls) =
+                    reloc::shared_kind(l.arch, r.kind, kind, o.shared, o.dynamic_tls);
                 let site = Site {
                     arch: l.arch,
                     ty: r.kind,
-                    kind: if own_tls && !o.dynamic_tls {
-                        SymKind::Dso
-                    } else {
-                        kind
-                    },
+                    kind: site_kind,
                     func: out.func(r.target),
                     alloc: s.alloc(),
                     pie: o.pie,
-                    dyn_tls: own_tls && o.dynamic_tls,
+                    dyn_tls,
                 };
                 let mut target = out.addr(r.target);
+                let mut toc = false;
                 if let Target::Sym(id) = r.target {
                     if let Some(t) = out.arm_thunk(r.kind, id) {
                         target = out.thunk_addr(id, t);
                     }
                     // POWER: a local call enters past the TOC setup.
                     if l.arch == Arch::Ppc64 && r.kind == ppc64::REL24 && kind == SymKind::Local {
-                        target += ppc64::local_entry(l.ext(id).other);
+                        let other = l.ext(id).other;
+                        target += ppc64::local_entry(other);
+                        toc = ppc64::clobbers_toc(other);
                     }
                 }
                 // POWER: a far call goes through its stub, which adds the
@@ -266,7 +265,14 @@ pub(crate) fn apply_relocs(out: &Out<'_>, buf: &mut [u8]) -> Result<Vec<Rela>, S
                 } else {
                     None
                 };
-                match reloc::apply_hi(site, b, r.off as usize, &v, hi) {
+                let applied = reloc::apply_hi(site, b, r.off as usize, &v, hi).and_then(|d| {
+                    if toc {
+                        let name = reloc::type_name(l.arch, r.kind);
+                        ppc64::restore_toc(&name, b, r.off as usize)?;
+                    }
+                    Ok(d)
+                });
+                match applied {
                     Ok(Dyn::None) => {}
                     Ok(_) if !o.dynamic() => {}
                     Ok(Dyn::Relative(x)) => rela.push((v.p, relative, 0, x as i64)),

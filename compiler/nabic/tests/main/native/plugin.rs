@@ -1,13 +1,43 @@
 //! Plugins: a host program loads packages built with
 //! `--crate-type=plugin` and calls them with every kind of value; the
-//! errors say what to do.
+//! errors say what to do. With `NABI_TEST_TARGET`, for that target, the
+//! programs run under `NABI_TEST_RUNNER`.
 
 #[allow(clippy::wildcard_imports)]
 use crate::native::*;
 
-/// Whether this host links plugins.
+/// Whether the cases' target takes plugins.
 fn supported() -> bool {
-    nabild::links_plugin(nabic_target::TargetSpec::host())
+    nabild::links_plugin(&crate::common::spec())
+}
+
+/// `nabic` in `dir` for the cases' target, at the run's `-O` level.
+fn nabic_in(dir: &Path) -> Command {
+    let mut c = Command::new(NABIC);
+    c.current_dir(dir)
+        .env("NABI_HOME", crate::common::workspace())
+        .envs(crate::common::in_progress_env())
+        .args(crate::common::test_target().map(|t| format!("--target={t}")));
+    c
+}
+
+/// Program `app` built in `dir`, run in `cwd`.
+fn run_app(dir: &Path, cwd: &Path, env: &[(&str, &str)]) -> Output {
+    let exe = out_dir(dir, "app").join(format!("app{}", exe_suffix()));
+    crate::common::run_command(&exe)
+        .current_dir(cwd)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap()
+}
+
+/// The target's executable suffix.
+fn exe_suffix() -> &'static str {
+    if crate::common::spec().os == "windows" {
+        ".exe"
+    } else {
+        ""
+    }
 }
 
 /// Write each `(path, text)` under `dir`.
@@ -21,9 +51,7 @@ fn write(dir: &Path, files: &[(&str, &str)]) {
 
 /// `nabic build <pkg> <extra..>` in `dir`, at the run's `-O` level.
 fn nabic(dir: &Path, pkg: &str, extra: &[&str]) -> Output {
-    Command::new(NABIC)
-        .current_dir(dir)
-        .env("NABI_HOME", crate::common::workspace())
+    nabic_in(dir)
         .args(["-q", "build", pkg])
         .args(extra)
         .args(crate::common::opt_flags())
@@ -31,14 +59,21 @@ fn nabic(dir: &Path, pkg: &str, extra: &[&str]) -> Output {
         .unwrap()
 }
 
-/// The profile directory of package `pkg` in `dir`.
-fn out_dir(dir: &Path, pkg: &str) -> std::path::PathBuf {
+/// The profile directory of package `pkg` in `dir`, under `target/`.
+fn profile() -> std::path::PathBuf {
     let release = crate::common::opt_flags()
         .iter()
         .any(|f| matches!(f.as_str(), "-O2" | "-O3" | "-Os"));
-    dir.join(pkg)
-        .join("target")
-        .join(if release { "release" } else { "debug" })
+    let mut p = std::path::PathBuf::new();
+    if let Some(t) = crate::common::test_target() {
+        p.push(t);
+    }
+    p.join(if release { "release" } else { "debug" })
+}
+
+/// The profile directory of package `pkg` in `dir`.
+fn out_dir(dir: &Path, pkg: &str) -> std::path::PathBuf {
+    dir.join(pkg).join("target").join(profile())
 }
 
 /// Build plugin `pkg`, then host `app` (`extern`: `--extern` arguments of
@@ -48,12 +83,7 @@ fn run(dir: &Path, pkg: &str, externs: &[&str], env: &[(&str, &str)]) -> Output 
     args.extend(externs);
     ok(&nabic(dir, pkg, &args));
     ok(&nabic(dir, "app", externs));
-    let exe = out_dir(dir, "app").join(format!("app{}", std::env::consts::EXE_SUFFIX));
-    Command::new(exe)
-        .current_dir(out_dir(dir, pkg))
-        .envs(env.iter().copied())
-        .output()
-        .unwrap()
+    run_app(dir, &out_dir(dir, pkg), env)
 }
 
 const SHAPES: &str = r#"pub struct Circle {
@@ -484,19 +514,13 @@ fn plugin_toolchain_mismatch() {
             ),
         ],
     );
-    let mut c = Command::new(NABIC);
-    c.current_dir(&dir)
-        .env("NABI_HOME", crate::common::workspace())
-        .env("NABI_TEST_PLUGIN_TOOLCHAIN", "nabic 0.0.1 (0123456789ab)")
+    let mut c = nabic_in(&dir);
+    c.env("NABI_TEST_PLUGIN_TOOLCHAIN", "nabic 0.0.1 (0123456789ab)")
         .args(["-q", "build", "old", "--crate-type=plugin"])
         .args(crate::common::opt_flags());
     ok(&c.output().unwrap());
     ok(&nabic(&dir, "app", &[]));
-    let exe = out_dir(&dir, "app").join(format!("app{}", std::env::consts::EXE_SUFFIX));
-    let out = Command::new(exe)
-        .current_dir(out_dir(&dir, "old"))
-        .output()
-        .unwrap();
+    let out = run_app(&dir, &out_dir(&dir, "old"), &[]);
     ok(&out);
     let o = text(&out.stdout);
     assert!(
@@ -528,9 +552,8 @@ fn plugin_package_hash() {
     }
     let dir = scratch("plugin-package-hash");
     let lib = "pub fn area(r: i32) -> i32 { r * r * shapes::scale() }\n";
-    let profile = out_dir(&dir, "app");
-    let profile = profile.file_name().unwrap().to_str().unwrap();
-    let host = HASH_HOST.replace("PROFILE", profile);
+    let profile = profile();
+    let host = HASH_HOST.replace("PROFILE", &profile.to_string_lossy().replace('\\', "/"));
     write(
         &dir,
         &[
@@ -545,10 +568,8 @@ fn plugin_package_hash() {
         dir.join("shapes/src/lib.nabi").display()
     );
     let plugin = |pkg: &str, env: &[(&str, &str)]| {
-        let mut c = Command::new(NABIC);
-        c.current_dir(&dir)
-            .env("NABI_HOME", crate::common::workspace())
-            .envs(env.iter().copied())
+        let mut c = nabic_in(&dir);
+        c.envs(env.iter().copied())
             .args(["-q", "build", pkg, "--crate-type=plugin", &shapes])
             .args(crate::common::opt_flags());
         ok(&c.output().unwrap());
@@ -556,8 +577,7 @@ fn plugin_package_hash() {
     plugin("same", &[]);
     plugin("other", &[("NABI_TEST_PLUGIN_SHA256_FLIP", "shapes")]);
     ok(&nabic(&dir, "app", &[&shapes]));
-    let exe = out_dir(&dir, "app").join(format!("app{}", std::env::consts::EXE_SUFFIX));
-    let out = Command::new(exe).current_dir(&dir).output().unwrap();
+    let out = run_app(&dir, &dir, &[]);
     ok(&out);
     let o = text(&out.stdout);
     assert!(
@@ -622,7 +642,8 @@ fn main() {
 #[test]
 fn plugin_must_fail() {
     let _ = setup();
-    if !supported() {
+    // Compile errors: the host's build says them for every target.
+    if !supported() || crate::common::test_target().is_some() {
         return;
     }
     let dir = scratch("plugin-fail");

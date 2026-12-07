@@ -1,6 +1,6 @@
 //! ELF links as plugin linking sees them.
 
-use crate::elf::arch::{a64, i386, riscv, x64};
+use crate::elf::arch::{a64, arm32, i386, ppc64, riscv, s390x, x64};
 use crate::elf::{Arch, Link, object};
 use crate::plugin::{Image, Use};
 use crate::symtab::{Atom, AtomId, Fetch, SymbolTable};
@@ -69,8 +69,39 @@ impl Image for Link {
                 riscv::TPREL_HI20..=riscv::TPREL_ADD => Use::Tls,
                 _ => Use::Plain,
             },
-            _ if tls => Use::BadGot,
-            _ => Use::Plain,
+            Arch::Arm => match kind {
+                // Linux's TARGET2 is GOT_PREL.
+                arm32::GOT_PREL | arm32::TARGET2 => Use::Got(arm32::REL32),
+                arm32::GOT_BREL => Use::Got(arm32::GOTOFF32),
+                95 | 97 | 98 => Use::BadGot,
+                _ if tls => Use::Tls,
+                arm32::TLS_GD32..=arm32::TLS_LE32 => Use::Tls,
+                _ => Use::Plain,
+            },
+            Arch::Ppc64 => match kind {
+                ppc64::GOT16 => Use::Got(ppc64::TOC16),
+                ppc64::GOT16_LO => Use::Got(ppc64::TOC16_LO),
+                ppc64::GOT16_HI => Use::Got(ppc64::TOC16_HI),
+                ppc64::GOT16_HA => Use::Got(ppc64::TOC16_HA),
+                ppc64::GOT16_DS => Use::Got(ppc64::TOC16_DS),
+                ppc64::GOT16_LO_DS => Use::Got(ppc64::TOC16_LO_DS),
+                _ if tls => Use::Tls,
+                67..=112 => Use::Tls,
+                _ => Use::Plain,
+            },
+            Arch::S390x => match kind {
+                s390x::GOTENT => Use::Got(s390x::PC32DBL),
+                s390x::GOT16 => Use::Got(s390x::GOTOFF16),
+                s390x::GOT32 => Use::Got(s390x::GOTOFF32),
+                s390x::GOT64 => Use::Got(s390x::GOTOFF64),
+                s390x::GOT12
+                | s390x::GOT20
+                | s390x::GOTPLT12..=s390x::GOTPLTENT
+                | s390x::GOTPLT20 => Use::BadGot,
+                _ if tls => Use::Tls,
+                s390x::TLS_LOAD..=s390x::TLS_LDO64 | s390x::TLS_GOTIE20 => Use::Tls,
+                _ => Use::Plain,
+            },
         }
     }
 
@@ -81,7 +112,9 @@ impl Image for Link {
             Arch::I386 => i386::R_32,
             Arch::Riscv64 => riscv::R_64,
             Arch::Riscv32 => riscv::R_32,
-            _ => 0,
+            Arch::Arm => arm32::ABS32,
+            Arch::Ppc64 => ppc64::ADDR64,
+            Arch::S390x => s390x::R_64,
         };
         (k, 0)
     }

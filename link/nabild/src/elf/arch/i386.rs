@@ -24,6 +24,7 @@ pub const R_8: u16 = 22;
 pub const PC8: u16 = 23;
 pub const TLS_LDO_32: u16 = 32;
 pub const TLS_LE_32: u16 = 34;
+pub const TLS_DTPMOD32: u32 = 35;
 pub const TLS_DTPOFF32: u16 = 36;
 pub const SIZE32: u16 = 38;
 pub const TLS_GOTDESC: u16 = 39;

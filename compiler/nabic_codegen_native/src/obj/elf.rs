@@ -51,6 +51,7 @@ const EM_S390: u16 = 22;
 const EF_PPC64: u32 = 2;
 /// `STO_PPC64_LOCAL` of a function whose global entry is 8 bytes long.
 const STO_PPC64_LOCAL8: u8 = 3 << 5;
+const STO_PPC64_CLOBBERS_TOC: u8 = 1 << 5;
 /// `EF_RISCV_RVC`, with `EF_RISCV_FLOAT_ABI_DOUBLE` on riscv64.
 const EF_RISCV64: u32 = 0x5;
 const EF_RISCV32: u32 = 0x1;
@@ -793,9 +794,14 @@ pub fn write(obj: &Obj) -> Vec<u8> {
             STB_GLOBAL
         };
         let mut other = if s.hidden { STV_HIDDEN } else { 0 };
-        // Every function has the 8-byte global entry.
+        // Every function has the 8-byte global entry, but one that does
+        // not keep r2.
         if obj.ppc64 && ty == STT_FUNC {
-            other |= STO_PPC64_LOCAL8;
+            other |= if s.clobbers_toc {
+                STO_PPC64_CLOBBERS_TOC
+            } else {
+                STO_PPC64_LOCAL8
+            };
         }
         entry(
             &mut symtab,

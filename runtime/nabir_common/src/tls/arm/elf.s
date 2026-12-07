@@ -1,5 +1,6 @@
 /*
- * nabi_tls and nabi_tls_addr, ELF: armv7 Linux. Local exec, the
+ * nabi_tls and nabi_tls_addr, ELF: armv7 Linux. Initial exec, so a
+ * shared object's block may sit anywhere in the static TLS area; the
  * thread pointer in TPIDRURO. size: the block's size.
  */
 .pushsection .tbss,"awT",%nobits
@@ -15,8 +16,10 @@ nabi_tls:
 .type nabi_tls_addr,%function
 .p2align 2
 nabi_tls_addr:
-mrc p15, 0, r0, c13, c0, 3
 ldr r1, 1f
+2: add r1, pc, r1
+ldr r1, [r1]
+mrc p15, 0, r0, c13, c0, 3
 add r0, r0, r1
 bx lr
-1: .long nabi_tls(TPOFF)
+1: .long nabi_tls(gottpoff) + (1b - (2b + 8))

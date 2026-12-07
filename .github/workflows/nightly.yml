@@ -152,6 +152,12 @@ jobs:
           targets/build.sh "$(rustc -vV | sed -n 's/^host: //p')" "$NABI_TEST_TARGET"
       - name: Run the corpora on the target
         run: scripts/test/filter.sh -p nabic --test main -- "integration::" "differential::" "native::abi::" "native::ffi::"
+      # Not sharded, and the same at either level: once per target.
+      - name: Run the plugin and shared-library tests on the target
+        if: matrix.opt == '-O0' && matrix.shard == 1
+        run: |
+          cargo test -p nabic --test main -- native::plugin::
+          cargo test -p nabi --test main -- system::cdylib
 
   # i686 Windows runs natively (WOW64) on x64 Windows. Sharded: -O2 -g
   # alone took 47 minutes.

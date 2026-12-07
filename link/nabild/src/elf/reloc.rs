@@ -7,7 +7,7 @@
 
 use crate::elf::Arch;
 use crate::elf::arch::a64::{adr, imm19, movw, movw_signed};
-use crate::elf::arch::{a64, i386, x64};
+use crate::elf::arch::{a64, arm32, i386, ppc64, riscv, s390x, x64};
 use crate::macho::a64::{branch26, page21, pageoff12};
 
 /// The dynamic relocation types of `arch`: `(RELATIVE, GLOB_DAT,
@@ -102,7 +102,94 @@ pub const fn dynamic_tls(arch: Arch, ty: u16) -> bool {
                 | a64::TLSDESC_CALL
         ),
         Arch::I386 => matches!(ty, i386::TLS_GD | i386::TLS_GOTDESC | i386::TLS_DESC_CALL),
-        _ => false,
+        Arch::Ppc64 => ppc64::tls_gd(ty),
+        Arch::S390x => matches!(ty, s390x::TLS_GD32 | s390x::TLS_GD64 | s390x::TLS_GDCALL),
+        // No sequence to rewrite: the GOT pair stays, filled at load.
+        Arch::Arm | Arch::Riscv64 | Arch::Riscv32 => false,
+    }
+}
+
+/// The site's kind of relocation `ty` against `kind`, and whether its
+/// dynamic access stays.
+///
+/// In a shared object (`shared`), a dynamic access stays as it is only
+/// with `dynamic` (`--nabi-dynamic-tls`; `x86_64` and aarch64). Its own
+/// thread-local takes the forms another object's would: general dynamic
+/// and descriptor sequences become initial exec ([`dynamic_tls`]; the
+/// block is in the static TLS area, `DF_STATIC_TLS`), and i386 initial
+/// exec keeps its GOT slot, which an executable relaxes away. Local exec
+/// and local dynamic are refused ([`exec_tls`]).
+#[must_use]
+pub const fn shared_kind(
+    arch: Arch,
+    ty: u16,
+    kind: SymKind,
+    shared: bool,
+    dynamic: bool,
+) -> (SymKind, bool) {
+    if !shared || !matches!(kind, SymKind::Local) {
+        return (kind, false);
+    }
+    let dynamic = dynamic && matches!(arch, Arch::X86_64 | Arch::Aarch64);
+    if dynamic_tls(arch, ty) {
+        return if dynamic {
+            (kind, true)
+        } else {
+            (SymKind::Dso, false)
+        };
+    }
+    if matches!(arch, Arch::I386) && matches!(ty, i386::TLS_IE | i386::TLS_GOTIE) {
+        return (SymKind::Dso, false);
+    }
+    (kind, false)
+}
+
+/// The TLS model of relocation `ty` when only an executable may use it
+/// for its own thread-local: local exec (the offset in the static TLS
+/// area), or local dynamic, which the linker relaxes to local exec.
+#[must_use]
+pub const fn exec_tls(arch: Arch, ty: u16) -> Option<&'static str> {
+    if local_exec(arch, ty) {
+        Some("local exec")
+    } else if local_dynamic(arch, ty) {
+        Some("local dynamic")
+    } else {
+        None
+    }
+}
+
+/// A local dynamic access the linker relaxes to local exec.
+#[must_use]
+const fn local_dynamic(arch: Arch, ty: u16) -> bool {
+    match arch {
+        Arch::X86_64 => matches!(ty, x64::TLSLD | x64::DTPOFF32),
+        Arch::I386 => matches!(ty, i386::TLS_LDM | i386::TLS_LDO_32),
+        Arch::Ppc64 => ppc64::tls_ld(ty),
+        Arch::S390x => matches!(ty, s390x::TLS_LDM32 | s390x::TLS_LDM64 | s390x::TLS_LDCALL),
+        // Not relaxed: the GOT pair stays, filled at load.
+        Arch::Aarch64 | Arch::Arm | Arch::Riscv64 | Arch::Riscv32 => false,
+    }
+}
+
+/// Local exec: the offset of a thread-local in the static TLS area.
+const fn local_exec(arch: Arch, ty: u16) -> bool {
+    match arch {
+        Arch::X86_64 => matches!(ty, x64::TPOFF32 | x64::TPOFF64),
+        Arch::I386 => matches!(ty, i386::TLS_LE | i386::TLS_LE_32),
+        Arch::Aarch64 => matches!(
+            ty,
+            a64::TLSLE_MOVW_TPREL_G2
+                ..=a64::TLSLE_LDST64_TPREL_LO12_NC
+                    | a64::TLSLE_LDST128_TPREL_LO12
+                    | a64::TLSLE_LDST128_TPREL_LO12_NC
+        ),
+        Arch::Arm => ty == arm32::TLS_LE32,
+        Arch::Riscv64 | Arch::Riscv32 => matches!(
+            ty,
+            riscv::TPREL_HI20 | riscv::TPREL_LO12_I | riscv::TPREL_LO12_S | riscv::TPREL_ADD
+        ),
+        Arch::Ppc64 => ppc64::tprel(ty),
+        Arch::S390x => matches!(ty, s390x::TLS_LE32 | s390x::TLS_LE64),
     }
 }
 
@@ -890,6 +977,58 @@ mod tests {
             pie: true,
             dyn_tls: false,
         }
+    }
+
+    #[test]
+    fn own_tls_in_a_shared_object() {
+        let l = SymKind::Local;
+        // General dynamic becomes initial exec; the GOT pair stays where
+        // nothing rewrites the sequence.
+        assert_eq!(
+            shared_kind(Arch::I386, i386::TLS_GD, l, true, false),
+            (SymKind::Dso, false)
+        );
+        assert_eq!(
+            shared_kind(Arch::Ppc64, ppc64::TLSGD, l, true, false),
+            (SymKind::Dso, false)
+        );
+        assert_eq!(
+            shared_kind(Arch::S390x, s390x::TLS_GDCALL, l, true, false),
+            (SymKind::Dso, false)
+        );
+        assert_eq!(
+            shared_kind(Arch::Arm, arm32::TLS_GD32, l, true, false),
+            (l, false)
+        );
+        assert_eq!(
+            shared_kind(Arch::Riscv64, riscv::TLS_GD_HI20, l, true, true),
+            (l, false)
+        );
+        assert_eq!(
+            shared_kind(Arch::X86_64, x64::TLSGD, l, true, true),
+            (l, true)
+        );
+        assert_eq!(
+            shared_kind(Arch::I386, i386::TLS_GOTIE, l, true, false),
+            (SymKind::Dso, false)
+        );
+        assert_eq!(
+            shared_kind(Arch::I386, i386::TLS_GD, l, false, false),
+            (l, false)
+        );
+        // Only an executable may place its own block.
+        assert_eq!(exec_tls(Arch::Arm, arm32::TLS_LE32), Some("local exec"));
+        assert_eq!(
+            exec_tls(Arch::Riscv64, riscv::TPREL_HI20),
+            Some("local exec")
+        );
+        assert_eq!(
+            exec_tls(Arch::S390x, s390x::TLS_LDM64),
+            Some("local dynamic")
+        );
+        assert_eq!(exec_tls(Arch::X86_64, x64::TLSLD), Some("local dynamic"));
+        assert_eq!(exec_tls(Arch::Arm, arm32::TLS_LDM32), None);
+        assert_eq!(exec_tls(Arch::Ppc64, ppc64::GOT_TPREL16_HA), None);
     }
 
     #[test]

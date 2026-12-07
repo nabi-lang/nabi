@@ -131,10 +131,29 @@ pub trait Image {
     }
 }
 
+/// The compiler helpers nabic's 32-bit ARM code calls (division,
+/// 8-byte conversions and overflow checks): a host's runtime has them,
+/// so a plugin takes them from the process too.
+const HELPERS: [&str; 13] = [
+    "__aeabi_d2lz",
+    "__aeabi_d2ulz",
+    "__aeabi_idiv",
+    "__aeabi_idivmod",
+    "__aeabi_l2d",
+    "__aeabi_l2f",
+    "__aeabi_ldivmod",
+    "__aeabi_uidiv",
+    "__aeabi_uidivmod",
+    "__aeabi_ul2d",
+    "__aeabi_ul2f",
+    "__aeabi_uldivmod",
+    "__mulodi4",
+];
+
 /// The C name of a Nabi symbol the process provides, else `None`.
 fn nabi_name<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
     let c = name.strip_prefix(prefix)?;
-    let nabi = (c.starts_with("nabi_") || c.starts_with("_Y"))
+    let nabi = (c.starts_with("nabi_") || c.starts_with("_Y") || HELPERS.contains(&c))
         && !c.contains(".copy_")
         && c != MODULE
         && c != HOST_MODULE;
@@ -429,5 +448,7 @@ mod tests {
         assert_eq!(nabi_name("_Yab_f.copy_Ycd_", ""), None);
         assert_eq!(nabi_name("malloc", ""), None);
         assert_eq!(nabi_name("nabi.slot.x", ""), None);
+        assert_eq!(nabi_name("__aeabi_idivmod", ""), Some("__aeabi_idivmod"));
+        assert_eq!(nabi_name("__aeabi_memcpy", ""), None);
     }
 }

@@ -1,7 +1,7 @@
 /*
- * nabi_tls and nabi_tls_addr, ELF: riscv64 Linux and riscv32 without
- * an OS (one image; the startup code points tp at the block). Local
- * exec. size: the block's size.
+ * nabi_tls and nabi_tls_addr, ELF: riscv64 Linux. Initial exec, so a
+ * shared object's block may sit anywhere in the static TLS area.
+ * size: the block's size.
  */
 .pushsection .tbss,"awT",@nobits
 .p2align 3
@@ -15,7 +15,7 @@ nabi_tls:
 .hidden nabi_tls_addr
 .type nabi_tls_addr,@function
 nabi_tls_addr:
-lui a0, %tprel_hi(nabi_tls)
-add a0, a0, tp, %tprel_add(nabi_tls)
-addi a0, a0, %tprel_lo(nabi_tls)
+1: auipc a0, %tls_ie_pcrel_hi(nabi_tls)
+ld a0, %pcrel_lo(1b)(a0)
+add a0, a0, tp
 ret

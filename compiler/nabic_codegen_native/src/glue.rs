@@ -17,6 +17,9 @@ pub fn object(t: &TargetSpec, s: &Scan) -> Result<Vec<u8>, String> {
     o.i386 = t.arch == "x86";
     o.riscv = t.arch.starts_with("riscv");
     o.rv32 = t.arch == "riscv32";
+    o.arm = t.arch == "arm";
+    o.ppc64 = t.arch == "powerpc64";
+    o.s390x = t.arch == "s390x";
     o.be = t.endian == "big";
     let ptr: u32 = if o.c32() { 4 } else { 8 };
     let mut slots = Vec::with_capacity(s.imports.len());
@@ -189,9 +192,41 @@ fn stub(o: &mut Obj, arch: &str, name: &str, slot: u32) -> Result<(), String> {
             le(&[0x0000_0317, 0x0003_3303, 0x0003_0067]),
             vec![(0, RelKind::RvPcHi, slot), (4, RelKind::RvPcLoI, slot)],
         ),
+        // movw ip, #:lower16:(slot - 16); movt ip, #:upper16:(slot - 12)
+        // (the addends in place); add ip, pc, ip; ldr pc, [ip]
+        "arm" => (
+            le(&[0xe30f_cff0, 0xe34f_cff4, 0xe08f_c00c, 0xe59c_f000]),
+            vec![
+                (0, RelKind::ArmMovwPrel, slot),
+                (4, RelKind::ArmMovtPrel, slot),
+            ],
+        ),
+        // std r2, 24(r1); addis r12, r2, slot@toc@ha;
+        // addi r12, r12, slot@toc@l; ld r12, 0(r12); mtctr r12; bctr.
+        // r12 is the callee's global entry; the caller's `nop` restores
+        // r2 (the stub does not keep it).
+        "powerpc64" => (
+            le(&[
+                0xf841_0018,
+                0x3d82_0000,
+                0x398c_0000,
+                0xe98c_0000,
+                0x7d89_03a6,
+                0x4e80_0420,
+            ]),
+            vec![(4, RelKind::PpcTocHa, slot), (8, RelKind::PpcTocLo, slot)],
+        ),
+        // larl %r1, slot; lg %r1, 0(%r1); br %r1
+        "s390x" => (
+            vec![
+                0xc0, 0x10, 0, 0, 0, 0, 0xe3, 0x10, 0x10, 0x00, 0x00, 0x04, 0x07, 0xf1,
+            ],
+            vec![(2, RelKind::S390Pc, slot)],
+        ),
         a => return Err(format!("plugins are not supported on {a}")),
     };
     define_code(o, id, &code, relocs, true);
+    o.syms[id as usize].clobbers_toc = o.ppc64;
     Ok(())
 }
 

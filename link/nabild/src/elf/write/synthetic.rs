@@ -22,11 +22,23 @@ pub(crate) fn write_synthetic(
     let wide = l.arch.elf64();
     let ptr = out.ptr();
     let (dtpmod, dtpoff) = match l.arch {
+        Arch::X86_64 => (
+            crate::elf::arch::x64::DTPMOD64,
+            u32::from(crate::elf::arch::x64::DTPOFF64),
+        ),
+        Arch::I386 => (
+            crate::elf::arch::i386::TLS_DTPMOD32,
+            u32::from(crate::elf::arch::i386::TLS_DTPOFF32),
+        ),
+        Arch::Aarch64 => (
+            crate::elf::arch::a64::TLS_DTPMOD,
+            u32::from(crate::elf::arch::a64::TLS_DTPREL64),
+        ),
         Arch::Riscv64 => (riscv::TLS_DTPMOD64, u32::from(riscv::TLS_DTPREL64)),
         Arch::Riscv32 => (riscv::TLS_DTPMOD32, u32::from(riscv::TLS_DTPREL32)),
         Arch::Ppc64 => (ppc64::DTPMOD64, u32::from(ppc64::DTPREL64)),
         Arch::S390x => (s390x::TLS_DTPMOD, s390x::TLS_DTPOFF),
-        _ => (arm32::TLS_DTPMOD32, arm32::TLS_DTPOFF32),
+        Arch::Arm => (arm32::TLS_DTPMOD32, arm32::TLS_DTPOFF32),
     };
     // A DTV entry points this far into its block.
     let dtv_bias = match l.arch {
@@ -48,6 +60,10 @@ pub(crate) fn write_synthetic(
                 (GOT_TP, _) if o.shared => {
                     let off = out.addr(Target::Sym(id)).wrapping_sub(out.tls.0);
                     rela.push((slot, tpoff64, 0, off as i64));
+                    // REL: the addend is in the place.
+                    if l.arch.rel() {
+                        put_word(en, buf, at, off, wide);
+                    }
                 }
                 (GOT_TP, _) => {
                     put_word(
@@ -81,6 +97,13 @@ pub(crate) fn write_synthetic(
                     });
                 }
                 (GOT_GD_OFF, _) if o.shared && o.dynamic_tls && l.arch == Arch::Aarch64 => {
+                    put_word(en, buf, at, 0, wide);
+                }
+                // A pair kept for `__tls_get_addr` in a shared object: its
+                // module is the loader's to say, the offset in its block
+                // is known.
+                (GOT_GD | GOT_LD, _) if o.shared => {
+                    rela.push((slot, dtpmod, 0, 0));
                     put_word(en, buf, at, 0, wide);
                 }
                 // The executable is module 1.

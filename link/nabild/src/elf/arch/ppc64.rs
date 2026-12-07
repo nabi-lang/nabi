@@ -130,6 +130,32 @@ pub const fn local_entry(other: u8) -> u64 {
     }
 }
 
+/// A function that does not keep r2 (`st_other` 1: one entry point, r2
+/// caller-saved), such as a plugin's import stub.
+#[must_use]
+pub const fn clobbers_toc(other: u8) -> bool {
+    other >> 5 == 1
+}
+
+/// A local `bl` at `b[at..]` to a function that does not keep r2: the
+/// `nop` after it restores the TOC, as after a PLT stub (the callee
+/// saved it at 24(r1)). A `b` leaves no place to restore it.
+pub fn restore_toc(name: &str, b: &mut [u8], at: usize) -> Result<(), String> {
+    if r32(b, at) & 1 == 0 {
+        return Err(format!(
+            "{name}: a jump to a function that does not keep the TOC (r2)"
+        ));
+    }
+    if b.len() < at + 8 || r32(b, at + 4) != NOP {
+        return Err(format!(
+            "{name}: a call to a function that does not keep the TOC (r2) lacks the nop \
+             after it, so the TOC cannot be restored"
+        ));
+    }
+    w32(b, at + 4, LD_R2);
+    Ok(())
+}
+
 /// `e_flags` check of an input: only `ELFv2` (or unmarked) objects.
 pub fn check_flags(f: u32) -> Result<(), String> {
     if f & EF_ABI == 1 {
@@ -313,7 +339,7 @@ const fn got_tprel(ty: u16) -> bool {
     )
 }
 
-const fn tprel(ty: u16) -> bool {
+pub(crate) const fn tprel(ty: u16) -> bool {
     matches!(
         ty,
         TPREL16
@@ -351,14 +377,14 @@ const fn dtprel(ty: u16) -> bool {
     )
 }
 
-const fn tls_gd(ty: u16) -> bool {
+pub(crate) const fn tls_gd(ty: u16) -> bool {
     matches!(
         ty,
         GOT_TLSGD16 | GOT_TLSGD16_LO | GOT_TLSGD16_HI | GOT_TLSGD16_HA | TLSGD
     )
 }
 
-const fn tls_ld(ty: u16) -> bool {
+pub(crate) const fn tls_ld(ty: u16) -> bool {
     matches!(
         ty,
         GOT_TLSLD16 | GOT_TLSLD16_LO | GOT_TLSLD16_HI | GOT_TLSLD16_HA | TLSLD
@@ -760,6 +786,26 @@ mod tests {
         assert_eq!(local_entry(0x20), 0);
         assert_eq!(local_entry(0x60), 8);
         assert_eq!(local_entry(0x80 | 2), 16);
+    }
+
+    #[test]
+    fn call_to_toc_clobbering_function_restores_r2() {
+        assert!(clobbers_toc(0x20) && !clobbers_toc(0x60) && !clobbers_toc(0));
+        let mut b = Vec::new();
+        for w in [
+            0x4800_0001u32,
+            NOP,
+            0x4800_0000,
+            NOP,
+            0x4800_0001,
+            0x7c63_1a14,
+        ] {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
+        restore_toc("x", &mut b, 0).unwrap();
+        assert_eq!(r32(&b, 4), LD_R2);
+        assert!(restore_toc("x", &mut b, 8).unwrap_err().contains("jump"));
+        assert!(restore_toc("x", &mut b, 16).unwrap_err().contains("nop"));
     }
 
     #[test]

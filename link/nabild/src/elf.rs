@@ -181,6 +181,10 @@ pub struct Options {
     /// through the loader (general dynamic, TLS descriptors), not initial
     /// exec, which bionic refuses in a `dlopen`ed library.
     pub dynamic_tls: bool,
+    /// `--nabi-loader=<path>`: a shared object's dynamic loader, whose
+    /// `__tls_get_addr` a kept general or local dynamic access calls (an
+    /// executable's is its interpreter).
+    pub loader: Option<String>,
     /// `-z max-page-size=<n>`: the largest page the kernel may use, over
     /// the architecture's.
     pub max_page: Option<u64>,
@@ -238,6 +242,7 @@ pub fn parse_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<Options, Stri
         init: None,
         anchors: Vec::new(),
         dynamic_tls: false,
+        loader: None,
         max_page: None,
     };
     let mut arch = None;
@@ -282,6 +287,7 @@ pub fn parse_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<Options, Stri
             "-soname" => o.soname = Some(next(&mut it, "-soname")?.to_string_lossy().into_owned()),
             "-init" => o.init = Some(next(&mut it, "-init")?.to_string_lossy().into_owned()),
             "--nabi-dynamic-tls" => o.dynamic_tls = true,
+            _ if s.starts_with("--nabi-loader=") => o.loader = Some(s[14..].to_owned()),
             _ if s.starts_with("--nabi-export=") => o.exports.push(s[14..].to_owned()),
             _ if s.starts_with("--nabi-anchor=") => {
                 let (a, t) = s[14..]
@@ -600,6 +606,42 @@ impl Link {
         self.drain(work)
     }
 
+    /// glibc's `__tls_get_addr` is its loader's (`ld`, a path), not
+    /// `libc.so`'s: a general or local dynamic access no relaxation
+    /// removed (32-bit ARM, RISC-V) binds there.
+    fn loader_tls_get_addr(&mut self, ld: &str) {
+        const NAME: &str = "__tls_get_addr";
+        let Some(id) = self.syms.find(NAME) else {
+            return;
+        };
+        let s = self.syms.get(id);
+        if s.def != Def::Undefined || !s.referenced {
+            return;
+        }
+        let soname = Path::new(ld)
+            .file_name()
+            .map_or_else(|| ld.to_owned(), |n| n.to_string_lossy().into_owned());
+        let lib = self.dsos.len() as u32;
+        self.syms.get_mut(id).def = Def::Dylib { lib };
+        let x = self.ext_mut(id);
+        x.ty = object::STT_FUNC;
+        x.dso_ver = 1;
+        let e = dso::Export {
+            ver: 1,
+            ty: object::STT_FUNC,
+            size: 0,
+        };
+        self.dsos.push(Dso {
+            path: PathBuf::from(ld),
+            soname,
+            as_needed: true,
+            verdefs: HashMap::default(),
+            exports: std::iter::once((NAME.to_owned(), e)).collect(),
+            versioned: HashMap::default(),
+            undefined: Vec::new(),
+        });
+    }
+
     fn add_dso(&mut self, path: &Path, raw: &[u8], as_needed: bool) -> Result<(), String> {
         let d = dso::read(path, raw, self.arch)?;
         if self.dsos.iter().any(|x| x.soname == d.soname) {
@@ -718,6 +760,11 @@ pub fn link_with(
     }
     if !l.errors.is_empty() {
         return Err(l.errors.join("\n"));
+    }
+    if o.dynamic() {
+        if let Some(ld) = o.loader.as_ref().or(o.interp.as_ref()) {
+            l.loader_tls_get_addr(ld);
+        }
     }
     let keep = match plugin {
         Some((p, glue)) => crate::plugin::prepare(&mut l, p, glue)?,
