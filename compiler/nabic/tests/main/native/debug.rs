@@ -1053,3 +1053,85 @@ fn elf_debug_info_of_several_objects() {
         verify_dwarf(dump, &exe, &format!("{t} {opt}"));
     }
 }
+
+/// `-g` at `-O0`: a function's first row after the prologue ends it,
+/// and no two of its rows share an address. lldb takes a row that
+/// replaces another at its address as the end of the prologue: on
+/// arm64, where code that emits nothing left such a pair on line 6, a
+/// breakpoint on `show` stopped there, past line 5.
+#[test]
+fn elf_line_rows_end_the_prologue_once() {
+    let _ = setup();
+    let targets = Path::new(NABIC)
+        .parent()
+        .unwrap()
+        .join("../lib/nabi/targets");
+    let dump = "llvm-dwarfdump";
+    if !targets.is_dir() || Command::new(dump).arg("--version").output().is_err() {
+        eprintln!("skipped: no {} or no {dump}", targets.display());
+        return;
+    }
+    let dir = scratch("elf-prologue");
+    fs::write(
+        dir.join("main.nabi"),
+        "struct Point { x: i64; y: i64; }\n\n#[inline(never)]\n\
+         fn show(s: str, xs: List<i64>, p: Point, o: i64 | none) -> i64 {\n    \
+         let total = xs.len() as i64 + p.x;\n    \
+         println(f\"{s} {total} {xs.len()} {o == none}\");\n    return total;\n}\n\n\
+         fn main() {\n    let xs: List<i64> = [1, 2, 3];\n    \
+         let t = show(\"hi\", xs, Point { x: 4, y: 5 }, none);\n    println(f\"{t}\");\n}\n",
+    )
+    .unwrap();
+    for t in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-musl"] {
+        if !targets.join(t).is_dir() {
+            continue;
+        }
+        let exe = dir.join(format!("out-{t}"));
+        let out = Command::new(NABIC)
+            .current_dir(&dir)
+            .env("NABI_HOME", crate::common::workspace())
+            .args(["-q", "build", "main.nabi", "-g", "--target", t, "-o"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        ok(&out);
+        let info = Command::new(dump)
+            .args(["--debug-info", "--name=show"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        let info = text(&info.stdout);
+        let pc = |attr: &str| {
+            let at = info
+                .find(attr)
+                .unwrap_or_else(|| panic!("{t}: no {attr}:\n{info}"));
+            let v = info[at..].split_once("(0x").unwrap().1;
+            u64::from_str_radix(&v[..16], 16).unwrap()
+        };
+        let (lo, hi) = (pc("DW_AT_low_pc"), pc("DW_AT_high_pc"));
+        let lines = Command::new(dump)
+            .arg("--debug-line")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        let lines = text(&lines.stdout);
+        // `0x<address> <line> <column> .. <flags>`, `show`'s alone (the
+        // function before may end at its address).
+        let rows: Vec<(u64, &str)> = lines
+            .lines()
+            .filter(|l| !l.contains("end_sequence"))
+            .filter_map(|l| {
+                let a = u64::from_str_radix(l.strip_prefix("0x")?.get(..16)?, 16).ok()?;
+                (lo..hi).contains(&a).then_some((a, l))
+            })
+            .collect();
+        assert!(rows.len() > 2, "{t}: `show` has no rows:\n{lines}");
+        assert!(
+            rows[1].0 > lo && rows[1].1.contains("prologue_end"),
+            "{t}: the second row does not end the prologue: {rows:#?}"
+        );
+        for w in rows[1..].windows(2) {
+            assert!(w[0].0 != w[1].0, "{t}: two rows at one address: {w:#?}");
+        }
+    }
+}
