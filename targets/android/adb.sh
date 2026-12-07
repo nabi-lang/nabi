@@ -7,7 +7,7 @@
 #
 # <serial>: as `adb devices` lists it (emulator-5554), or `-` for the
 # only one. The program goes to /data/local/tmp/nabi-<pid>/ with a tmp/
-# beside it (its TMPDIR, TMP and TEMP), runs with stdin closed, and is
+# beside it (its TMPDIR, TMP and TEMP), runs there (PWD) with stdin closed, and is
 # removed after. It sees the variables NABI_*, NABIR_*, TZ, LANG and
 # LC_*; its exit code, stdout and stderr come back as they are.
 # ADB names the adb to use (default: adb on PATH).
@@ -35,7 +35,7 @@ name=$(basename "$exe")
 $adb shell "mkdir -p $dir/tmp" < /dev/null
 trap '$adb shell "rm -rf $dir" < /dev/null > /dev/null 2>&1 || :' EXIT
 $adb push -q "$exe" "$dir/$name" < /dev/null > /dev/null
-vars="TMPDIR=$dir/tmp TMP=$dir/tmp TEMP=$dir/tmp"
+vars="PWD=$dir TMPDIR=$dir/tmp TMP=$dir/tmp TEMP=$dir/tmp"
 for v in $(env | sed -nE 's/^(NABIR?_[A-Za-z0-9_]*|TZ|LANG|LC_[A-Z]*)=.*/\1/p'); do
   vars="$vars $v=$(quote "$(printenv "$v")")"
 done
