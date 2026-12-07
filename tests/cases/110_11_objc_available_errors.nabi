@@ -1,7 +1,10 @@
 // needs: objc
+// skip-target: x86_64-apple-darwin
 // only-os: macos
 // expect-error: `maximumConcurrentCompilationTaskCount` needs macOS 13.3, the deployment target is 11.0: wrap it in `if objc::available(macos: "13.3") { .. }`
 // expect-error: `maximumConcurrentCompilationTaskCount` needs macOS 13.3, the `objc::available` around it checks for 13.0
+
+// x86_64-apple-darwin deploys to 10.12, not 11.0.
 
 // An API newer than the deployment target is called only inside
 // `if objc::available(macos: "..") { .. }` for its version (iOS:

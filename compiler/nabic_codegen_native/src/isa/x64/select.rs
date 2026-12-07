@@ -157,6 +157,13 @@ impl Em<'_> {
                     self.a.mov(Sz::Q, Gpr(RCX), Rm::M(slot));
                     let var = Addr::BdRel(Gpr(RCX), RelKind::X86SecRel, *sym);
                     self.a.lea(Gpr(RAX), var);
+                } else if !self.obj.elf {
+                    // Mach-O: the descriptor's getter takes it in rdi and
+                    // returns the address in rax.
+                    let m = Addr::Rip(RelKind::X86Tls, *sym);
+                    self.a.mov(Sz::Q, Gpr(RDI), Rm::M(m));
+                    self.a.mov(Sz::Q, Gpr(RAX), Rm::m(RDI, 0));
+                    self.a.call_r(Gpr(RAX));
                 } else if self.obj.dyn_tls {
                     // ELF general dynamic, as linkers relax it: the
                     // address from `__tls_get_addr`.

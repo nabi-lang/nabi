@@ -8,7 +8,7 @@ use crate::macho::object::{
     InSect, Kind, ObjFile, S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS,
     S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES, S_THREAD_LOCAL_ZEROFILL, S_ZEROFILL,
 };
-use crate::macho::{Link, Options, a64, sign, trie, unwind};
+use crate::macho::{Link, Options, a64, sign, trie, unwind, x64};
 use crate::symtab::{Atom, AtomId, Def, SymId, Target};
 use nabic_core::HashMap;
 use nabic_core::leb::{sleb, uleb};
@@ -224,7 +224,7 @@ impl Image<'_> {
 
     fn stub_addr(&self, id: SymId) -> Option<u64> {
         let k = *self.stub_of.get(&id)?;
-        Some(self.sects[self.stubs_sect?].addr + a64::STUB_SIZE * k as u64)
+        Some(self.sects[self.stubs_sect?].addr + stub_size(self.l) * k as u64)
     }
 
     fn in_tlv(&self, a: u64) -> bool {
@@ -241,6 +241,16 @@ impl Image<'_> {
                 format!("{},{}+{:#x} of {}", s.seg, s.name, a.off, f.name)
             }
         }
+    }
+}
+
+/// A stub's size: `adrp` / `ldr` / `br` on arm64, `jmp [rip + slot]` on
+/// `x86_64`.
+const fn stub_size(l: &Link) -> u64 {
+    if l.x86() {
+        x64::STUB_SIZE
+    } else {
+        a64::STUB_SIZE
     }
 }
 
@@ -278,6 +288,9 @@ fn relocate(
                 .ok_or_else(|| format!("{}: {} has no address", file.name, img.name(r.target)))
         };
         match r.kind {
+            x64::BRANCH | x64::SIGNED | x64::GOT_LOAD | x64::GOT | x64::TLV => {
+                relocate_x86(img, r, dylib, buf, o, p, &target).map_err(ctx)?;
+            }
             a64::BRANCH26 => {
                 let t = match dylib {
                     Some(id) => img.stub_addr(id).expect("stub") as i64 + r.addend,
@@ -427,6 +440,56 @@ fn relocate(
             }
         }
     }
+    Ok(())
+}
+
+/// Apply `x86_64` PC-relative relocation `r` at `o` of `buf` (address `p`):
+/// the field reaches `target()`, `r`'s target plus addend, or its GOT
+/// slot or stub.
+fn relocate_x86(
+    img: &Image<'_>,
+    r: &crate::symtab::Reloc,
+    dylib: Option<SymId>,
+    buf: &mut [u8],
+    o: usize,
+    p: u64,
+    target: &dyn Fn() -> Result<u64, String>,
+) -> Result<(), String> {
+    let name = || img.name(r.target);
+    let t = match r.kind {
+        x64::BRANCH => match dylib {
+            Some(id) => (img.stub_addr(id).expect("stub") as i64 + r.addend) as u64,
+            None => target()?,
+        },
+        x64::SIGNED if dylib.is_some() => {
+            return Err(format!(
+                "direct reference to {}, which is in a dylib (it needs a GOT access)",
+                name()
+            ));
+        }
+        x64::SIGNED => target()?,
+        x64::GOT_LOAD | x64::GOT => match img.got_addr(r.target) {
+            Some(g) => (g as i64 + r.addend) as u64,
+            // Defined here: the address itself, no slot.
+            None if r.kind == x64::GOT_LOAD => {
+                x64::mov_to_lea(buf, o)?;
+                target()?
+            }
+            None => return Err(format!("no GOT slot for {}", name())),
+        },
+        _ => {
+            if dylib.is_some() {
+                return Err(format!(
+                    "thread-local {} from a dylib is not supported",
+                    name()
+                ));
+            }
+            // The descriptor itself: its address, not a slot's.
+            x64::mov_to_lea(buf, o)?;
+            target()?
+        }
+    };
+    buf[o..o + 4].copy_from_slice(&x64::rel32(p, t)?);
     Ok(())
 }
 
@@ -706,7 +769,7 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
     for a in l.atoms.iter().filter(|a| a.live) {
         for r in &a.relocs {
             match r.kind {
-                a64::BRANCH26 if is_dylib(r.target) => {
+                a64::BRANCH26 | x64::BRANCH if is_dylib(r.target) => {
                     if let Target::Sym(id) = r.target {
                         if let std::collections::hash_map::Entry::Vacant(e) = stub_of.entry(id) {
                             e.insert(stubs.len());
@@ -715,17 +778,17 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
                     }
                     want_got(r.target, &mut got, &mut got_of);
                 }
-                a64::GOT_LOAD_PAGE21 | a64::GOT_LOAD_PAGEOFF12
+                a64::GOT_LOAD_PAGE21 | a64::GOT_LOAD_PAGEOFF12 | x64::GOT_LOAD
                     if is_dylib(r.target) || is_abs(r.target) =>
                 {
                     want_got(r.target, &mut got, &mut got_of);
                 }
-                a64::POINTER_TO_GOT => want_got(r.target, &mut got, &mut got_of),
+                a64::POINTER_TO_GOT | x64::GOT => want_got(r.target, &mut got, &mut got_of),
                 _ => {}
             }
         }
     }
-    let plan = unwind::plan(l, &code_atoms, a64::UNWIND_DWARF)?;
+    let plan = unwind::plan(l, &code_atoms, l.unwind_dwarf())?;
     for t in plan.got_targets(l) {
         want_got(t, &mut got, &mut got_of);
     }
@@ -742,8 +805,8 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
             S_SYMBOL_STUBS | text_code,
             Synth::Stubs,
         );
-        sects[k].size = a64::STUB_SIZE * stubs.len() as u64;
-        sects[k].align = 2;
+        sects[k].size = stub_size(l) * stubs.len() as u64;
+        sects[k].align = if l.x86() { 1 } else { 2 };
         k
     });
     let got_sect = (!got.is_empty()).then(|| {
@@ -975,11 +1038,15 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
             Synth::None => {}
             Synth::Stubs => {
                 for (i, &id) in img.stubs.iter().enumerate() {
-                    let p = s.addr + a64::STUB_SIZE * i as u64;
+                    let n = stub_size(img.l);
+                    let p = s.addr + n * i as u64;
                     let slot = img.got_addr(Target::Sym(id)).expect("stub slot");
-                    let st = a64::stub(p, slot)?;
-                    let o = at + 12 * i;
-                    buf[o..o + 12].copy_from_slice(&st);
+                    let o = at + n as usize * i;
+                    if img.l.x86() {
+                        buf[o..o + 6].copy_from_slice(&x64::stub(p, slot)?);
+                    } else {
+                        buf[o..o + 12].copy_from_slice(&a64::stub(p, slot)?);
+                    }
                 }
             }
             Synth::Got => {
@@ -1360,7 +1427,7 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
     for v in [
         MH_MAGIC_64,
         img.l.cpu,
-        0,
+        if img.l.x86() { x64::CPU_SUBTYPE_ALL } else { 0 },
         if o.dylib { MH_DYLIB } else { MH_EXECUTE },
         ncmds as u32,
         sizeofcmds as u32,
@@ -1422,7 +1489,7 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
             put32(&mut h, 0);
             put32(&mut h, s.flags);
             let (r1, r2) = match synth.get(si).copied().unwrap_or(Synth::None) {
-                Synth::Stubs => (0, a64::STUB_SIZE as u32),
+                Synth::Stubs => (0, stub_size(img.l) as u32),
                 Synth::Got => (img.stubs.len() as u32, 0),
                 _ => (0, 0),
             };

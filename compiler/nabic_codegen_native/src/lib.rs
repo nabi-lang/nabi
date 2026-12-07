@@ -113,9 +113,10 @@ pub struct Output {
 #[must_use]
 pub fn unsupported(module: &MirModule) -> Option<String> {
     let t = &module.target;
-    // Mach-O objects are arm64 only.
-    let macho_x86 = t.object_format == nabic_mir::ObjectFormat::MachO && t.arch != "aarch64";
-    (!t.native_backend || macho_x86).then(|| format!("no native backend for {}", t.name))
+    // Mach-O objects are arm64 and x86_64 only.
+    let macho_other = t.object_format == nabic_mir::ObjectFormat::MachO
+        && !matches!(t.arch.as_str(), "aarch64" | "x86_64");
+    (!t.native_backend || macho_other).then(|| format!("no native backend for {}", t.name))
 }
 
 /// Why `module`'s code can't be text `how`: only the `x86_64`, arm64,

@@ -99,12 +99,14 @@ fn cross_targets_link_from_the_sysroot() {
             "{t}"
         );
     }
-    // Mach-O objects name their platform and minimum OS, as Apple's
-    // linkers check: iOS 13.4 on the device and the simulator.
-    for (t, platform) in [
-        ("aarch64-apple-darwin", 1),
-        ("aarch64-apple-ios", 2),
-        ("aarch64-apple-ios-sim", 7),
+    // Mach-O objects name their CPU, platform and minimum OS, as Apple's
+    // linkers check: iOS 13.4 on the device and the simulator, macOS
+    // 10.12 on Intel Macs.
+    for (t, platform, cpu, minos) in [
+        ("aarch64-apple-darwin", 1, 0x0100_000c, 0x000b_0000),
+        ("x86_64-apple-darwin", 1, 0x0100_0007, 0x000a_0c00),
+        ("aarch64-apple-ios", 2, 0x0100_000c, 0x000d_0400),
+        ("aarch64-apple-ios-sim", 7, 0x0100_000c, 0x000d_0400),
     ] {
         let out = nabic(
             None,
@@ -113,11 +115,7 @@ fn cross_targets_link_from_the_sysroot() {
         );
         assert_exit(&out, 0);
         let o = std::fs::read(dir.join("h.o")).unwrap();
-        let minos = if platform == 1 {
-            0x000b_0000
-        } else {
-            0x000d_0400
-        };
+        assert_eq!(u32::from_le_bytes([o[4], o[5], o[6], o[7]]), cpu, "{t}");
         assert_eq!(macho_build_version(&o), Some((platform, minos)), "{t}");
     }
     let out = nabic(
@@ -146,6 +144,11 @@ fn cross_targets_link_from_the_sysroot() {
             "\t.type\tmain,@function\n",
         ),
         ("aarch64-apple-darwin", "\tret\n", "\t.globl\t_main\n"),
+        (
+            "x86_64-apple-darwin",
+            "\tret\n",
+            "\t.build_version\tmacos, 10, 12\n",
+        ),
         (
             "aarch64-apple-ios-sim",
             "\tret\n",
@@ -201,6 +204,7 @@ fn cross_targets_link_from_the_sysroot() {
     for (t, clang, feats) in [
         ("x86_64-unknown-linux-gnu", "x86_64-linux-gnu", &[][..]),
         ("aarch64-apple-darwin", "arm64-apple-macos11", &[]),
+        ("x86_64-apple-darwin", "x86_64-apple-macos10.12", &[]),
         ("aarch64-apple-ios", "arm64-apple-ios13.4", &[]),
         (
             "aarch64-apple-ios-sim",

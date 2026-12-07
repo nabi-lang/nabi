@@ -64,6 +64,9 @@ pub(crate) struct State {
     deployment: (u32, u32, u32),
     /// iOS (else macOS) availability.
     ios: bool,
+    /// The target sends variadic methods (arm64: each argument a stack
+    /// slot); elsewhere they are skipped.
+    pub(crate) variadic: bool,
 }
 
 /// The framework holding the file `path` (the outermost: a
@@ -321,6 +324,9 @@ impl Gen<'_> {
                 || self.obj_of(m.ret.ty).is_some());
         if throws {
             params.pop();
+        }
+        if m.variadic && !self.objc.variadic {
+            return Err("variadic, sent the arm64 way only".to_owned());
         }
         if m.variadic && throws {
             return Err("variadic, with an `NSError **`".to_owned());

@@ -226,6 +226,16 @@ fn reloc_name(obj: &Obj, kind: RelKind, insn: &[u8]) -> (&'static str, i64) {
                 _ => ("IMAGE_REL_AMD64_REL32", 0),
             };
         }
+        if !obj.elf {
+            // Mach-O: the addends are in the place, from the field's end.
+            return match kind {
+                RelKind::X86Call => ("X86_64_RELOC_BRANCH", 0),
+                RelKind::X86GotLoad => ("X86_64_RELOC_GOT_LOAD", 0),
+                RelKind::X86Tls => ("X86_64_RELOC_TLV", 0),
+                RelKind::Abs64 => ("X86_64_RELOC_UNSIGNED", 0),
+                _ => ("X86_64_RELOC_SIGNED", 0),
+            };
+        }
         return match kind {
             RelKind::X86Call => ("R_X86_64_PLT32", -4),
             RelKind::X86GotLoad => ("R_X86_64_REX_GOTPCRELX", -4),

@@ -1,4 +1,5 @@
-//! The Mach-O linker: arm64 macOS and iOS executables (`MH_EXECUTE`) from
+//! The Mach-O linker: arm64 macOS and iOS and `x86_64` macOS executables
+//! (`MH_EXECUTE`) from
 //! objects, archives and dylibs / `.tbd` stubs, ld64's command line.
 
 pub mod a64;
@@ -8,6 +9,7 @@ pub mod object;
 pub mod sign;
 pub mod trie;
 pub mod unwind;
+pub mod x64;
 
 mod write;
 
@@ -19,11 +21,14 @@ use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+
 /// `CPU_TYPE_*` of an `-arch` name.
 #[must_use]
 pub fn cpu_type(arch: &str) -> Option<u32> {
     match arch {
         "arm64" => Some(0x0100_000c),
+        "x86_64" => Some(CPU_TYPE_X86_64),
         _ => None,
     }
 }
@@ -214,8 +219,11 @@ pub fn parse_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<Options, Stri
             _ => o.inputs.push(Input::File(a.into())),
         }
     }
-    if cpu_type(&o.arch) != Some(0x0100_000c) {
-        return Err(format!("-arch {}: only arm64 is supported", o.arch));
+    if cpu_type(&o.arch).is_none() {
+        return Err(format!(
+            "-arch {}: only arm64 and x86_64 are supported",
+            o.arch
+        ));
     }
     Ok(o)
 }
@@ -267,6 +275,32 @@ impl Link {
             dylib_paths: Vec::new(),
             platform: 0,
         })
+    }
+
+    /// An `x86_64` link (else arm64).
+    #[must_use]
+    pub const fn x86(&self) -> bool {
+        self.cpu == CPU_TYPE_X86_64
+    }
+
+    /// `UNWIND_*_MODE_DWARF` of the architecture.
+    #[must_use]
+    pub const fn unwind_dwarf(&self) -> u32 {
+        if self.x86() {
+            x64::UNWIND_DWARF
+        } else {
+            a64::UNWIND_DWARF
+        }
+    }
+
+    /// The architecture's call relocation kind.
+    #[must_use]
+    pub const fn branch(&self) -> u16 {
+        if self.x86() {
+            x64::BRANCH
+        } else {
+            a64::BRANCH26
+        }
     }
 
     #[must_use]
@@ -567,7 +601,7 @@ fn fold_code(l: &mut Link, o: &Options, roots: &[Target]) {
         |_| true,
         |a, r| {
             let at = &l.atoms[a as usize];
-            r.kind == a64::BRANCH26 && l.files[at.file as usize].sects[at.sect as usize].code()
+            r.kind == l.branch() && l.files[at.file as usize].sects[at.sect as usize].code()
         },
     );
     // Function value thunks: local, each its own atom.

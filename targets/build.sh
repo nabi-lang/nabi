@@ -7,8 +7,9 @@
 # Default: every shipped target the host can build (Apple ones only on
 # macOS, and not the host's: its runtime is lib/libnabir.a). The targets
 # in progress (riscv64gc, powerpc64le, s390x, riscv32imac,
-# aarch64-linux-android, aarch64-apple-ios) are not shipped: name them to
-# build their files, and build with NABI_IN_PROGRESS_TARGETS=1.
+# aarch64-linux-android, aarch64-apple-ios, x86_64-apple-darwin) are not
+# shipped: name them to build their files, and build with
+# NABI_IN_PROGRESS_TARGETS=1.
 #
 # Per target:
 #   libnabir.a (Windows: nabir.lib)  the runtime, localized by

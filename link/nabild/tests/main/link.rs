@@ -317,3 +317,84 @@ fn eh_frame_cie_pointer_relocation() {
     assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An `x86_64` macOS executable from the assembler's object, every kind
+/// of relocation in it: a call to libSystem through a stub, `L` labels
+/// (section-relative), `SIGNED_1` / `_4` (an immediate after the
+/// field), a GOT load of a local function (relaxed to `lea`) and of
+/// libSystem data, a thread-local's descriptor and a SUBTRACTOR pair;
+/// compact unwind with a saved register. Rosetta 2 runs it.
+#[test]
+fn x86_64_executable_links_and_runs() {
+    let dir = scratch("x86_64");
+    let s = dir.join("x.s");
+    std::fs::write(
+        &s,
+        "\t.section __TEXT,__text,regular,pure_instructions\n\
+         \t.globl _main\n\t.p2align 4\n\
+         _main:\n\t.cfi_startproc\n\
+         \tpushq %rbp\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset %rbp, -16\n\
+         \tmovq %rsp, %rbp\n\t.cfi_def_cfa_register %rbp\n\
+         \tpushq %rbx\n\tsubq $8, %rsp\n\t.cfi_offset %rbx, -24\n\
+         \tleaq L_.str(%rip), %rdi\n\tcallq _puts\n\
+         \tmovq _tv@TLVP(%rip), %rdi\n\tcallq *(%rdi)\n\tmovl (%rax), %ebx\n\
+         \tmovl $5, _x(%rip)\n\taddl _x(%rip), %ebx\n\
+         \tcmpb $1, _flag(%rip)\n\tjne 1f\n\taddl $1, %ebx\n\
+         1:\n\tmovq _ten@GOTPCREL(%rip), %rax\n\tcallq *%rax\n\taddl %eax, %ebx\n\
+         \tmovq ___stdoutp@GOTPCREL(%rip), %rax\n\tmovq (%rax), %rdi\n\tcallq _fflush\n\
+         \taddl _diff(%rip), %ebx\n\tmovl %ebx, %eax\n\
+         \taddq $8, %rsp\n\tpopq %rbx\n\tpopq %rbp\n\tretq\n\t.cfi_endproc\n\
+         \t.globl _ten\n\t.p2align 4\n\
+         _ten:\n\tmovl $10, %eax\n\tretq\n\
+         \t.section __TEXT,__cstring,cstring_literals\n\
+         L_.str:\n\t.asciz \"hello x86_64\"\n\
+         \t.section __DATA,__data\n\t.p2align 3\n\
+         _x:\n\t.long 0\n_y:\n\t.long 0\n_diff:\n\t.quad _y - _x\n_flag:\n\t.byte 1\n\
+         \t.section __DATA,__thread_data,thread_local_regular\n\t.p2align 2\n\
+         _tv$tlv$init:\n\t.long 7\n\
+         \t.section __DATA,__thread_vars,thread_local_variables\n\t.globl _tv\n\
+         _tv:\n\t.quad __tlv_bootstrap\n\t.quad 0\n\t.quad _tv$tlv$init\n\
+         \t.subsections_via_symbols\n",
+    )
+    .unwrap();
+    let o = dir.join("x.o");
+    let ok = Command::new("cc")
+        .args(["-target", "x86_64-apple-macos10.12", "-c", "-o"])
+        .arg(&o)
+        .arg(&s)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let t = TargetSpec::builtin("x86_64-apple-darwin").unwrap();
+    let exe = dir.join("x");
+    nabild::link_executable(&t, &[&o], &exe, true, None).unwrap();
+    let image = std::fs::read(&exe).unwrap();
+    // CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, MH_EXECUTE.
+    let word = |i: usize| u32::from_le_bytes(image[i * 4..i * 4 + 4].try_into().unwrap());
+    assert_eq!((word(1), word(2), word(3)), (0x0100_0007, 3, 2));
+    let sig = Command::new("codesign")
+        .arg("-v")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        sig.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sig.stderr)
+    );
+    // 7 + 5 + 1 + 10 + 4.
+    if Command::new("arch")
+        .args(["-x86_64", "/usr/bin/true"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        let run = Command::new("arch")
+            .arg("-x86_64")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "hello x86_64\n");
+        assert_eq!(run.status.code(), Some(27));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

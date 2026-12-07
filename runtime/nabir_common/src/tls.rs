@@ -35,6 +35,12 @@ static NEXT_WORKER_ID: AtomicU64 = AtomicU64::new(0);
 // (`wasm_tls_object`, nabic_driver backend.rs).
 #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 core::arch::global_asm!(include_str!("tls/aarch64/macho.s"), size = const SIZE);
+#[cfg(all(target_vendor = "apple", target_arch = "x86_64"))]
+core::arch::global_asm!(
+    include_str!("tls/x86_64/macho.s"),
+    size = const SIZE,
+    options(att_syntax)
+);
 #[cfg(all(
     any(target_os = "linux", target_os = "freebsd"),
     target_arch = "x86_64"

@@ -146,6 +146,7 @@ fn bind(p: &mut Parser<'_, '_>, header: &Path, opts: &Options<'_>) -> String {
         extra_null: HashMap::default(),
     };
     g.set_deployment(p.types.t.deployment(), p.types.t.ios);
+    g.objc.variadic = opts.info.arch == "aarch64";
     for (name, loc) in &defs {
         if !g.has(*loc) {
             continue;
