@@ -403,10 +403,11 @@ const HALF_WRITE: i32 = 2;
 /// Writing was shut down (`shutdown(Write | Both)`).
 const WRITES_SHUT: i32 = 4;
 
-/// What both halves of a split connection name: the socket, the TLS
-/// state of a TLS connection, and which halves are open.
+/// What both halves of a split connection name: the socket (none for
+/// TLS over another stream), the TLS state of a TLS connection, and
+/// which halves are open.
 pub(pkg) struct Duplex {
-    sock: Sock;
+    sock: Sock | none;
     tls: tls::Shared | none;
     /// `HALF_READ | HALF_WRITE` while both are open.
     open: GcBuf<i32>;
@@ -419,7 +420,7 @@ unsafe impl Send for Duplex {}
 unsafe impl Sync for Duplex {}
 
 impl Duplex {
-    pub(pkg) const fn of(sock: Sock, tls: tls::Shared | none) -> Duplex {
+    pub(pkg) const fn of(sock: Sock | none, tls: tls::Shared | none) -> Duplex {
         unsafe {
             let open: GcBuf<i32> = buf_new(1);
             open[0] = HALF_READ | HALF_WRITE;
@@ -429,22 +430,22 @@ impl Duplex {
 
     fn read(self, buf: SliceMut<u8>) throws (IoError) -> usize {
         if let s: tls::Shared = self.tls { return try s.read(buf); }
-        try self.sock.read(buf)
+        try self.sock().read(buf)
     }
 
     async fn read_async(self, buf: SliceMut<u8>) throws (IoError) -> usize {
         if let s: tls::Shared = self.tls { return try await s.read_async(buf); }
-        try await self.sock.read_async(buf)
+        try await self.sock().read_async(buf)
     }
 
     fn read_to_end(self) throws (IoError) -> List<u8> {
         if let s: tls::Shared = self.tls { return try s.read_to_end(); }
-        try self.sock.read_to_end()
+        try self.sock().read_to_end()
     }
 
     async fn read_to_end_async(self) throws (IoError) -> List<u8> {
         if let s: tls::Shared = self.tls { return try await s.read_to_end_async(); }
-        try await self.sock.read_to_end_async()
+        try await self.sock().read_to_end_async()
     }
 
     fn write(self, data: Slice<u8>) throws (IoError) -> usize {
@@ -452,7 +453,7 @@ impl Duplex {
             try s.write(data);
             return data.len();
         }
-        try self.sock.write(data)
+        try self.sock().write(data)
     }
 
     async fn write_async(self, data: Slice<u8>) throws (IoError) -> usize {
@@ -460,7 +461,7 @@ impl Duplex {
             try await s.write_async(data);
             return data.len();
         }
-        try await self.sock.write_async(data)
+        try await self.sock().write_async(data)
     }
 
     fn write_all(self, data: Slice<u8>) throws (IoError) {
@@ -468,7 +469,7 @@ impl Duplex {
             try s.write(data);
             return;
         }
-        try self.sock.write_all(data);
+        try self.sock().write_all(data);
     }
 
     async fn write_all_async(self, data: Slice<u8>) throws (IoError) {
@@ -476,7 +477,7 @@ impl Duplex {
             try await s.write_async(data);
             return;
         }
-        try await self.sock.write_all_async(data);
+        try await self.sock().write_all_async(data);
     }
 
     /// Whether neither half is closed yet.
@@ -503,7 +504,7 @@ impl Duplex {
             if let s: tls::Shared = self.tls { try s.close_notify() catch e { first = e; }; }
             _ = set_bits(self.open, 0, WRITES_SHUT);
         }
-        try self.sock.shutdown(how) catch e { first = first ?? e; };
+        if let s: Sock = self.sock { try s.shutdown(how) catch e { first = first ?? e; }; }
         if let e: IoError = first { throw e; }
     }
 
@@ -513,7 +514,7 @@ impl Duplex {
             if let s: tls::Shared = self.tls { try await s.close_notify_async() catch e { first = e; }; }
             _ = set_bits(self.open, 0, WRITES_SHUT);
         }
-        try self.sock.shutdown(how) catch e { first = first ?? e; };
+        if let s: Sock = self.sock { try s.shutdown(how) catch e { first = first ?? e; }; }
         if let e: IoError = first { throw e; }
     }
 
@@ -522,7 +523,7 @@ impl Duplex {
             try s.close();
             return;
         }
-        try self.sock.close();
+        try self.sock().close();
     }
 
     async fn close_all_async(self) throws (IoError) {
@@ -530,7 +531,7 @@ impl Duplex {
             try await s.close_async();
             return;
         }
-        try await self.sock.close_async();
+        try await self.sock().close_async();
     }
 
     /// Mark half `bit` closed: `true` when it was the last open one,
@@ -568,7 +569,12 @@ impl Duplex {
         if let e: IoError = first { throw e; }
     }
 
-    pub(pkg) const fn sock(self) -> Sock { self.sock }
+    /// The socket; only a TLS connection over another stream has none,
+    /// and its reads, writes and closes go to the TLS state.
+    pub(pkg) const fn sock(self) -> Sock {
+        let s: Sock = self.sock else { panic("a TLS connection over a stream has no socket") };
+        s
+    }
     pub(pkg) const fn shared(self) -> tls::Shared | none { self.tls }
 }
 
@@ -700,7 +706,7 @@ impl ReadHalf<TcpStream> {
     /// connection.
     #[track_caller]
     pub fn unsplit(self, w: WriteHalf<TcpStream>) -> TcpStream {
-        TcpStream { sock: rejoin(self, w).sock }
+        TcpStream { sock: rejoin(self, w).sock() }
     }
 }
 

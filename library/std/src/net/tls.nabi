@@ -19,6 +19,7 @@ mod conn;
 mod der;
 mod ocsp;
 mod pem;
+mod stream;
 mod x509;
 
 use bare::mem::{GcBuf, buf_new};
@@ -33,8 +34,9 @@ use std::env;
 use std::fs;
 use std::net::tls::conn::{Conn, OP_CLOSE_NOTIFY, OP_HANDSHAKE, OP_KEY_UPDATE, OP_READ, OP_WRITE, io_tls, new_conn};
 use std::net::tls::der::{Der, INTEGER, OCTET_STRING, OID, SEQUENCE};
+use std::net::tls::stream::Stream;
 use std::net::tls::x509::{CertInfo, PubKey};
-use std::net::{Duplex, ReadHalf, Shutdown, TcpStream, WriteHalf, rejoin};
+use std::net::{Duplex, ReadHalf, Shutdown, Sock, TcpStream, WriteHalf, rejoin};
 use std::sys::{byte_buf, mut_region};
 use std::time::SystemTime;
 
@@ -796,7 +798,7 @@ impl Shared {
         loop {
             let out = self.take_out();
             if out.len() == 0 { return; }
-            try self.conn().sock().write_all(out) catch e { throw self.failed_with(io_tls(e)); };
+            try self.conn().io().write_all(out[0:out.len()]) catch e { throw self.failed_with(io_tls(e)); };
         }
     }
 
@@ -805,10 +807,14 @@ impl Shared {
     /// blocked on a full socket stops reading, and two peers doing that
     /// wait on each other. The caller holds `wl`.
     fn drain_ready(self) throws (TlsError) -> bool {
+        // Another stream has no write that cannot block.
+        let sock: Sock = self.conn().io().sock() else {
+            try self.drain();
+            return true;
+        };
         loop {
             let out = self.take_out();
             if out.len() == 0 { return true; }
-            let sock = self.conn().sock().sock;
             let (b, at, n) = unsafe { out.byte_slice().raw_parts() };
             let done = 0usize;
             while done < n {
@@ -843,7 +849,7 @@ impl Shared {
         loop {
             let out = self.take_out();
             if out.len() == 0 { return; }
-            try await self.conn().sock().write_all_async(out) catch e { throw self.failed_with(io_tls(e)); };
+            try await self.conn().io().write_all_async(out[0:out.len()]) catch e { throw self.failed_with(io_tls(e)); };
         }
     }
 
@@ -873,7 +879,8 @@ impl Shared {
     }
 
     async fn flush_async(self, wait: bool) throws (TlsError) {
-        if wait {
+        // Another stream has no write that cannot block: await it.
+        if wait || self.conn().io().sock() is none {
             using g = await self.wl.lock_async() { try await self.drain_async(); }
         }
         while self.queued() {
@@ -900,7 +907,7 @@ impl Shared {
             try self.flush(op != OP_READ);
             if let n: usize = st.r { return n; }
             let b = byte_buf(16384 + 2048);
-            let n = try st.c.sock().read(b) catch e { throw self.failed_with(io_tls(e)); };
+            let n = try st.c.io().read(b) catch e { throw self.failed_with(io_tls(e)); };
             self.feed(b[0:n]);
         }
     }
@@ -916,7 +923,7 @@ impl Shared {
             try await self.flush_async(op != OP_READ);
             if let n: usize = st.r { return n; }
             let b = byte_buf(16384 + 2048);
-            let n = try await st.c.sock().read_async(b) catch e { throw self.failed_with(io_tls(e)); };
+            let n = try await st.c.io().read_async(b) catch e { throw self.failed_with(io_tls(e)); };
             self.feed(b[0:n]);
         }
     }
@@ -993,7 +1000,7 @@ impl Shared {
         // A failed read's alert may still be queued.
         try self.flush(true) catch _ {};
         let err: IoError | none = none;
-        try self.conn().sock().close() catch e { err = e; };
+        try self.conn().io().close() catch e { err = e; };
         try self.finish(err);
     }
 
@@ -1003,7 +1010,7 @@ impl Shared {
         if self.healthy() { _ = try await self.pump_async(OP_CLOSE_NOTIFY, no_buf(), nothing()) catch _ { 0 }; }
         try await self.flush_async(true) catch _ {};
         let err: IoError | none = none;
-        try await self.conn().sock().close_async() catch e { err = e; };
+        try await self.conn().io().close_async() catch e { err = e; };
         try self.finish(err);
     }
 }
@@ -1028,7 +1035,15 @@ const LINGER: Duration = Duration::secs(1);
 /// Close after a fatal alert: half-close, read what the peer still
 /// sends (for at most `LINGER`), then close. Closing with unread input
 /// would reset the connection and could destroy the alert in flight.
-fn linger_close(s: TcpStream) {
+/// Another stream is just closed.
+fn linger_close(io: Stream) {
+    match io.tcp_stream() {
+        s: TcpStream => linger_tcp(s),
+        none => { try io.close() catch _ {}; },
+    }
+}
+
+fn linger_tcp(s: TcpStream) {
     try s.shutdown(Shutdown::Write) catch _ {};
     let start = Instant::now();
     let buf = byte_buf(16384);
@@ -1051,7 +1066,14 @@ async fn drain_async(s: TcpStream) -> i32 {
 }
 
 /// `linger_close` without blocking the worker.
-async fn linger_close_async(s: TcpStream) {
+async fn linger_close_async(io: Stream) {
+    match io.tcp_stream() {
+        s: TcpStream => await linger_tcp_async(s),
+        none => { try await io.close_async() catch _ {}; },
+    }
+}
+
+async fn linger_tcp_async(s: TcpStream) {
     try s.shutdown(Shutdown::Write) catch _ {};
     let _ = try await task::timeout(LINGER, task::spawn(drain_async(s))) catch _ { 0 };
     try s.close() catch _ {};
@@ -1070,6 +1092,91 @@ fn check_client_key(cfg: ClientConfig) throws (TlsError) {
 const fn nothing() -> Slice<u8> {
     let e: List<u8> = [];
     e[0:0]
+}
+
+/// A client handshake on `io`, blocking.
+fn client_over(io: Stream, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+    try check_client_key(cfg) catch e {
+        try io.close() catch _ {};
+        throw e;
+    };
+    let c = new_conn(io, true);
+    try c.client_start(server_name, ip_bytes(server_name), cfg) catch e {
+        c.fail(e);
+        linger_close(c.io());
+        throw e;
+    };
+    try c.handshake() catch e {
+        c.fail(e);
+        linger_close(c.io());
+        throw e;
+    };
+    Client { s: Shared::new(c) }
+}
+
+/// A client handshake on `io` that suspends the task.
+async fn client_over_async(io: Stream, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+    try check_client_key(cfg) catch e {
+        try await io.close_async() catch _ {};
+        throw e;
+    };
+    let c = new_conn(io, true);
+    c.nb = true;
+    let failed: TlsError | none = none;
+    try c.client_start(server_name, ip_bytes(server_name), cfg) catch e {
+        c.fail(e);
+        failed = e;
+    };
+    let s = Shared::new(c);
+    if failed is none {
+        try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
+            failed = e;
+            0
+        };
+    }
+    if let e: TlsError = failed {
+        try await s.flush_async(true) catch _ {};
+        await linger_close_async(s.conn().io());
+        throw e;
+    }
+    Client { s }
+}
+
+/// A server handshake on `io`, blocking.
+fn server_over(io: Stream, cfg: ServerConfig) throws (TlsError) -> Server {
+    try check_server_config(cfg) catch e {
+        try io.close() catch _ {};
+        throw e;
+    };
+    let c = new_conn(io, false);
+    c.server_start(cfg);
+    try c.handshake() catch e {
+        c.fail(e);
+        linger_close(c.io());
+        throw e;
+    };
+    Server { s: Shared::new(c) }
+}
+
+/// A server handshake on `io` that suspends the task.
+async fn server_over_async(io: Stream, cfg: ServerConfig) throws (TlsError) -> Server {
+    try check_server_config(cfg) catch e {
+        try await io.close_async() catch _ {};
+        throw e;
+    };
+    let c = new_conn(io, false);
+    c.server_start(cfg);
+    let s = Shared::new(c);
+    let failed: TlsError | none = none;
+    try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
+        failed = e;
+        0
+    };
+    if let e: TlsError = failed {
+        await linger_close_async(s.conn().io());
+        throw e;
+    }
+    Server { s }
 }
 
 /// A TLS client connection. It has one owner (`let b = a` moves it);
@@ -1098,22 +1205,24 @@ impl Client {
     /// Handshake as `server_name` (a DNS name, or an IP address checked
     /// against the certificate's IP addresses; no SNI is sent for one).
     pub fn with_config(stream: TcpStream, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
-        try check_client_key(cfg) catch e {
-            try stream.close() catch _ {};
-            throw e;
-        };
-        let c = new_conn(stream, true);
-        try c.client_start(server_name, ip_bytes(server_name), cfg) catch e {
-            c.fail(e);
-            linger_close(c.sock());
-            throw e;
-        };
-        try c.handshake() catch e {
-            c.fail(e);
-            linger_close(c.sock());
-            throw e;
-        };
-        Client { s: Shared::new(c) }
+        try client_over(Stream::tcp(stream), server_name, cfg)
+    }
+
+    /// `with_config` over any blocking stream: a pipe, a Unix socket, a
+    /// proxy tunnel, an inner TLS connection. The connection owns the
+    /// stream and closes it. Its `*_async` methods block the worker on
+    /// it. `split` needs a stream whose reads and writes may run at once
+    /// from two threads, as a socket's do.
+    pub fn with_stream<S: Read + Write + Close>(stream: S, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+        try client_over(Stream::blocking(stream), server_name, cfg)
+    }
+
+    /// `with_config` over any async stream, without blocking the worker.
+    /// The connection owns the stream and closes it; only the `*_async`
+    /// methods work on it (the blocking ones throw `Unsupported`; a drop
+    /// does not close it: `close_async` does).
+    pub async fn with_stream_async<S: AsyncRead + AsyncWrite + AsyncClose>(stream: S, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+        try await client_over_async(Stream::nonblocking(stream), server_name, cfg)
     }
 
     /// `new` without blocking the worker.
@@ -1127,28 +1236,7 @@ impl Client {
 
     /// `with_config` without blocking the worker.
     pub async fn with_config_async(stream: TcpStream, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
-        try check_client_key(cfg) catch e {
-            try stream.close() catch _ {};
-            throw e;
-        };
-        let c = new_conn(stream, true);
-        c.nb = true;
-        try c.client_start(server_name, ip_bytes(server_name), cfg) catch e {
-            c.fail(e);
-            linger_close(c.sock());
-            throw e;
-        };
-        let s = Shared::new(c);
-        let failed: TlsError | none = none;
-        try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
-            failed = e;
-            0
-        };
-        if let e: TlsError = failed {
-            await linger_close_async(s.conn().sock());
-            throw e;
-        }
-        Client { s }
+        try await client_over_async(Stream::tcp(stream), server_name, cfg)
     }
 
     /// Tell the server no more data follows (the read side stays open).
@@ -1190,7 +1278,7 @@ impl Client {
     /// again.
     pub fn split(self) -> (ReadHalf<Client>, WriteHalf<Client>) {
         let s = self.s.moved();
-        let d = Duplex::of(s.info().sock().raw_sock(), s);
+        let d = Duplex::of(s.info().io().sock(), s);
         // Already moved: closes nothing, and marks `self` taken.
         try self.close() catch _ {};
         (ReadHalf { d }, WriteHalf { d })
@@ -1278,39 +1366,22 @@ impl !Sync for Server {}
 impl Server {
     /// Handshake with the client on `stream`.
     pub fn new(stream: TcpStream, cfg: ServerConfig) throws (TlsError) -> Server {
-        try check_server_config(cfg) catch e {
-            try stream.close() catch _ {};
-            throw e;
-        };
-        let c = new_conn(stream, false);
-        c.server_start(cfg);
-        try c.handshake() catch e {
-            c.fail(e);
-            linger_close(c.sock());
-            throw e;
-        };
-        Server { s: Shared::new(c) }
+        try server_over(Stream::tcp(stream), cfg)
     }
 
     /// `new` without blocking the worker.
     pub async fn new_async(stream: TcpStream, cfg: ServerConfig) throws (TlsError) -> Server {
-        try check_server_config(cfg) catch e {
-            try stream.close() catch _ {};
-            throw e;
-        };
-        let c = new_conn(stream, false);
-        c.server_start(cfg);
-        let s = Shared::new(c);
-        let failed: TlsError | none = none;
-        try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
-            failed = e;
-            0
-        };
-        if let e: TlsError = failed {
-            await linger_close_async(s.conn().sock());
-            throw e;
-        }
-        Server { s }
+        try await server_over_async(Stream::tcp(stream), cfg)
+    }
+
+    /// `new` over any blocking stream, as `Client::with_stream`.
+    pub fn with_stream<S: Read + Write + Close>(stream: S, cfg: ServerConfig) throws (TlsError) -> Server {
+        try server_over(Stream::blocking(stream), cfg)
+    }
+
+    /// `new` over any async stream, as `Client::with_stream_async`.
+    pub async fn with_stream_async<S: AsyncRead + AsyncWrite + AsyncClose>(stream: S, cfg: ServerConfig) throws (TlsError) -> Server {
+        try await server_over_async(Stream::nonblocking(stream), cfg)
     }
 
     /// Tell the client no more data follows (the read side stays open).
@@ -1353,7 +1424,7 @@ impl Server {
     /// again.
     pub fn split(self) -> (ReadHalf<Server>, WriteHalf<Server>) {
         let s = self.s.moved();
-        let d = Duplex::of(s.info().sock().raw_sock(), s);
+        let d = Duplex::of(s.info().io().sock(), s);
         // Already moved: closes nothing, and marks `self` taken.
         try self.close() catch _ {};
         (ReadHalf { d }, WriteHalf { d })

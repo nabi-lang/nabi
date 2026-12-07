@@ -19,7 +19,6 @@ mod wire;
 
 pub(pkg) use std::net::tls::conn::keys::suite_hash;
 
-use bare::mem::{GcBuf, buf_new};
 use core::crypto::aead::Aead;
 use core::crypto::hkdf;
 use core::crypto::hmac::Hmac;
@@ -27,11 +26,11 @@ use core::crypto::sha2::Digest;
 use core::crypto::{Secret, constant_time_eq};
 use core::io::IoError;
 use core::time::Instant;
-use std::net::TcpStream;
 use std::net::tls::conn::keys::{Dir, derive_secret, dir_of, expand_label, nonce, plain_dir, zeros};
 use std::net::tls::conn::messages::{C_CERT, C_CERT2, C_CV, C_EE, C_FIN, C_HELLO, C_HELLO2, DONE, Hs, S_CCERT, S_CCV, S_EARLY, S_FIN, S_HELLO, S_HELLO2, Shares, bind, cert_entries, cert_verify, check_cert_verify, choose_group, client_hello, new_hs, parse_certificate_msg, parse_client_hello, parse_server_hello, pick_offered, pick_scheme, pick_suite, server_hello, server_share, suite_code, u16_list, verify_input};
 use std::net::tls::conn::wire::{AGE_TOLERANCE_MS, ALERT, ALERT_BAD_RECORD_MAC, ALERT_CERTIFICATE_REQUIRED, ALERT_CLOSE_NOTIFY, ALERT_DECODE_ERROR, ALERT_DECRYPT_ERROR, ALERT_HANDSHAKE_FAILURE, ALERT_ILLEGAL_PARAMETER, ALERT_INTERNAL_ERROR, ALERT_MISSING_EXTENSION, ALERT_NO_APPLICATION_PROTOCOL, ALERT_RECORD_OVERFLOW, ALERT_UNEXPECTED_MESSAGE, APPLICATION_DATA, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_VERIFY, CHANGE_CIPHER_SPEC, CLIENT_HELLO, ENCRYPTED_EXTENSIONS, END_OF_EARLY_DATA, EXT_ALPN, EXT_EARLY_DATA, EXT_SERVER_NAME, EXT_SIGNATURE_ALGORITHMS, EXT_STATUS_REQUEST, EXT_SUPPORTED_GROUPS, FINISHED, HANDSHAKE, HRR_RANDOM, HYBRID_GROUP, KEY_UPDATE, MAX_PLAINTEXT, MESSAGE_HASH, NEW_SESSION_TICKET, Rd, SERVER_HELLO, UPDATE_AFTER, X25519_GROUP, decode_err, ext, extensions, find_ext, message, only_exts, proto, put, put_list, put_u16, put_u24, put_u32, sig_schemes, vec16, vec8};
 use std::net::tls::ocsp;
+use std::net::tls::stream::Stream;
 use std::net::tls::x509;
 use std::net::tls::x509::CertInfo;
 use std::net::tls::{Certificate, CipherSuite, PrivateKey, TlsError, TlsErrorKind};
@@ -49,9 +48,9 @@ pub(pkg) const OP_KEY_UPDATE: u8 = 5u8;
 
 /// Connection state; `Client` / `Server` share one through a GC cell.
 pub(pkg) struct Conn {
-    /// The stream, in a cell: the connection's owner (`Client`,
-    /// `Server`, a failed handshake) closes it, not each copy of `Conn`.
-    stream: GcBuf<TcpStream>;
+    /// The stream; the connection's owner (`Client`, `Server`, a
+    /// failed handshake) closes it, not each copy of `Conn`.
+    io: Stream;
     pub(pkg) is_client: bool;
     rd: Dir;
     wr: Dir;
@@ -98,11 +97,9 @@ pub(pkg) struct Conn {
     res_master: Secret;
 }
 
-pub(pkg) fn new_conn(sock: TcpStream, is_client: bool) -> Conn {
-    let stream: GcBuf<TcpStream> = unsafe { buf_new(1) };
-    unsafe { stream[0] = sock; }
+pub(pkg) fn new_conn(io: Stream, is_client: bool) -> Conn {
     Conn {
-        stream,
+        io,
         is_client,
         rd: plain_dir(),
         wr: plain_dir(),
@@ -142,8 +139,8 @@ pub(pkg) const fn io_tls(e: IoError) -> TlsError {
 }
 
 impl Conn {
-    /// The stream (not followed by the ownership check: see `stream`).
-    pub(pkg) const fn sock(self) -> TcpStream { unsafe { self.stream[0] } }
+    /// The stream (not followed by the ownership check: see `io`).
+    pub(pkg) const fn io(self) -> Stream { self.io }
 
     /// Read more bytes from the socket into `inbuf`.
     fn fill(ref self) throws (TlsError) {
@@ -153,8 +150,7 @@ impl Conn {
             throw TlsError { kind: TlsErrorKind::Io, msg: "would block", alert: ALERT_INTERNAL_ERROR };
         }
         let buf = byte_buf(MAX_PLAINTEXT + 2048);
-        let s = unsafe { self.stream[0] };
-        let n = try s.read(buf) catch e { throw io_tls(e); };
+        let n = try self.io.read(buf) catch e { throw io_tls(e); };
         if n == 0 { throw closed_early(); }
         let inb = self.inbuf;
         put(inb, buf[0:n]);
@@ -268,8 +264,7 @@ impl Conn {
     fn flush_out(ref self) throws (TlsError) {
         let out = self.out;
         self.out = [];
-        let s = unsafe { self.stream[0] };
-        try s.write_all(out) catch e { throw io_tls(e); };
+        try self.io.write_all(out[0:out.len()]) catch e { throw io_tls(e); };
     }
 
     /// Write `data` as records of at most 16 KiB.
