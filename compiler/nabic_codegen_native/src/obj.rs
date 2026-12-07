@@ -178,6 +178,7 @@ impl Section {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)] // independent facts, not a state
 pub struct Sym {
     pub name: String,
     /// `(section, offset, size)` when defined here.
@@ -187,6 +188,9 @@ pub struct Sym {
     /// Global within the link only (Mach-O private extern, ELF hidden;
     /// a COFF image exports nothing unasked).
     pub hidden: bool,
+    /// powerpc64: a function that does not keep r2 (one entry point;
+    /// its callers restore the TOC).
+    pub clobbers_toc: bool,
 }
 
 /// A code range of a function (unwind info, debug info).
@@ -427,6 +431,7 @@ impl Obj {
             global: true,
             weak: false,
             hidden: false,
+            clobbers_toc: false,
         });
         let id = self.syms.len() as SymId - 1;
         self.by_name.insert(name.to_owned(), id);

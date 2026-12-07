@@ -31,31 +31,56 @@ fn put(b: &mut Vec<u8>, v: u64, n: usize) {
 }
 
 /// An ELF64 little-endian `ELFv2` relocatable object: `.text` holds
-/// `nabi_tls_addr` (`addis r3, r13, nabi_tls@tprel@ha; addi r3, r3,
-/// nabi_tls@tprel@l; blr`, local exec) and `rust_eh_personality`
-/// (`blr`), `.tbss` the block.
+/// `nabi_tls_addr` and `rust_eh_personality` (`blr`), `.tbss` the
+/// block. `nabi_tls_addr` is initial exec, so a shared object's block
+/// may sit anywhere in the static TLS area:
+///
+///     addis r2, r12, .TOC.-nabi_tls_addr@ha    # global entry
+///     addi r2, r2, .TOC.-nabi_tls_addr@l
+///     addis r3, r2, nabi_tls@got@tprel@ha      # local entry
+///     ld r3, nabi_tls@got@tprel@l(r3)
+///     add r3, r3, nabi_tls@tls
+///     blr
 fn object() -> Vec<u8> {
     let mut text = Vec::new();
-    for w in [0x3c6d_0000u32, 0x3863_0000, 0x4e80_0020, 0x4e80_0020] {
+    for w in [
+        0x3c4c_0000u32,
+        0x3842_0000,
+        0x3c62_0000,
+        0xe863_0000,
+        0x7c63_6a14,
+        0x4e80_0020,
+        0x4e80_0020,
+    ] {
         put(&mut text, u64::from(w), 4);
     }
-    // R_PPC64_TPREL16_HA / _LO of symbol 1, at the immediates.
+    // R_PPC64_REL16_HA / _LO of `.TOC.` (symbol 4; the `addi` 4 bytes
+    // past the entry), R_PPC64_GOT_TPREL16_HA / _LO_DS and R_PPC64_TLS
+    // of `nabi_tls` (symbol 1), at the immediates.
     let mut rela = Vec::new();
-    for (off, ty) in [(0u64, 72u64), (4, 70)] {
+    for (off, sym, ty, add) in [
+        (0u64, 4u64, 252u64, 0u64),
+        (4, 4, 250, 4),
+        (8, 1, 90, 0),
+        (12, 1, 88, 0),
+        (16, 1, 67, 0),
+    ] {
         put(&mut rela, off, 8);
-        put(&mut rela, (1 << 32) | ty, 8);
-        put(&mut rela, 0, 8);
+        put(&mut rela, (sym << 32) | ty, 8);
+        put(&mut rela, add, 8);
     }
-    let strtab = b"\0nabi_tls\0nabi_tls_addr\0rust_eh_personality\0";
+    let strtab = b"\0nabi_tls\0nabi_tls_addr\0rust_eh_personality\0.TOC.\0";
     // (name, info, other, shndx, value, size).
-    let syms: [(u64, u8, u8, u64, u64, u64); 4] = [
+    let syms: [(u64, u8, u8, u64, u64, u64); 5] = [
         (0, 0, 0, 0, 0, 0),
         // GLOBAL TLS in .tbss.
         (1, 0x16, 0, 3, 0, BLOCK),
-        // GLOBAL FUNC, hidden.
-        (10, 0x12, 2, 1, 0, 12),
+        // GLOBAL FUNC, hidden, local entry 8 bytes in.
+        (10, 0x12, 0x62, 1, 0, 24),
         // WEAK FUNC.
-        (24, 0x22, 0, 1, 12, 4),
+        (24, 0x22, 0, 1, 24, 4),
+        // GLOBAL NOTYPE, undefined.
+        (44, 0x10, 0, 0, 0, 0),
     ];
     let mut symtab = Vec::new();
     for (name, info, other, shndx, value, size) in syms {

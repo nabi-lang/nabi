@@ -753,20 +753,30 @@ pub fn write(l: &mut Link, o: &Options, start_stop: &[(SymId, String)]) -> Resul
                         continue;
                     }
                 }
-                let own_tls =
-                    o.shared && kind == SymKind::Local && reloc::dynamic_tls(l.arch, r.kind);
+                // Where the block sits is the loader's to say.
+                let model = reloc::exec_tls(l.arch, r.kind);
+                if let (true, SymKind::Local, Some(model)) = (o.shared, kind, model) {
+                    errors.push(format!(
+                        "relocation {} ({model} TLS) cannot be used in a shared object; \
+                         use the general dynamic or initial exec model\n\
+                         >>> referenced by {}:({}+{:#x})",
+                        reloc::type_name(l.arch, r.kind),
+                        l.file_name(at.file),
+                        is.name,
+                        at.off + u64::from(r.off)
+                    ));
+                    continue;
+                }
+                let (site_kind, dyn_tls) =
+                    reloc::shared_kind(l.arch, r.kind, kind, o.shared, o.dynamic_tls);
                 let site = Site {
                     arch: l.arch,
                     ty: r.kind,
-                    kind: if own_tls && !o.dynamic_tls {
-                        SymKind::Dso
-                    } else {
-                        kind
-                    },
+                    kind: site_kind,
                     func: out.func(r.target),
                     alloc: true,
                     pie: o.pie,
-                    dyn_tls: own_tls && o.dynamic_tls,
+                    dyn_tls,
                 };
                 let relax = reloc::relax_got(l.arch, data, base + r.off as usize, r.kind, kind);
                 let n = match reloc::need(site, relax) {
@@ -878,7 +888,7 @@ pub fn write(l: &mut Link, o: &Options, start_stop: &[(SymId, String)]) -> Resul
         if (k == SymKind::Dso && g <= GOT_GD_OFF)
             || (g == GOT_ADDR && o.pie && k == SymKind::Local)
             || (g == GOT_TP && o.shared && k == SymKind::Local)
-            || (g == GOT_GD && o.shared && o.dynamic_tls && k == SymKind::Local)
+            || (matches!(g, GOT_GD | GOT_LD) && o.shared && k == SymKind::Local)
         {
             dynrels += 1;
         }

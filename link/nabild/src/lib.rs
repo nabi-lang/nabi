@@ -100,12 +100,14 @@ pub fn links_shared(t: &TargetSpec) -> bool {
     links(t)
         && match t.object_format {
             ObjectFormat::MachO => true,
-            ObjectFormat::Elf => {
-                matches!(
-                    (t.os.as_str(), t.libc),
-                    ("linux", Libc::Glibc) | ("android", Libc::Bionic)
-                ) && matches!(t.arch.as_str(), "x86_64" | "aarch64")
-            }
+            ObjectFormat::Elf => match (t.os.as_str(), t.libc) {
+                ("linux", Libc::Glibc) => matches!(
+                    t.arch.as_str(),
+                    "x86_64" | "aarch64" | "x86" | "arm" | "riscv64" | "powerpc64" | "s390x"
+                ),
+                ("android", Libc::Bionic) => matches!(t.arch.as_str(), "x86_64" | "aarch64"),
+                _ => false,
+            },
             ObjectFormat::Coff => t.arch == "x86_64" || t.arch == "aarch64",
             ObjectFormat::Wasm => false,
         }
@@ -326,6 +328,10 @@ fn link_elf<S: AsRef<OsStr>>(
         // bionic refuses initial-exec TLS in a `dlopen`ed library.
         if t.libc == Libc::Bionic {
             a.push("--nabi-dynamic-tls".into());
+        }
+        // glibc's `__tls_get_addr` is the loader's.
+        if t.libc == Libc::Glibc && !t.dynamic_loader.is_empty() {
+            a.push(format!("--nabi-loader={}", t.dynamic_loader).into());
         }
         a.extend(
             sh.anchors

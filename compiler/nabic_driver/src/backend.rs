@@ -554,9 +554,9 @@ pub fn link_shared(
             Code::LINK_FAILED,
             format!(
                 "a shared library (`--crate-type=cdylib`) for {} needs Nabi's own linker, which \
-                 links them for aarch64-apple-darwin, x86_64-unknown-linux-gnu and the 64-bit \
-                 Windows targets; build a static library (the default) and link it with your C \
-                 toolchain instead",
+                 links them for the Apple targets, the glibc Linux targets, Android and the \
+                 64-bit Windows targets; build a static library (the default) and link it with \
+                 your C toolchain instead",
                 t.name
             ),
         ));
