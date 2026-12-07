@@ -840,6 +840,43 @@ fn test_format_junit() {
     );
 }
 
+/// `nabi test --coverage`: nabic counts, the runner sums; the summary
+/// with the human text, `lcov.info` and `index.html` in the target
+/// directory. With `--format=junit` the report stays alone on stdout.
+#[test]
+fn test_coverage() {
+    let root = scratch("test-coverage");
+    let home = root.join("home");
+    ok(&nabi(&home, &root, &["new", "c"]));
+    let dir = root.join("c");
+    write(
+        &dir.join("src/main.nabi"),
+        "fn main() {}\nfn half(x: i64) -> i64 {\n    if x < 0 {\n        return 0;\n    }\n    \
+         return x / 2;\n}\n#[test]\nfn halves() {\n    assert(half(4) == 2);\n}\n",
+    );
+    let out = nabi(&home, &dir, &["-q", "test", "--coverage"]);
+    let s = ok(&out);
+    assert!(s.contains("coverage: 3 of 4 lines (75.00%)"), "{s}");
+    assert!(s.contains("src/main.nabi  3/4  75.00%  missed: 4"), "{s}");
+    let lcov = std::fs::read_to_string(dir.join("target/debug/coverage/lcov.info")).unwrap();
+    assert!(
+        lcov.ends_with("DA:3,1\nDA:4,0\nDA:6,1\nDA:10,1\nLF:4\nLH:3\nend_of_record\n"),
+        "{lcov}"
+    );
+    assert!(dir.join("target/debug/coverage/index.html").is_file());
+    let out = nabi(&home, &dir, &["-q", "test", "--coverage", "--format=junit"]);
+    let xml = ok(&out);
+    assert!(xml.trim_end().ends_with("</testsuites>"), "{xml}");
+    assert!(!xml.contains("coverage:"), "{xml}");
+    assert!(
+        text(&out.stderr).contains("coverage: 3 of 4 lines"),
+        "{}",
+        text(&out.stderr)
+    );
+    let out = nabi(&home, &dir, &["bench", "--coverage"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+}
+
 /// `nabi bench --save-baseline` / `--baseline`: kept in the package's
 /// target directory, compared run to run.
 #[test]

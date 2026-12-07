@@ -7,6 +7,7 @@
 
 pub mod baseline;
 pub mod bench;
+pub mod cover;
 pub mod junit;
 pub mod test;
 
@@ -77,6 +78,11 @@ pub const TEST_OPTIONS: &[(&str, &str)] = &[
         "run only the doc tests (```nabi blocks in the library's docs and README.md)",
     ),
     ("--no-doc", "run no doc tests"),
+    (
+        "--coverage",
+        "count the package's lines the tests run: a summary, then lcov.info and index.html in \
+         the target directory's coverage/",
+    ),
 ];
 
 /// `nabi bench`'s runner options, for its help.
@@ -128,6 +134,8 @@ pub struct RunOptions {
     pub nabibench: bool,
     /// `test --format=junit`.
     pub junit: bool,
+    /// `test --coverage` (`nabic` takes it too).
+    pub coverage: bool,
     /// `bench --save-baseline=NAME`.
     pub save_baseline: Option<String>,
     /// `bench --baseline=NAME`.
@@ -182,6 +190,10 @@ pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<Stri
             }
             ("test", "--show-output") if inline.is_none() => o.show_output = true,
             ("test", "--exact") if inline.is_none() => o.exact = true,
+            ("test", "--coverage") if inline.is_none() => {
+                o.coverage = true;
+                rest.push(a.clone());
+            }
             ("test", "--skip") => o.skip.push(value()?),
             ("test", "--ignored") if inline.is_none() => o.ignored = test::Ignored::Only,
             ("test", "--include-ignored") if inline.is_none() => {
@@ -333,49 +345,15 @@ pub fn run_manifest_to(
     out: &mut dyn Write,
     human: &mut dyn Write,
 ) -> i32 {
-    let mut kind = "test";
-    let mut filter: Option<String> = None;
-    let mut runner: Vec<String> = Vec::new();
-    let mut no_runner: Option<String> = None;
-    let mut out_dir: Option<PathBuf> = None;
-    let mut harnesses: Vec<(PathBuf, Vec<test::Case>)> = Vec::new();
-    for line in text.lines() {
-        let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
-        match key {
-            "kind" => kind = if rest == "bench" { "bench" } else { "test" },
-            "filter" => filter = Some(rest.to_owned()),
-            "runner" => runner.push(rest.to_owned()),
-            "norunner" => no_runner = Some(rest.to_owned()),
-            "outdir" => out_dir = Some(PathBuf::from(rest)),
-            "exe" => harnesses.push((PathBuf::from(rest), Vec::new())),
-            "case" => {
-                if let Some((_, cases)) = harnesses.last_mut() {
-                    cases.push(test::Case::new(rest));
-                }
-            }
-            "call" | "ignore" | "panic" | "outcome" => {
-                let Some(c) = harnesses.last_mut().and_then(|(_, cs)| cs.last_mut()) else {
-                    continue;
-                };
-                let rest = unescape(rest);
-                match key {
-                    "call" => c.call = Some(rest),
-                    "ignore" => c.ignore = Some(rest),
-                    "panic" => c.panics = Some(rest),
-                    _ => {
-                        let (r, why) = rest.split_once(' ').unwrap_or((&rest, ""));
-                        let why = why.to_owned();
-                        c.outcome = Some(match r {
-                            "ok" => test::Settled::Passed,
-                            "ignored" => test::Settled::Ignored(why),
-                            _ => test::Settled::Failed(why),
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+    let Manifest {
+        kind,
+        filter,
+        runner,
+        no_runner,
+        out_dir,
+        harnesses,
+        maps,
+    } = Manifest::parse(text);
     let skip = o.skip.clone();
     let select = test::Options {
         filter: filter.as_deref(),
@@ -435,8 +413,25 @@ pub fn run_manifest_to(
         (out, None, None)
     };
     let mut suites: Vec<junit::Suite> = Vec::new();
+    let cover = if o.coverage && kind == "test" {
+        match Coverage::start(out_dir.as_deref()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                let _ = writeln!(
+                    text_out,
+                    "nabi: {} {e}",
+                    term::label(Stream::Stderr, Role::Error)
+                );
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    let mut report = cover::Report::default();
+    let mut counted = false;
     let mut ok = true;
-    for (exe, cases) in &harnesses {
+    for (i, (exe, cases)) in harnesses.iter().enumerate() {
         // Its unit: the executable's name, or `doc` for settled doc tests.
         let unit = exe
             .file_stem()
@@ -467,11 +462,17 @@ pub fn run_manifest_to(
             measured.stats.append(&mut cmp.measured.stats);
             passed
         } else {
+            // Its map, and the directory its tests write counters into.
+            let counting = cover
+                .as_ref()
+                .zip(maps[i].as_deref())
+                .and_then(|(c, map)| Some((c.runs(i).ok()?, map)));
             let opts = test::Options {
                 threads,
                 show_output: o.show_output,
                 timeout: test_timeout(o),
                 runner: &runner,
+                coverage: counting.as_ref().map(|(dir, _)| dir.as_path()),
                 ..select
             };
             let mut suite = junit::Suite {
@@ -489,6 +490,9 @@ pub fn run_manifest_to(
             if xml.is_some() {
                 suites.push(suite);
             }
+            if let Some((dir, map)) = &counting {
+                counted |= Coverage::sum(map, dir, &mut report, text_out);
+            }
             passed
         };
         let _ = text_out.flush();
@@ -499,6 +503,16 @@ pub fn run_manifest_to(
             // A failing run (the library's, when it is first) ends it.
             ok = false;
             break;
+        }
+    }
+    if let Some(c) = cover {
+        if let Err(e) = c.finish(&report, counted, text_out) {
+            let _ = writeln!(
+                text_out,
+                "nabi: {} cannot write the coverage report: {e}",
+                term::label(Stream::Stderr, Role::Error)
+            );
+            return 1;
         }
     }
     if let Some(xml) = xml {
@@ -535,8 +549,158 @@ pub fn run_manifest_to(
     i32::from(!ok)
 }
 
+/// A harness manifest as read (`run_manifest`).
+#[derive(Default)]
+struct Manifest {
+    kind: &'static str,
+    filter: Option<String>,
+    runner: Vec<String>,
+    no_runner: Option<String>,
+    out_dir: Option<PathBuf>,
+    harnesses: Vec<(PathBuf, Vec<test::Case>)>,
+    /// Each executable's coverage map, if it has one.
+    maps: Vec<Option<PathBuf>>,
+}
+
+impl Manifest {
+    fn parse(text: &str) -> Self {
+        let mut m = Self {
+            kind: "test",
+            ..Self::default()
+        };
+        for line in text.lines() {
+            let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "kind" => m.kind = if rest == "bench" { "bench" } else { "test" },
+                "filter" => m.filter = Some(rest.to_owned()),
+                "runner" => m.runner.push(rest.to_owned()),
+                "norunner" => m.no_runner = Some(rest.to_owned()),
+                "outdir" => m.out_dir = Some(PathBuf::from(rest)),
+                "exe" => {
+                    m.harnesses.push((PathBuf::from(rest), Vec::new()));
+                    m.maps.push(None);
+                }
+                "covmap" => {
+                    if let Some(slot) = m.maps.last_mut() {
+                        *slot = Some(PathBuf::from(rest));
+                    }
+                }
+                "case" => {
+                    if let Some((_, cases)) = m.harnesses.last_mut() {
+                        cases.push(test::Case::new(rest));
+                    }
+                }
+                "call" | "ignore" | "panic" | "outcome" => {
+                    let Some(c) = m.harnesses.last_mut().and_then(|(_, cs)| cs.last_mut()) else {
+                        continue;
+                    };
+                    let rest = unescape(rest);
+                    match key {
+                        "call" => c.call = Some(rest),
+                        "ignore" => c.ignore = Some(rest),
+                        "panic" => c.panics = Some(rest),
+                        _ => {
+                            let (r, why) = rest.split_once(' ').unwrap_or((&rest, ""));
+                            let why = why.to_owned();
+                            c.outcome = Some(match r {
+                                "ok" => test::Settled::Passed,
+                                "ignored" => test::Settled::Ignored(why),
+                                _ => test::Settled::Failed(why),
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        m
+    }
+}
+
 /// Where a run's output goes besides its human text, if anywhere.
 type Sink<'a> = Option<&'a mut dyn Write>;
+
+/// A `--coverage` run: the report's directory (`coverage/` in the
+/// harness's output directory) and the one its tests' counters go to
+/// until they are summed.
+struct Coverage {
+    dir: PathBuf,
+    raw: PathBuf,
+}
+
+impl Coverage {
+    fn start(out: Option<&Path>) -> Result<Self, String> {
+        let Some(out) = out else {
+            return Err(
+                "the harness names no target directory to write coverage to; build it with \
+                 this toolchain's nabic"
+                    .to_owned(),
+            );
+        };
+        let dir = out.join("coverage");
+        let raw = dir.join(format!("raw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raw);
+        std::fs::create_dir_all(&raw).map_err(|e| format!("{}: {e}", raw.display()))?;
+        Ok(Self { dir, raw })
+    }
+
+    /// The directory executable `i`'s tests write into.
+    fn runs(&self, i: usize) -> std::io::Result<PathBuf> {
+        let d = self.raw.join(i.to_string());
+        std::fs::create_dir_all(&d)?;
+        Ok(d)
+    }
+
+    /// Add the counters in `dir` to `report` by the map at `map`;
+    /// whether it was read (else `out` says why).
+    fn sum(map: &Path, dir: &Path, report: &mut cover::Report, out: &mut dyn Write) -> bool {
+        let m = std::fs::read_to_string(map)
+            .map_err(|e| format!("{}: {e}", map.display()))
+            .and_then(|t| cover::Map::parse(&t));
+        match m {
+            Ok(m) => {
+                report.read_dir(&m, dir);
+                true
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    out,
+                    "nabi: {} coverage: {e}",
+                    term::label(Stream::Stderr, Role::Warning)
+                );
+                false
+            }
+        }
+    }
+
+    /// Write the report and print its summary to `out`.
+    fn finish(
+        self,
+        report: &cover::Report,
+        counted: bool,
+        out: &mut dyn Write,
+    ) -> std::io::Result<()> {
+        let _ = std::fs::remove_dir_all(&self.raw);
+        if !counted {
+            let _ = writeln!(
+                out,
+                "\n{} coverage: no lines of the package were counted",
+                term::label(Stream::Stderr, Role::Note)
+            );
+            return Ok(());
+        }
+        let base = std::env::current_dir().unwrap_or_default();
+        let (lcov, html) = report.write(&self.dir, &base)?;
+        let _ = write!(out, "{}", report.summary(&base));
+        let _ = writeln!(
+            out,
+            "    lcov: {}\n    html: {}",
+            lcov.display(),
+            html.display()
+        );
+        out.flush()
+    }
+}
 
 /// `--baseline`'s saved results, when `baselines` are in use, from the
 /// harness's output directory `dir`.

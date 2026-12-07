@@ -76,6 +76,8 @@ pub struct Options<'a> {
     pub timeout: Option<Duration>,
     /// What runs the executable (a non-host target's); empty: itself.
     pub runner: &'a [String],
+    /// `--coverage`: the directory each test writes its counters into.
+    pub coverage: Option<&'a Path>,
 }
 
 impl Options<'_> {
@@ -316,6 +318,11 @@ fn run_one<'a>(exe: &Path, case: &'a Case, opts: &Options<'_>) -> Ran<'a> {
     let mut c = command(opts.runner, exe);
     c.arg(case.call.as_deref().unwrap_or(&case.name));
     nabic_core::strip_handoffs(&mut c);
+    if let Some(dir) = opts.coverage {
+        static RUN: AtomicUsize = AtomicUsize::new(0);
+        let n = RUN.fetch_add(1, Ordering::Relaxed);
+        c.env("NABI_COVERAGE_FILE", dir.join(format!("{n}.cov")));
+    }
     c.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

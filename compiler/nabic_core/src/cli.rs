@@ -195,7 +195,9 @@ bindgen:        --c-shim <file> (C wrappers of the header's `static inline`
                 functions to <file>, for the manifest's `c.sources`; the
                 bindings call them)
 test options:   --doc (only the doc tests: ```nabi blocks in the library's
-                docs and README.md), --no-doc (none of them)
+                docs and README.md), --no-doc (none of them), --coverage
+                (count the package's lines the tests run; the map goes to
+                the harness manifest)
 
 The sysroot is the directory above nabic's own bin/ (a toolchain:
 $NABI_HOME/toolchains/<version>-<triple>/); a build in the repository uses

@@ -92,6 +92,11 @@ impl Session {
         self.config.bench = on;
     }
 
+    /// `nabic test --coverage`: count the package's own lines.
+    pub const fn set_coverage(&mut self, on: bool) {
+        self.config.coverage = on;
+    }
+
     /// Keep each parsed file's AST in `CompileResult::sources` (lint,
     /// doc).
     pub const fn set_keep_ast(&mut self, on: bool) {
@@ -199,6 +204,7 @@ impl Session {
                 files: p.files,
                 source_map,
                 reuse: p.reuse,
+                coverage: p.coverage,
             },
             Err(errors) => CompileResult {
                 modules: Vec::new(),
@@ -211,6 +217,7 @@ impl Session {
                 files: Vec::new(),
                 source_map,
                 reuse: None,
+                coverage: Vec::new(),
             },
         }
     }
@@ -237,6 +244,8 @@ pub struct CompileResult {
     pub source_map: SourceMap,
     /// What was taken from the incremental directory.
     pub reuse: Option<nabic_driver::Reuse>,
+    /// A `set_coverage` build's counters: source path and line, by index.
+    pub coverage: Vec<(String, u32)>,
 }
 
 impl CompileResult {

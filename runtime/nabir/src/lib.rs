@@ -18,6 +18,7 @@ mod bignum;
 mod catch;
 mod cleanup;
 mod coro;
+mod cover;
 mod deque;
 mod errno;
 mod fmt;

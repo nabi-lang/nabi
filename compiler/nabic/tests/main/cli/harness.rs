@@ -236,6 +236,156 @@ pub(crate) fn well_formed(xml: &str) -> Result<(), String> {
     }
 }
 
+/// A tag of `xml` (`<..>`): its name, attributes, whether it closes
+/// (`</x>`) and whether it is empty (`<x/>`).
+type Tag<'a> = (&'a str, Vec<(&'a str, &'a str)>, bool, bool);
+
+fn tags(xml: &str) -> Vec<Tag<'_>> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(open) = rest.find('<') {
+        let Some(close) = rest[open..].find('>') else {
+            break;
+        };
+        let tag = &rest[open + 1..open + close];
+        rest = &rest[open + close + 1..];
+        if tag.starts_with('?') {
+            continue;
+        }
+        let end = tag.starts_with('/');
+        let empty = tag.ends_with('/');
+        let tag = tag.trim_start_matches('/').trim_end_matches('/');
+        let (name, mut attrs) = tag.split_once(' ').unwrap_or((tag, ""));
+        let mut kv = Vec::new();
+        while let Some((k, after)) = attrs.trim_start().split_once("=\"") {
+            let Some(e) = after.find('"') else { break };
+            kv.push((k, &after[..e]));
+            attrs = &after[e + 1..];
+        }
+        out.push((name, kv, end, empty));
+    }
+    out
+}
+
+/// Whether `xml` is the `JUnit` document CI servers read: `testsuites`
+/// holding `testsuite`s holding `testcase`s, each with at most one
+/// `failure` or `skipped` and a `system-out`; the attributes they
+/// need, times as seconds, and counts that match the cases.
+pub(crate) fn junit_shape(xml: &str) -> Result<(), String> {
+    let allowed = |parent: Option<&str>, child: &str| {
+        matches!(
+            (parent, child),
+            (None, "testsuites")
+                | (Some("testsuites"), "testsuite")
+                | (Some("testsuite"), "testcase")
+                | (Some("testcase"), "failure" | "skipped" | "system-out")
+        )
+    };
+    let need: &[(&str, &[&str])] = &[
+        (
+            "testsuites",
+            &["tests", "failures", "errors", "skipped", "time"],
+        ),
+        (
+            "testsuite",
+            &["name", "tests", "failures", "errors", "skipped", "time"],
+        ),
+        ("testcase", &["name", "classname", "time"]),
+        ("failure", &["type", "message"]),
+    ];
+    let mut stack: Vec<&str> = Vec::new();
+    // Per open `testsuites` / `testsuite`: its counts and what it says.
+    let mut counts: Vec<([usize; 3], [usize; 3])> = Vec::new();
+    // Per open `testcase`: its `failure` / `skipped` elements.
+    let mut ends = 0;
+    for (name, attrs, end, empty) in tags(xml) {
+        if end {
+            stack.pop();
+            if matches!(name, "testsuites" | "testsuite") {
+                let (seen, said) = counts.pop().ok_or("unbalanced")?;
+                if seen != said {
+                    return Err(format!("<{name}> says {said:?}, holds {seen:?}"));
+                }
+            }
+            continue;
+        }
+        if !allowed(stack.last().copied(), name) {
+            return Err(format!("<{name}> inside {:?}", stack.last()));
+        }
+        let get = |k: &str| attrs.iter().find(|(a, _)| *a == k).map(|(_, v)| *v);
+        for (el, keys) in need {
+            for k in keys.iter().filter(|_| *el == name) {
+                let v = get(k).ok_or_else(|| format!("<{name}> without `{k}`"))?;
+                if *k == "time" && v.parse::<f64>().is_err() {
+                    return Err(format!("<{name}> time `{v}`"));
+                }
+            }
+        }
+        let num = |k: &str| get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        match name {
+            "testsuites" | "testsuite" => {
+                counts.push(([0; 3], [num("tests"), num("failures"), num("skipped")]));
+            }
+            "testcase" => {
+                ends = 0;
+                for c in &mut counts {
+                    c.0[0] += 1;
+                }
+            }
+            "failure" | "skipped" => {
+                ends += 1;
+                if ends > 1 {
+                    return Err("a <testcase> with two results".to_owned());
+                }
+                for c in &mut counts {
+                    c.0[if name == "failure" { 1 } else { 2 }] += 1;
+                }
+            }
+            _ => {}
+        }
+        if !empty {
+            stack.push(name);
+        } else if matches!(name, "testsuites" | "testsuite") {
+            let (seen, said) = counts.pop().ok_or("unbalanced")?;
+            if seen != said {
+                return Err(format!("<{name}/> says {said:?}, holds {seen:?}"));
+            }
+        }
+    }
+    if stack.is_empty() && counts.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("unclosed {stack:?}"))
+    }
+}
+
+/// The shape check turns away what CI servers would not read.
+#[test]
+fn junit_shape_rejects() {
+    let ok = "<testsuites tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\" time=\"0.1\">\
+              <testsuite name=\"s\" tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\" time=\"0.1\">\
+              <testcase name=\"a\" classname=\"s\" time=\"0.001\">\
+              <failure type=\"failed\" message=\"m\">out</failure><system-out>out</system-out>\
+              </testcase></testsuite></testsuites>";
+    assert_eq!(junit_shape(ok), Ok(()));
+    for (from, to) in [
+        (
+            "tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\" time=\"0.1\">",
+            "tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"0\" time=\"0.1\">",
+        ),
+        (" classname=\"s\"", ""),
+        ("time=\"0.001\"", "time=\"1ms\""),
+        ("<system-out>", "<skipped/><system-out>"),
+        (
+            "<testsuite name",
+            "<testcase name=\"x\" classname=\"s\" time=\"0\"/><testsuite name",
+        ),
+    ] {
+        let bad = ok.replacen(from, to, 1);
+        assert!(junit_shape(&bad).is_err(), "{bad}");
+    }
+}
+
 /// The checker turns away what is not well-formed.
 #[test]
 fn well_formed_rejects() {
@@ -263,13 +413,14 @@ fn test_format_junit() {
     let lib = new_package(&dir, "xlib", true);
     let mut src = fs::read_to_string(lib.join("src/lib.nabi")).unwrap();
     src.push_str(
-        "\n#[test]\nfn boom() {\n    println(\"<noise> & more\");\n    panic(\"boom\");\n}\n\
+        "\n#[test]\nfn boom() {\n    println(\"<noise> & more\\x1b[0m\\x01\");\n    panic(\"boom\");\n}\n\
          \n#[test]\n#[ignore = \"needs 'net'\"]\nfn slow() { return; }\n",
     );
     put(lib.join("src/lib.nabi"), src).unwrap();
     let (code, out, human, _) = harness_json(&env, &lib, "test", &["--format=junit"]);
     assert_eq!(code, 1, "{out}\n{human}");
     well_formed(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
+    junit_shape(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
     assert!(
         out.contains(
             "<testsuites name=\"nabi test\" tests=\"3\" failures=\"1\" errors=\"0\" skipped=\"1\""
@@ -280,11 +431,21 @@ fn test_format_junit() {
         out.contains("<testcase name=\"adds\" classname=\"libxlib-test\""),
         "{out}"
     );
+    // The output is the failure's body too (stdout and stderr in the
+    // order they came, so either may lead).
+    let failure = out
+        .split_once("<failure type=\"failed\" message=\"panicked (exit 101)\">")
+        .and_then(|(_, body)| body.split_once("</failure>"))
+        .map_or_else(|| panic!("{out}"), |(body, _)| body);
     assert!(
-        out.contains("<failure type=\"failed\" message=\"panicked (exit 101)\"/>"),
+        failure.contains("&lt;noise&gt;") && failure.contains("boom"),
         "{out}"
     );
-    assert!(out.contains("&lt;noise&gt; &amp; more"), "{out}");
+    // Control characters XML 1.0 cannot hold are replaced.
+    assert!(
+        out.contains("&lt;noise&gt; &amp; more\u{FFFD}[0m\u{FFFD}\n"),
+        "{out}"
+    );
     assert!(
         out.contains("<skipped message=\"needs &apos;net&apos;\"/>"),
         "{out}"
@@ -295,9 +456,80 @@ fn test_format_junit() {
     let (code, out, _, _) = harness_json(&env, &lib, "test", &["--format=junit", "adds"]);
     assert_eq!(code, 0, "{out}");
     well_formed(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
+    junit_shape(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
     assert!(out.contains("tests=\"1\" failures=\"0\""), "{out}");
     let e = nabic_harness::take_options("bench", &["--format=junit".to_owned()]).unwrap_err();
     assert!(e.contains("`junit` is for test"), "{e}");
+}
+
+/// `test --coverage`: the lines of the package each test ran, summed
+/// over the library's and the executable's harnesses (a panicking test's
+/// too), as lcov; functions no test calls count as missed. The same
+/// lines at `-O2`.
+#[test]
+fn test_coverage() {
+    let env = setup();
+    let dir = scratch("test-coverage");
+    let pkg = dir.join("cov");
+    put(
+        pkg.join("src/lib.nabi"),
+        "pub fn sign(x: i32) -> i32 {\n    if x < 0 {\n        return -1;\n    }\n    \
+         if x == 0 {\n        return 0;\n    }\n    return 1;\n}\n\n\
+         pub fn unused(x: i32) -> i32 {\n    let y = x * 2;\n    return y + 1;\n}\n\n\
+         pub fn check(x: i32) {\n    if x > 10 {\n        panic(\"too big\");\n    }\n}\n\n\
+         #[test]\nfn signs() {\n    if sign(5) != 1 {\n        panic(\"sign(5)\");\n    }\n}\n\n\
+         #[test]\n#[should_panic]\nfn big() {\n    check(11);\n}\n",
+    )
+    .unwrap();
+    put(
+        pkg.join("src/main.nabi"),
+        "use cov::sign;\n\nfn main() {\n    println(\"{sign(1)}\");\n}\n\n\
+         #[test]\nfn negative() {\n    if sign(-2) != -1 {\n        panic(\"sign(-2)\");\n    }\n}\n",
+    )
+    .unwrap();
+    let expect = "TN:\nSF:LIB\nDA:2,2\nDA:3,1\nDA:5,1\nDA:6,0\nDA:8,1\nDA:12,0\nDA:13,0\n\
+                  DA:17,1\nDA:18,1\nDA:24,1\nDA:25,0\nDA:32,1\nLF:12\nLH:8\nend_of_record\n\
+                  TN:\nSF:MAIN\nDA:9,1\nDA:10,0\nLF:2\nLH:1\nend_of_record\n";
+    for (opt, profile) in [(None, "debug"), (Some("-O2"), "release")] {
+        let args: Vec<&str> = std::iter::once("--coverage").chain(opt).collect();
+        let (code, out, err) = harness(&env, &pkg, "test", &args);
+        assert_eq!(code, 0, "{out}\n{err}");
+        assert!(out.contains("coverage: 9 of 14 lines (64.29%)"), "{out}");
+        assert!(out.contains("missed: 6, 12-13, 25"), "{out}");
+        let cov = pkg.join("target").join(profile).join("coverage");
+        let lcov = fs::read_to_string(cov.join("lcov.info")).unwrap();
+        // The paths are absolute, as the build saw them.
+        let mut shown = String::new();
+        for l in lcov.lines() {
+            match l.strip_prefix("SF:") {
+                Some(p) if p.ends_with("/src/lib.nabi") => shown.push_str("SF:LIB\n"),
+                Some(p) if p.ends_with("/src/main.nabi") => shown.push_str("SF:MAIN\n"),
+                _ => shown.push_str(&format!("{l}\n")),
+            }
+        }
+        assert_eq!(shown, expect, "{opt:?}\n{lcov}");
+        let html = fs::read_to_string(cov.join("index.html")).unwrap();
+        assert!(
+            html.contains("<tr class=\"miss\"><td class=\"n\">12</td>"),
+            "{html}"
+        );
+        // The tests' counters are summed and gone.
+        let left: Vec<_> = fs::read_dir(&cov)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+    }
+    // Without the flag nothing is counted, and the build is the plain one.
+    let (code, out, _) = harness(&env, &pkg, "test", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("coverage:"), "{out}");
+    let manifest = fs::read_to_string(pkg.join("harness.manifest")).unwrap();
+    assert!(!manifest.contains("covmap"), "{manifest}");
+    // Bench does not count.
+    let out = nabic(Some(&env), &pkg, &["bench", "--coverage"]);
+    assert_exit(&out, 2);
 }
 
 /// `bench --save-baseline` keeps the results under the target directory;
