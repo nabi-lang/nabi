@@ -33,7 +33,8 @@
 // wakes the next (tokio's scheme). No worker spins before sleeping.
 //
 // I/O: a driver thread blocks in kqueue / epoll / IOCP and unparks the
-// tasks waiting on a ready fd.
+// tasks waiting on a ready fd, or on the key of a completion the runtime
+// reports (an `io_uring` / IOCP file op, a child's end).
 //
 // Blocking calls: each pool thread has a runtime lane that
 // is marked blocked for the length of a blocking call. A monitor scans
@@ -69,7 +70,7 @@ pub use core::task::combine::{SelectFuture, Within, join, race, select, spawn_lo
 pub use core::task::group::{JoinNext, TaskGroup};
 pub use core::task::handle::{CancellationError, Join, TaskId, current_id, id};
 pub(pkg) use core::task::parking::{park, unpark};
-pub use core::task::parking::{readable, registrations, wake_io, writable};
+pub use core::task::parking::{completion, readable, registrations, wake_io, writable};
 pub use core::task::timer::{Interval, Tick, TimeoutError, interval, sleep, sleep_until, timeout, yield_now};
 
 use core::collections::raw::{GcBuf, buf_new, buf_same};

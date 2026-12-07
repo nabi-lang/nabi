@@ -53,8 +53,9 @@ fn fail() -> i32 {
 }
 
 /// Whether `hd` was opened for overlapped I/O (the parent's end of a
-/// child's output pipe, [`output_pipe`]).
-fn overlapped(hd: HANDLE) -> bool {
+/// child's output pipe, [`output_pipe`], or a file opened with
+/// `FILE_FLAG_OVERLAPPED`).
+pub(crate) fn overlapped(hd: HANDLE) -> bool {
     // FILE_SYNCHRONOUS_IO_ALERT | _NONALERT.
     const SYNCHRONOUS: u32 = 0x30;
     let mut mode = 0u32;
@@ -77,16 +78,57 @@ unsafe fn read_handle(hd: HANDLE, dst: *mut u8, want: DWORD, n: &mut DWORD) -> w
         // SAFETY: caller contract.
         return unsafe { win::ReadFile(hd, dst.cast(), want, n, ptr::null_mut()) };
     }
+    // SAFETY: caller contract; the request is done with before returning.
+    unsafe { overlapped_io(hd, n, |ov, n| win::ReadFile(hd, dst.cast(), want, n, ov)) }
+}
+
+/// `WriteFile` of `want` bytes from `src`, as [`read_handle`].
+///
+/// # Safety
+/// `src` must be readable for `want` bytes.
+unsafe fn write_handle(hd: HANDLE, src: *const u8, want: DWORD, n: &mut DWORD) -> win::BOOL {
+    if !overlapped(hd) {
+        // SAFETY: caller contract.
+        return unsafe { win::WriteFile(hd, src.cast(), want, n, ptr::null_mut()) };
+    }
+    // SAFETY: caller contract; the request is done with before returning.
+    unsafe { overlapped_io(hd, n, |ov, n| win::WriteFile(hd, src.cast(), want, n, ov)) }
+}
+
+/// One request `call` on overlapped `hd`, waited for. A disk file has
+/// no position of its own then: its file pointer stands in (the offset,
+/// moved past the bytes), as for the async ops (`aio::iocp`). The event
+/// has its low bit set, so nothing is posted should `hd` be on the I/O
+/// driver's port. The last error is the request's.
+///
+/// # Safety
+/// `call` must issue one request on `hd` with the `OVERLAPPED` it gets.
+unsafe fn overlapped_io(
+    hd: HANDLE,
+    n: &mut DWORD,
+    call: impl FnOnce(*mut win::OVERLAPPED, &mut DWORD) -> win::BOOL,
+) -> win::BOOL {
     // SAFETY: a fresh event and request, both done with before returning.
     unsafe {
         let mut ov: win::OVERLAPPED = core::mem::zeroed();
-        ov.hEvent = win::CreateEventW(ptr::null_mut(), 1, 0, ptr::null());
-        let mut ok = win::ReadFile(hd, dst.cast(), want, n, &mut ov);
+        let event = win::CreateEventW(ptr::null_mut(), 1, 0, ptr::null());
+        ov.hEvent = event | 1;
+        let disk = win::GetFileType(hd) == win::FILE_TYPE_DISK;
+        if disk {
+            let mut pos = 0i64;
+            win::SetFilePointerEx(hd, 0, &mut pos, win::FILE_CURRENT);
+            ov.Offset = pos as u32;
+            ov.OffsetHigh = (pos >> 32) as u32;
+        }
+        let mut ok = call(&mut ov, n);
         if ok == 0 && errno() == win::ERROR_IO_PENDING {
             ok = win::GetOverlappedResult(hd, &mut ov, n, 1);
         }
         let e = win::GetLastError();
-        win::CloseHandle(ov.hEvent);
+        if ok != 0 && disk {
+            win::SetFilePointerEx(hd, i64::from(*n), ptr::null_mut(), win::FILE_CURRENT);
+        }
+        win::CloseHandle(event);
         win::SetLastError(e);
         ok
     }

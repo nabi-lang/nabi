@@ -755,6 +755,81 @@ pub extern "C" fn nabi_os_killpg(pgid: i32, sig: i32) -> i32 {
     }
 }
 
+/// A child's end being watched (`nabi_io_child_watch`): the thread-pool
+/// wait and the duplicate process handle it waits on.
+struct ExitWatch {
+    wait: HANDLE,
+    process: HANDLE,
+}
+
+/// The thread pool saw the process end: wake its key through the port.
+unsafe extern "system" fn on_child_exit(ctx: *mut c_void, _timed_out: u8) {
+    crate::net::post_wake(ctx as usize);
+}
+
+/// Wake the parking key `aio::child_key(pid)` once child `pid` ends: a
+/// token for [`nabi_io_child_unwatch`], or `-error` for the lane. A
+/// one-shot thread-pool wait on a duplicate of the process handle, so
+/// reaping may close the original meanwhile; its callback only posts the
+/// key to the I/O driver's port. No thread of our own waits.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_io_child_watch(pid: i32, _pidfd: i32) -> i64 {
+    if !crate::aio::enabled() {
+        return -i64::from(win::ERROR_NOT_SUPPORTED);
+    }
+    let Some(hd) = child(pid as u32) else {
+        return -i64::from(win::ERROR_INVALID_PARAMETER);
+    };
+    crate::net::nabi_io_poller();
+    // SAFETY: duplicates within this process; `w` is a malloc block
+    // written before the wait can call back (which never reads it).
+    unsafe {
+        let me = win::GetCurrentProcess();
+        let mut dup = 0;
+        if win::DuplicateHandle(me, hd, me, &mut dup, 0, 0, win::DUPLICATE_SAME_ACCESS) == 0 {
+            return i64::from(fail());
+        }
+        let mut wait = 0;
+        let ctx = crate::aio::child_key(pid) as *mut c_void;
+        if win::RegisterWaitForSingleObject(
+            &mut wait,
+            dup,
+            on_child_exit,
+            ctx,
+            win::INFINITE,
+            win::WT_EXECUTEONLYONCE,
+        ) == 0
+        {
+            let e = fail();
+            win::CloseHandle(dup);
+            return i64::from(e);
+        }
+        let w = libc::malloc(size_of::<ExitWatch>()).cast::<ExitWatch>();
+        if w.is_null() {
+            nabir_common::oom();
+        }
+        w.write(ExitWatch { wait, process: dup });
+        w as i64
+    }
+}
+
+/// Undo a watch: unregister the wait (waiting out a callback already
+/// running, so none comes after) and close the duplicate.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_io_child_unwatch(token: i64) {
+    if token <= 0 {
+        return;
+    }
+    let w = token as *mut ExitWatch;
+    // SAFETY: the block `nabi_io_child_watch` made, undone once.
+    unsafe {
+        let wait = (*w).wait;
+        native(|| win::UnregisterWaitEx(wait, win::INVALID_HANDLE_VALUE));
+        win::CloseHandle((*w).process);
+        libc::free(w.cast());
+    }
+}
+
 /// No pidfds on Windows: `-ERROR_NOT_SUPPORTED` (`Child` falls back to
 /// its pid).
 #[unsafe(no_mangle)]

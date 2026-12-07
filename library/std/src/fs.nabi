@@ -16,9 +16,13 @@
 //!
 //! `*_async`: kqueue / epoll cannot wait on regular files, so each call
 //! runs its sync twin on the blocking lane (`task::spawn_blocking`). A
-//! cancelled task leaves the call to finish in the background (a
-//! `read_async` still fills its buffer). `read_dir_async` streams entries
-//! in batches.
+//! `File`'s `read_async` / `write_async` / `write_all_async` go to the
+//! OS's own async file I/O instead where it has it: `io_uring` on Linux,
+//! IOCP on Windows for a handle opened overlapped; the task waits, no
+//! thread does. A cancelled task leaves the call to finish in the
+//! background either way, into the call's own copy of the bytes (never
+//! the caller's buffer). `NABIR_IO_LANE=1` keeps every call on the lane.
+//! `read_dir_async` streams entries in batches.
 //!
 //! `TempFile` / `TempDir` are made under fresh random names and removed
 //! when dropped; a `Watcher` reports changes under a path (`watch`).
@@ -599,13 +603,40 @@ impl Seek for File {
 
 }
 
-// The async twins run the call on a blocking thread; the task suspends.
-// Not cancel-safe: a cancelled call still runs, and its result is lost.
-// The lane works on its own copy of the bytes, never on the caller's
-// buffer, which a cancelled caller owns again.
+impl File {
+    /// One read into `b[at..at + n]` (`write`: one write of it) as an op
+    /// of the OS's async file I/O (`io_uring`, IOCP): the count, or -1
+    /// when there is none for this file, and the caller takes the lane.
+    /// The op owns its bytes and the kernel works on those alone; a
+    /// cancel lets go of the op, which lives on until its completion.
+    async fn op_async(ref self, write: bool, b: GcBuf<u8>, at: usize, n: usize) throws (IoError) -> i64 {
+        let fd = try self.live();
+        let op = unsafe { if write { nabi_io_file_write(fd, b, at, n) } else { nabi_io_file_read(fd, n) } };
+        if op == 0 {
+            self.done();
+            return -1;
+        }
+        let r = {
+            await task::completion(op, || true, || unsafe { nabi_io_op_done(op) } != 0, 0i64);
+            unsafe { nabi_io_op_take(op, b, at, if write { 0 } else { n }) }
+        } finally {
+            unsafe { nabi_io_op_release(op) };
+            self.done();
+        };
+        try check(r, self.path)
+    }
+}
+
+// The async twins run as an op of the OS's async file I/O, or else on a
+// blocking thread; the task suspends either way. Not cancel-safe: a
+// cancelled call still runs, and its result is lost. Both work on their
+// own copy of the bytes, never on the caller's buffer, which a
+// cancelled caller owns again.
 impl AsyncRead for File {
     async fn read_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
-        let n = buf.len();
+        let (dst, at, n) = mut_region(buf);
+        let r = try await self.op_async(false, dst, at, n);
+        if r >= 0 { return r as usize; }
         let got = try await off(|| {
             let own: List<u8> = List::filled(n, 0u8);
             let k = try self.read(own);
@@ -623,6 +654,9 @@ impl AsyncRead for File {
 
 impl AsyncWrite for File {
     async fn write_async<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize {
+        let (src, at, n) = region(buf);
+        let r = try await self.op_async(true, src, at, n);
+        if r >= 0 { return r as usize; }
         // A fresh copy: nothing else reaches it.
         let s = buf.byte_slice().to_list();
         try await off([move s] || try self.write(s))
@@ -631,7 +665,17 @@ impl AsyncWrite for File {
     async fn flush_async(ref self) throws (IoError) {}
 
     async fn write_all_async<B: AsBytes>(ref self, buf: B) throws (IoError) {
-        let s = buf.byte_slice().to_list();
+        let (src, at, n) = region(buf);
+        let done = 0usize;
+        while done < n {
+            let r = try await self.op_async(true, src, at + done, n - done);
+            if r < 0 { break; }
+            if r == 0 { throw IoError::new(IoErrorKind::Other, "failed to write whole buffer"); }
+            done += r as usize;
+        }
+        if done == n { return; }
+        // The rest on the lane.
+        let s = buf.byte_slice()[done:n].to_list();
         try await off([move s] || try self.write_all(s));
     }
 }

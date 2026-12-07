@@ -49,6 +49,15 @@ extern "nabi" {
     fn nabi_io_wait(out: GcBuf<i64>, max: usize, timeout_ns: i64) -> i32;
     fn nabi_io_armed() -> i32;
     fn nabi_net_wait(fd: i32, write: i32, timeout_ns: i64) -> i32;
+    // Completions the I/O driver wakes (`io_uring`, IOCP, pidfd,
+    // `EVFILT_PROC`): an op or watch of 0 / `< 0` means the blocking lane.
+    fn nabi_io_file_read(fd: i32, len: usize) -> usize;
+    fn nabi_io_file_write(fd: i32, buf: GcBuf<u8>, off: usize, len: usize) -> usize;
+    fn nabi_io_op_done(op: usize) -> i32;
+    fn nabi_io_op_take(op: usize, buf: GcBuf<u8>, off: usize, len: usize) -> i64;
+    fn nabi_io_op_release(op: usize);
+    fn nabi_io_child_watch(pid: i32, pidfd: i32) -> i64;
+    fn nabi_io_child_unwatch(token: i64);
 
     // Strings, byte buffers, `char` properties.
     fn nabi_str_concat(a: str, b: str) -> str;

@@ -29,8 +29,11 @@
 //! so a call on another target names the cfg it needs.
 //!
 //! `output()` drains stdout and stderr together. The `_async` twins
-//! (`wait_async`, `output_async`, `status_async`, the pipes' async io)
-//! run their sync twin on the blocking lane, as `fs` does.
+//! (`output_async`, `status_async`, the pipes' async io) run their sync
+//! twin on the blocking lane, or the OS's async I/O, as `fs` does.
+//! `wait_async` parks the task until the I/O driver sees the child end
+//! (a pidfd on Linux, kqueue's `EVFILT_PROC`, a thread-pool wait on
+//! Windows), with no thread of its own; elsewhere it reaps on the lane.
 //!
 //! `on_signal(sig, f)`: the C handler writes the signal number to a pipe
 //! and a dispatcher thread (`nabi-signal`) calls `f`, never in signal
@@ -1103,14 +1106,41 @@ impl Child {
         ExitStatus { raw: unsafe { self.state[1] } }
     }
 
-    /// `wait` that suspends the task. Closes stdin here; the blocking
-    /// thread only reaps.
+    /// `wait` that suspends the task. Closes stdin here. The I/O driver
+    /// wakes the task when the child ends (a pidfd on Linux, kqueue's
+    /// `EVFILT_PROC`, a thread-pool wait on Windows), then the task
+    /// reaps; without those (or with `NABIR_IO_LANE=1`) a blocking
+    /// thread reaps.
     pub async fn wait_async(ref self) throws (IoError) -> ExitStatus {
         if let si: ChildStdin = self.take_stdin() { try si.close(); }
         let pid = self.pid;
         // The reaping state is atomics-guarded (and `Sync`): any thread
         // may reap.
         let st = self.state;
+        // The watch's token (`< 0`: none, the lane reaps).
+        let w: GcBuf<i64> = unsafe { buf_new(1) };
+        unsafe { w[0] = -1i64 };
+        if word_at(st, 0) == 0 {
+            // Armed once the task is parked, while the pid is held (so it
+            // is not reaped, and reused, under the watch). kqueue may
+            // report the exit a moment before `waitid` sees it: looked
+            // at again from 1 ms on after a wake.
+            let arm = || -> bool {
+                if !use_begin(st, 3) { return false; }
+                unsafe { w[0] = nabi_io_child_watch(pid, st[2]) };
+                _ = use_end(st, 3);
+                unsafe { w[0] } >= 0
+            };
+            let _ = {
+                await task::completion(child_key(pid), arm, || ended(pid, st), 1000000i64);
+            } finally {
+                if unsafe { w[0] } >= 0 { unsafe { nabi_io_child_unwatch(w[0]) }; }
+            };
+            // It has ended: reaping does not block.
+            if unsafe { w[0] } >= 0 && (try reap_pid(pid, st, false)) {
+                return ExitStatus { raw: unsafe { st[1] } };
+            }
+        }
         _ = try await off(|| try reap_pid(pid, st, true));
         ExitStatus { raw: unsafe { st[1] } }
     }
@@ -1120,6 +1150,23 @@ impl Child {
         if !(try self.reap(false)) { return none; }
         ExitStatus { raw: unsafe { self.state[1] } }
     }
+}
+
+/// The parking key the I/O driver wakes when child `pid` ends (the
+/// runtime's `aio::child_key`): `≡ 4 (mod 8)`, so no fd's key (odd) and
+/// no address (8-aligned).
+const fn child_key(pid: i32) -> usize {
+    ((pid as u32 as usize).wrapping_mul(8)) | 4
+}
+
+/// Whether child `pid` has ended, not yet reaped, or is reaped or being
+/// reaped: what `wait_async` waits for.
+fn ended(pid: i32, state: GcBuf<i32>) -> bool {
+    if word_at(state, 0) != 0 || !use_begin(state, 3) { return true; }
+    let out: GcBuf<i32> = unsafe { buf_new(1) };
+    let r = unsafe { nabi_os_waitpid(pid, 3, out) };
+    _ = use_end(state, 3);
+    r != 0
 }
 
 /// Reap `pid` once it has ended (`block`: wait for that): `false` if

@@ -202,6 +202,7 @@ pub extern "C" fn nabi_os_close(fd: i32) -> i32 {
     if let Some(s) = sock_of(fd) {
         return crate::net::close_socket(s);
     }
+    crate::aio::iocp::forget(h(fd));
     // SAFETY: closing a handle the library owns.
     if unsafe { win::CloseHandle(h(fd)) } == 0 {
         fail()
@@ -230,7 +231,7 @@ pub unsafe extern "C" fn nabi_os_read(fd: i32, buf: *mut u8, off: usize, len: us
     // SAFETY: `dst` is writable for `want` bytes.
     let (ok, e) = native(|| unsafe { read_handle(h(fd), dst, want, &mut n) });
     match (ok, e) {
-        (0, win::ERROR_BROKEN_PIPE) => 0,
+        (0, win::ERROR_BROKEN_PIPE | win::ERROR_HANDLE_EOF) => 0,
         (0, e) => -(e as isize),
         _ => n as isize,
     }
@@ -257,8 +258,7 @@ pub unsafe extern "C" fn nabi_os_write(fd: i32, buf: *mut u8, off: usize, len: u
     let mut n = 0;
     let want = len.min(1 << 30) as DWORD;
     // SAFETY: `src` is readable for `want` bytes.
-    let (ok, e) =
-        native(|| unsafe { win::WriteFile(hd, src.cast(), want, &mut n, ptr::null_mut()) });
+    let (ok, e) = native(|| unsafe { write_handle(hd, src, want, &mut n) });
     if ok == 0 { -(e as isize) } else { n as isize }
 }
 
@@ -302,6 +302,7 @@ pub extern "C" fn nabi_os_poll_read(fd1: i32, fd2: i32) -> i32 {
             unsafe {
                 let mut ovs: [win::OVERLAPPED; 2] = core::mem::zeroed();
                 let mut events = [0 as HANDLE; 2];
+                let mut owned = [0 as HANDLE; 2];
                 let mut pending = [false; 2];
                 let mut k = 0;
                 let mut dummy = 0u8;
@@ -309,12 +310,15 @@ pub extern "C" fn nabi_os_poll_read(fd1: i32, fd2: i32) -> i32 {
                     if fd < 0 {
                         continue;
                     }
-                    ovs[i].hEvent = win::CreateEventW(ptr::null_mut(), 1, 0, ptr::null());
+                    owned[i] = win::CreateEventW(ptr::null_mut(), 1, 0, ptr::null());
+                    // Low bit: nothing posted should the pipe be on the
+                    // I/O driver's port (`aio::iocp`).
+                    ovs[i].hEvent = owned[i] | 1;
                     let mut n = 0;
                     let ok = win::ReadFile(h(fd), (&raw mut dummy).cast(), 0, &mut n, &mut ovs[i]);
                     if ok == 0 && errno() == win::ERROR_IO_PENDING {
                         pending[i] = true;
-                        events[k] = ovs[i].hEvent;
+                        events[k] = owned[i];
                         k += 1;
                     }
                 }
@@ -331,7 +335,7 @@ pub extern "C" fn nabi_os_poll_read(fd1: i32, fd2: i32) -> i32 {
                         win::CancelIoEx(h(fd), &mut ovs[i]);
                         win::GetOverlappedResult(h(fd), &mut ovs[i], &mut n, 1);
                     }
-                    win::CloseHandle(ovs[i].hEvent);
+                    win::CloseHandle(owned[i]);
                 }
             }
         }

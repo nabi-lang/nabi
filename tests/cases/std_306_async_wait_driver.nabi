@@ -1,0 +1,52 @@
+// needs: process threads
+// only-os: macos linux
+// expect-exit: 0
+// expect-stdout:
+// codes: 0 1 2 3 4 5 6 7
+// ended before the wait: code 9
+// cancelled wait: true
+// then: code 5
+// 100 quick waits: 100
+
+// `Child::wait_async` parks the task until the I/O driver sees the child
+// end (a pidfd on Linux, kqueue's `EVFILT_PROC` on macOS): many waits at
+// once, a child that ended before the wait, a cancelled wait (its watch
+// undone on the way out), and short-lived children racing the watch.
+// `std_306_async_wait_lane` is the same on the blocking lane.
+use std::process::Command;
+use core::io::IoError;
+
+fn sh(script: str) -> Command {
+    Command::new("/bin/sh").args(["-c", script])
+}
+
+/// A task of its own: starts a child and waits for it.
+async fn run(script: str) -> i32 {
+    let c = try! sh(script).spawn();
+    (try! await c.wait_async()).code() ?? -1
+}
+
+async fn main() throws (IoError) {
+    let ts: List<Task<i32>> = [];
+    for i in 0..8 {
+        ts.push(task::spawn(run(f"sleep 0.{i % 3}; exit {i}")));
+    }
+    let codes = "";
+    for c in await task::join(ts) { codes = codes + f" {c}"; }
+    println(f"codes:{codes}");
+
+    let z = try sh("exit 9").spawn();
+    await task::sleep(Duration::ms(100));
+    println(f"ended before the wait: code {(try await z.wait_async()).code() ?? -1}");
+
+    let r = try await task::within(Duration::ms(50), run("sleep 0.3")) catch _: task::TimeoutError { -1 };
+    println(f"cancelled wait: {r == -1}");
+    println(f"then: code {await run("exit 5")}");
+
+    // Children that end at once: the exit races the watch.
+    let ok = 0;
+    for _ in 0..100 {
+        if await run("exit 0") == 0 { ok += 1; }
+    }
+    println(f"100 quick waits: {ok}");
+}

@@ -13,6 +13,9 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+/// Completion-based file I/O; not without an OS.
+#[cfg(not(target_os = "none"))]
+mod aio;
 mod backtrace;
 mod bignum;
 mod catch;
