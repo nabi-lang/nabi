@@ -6,7 +6,7 @@
 //! The first byte of an input picks the parser (see `tls.nabi`); the
 //! seeds are the certificates and keys of the `std_302_5_tls_*` and
 //! `std_221_*` cases, and a `ClientHello` and a server flight the driver
-//! captures from a real handshake.
+//! captures from a real handshake, in TLS 1.3 and in 1.2.
 
 use crate::common::{NABIC, output_within, scratch, setup, workspace};
 use crate::fuzz::bytes::{note, shape};
@@ -162,7 +162,7 @@ pub fn tls_seeds() -> Vec<Vec<u8>> {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("std_302_5_tls_") || n.starts_with("std_221_"))
+                .is_some_and(|n| n.starts_with("std_302_5_tls") || n.starts_with("std_221_"))
         })
         .collect();
     names.sort();
@@ -178,7 +178,7 @@ pub fn tls_seeds() -> Vec<Vec<u8>> {
     let cap =
         output_within(Command::new(driver()).arg("capture"), LIMIT).expect("tls driver capture");
     let text = String::from_utf8_lossy(&cap.stdout);
-    for (tag, line) in [2u8, 3].into_iter().zip(text.lines()) {
+    for (tag, line) in [2u8, 3, 4, 5].into_iter().zip(text.lines()) {
         out.push(tagged(tag, &crate::fuzz::bytes::from_hex(line)));
     }
     assert!(out.len() > 4, "tls: no seeds");

@@ -40,7 +40,8 @@ pub(crate) fn ossl(o: &Path, dir: &Path, args: &[&str]) {
     );
 }
 
-/// A CA (P-256) and leaves under it: `name.pem` / `name.key`.
+/// A CA (P-256) and leaves under it: `name.pem` / `name.key`, for
+/// localhost except `other` (other.test).
 pub(crate) fn interop_certs(o: &Path, dir: &Path) {
     let ec = ["-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"];
     ossl(
@@ -69,8 +70,15 @@ pub(crate) fn interop_certs(o: &Path, dir: &Path) {
             "keyUsage=critical,keyCertSign",
         ],
     );
-    let leaves: [(&str, &[&str], &str, &[&str]); 4] = [
+    let leaves: [(&str, &[&str], &str, &[&str]); 6] = [
         ("p256", &ec, "serverAuth", &["-days", "30"]),
+        (
+            "rsa",
+            &["-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
+            "serverAuth",
+            &["-days", "30"],
+        ),
+        ("other", &ec, "serverAuth", &["-days", "30"]),
         (
             "ed25519",
             &["-algorithm", "ED25519"],
@@ -111,8 +119,13 @@ pub(crate) fn interop_certs(o: &Path, dir: &Path) {
                 &csr,
             ],
         );
+        let host = if name == "other" {
+            "other.test"
+        } else {
+            "localhost"
+        };
         let ext = format!(
-            "basicConstraints=CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage={eku}\nkeyUsage=critical,digitalSignature\n"
+            "basicConstraints=CA:FALSE\nsubjectAltName=DNS:{host}\nextendedKeyUsage={eku}\nkeyUsage=critical,digitalSignature\n"
         );
         put(dir.join("ext"), ext).unwrap();
         let x509 = [
@@ -123,14 +136,85 @@ pub(crate) fn interop_certs(o: &Path, dir: &Path) {
     }
 }
 
-/// nabi's client against `openssl s_server -rev` with `server` arguments:
-/// the client's report.
+/// `-tls1_3` unless `args` name the versions (`-tls1_2`, `-no_tls1_1`, ..).
+fn version_args(args: &str) -> &'static [&'static str] {
+    if args
+        .split_whitespace()
+        .any(|a| a.starts_with("-tls1_") || a.starts_with("-no_tls1_"))
+    {
+        &[]
+    } else {
+        &["-tls1_3"]
+    }
+}
+
+/// The type and body of each extension of a `ClientHello` record, at their
+/// offsets in `rec`.
+fn hello_extensions(rec: &[u8]) -> Vec<(u16, std::ops::Range<usize>)> {
+    // record (5), handshake header (4), version (2), random (32)
+    let mut i = 5 + 4 + 2 + 32;
+    i += 1 + usize::from(rec[i]);
+    i += 2 + usize::from(u16::from_be_bytes([rec[i], rec[i + 1]]));
+    i += 1 + usize::from(rec[i]);
+    let end = i + 2 + usize::from(u16::from_be_bytes([rec[i], rec[i + 1]]));
+    i += 2;
+    let mut out = Vec::new();
+    while i + 4 <= end {
+        let ty = u16::from_be_bytes([rec[i], rec[i + 1]]);
+        let n = usize::from(u16::from_be_bytes([rec[i + 2], rec[i + 3]]));
+        out.push((ty, i + 4..i + 4 + n));
+        i += 4 + n;
+    }
+    out
+}
+
+/// A one-connection TCP proxy to `port` that rewrites TLS 1.3 (0x0304)
+/// to TLS 1.1 (0x0302) in the `ClientHello`'s `supported_versions`, so a
+/// server that would pick 1.3 picks 1.2 and must set the downgrade
+/// sentinel. Returns the port it listens on.
+pub(crate) fn downgrade_proxy(port: u16) -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let me = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut rec = vec![0u8; 5];
+        c.read_exact(&mut rec).unwrap();
+        let n = usize::from(u16::from_be_bytes([rec[3], rec[4]]));
+        rec.resize(5 + n, 0);
+        c.read_exact(&mut rec[5..]).unwrap();
+        for (ty, body) in hello_extensions(&rec) {
+            if ty == 0x002b {
+                for v in rec[body.start + 1..body.end].chunks_exact_mut(2) {
+                    if v == [3, 4] {
+                        v[1] = 2;
+                    }
+                }
+            }
+        }
+        s.write_all(&rec).unwrap();
+        let (mut c2, mut s2) = (c.try_clone().unwrap(), s.try_clone().unwrap());
+        let up = std::thread::spawn(move || {
+            let _ = std::io::copy(&mut c2, &mut s2);
+            let _ = s2.shutdown(std::net::Shutdown::Write);
+        });
+        let _ = std::io::copy(&mut s, &mut c);
+        let _ = c.shutdown(std::net::Shutdown::Write);
+        let _ = up.join();
+    });
+    me
+}
+
+/// nabi's client against `openssl s_server -rev` with `server` arguments
+/// (`-tls1_3` unless they name versions): the client's report. With
+/// `downgrade`, through [`downgrade_proxy`].
 pub(crate) fn vs_s_server(
     o: &Path,
     probe: &Path,
     dir: &Path,
     server: &str,
     client: &str,
+    downgrade: bool,
 ) -> String {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -143,13 +227,13 @@ pub(crate) fn vs_s_server(
             "s_server",
             "-accept",
             &port.to_string(),
-            "-tls1_3",
             "-rev",
             "-cert",
             "p256.pem",
             "-key",
             "p256.key",
         ])
+        .args(version_args(server))
         .args(server.split_whitespace())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -163,6 +247,11 @@ pub(crate) fn vs_s_server(
         }
     }
     std::thread::spawn(move || lines.for_each(drop));
+    let port = if downgrade {
+        downgrade_proxy(port)
+    } else {
+        port
+    };
     let out = Command::new(probe)
         .current_dir(dir)
         .args(["client", &port.to_string(), "localhost", "ca.pem"])
@@ -175,8 +264,10 @@ pub(crate) fn vs_s_server(
 }
 
 /// `openssl s_client` (`args`, once per `conns`, resuming after the
-/// first) against nabi's server: per connection what `s_client` saw, then
-/// the server's report.
+/// first; `-tls1_3` and `-servername localhost` unless `args` name their
+/// own) against nabi's server: per connection what `s_client` saw, then
+/// the server's report. With `downgrade`, through [`downgrade_proxy`]
+/// (one connection).
 pub(crate) fn vs_s_client(
     o: &Path,
     probe: &Path,
@@ -184,6 +275,7 @@ pub(crate) fn vs_s_client(
     server: &str,
     args: &str,
     conns: usize,
+    downgrade: bool,
 ) -> (Vec<String>, String) {
     let mut srv = Command::new(probe)
         .current_dir(dir)
@@ -197,19 +289,27 @@ pub(crate) fn vs_s_client(
     BufReader::new(srv.stderr.take().unwrap())
         .read_line(&mut first)
         .unwrap();
-    let port = first.trim().strip_prefix("listening ").unwrap().to_string();
+    let mut port: u16 = first
+        .trim()
+        .strip_prefix("listening ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    if downgrade {
+        port = downgrade_proxy(port);
+    }
+    let sni: &[&str] = if args.contains("-servername") {
+        &[]
+    } else {
+        &["-servername", "localhost"]
+    };
     let mut seen = Vec::new();
     for i in 0..conns {
         let mut c = Command::new(o)
             .current_dir(dir)
-            .args([
-                "s_client",
-                "-connect",
-                &format!("127.0.0.1:{port}"),
-                "-tls1_3",
-                "-servername",
-                "localhost",
-            ])
+            .args(["s_client", "-connect", &format!("127.0.0.1:{port}")])
+            .args(version_args(args))
+            .args(sni)
             .args([
                 "-CAfile",
                 "ca.pem",
@@ -236,6 +336,14 @@ pub(crate) fn vs_s_client(
             "echo:ping",
             "Reused,",
             "Negotiated TLS1.3 group: X25519MLKEM768",
+            "TLSv1.2, Cipher is ECDHE-ECDSA-AES128-GCM-SHA256",
+            "TLSv1.2, Cipher is ECDHE-ECDSA-AES256-GCM-SHA384",
+            "TLSv1.2, Cipher is ECDHE-ECDSA-CHACHA20-POLY1305",
+            "TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256",
+            "TLSv1.2, Cipher is ECDHE-RSA-AES256-GCM-SHA384",
+            "TLSv1.2, Cipher is ECDHE-RSA-CHACHA20-POLY1305",
+            "subject=CN=other",
+            "inappropriate fallback",
         ]
         .into_iter()
         .filter(|k| all.contains(k))
@@ -313,15 +421,26 @@ fn tls_interop_openssl() {
         ),
     ];
     for (what, server, client) in &cells {
-        assert_eq!(vs_s_server(&o, &probe, &dir, server, client), ok, "{what}");
+        assert_eq!(
+            vs_s_server(&o, &probe, &dir, server, client, false),
+            ok,
+            "{what}"
+        );
     }
     assert_eq!(
-        vs_s_server(&o, &probe, &dir, "-naccept 2", "conns=2"),
+        vs_s_server(&o, &probe, &dir, "-naccept 2", "conns=2", false),
         format!("{ok}conn 1: resumed true early false reply gnip\n"),
         "resumption"
     );
     assert_eq!(
-        vs_s_server(&o, &probe, &dir, "-cert expired.pem -key expired.key", ""),
+        vs_s_server(
+            &o,
+            &probe,
+            &dir,
+            "-cert expired.pem -key expired.key",
+            "",
+            false
+        ),
         "conn 0: error Certificate alert 45\n",
         "expired"
     );
@@ -339,6 +458,7 @@ fn tls_interop_openssl() {
             "",
             &format!("-ciphersuites {suite} -groups X25519"),
             1,
+            false,
         );
         assert_eq!(seen, [echo], "{suite}");
         assert_eq!(
@@ -348,14 +468,22 @@ fn tls_interop_openssl() {
     }
     if hybrid {
         // s_client's first share is X25519's; the server asks for the hybrid.
-        let (seen, _) = vs_s_client(&o, &probe, &dir, "", "-groups X25519:X25519MLKEM768", 1);
+        let (seen, _) = vs_s_client(
+            &o,
+            &probe,
+            &dir,
+            "",
+            "-groups X25519:X25519MLKEM768",
+            1,
+            false,
+        );
         assert_eq!(
             seen,
             [format!("{echo} | Negotiated TLS1.3 group: X25519MLKEM768")],
             "HelloRetryRequest"
         );
     }
-    let (seen, report) = vs_s_client(&o, &probe, &dir, "", "", 2);
+    let (seen, report) = vs_s_client(&o, &probe, &dir, "", "", 2, false);
     assert!(
         seen[1].starts_with(&format!("{echo} | Reused,")),
         "resumption {seen:?}"
@@ -371,6 +499,7 @@ fn tls_interop_openssl() {
         "croots=ca.pem",
         "-cert client.pem -key client.key",
         1,
+        false,
     );
     assert!(seen[0].starts_with(echo), "client certificate {seen:?}");
     // s_client may send the CA after the leaf.
@@ -379,4 +508,159 @@ fn tls_interop_openssl() {
             && !report.contains("certs 0"),
         "{report}"
     );
+    tls12_interop(&o, &probe, &dir);
+}
+
+/// The TLS 1.2 cells of [`tls_interop_openssl`].
+fn tls12_interop(o: &Path, probe: &Path, dir: &Path) {
+    let rsa = "-cert rsa.pem -key rsa.key";
+    for (suite, ossl_suite, cert) in [
+        ("e128", "ECDHE-ECDSA-AES128-GCM-SHA256", ""),
+        ("e256", "ECDHE-ECDSA-AES256-GCM-SHA384", ""),
+        ("echacha", "ECDHE-ECDSA-CHACHA20-POLY1305", ""),
+        ("r128", "ECDHE-RSA-AES128-GCM-SHA256", rsa),
+        ("r256", "ECDHE-RSA-AES256-GCM-SHA384", rsa),
+        ("rchacha", "ECDHE-RSA-CHACHA20-POLY1305", rsa),
+    ] {
+        let want = format!(
+            "conn 0: resumed false early false reply gnip Tls12 {}\n",
+            suite_name(suite)
+        );
+        let got = vs_s_server(
+            o,
+            probe,
+            dir,
+            &format!("-tls1_2 -cipher {ossl_suite} {cert}"),
+            &format!("v=12 suite={suite}"),
+            false,
+        );
+        assert_eq!(got, want, "1.2 client {suite}");
+        let extra = if cert.is_empty() { "" } else { "extra=rsa" };
+        let (seen, report) = vs_s_client(
+            o,
+            probe,
+            dir,
+            &format!("v=12 suite={suite} {extra}"),
+            &format!("-tls1_2 -cipher {ossl_suite}"),
+            1,
+            false,
+        );
+        assert_eq!(
+            seen,
+            [format!(
+                "exit 0 echo:ping | TLSv1.2, Cipher is {ossl_suite}"
+            )],
+            "1.2 server {suite}"
+        );
+        assert_eq!(
+            report, "srv 0: resumed false early  peer certs 0\n",
+            "1.2 server {suite}"
+        );
+    }
+
+    // One side allows both versions, the other one of them.
+    assert_eq!(
+        vs_s_server(o, probe, dir, "-tls1_2", "v=both", false),
+        "conn 0: resumed false early false reply gnip Tls12 EcdheEcdsaAes128GcmSha256\n",
+        "both versions client, 1.2 server"
+    );
+    assert_eq!(
+        vs_s_server(o, probe, dir, "-no_tls1_1", "v=both", false),
+        "conn 0: resumed false early false reply gnip Tls13 Aes128GcmSha256\n",
+        "both versions client, 1.3 server"
+    );
+    let (seen, _) = vs_s_client(o, probe, dir, "v=both", "-tls1_2", 1, false);
+    assert_eq!(
+        seen,
+        ["exit 0 echo:ping | TLSv1.2, Cipher is ECDHE-ECDSA-AES128-GCM-SHA256"],
+        "1.2 client, both versions server"
+    );
+
+    // A client certificate over 1.2, both ways.
+    assert_eq!(
+        vs_s_server(
+            o,
+            probe,
+            dir,
+            "-tls1_2 -Verify 1 -CAfile ca.pem -verify_return_error",
+            "v=12 cert=client.pem key=client.key",
+            false,
+        ),
+        "conn 0: resumed false early false reply gnip Tls12 EcdheEcdsaAes128GcmSha256\n",
+        "1.2 client certificate"
+    );
+    let (seen, report) = vs_s_client(
+        o,
+        probe,
+        dir,
+        "v=12 croots=ca.pem",
+        "-tls1_2 -cert client.pem -key client.key",
+        1,
+        false,
+    );
+    assert!(seen[0].starts_with("exit 0 echo:ping"), "{seen:?}");
+    assert!(
+        report.starts_with("srv 0: resumed false early  peer certs ")
+            && !report.contains("certs 0"),
+        "{report}"
+    );
+
+    // SNI picks the certificate, in either version.
+    for v in ["-tls1_2", "-tls1_3"] {
+        let (seen, _) = vs_s_client(
+            o,
+            probe,
+            dir,
+            "v=both extra=other",
+            &format!("{v} -servername other.test -verify_hostname other.test"),
+            1,
+            false,
+        );
+        assert!(
+            seen[0].starts_with("exit 0 echo:ping") && seen[0].contains("subject=CN=other"),
+            "SNI {v}: {seen:?}"
+        );
+    }
+
+    // No extended master secret: refused both ways.
+    assert_eq!(
+        vs_s_server(o, probe, dir, "-tls1_2 -no_ems", "v=12", false),
+        "conn 0: error Protocol alert 40\n",
+        "s_server without EMS"
+    );
+    let (seen, report) = vs_s_client(o, probe, dir, "v=12", "-tls1_2 -no_ems", 1, false);
+    assert!(
+        !seen[0].starts_with("exit 0"),
+        "s_client without EMS: {seen:?}"
+    );
+    assert!(
+        report.starts_with("srv 0: error Protocol alert 40"),
+        "{report}"
+    );
+
+    // The downgrade sentinel: a 1.3-capable server that ends up on 1.2
+    // marks its random, and a 1.3-capable client refuses it.
+    assert_eq!(
+        vs_s_server(o, probe, dir, "-no_tls1_1", "v=both", true),
+        "conn 0: error Protocol alert 47\n",
+        "nabi client sees the sentinel"
+    );
+    let (seen, report) = vs_s_client(o, probe, dir, "v=both", "-no_tls1_1", 1, true);
+    assert!(
+        !seen[0].starts_with("exit 0") && seen[0].contains("inappropriate fallback"),
+        "s_client sees the sentinel: {seen:?}"
+    );
+    assert!(report.starts_with("srv 0: error PeerAlert"), "{report}");
+}
+
+/// The `CipherSuite` name of a tlsinterop `suite=`.
+fn suite_name(s: &str) -> &'static str {
+    match s {
+        "e128" => "EcdheEcdsaAes128GcmSha256",
+        "e256" => "EcdheEcdsaAes256GcmSha384",
+        "echacha" => "EcdheEcdsaChaCha20Poly1305Sha256",
+        "r128" => "EcdheRsaAes128GcmSha256",
+        "r256" => "EcdheRsaAes256GcmSha384",
+        _ => "EcdheRsaChaCha20Poly1305Sha256",
+    }
 }

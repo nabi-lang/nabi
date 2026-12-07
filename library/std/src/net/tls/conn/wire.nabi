@@ -14,6 +14,8 @@ pub(pkg) const HANDSHAKE: u8 = 22u8;
 pub(pkg) const APPLICATION_DATA: u8 = 23u8;
 
 // Handshake message types.
+pub(pkg) const HELLO_REQUEST: u8 = 0u8;
+
 pub(pkg) const CLIENT_HELLO: u8 = 1u8;
 
 pub(pkg) const SERVER_HELLO: u8 = 2u8;
@@ -26,11 +28,19 @@ pub(pkg) const ENCRYPTED_EXTENSIONS: u8 = 8u8;
 
 pub(pkg) const CERTIFICATE: u8 = 11u8;
 
+pub(pkg) const SERVER_KEY_EXCHANGE: u8 = 12u8;
+
 pub(pkg) const CERTIFICATE_REQUEST: u8 = 13u8;
+
+pub(pkg) const SERVER_HELLO_DONE: u8 = 14u8;
 
 pub(pkg) const CERTIFICATE_VERIFY: u8 = 15u8;
 
+pub(pkg) const CLIENT_KEY_EXCHANGE: u8 = 16u8;
+
 pub(pkg) const FINISHED: u8 = 20u8;
+
+pub(pkg) const CERTIFICATE_STATUS: u8 = 22u8;
 
 pub(pkg) const KEY_UPDATE: u8 = 24u8;
 
@@ -43,9 +53,13 @@ pub(pkg) const EXT_STATUS_REQUEST: u16 = 5u16;
 
 pub(pkg) const EXT_SUPPORTED_GROUPS: u16 = 10u16;
 
+pub(pkg) const EXT_EC_POINT_FORMATS: u16 = 11u16;
+
 pub(pkg) const EXT_SIGNATURE_ALGORITHMS: u16 = 13u16;
 
 pub(pkg) const EXT_ALPN: u16 = 16u16;
+
+pub(pkg) const EXT_EXTENDED_MASTER_SECRET: u16 = 23u16;
 
 pub(pkg) const EXT_PRE_SHARED_KEY: u16 = 41u16;
 
@@ -59,10 +73,27 @@ pub(pkg) const EXT_PSK_MODES: u16 = 45u16;
 
 pub(pkg) const EXT_KEY_SHARE: u16 = 51u16;
 
+pub(pkg) const EXT_RENEGOTIATION_INFO: u16 = 0xff01u16;
+
+/// TLS_EMPTY_RENEGOTIATION_INFO_SCSV (RFC 5746 3.3): a suite code that
+/// stands for an empty renegotiation_info.
+pub(pkg) const RENEGOTIATION_SCSV: u16 = 0x00ffu16;
+
+// Protocol versions.
+pub(pkg) const TLS12: u16 = 0x0303u16;
+
+pub(pkg) const TLS13: u16 = 0x0304u16;
+
 // Named groups.
 pub(pkg) const X25519_GROUP: u16 = 0x001du16;
 
 pub(pkg) const HYBRID_GROUP: u16 = 0x11ecu16;
+
+// Curves named only so a TLS 1.2 server may use an ECDSA certificate on
+// them (RFC 8422 5.1); never for key exchange.
+pub(pkg) const SECP256R1_GROUP: u16 = 0x0017u16;
+
+pub(pkg) const SECP384R1_GROUP: u16 = 0x0018u16;
 
 // Signature schemes.
 pub(pkg) const ECDSA_P256_SHA256: u16 = 0x0403u16;
@@ -83,11 +114,11 @@ pub(pkg) const RSA_PSS_PSS_SHA384: u16 = 0x080au16;
 
 pub(pkg) const RSA_PSS_PSS_SHA512: u16 = 0x080bu16;
 
-const RSA_PKCS1_SHA256: u16 = 0x0401u16;
+pub(pkg) const RSA_PKCS1_SHA256: u16 = 0x0401u16;
 
-const RSA_PKCS1_SHA384: u16 = 0x0501u16;
+pub(pkg) const RSA_PKCS1_SHA384: u16 = 0x0501u16;
 
-const RSA_PKCS1_SHA512: u16 = 0x0601u16;
+pub(pkg) const RSA_PKCS1_SHA512: u16 = 0x0601u16;
 
 // Alerts.
 pub(pkg) const ALERT_CLOSE_NOTIFY: u8 = 0u8;
@@ -114,6 +145,8 @@ pub(pkg) const ALERT_PROTOCOL_VERSION: u8 = 70u8;
 
 pub(pkg) const ALERT_INTERNAL_ERROR: u8 = 80u8;
 
+pub(pkg) const ALERT_NO_RENEGOTIATION: u8 = 100u8;
+
 pub(pkg) const ALERT_MISSING_EXTENSION: u8 = 109u8;
 
 pub(pkg) const ALERT_UNSUPPORTED_EXTENSION: u8 = 110u8;
@@ -127,6 +160,13 @@ pub(pkg) const HRR_RANDOM: [u8; 32] = [
     0xcfu8, 0x21u8, 0xadu8, 0x74u8, 0xe5u8, 0x9au8, 0x61u8, 0x11u8, 0xbeu8, 0x1du8, 0x8cu8, 0x02u8, 0x1eu8, 0x65u8, 0xb8u8, 0x91u8,
     0xc2u8, 0xa2u8, 0x11u8, 0x16u8, 0x7au8, 0xbbu8, 0x8cu8, 0x5eu8, 0x07u8, 0x9eu8, 0x09u8, 0xe2u8, 0xc8u8, 0xa8u8, 0x33u8, 0x9cu8,
 ];
+
+/// The last eight bytes of ServerHello.random from a TLS 1.3 server
+/// that negotiates TLS 1.2 (RFC 8446 4.1.3): "DOWNGRD" and 1; with 0,
+/// TLS 1.1 or below.
+pub(pkg) const DOWNGRADE_12: [u8; 8] = [0x44u8, 0x4fu8, 0x57u8, 0x4eu8, 0x47u8, 0x52u8, 0x44u8, 0x01u8];
+
+pub(pkg) const DOWNGRADE_11: [u8; 8] = [0x44u8, 0x4fu8, 0x57u8, 0x4eu8, 0x47u8, 0x52u8, 0x44u8, 0x00u8];
 
 pub(pkg) const MAX_PLAINTEXT: usize = 16384;
 

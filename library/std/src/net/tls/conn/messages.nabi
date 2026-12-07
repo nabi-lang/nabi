@@ -10,10 +10,10 @@ use core::crypto::mlkem::EncapsulationKey768;
 use core::crypto::sha2::Digest;
 use core::crypto::{mlkem, x25519};
 use std::net::tls::conn::keys::{Dir, derive_secret, expand_label, joined, plain_dir, suite_hash, zeros};
-use std::net::tls::conn::wire::{ALERT_BAD_CERTIFICATE, ALERT_DECRYPT_ERROR, ALERT_HANDSHAKE_FAILURE, ALERT_ILLEGAL_PARAMETER, ALERT_MISSING_EXTENSION, ALERT_PROTOCOL_VERSION, CERTIFICATE_VERIFY, CLIENT_HELLO, ECDSA_P256_SHA256, ECDSA_P384_SHA384, ED25519_SCHEME, EXT_ALPN, EXT_COOKIE, EXT_EARLY_DATA, EXT_KEY_SHARE, EXT_PRE_SHARED_KEY, EXT_PSK_MODES, EXT_SERVER_NAME, EXT_SIGNATURE_ALGORITHMS, EXT_STATUS_REQUEST, EXT_SUPPORTED_GROUPS, EXT_SUPPORTED_VERSIONS, HRR_RANDOM, HYBRID_GROUP, RSA_PSS_PSS_SHA256, RSA_PSS_PSS_SHA384, RSA_PSS_PSS_SHA512, RSA_PSS_SHA256, RSA_PSS_SHA384, RSA_PSS_SHA512, Rd, SERVER_HELLO, X25519_GROUP, decode_err, ext, extensions, find_ext, message, only_exts, proto, put, put_list, put_u16, put_u24, put_u32, sig_schemes, vec16, vec8};
+use std::net::tls::conn::wire::{ALERT_BAD_CERTIFICATE, ALERT_DECRYPT_ERROR, ALERT_HANDSHAKE_FAILURE, ALERT_ILLEGAL_PARAMETER, ALERT_MISSING_EXTENSION, ALERT_PROTOCOL_VERSION, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_STATUS, CERTIFICATE_VERIFY, CLIENT_HELLO, CLIENT_KEY_EXCHANGE, ECDSA_P256_SHA256, ECDSA_P384_SHA384, ED25519_SCHEME, EXT_ALPN, EXT_COOKIE, EXT_EARLY_DATA, EXT_EC_POINT_FORMATS, EXT_EXTENDED_MASTER_SECRET, EXT_KEY_SHARE, EXT_PRE_SHARED_KEY, EXT_PSK_MODES, EXT_RENEGOTIATION_INFO, EXT_SERVER_NAME, EXT_SIGNATURE_ALGORITHMS, EXT_STATUS_REQUEST, EXT_SUPPORTED_GROUPS, EXT_SUPPORTED_VERSIONS, HRR_RANDOM, HYBRID_GROUP, RENEGOTIATION_SCSV, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RSA_PSS_PSS_SHA256, RSA_PSS_PSS_SHA384, RSA_PSS_PSS_SHA512, RSA_PSS_SHA256, RSA_PSS_SHA384, RSA_PSS_SHA512, Rd, SECP256R1_GROUP, SECP384R1_GROUP, SERVER_HELLO, SERVER_KEY_EXCHANGE, TLS12, TLS13, X25519_GROUP, decode_err, ext, extensions, find_ext, message, only_exts, proto, put, put_list, put_u16, put_u24, put_u32, sig_schemes, vec16, vec8};
 use std::net::tls::x509;
 use std::net::tls::x509::{CertInfo, PubKey, SigAlg};
-use std::net::tls::{Certificate, CipherSuite, KeyKind, PrivateKey, TlsError, TlsErrorKind};
+use std::net::tls::{Certificate, CertifiedKey, CipherSuite, KeyKind, PrivateKey, TlsError, TlsErrorKind, TlsVersion};
 use std::net::tls::{Ticket, TicketStore};
 use std::random;
 
@@ -44,6 +44,32 @@ pub(pkg) const S_CCV: u8 = 15u8;
 pub(pkg) const S_FIN: u8 = 16u8;
 
 pub(pkg) const DONE: u8 = 20u8;
+
+// TLS 1.2, client: the server's Certificate, its CertificateStatus or
+// ServerKeyExchange, its ServerKeyExchange, its CertificateRequest or
+// ServerHelloDone, its ServerHelloDone, its ChangeCipherSpec and
+// Finished.
+pub(pkg) const C12_CERT: u8 = 30u8;
+
+pub(pkg) const C12_STATUS: u8 = 31u8;
+
+pub(pkg) const C12_SKE: u8 = 32u8;
+
+pub(pkg) const C12_DONE: u8 = 33u8;
+
+pub(pkg) const C12_SHD: u8 = 34u8;
+
+pub(pkg) const C12_FIN: u8 = 35u8;
+
+// TLS 1.2, server: the client's Certificate, ClientKeyExchange,
+// CertificateVerify, ChangeCipherSpec and Finished.
+pub(pkg) const S12_CERT: u8 = 40u8;
+
+pub(pkg) const S12_CKE: u8 = 41u8;
+
+pub(pkg) const S12_CV: u8 = 42u8;
+
+pub(pkg) const S12_FIN: u8 = 43u8;
 
 /// What the handshake carries from one peer message to the next.
 pub(pkg) struct Hs {
@@ -86,6 +112,25 @@ pub(pkg) struct Hs {
     pub(pkg) max_early: u32;
     pub(pkg) c_early: Secret;
     pub(pkg) master: Secret;
+    // Versions: TLS 1.2 allowed, TLS 1.3 allowed.
+    pub(pkg) allow12: bool;
+    pub(pkg) allow13: bool;
+    // TLS 1.2: the handshake messages so far (CertificateVerify signs
+    // them), the randoms, the master secret, the server's ephemeral
+    // key, the server's key share, whether it staples OCSP, the
+    // validated chain, the directions waiting for ChangeCipherSpec.
+    pub(pkg) msgs: List<u8>;
+    pub(pkg) c_random: List<u8>;
+    pub(pkg) s_random: List<u8>;
+    pub(pkg) ms: Secret;
+    pub(pkg) kx: x25519::PrivateKey | none;
+    pub(pkg) peer_kx: List<u8>;
+    pub(pkg) status_ack: bool;
+    pub(pkg) path: List<CertInfo>;
+    pub(pkg) next_rd: Dir;
+    pub(pkg) next_wr: Dir;
+    /// Server: chains to choose from by SNI (`ServerConfig::certificates`).
+    pub(pkg) certs: List<CertifiedKey>;
 }
 
 pub(pkg) fn new_hs(state: u8) -> Hs {
@@ -125,14 +170,39 @@ pub(pkg) fn new_hs(state: u8) -> Hs {
         max_early: 0u32,
         c_early: Secret::zeroed(0),
         master: Secret::zeroed(0),
+        allow12: false,
+        allow13: true,
+        msgs: [],
+        c_random: [],
+        s_random: [],
+        ms: Secret::zeroed(0),
+        kx: none,
+        peer_kx: [],
+        status_ack: false,
+        path: [],
+        next_rd: plain_dir(),
+        next_wr: plain_dir(),
+        certs: [],
     }
 }
 
 impl Hs {
     pub(pkg) fn wipe(self) {
-        for k in [self.hs_secret, self.c_hs, self.s_hs, self.c_ap, self.c_early, self.master] { k.wipe(); }
+        for k in [self.hs_secret, self.c_hs, self.s_hs, self.c_ap, self.c_early, self.master, self.ms] { k.wipe(); }
         if let s: Shares = self.shares { s.wipe(); }
+        if let k: x25519::PrivateKey = self.kx { k.wipe(); }
         self.early_dir.wipe();
+    }
+
+    /// Server: the configured default chain as a `CertifiedKey`.
+    pub(pkg) fn default_cert(self) -> CertifiedKey {
+        let key: PrivateKey = self.key else { panic("server without a key") };
+        CertifiedKey { cert_chain: self.chain, private_key: key, ocsp_response: self.ocsp }
+    }
+
+    /// Whether `s` is of a version this handshake allows.
+    pub(pkg) const fn allows(self, s: CipherSuite) -> bool {
+        if s.version() == TlsVersion::Tls13 { self.allow13 } else { self.allow12 }
     }
 }
 
@@ -141,21 +211,29 @@ pub(pkg) const fn suite_code(s: CipherSuite) -> u16 {
         CipherSuite::Aes128GcmSha256 => 0x1301u16,
         CipherSuite::Aes256GcmSha384 => 0x1302u16,
         CipherSuite::ChaCha20Poly1305Sha256 => 0x1303u16,
+        CipherSuite::EcdheEcdsaAes128GcmSha256 => 0xc02bu16,
+        CipherSuite::EcdheEcdsaAes256GcmSha384 => 0xc02cu16,
+        CipherSuite::EcdheRsaAes128GcmSha256 => 0xc02fu16,
+        CipherSuite::EcdheRsaAes256GcmSha384 => 0xc030u16,
+        CipherSuite::EcdheRsaChaCha20Poly1305Sha256 => 0xcca8u16,
+        CipherSuite::EcdheEcdsaChaCha20Poly1305Sha256 => 0xcca9u16,
     }
 }
 
-/// The configured suite with code `code` (one the client offered).
-pub(pkg) const fn pick_offered(code: u16, suites: List<CipherSuite>) throws (TlsError) -> CipherSuite {
+/// The configured suite of version `v` with code `code` (one the client
+/// offered).
+pub(pkg) const fn pick_offered(code: u16, suites: List<CipherSuite>, v: TlsVersion) throws (TlsError) -> CipherSuite {
     for s in suites {
-        if suite_code(s) == code { return s; }
+        if suite_code(s) == code && s.version() == v { return s; }
     }
     throw proto("server chose a cipher suite not offered", ALERT_ILLEGAL_PARAMETER);
 }
 
-/// The first configured suite the client offers (server preference).
+/// The first configured TLS 1.3 suite the client offers (server
+/// preference).
 pub(pkg) const fn pick_suite(suites: List<CipherSuite>, offered: List<u16>) throws (TlsError) -> CipherSuite {
     for s in suites {
-        if offered.contains(suite_code(s)) { return s; }
+        if s.version() == TlsVersion::Tls13 && offered.contains(suite_code(s)) { return s; }
     }
     throw proto("no common cipher suite", ALERT_HANDSHAKE_FAILURE);
 }
@@ -191,6 +269,9 @@ impl Shares {
     }
 
     pub(pkg) const fn has(self, g: u16) -> bool { self.groups.contains(g) }
+
+    /// The X25519 public key (TLS 1.2's ClientKeyExchange).
+    pub(pkg) fn x25519_public(self) -> List<u8> { self.x.public_key().to_bytes()[0:32].to_list() }
 
     pub(pkg) fn wipe(self) {
         self.x.wipe();
@@ -249,11 +330,20 @@ pub(pkg) fn client_hello(x: Hs, cookie: List<u8> | none) -> List<u8> {
     put_list(b, x.random32);
     vec8(b, x.session_id);
     let cs: List<u8> = [];
-    for s in x.suites { put_u16(cs, suite_code(s) as usize); }
+    for s in x.suites {
+        if x.allows(s) { put_u16(cs, suite_code(s) as usize); }
+    }
     vec16(b, cs);
     b.push(1u8);
     b.push(0u8);
     let exts: List<u8> = [];
+    if x.allow12 {
+        // TLS 1.2 needs both (RFC 5746, RFC 7627); uncompressed points
+        // only (RFC 8422 5.1.2).
+        ext(exts, EXT_RENEGOTIATION_INFO, [0u8]);
+        ext(exts, EXT_EXTENDED_MASTER_SECRET, []);
+        ext(exts, EXT_EC_POINT_FORMATS, [1u8, 0u8]);
+    }
     if host_is_name(x.ip) {
         let name: List<u8> = [0u8];
         vec16(name, x.host.as_bytes().to_list());
@@ -265,6 +355,12 @@ pub(pkg) fn client_hello(x: Hs, cookie: List<u8> | none) -> List<u8> {
     ext(exts, EXT_STATUS_REQUEST, [1u8, 0u8, 0u8, 0u8, 0u8]);
     let g: List<u8> = [];
     for v in x.groups { put_u16(g, v as usize); }
+    if x.allow12 {
+        // Last, without shares: a TLS 1.2 server takes the groups as the
+        // curves its ECDSA certificate may be on too.
+        put_u16(g, SECP256R1_GROUP as usize);
+        put_u16(g, SECP384R1_GROUP as usize);
+    }
     let gl: List<u8> = [];
     vec16(gl, g);
     ext(exts, EXT_SUPPORTED_GROUPS, gl);
@@ -280,14 +376,19 @@ pub(pkg) fn client_hello(x: Hs, cookie: List<u8> | none) -> List<u8> {
         vec16(a, al);
         ext(exts, EXT_ALPN, a);
     }
-    ext(exts, EXT_SUPPORTED_VERSIONS, [2u8, 3u8, 4u8]);
+    let sv: List<u8> = [];
+    if x.allow13 { put_u16(sv, TLS13 as usize); }
+    if x.allow12 { put_u16(sv, TLS12 as usize); }
+    let svb: List<u8> = [];
+    vec8(svb, sv);
+    ext(exts, EXT_SUPPORTED_VERSIONS, svb);
     if let c: List<u8> = cookie {
         let cb: List<u8> = [];
         vec16(cb, c);
         ext(exts, EXT_COOKIE, cb);
     }
     let shares: Shares = x.shares else { panic("ClientHello without key shares") };
-    ext(exts, EXT_KEY_SHARE, shares.entries());
+    if x.allow13 { ext(exts, EXT_KEY_SHARE, shares.entries()); }
     if let t: Ticket = x.ticket {
         // psk_dhe_ke only; pre_shared_key goes last (RFC 8446 4.2.11).
         ext(exts, EXT_PSK_MODES, [1u8, 1u8]);
@@ -320,7 +421,7 @@ pub(pkg) fn bind(ch: List<u8>, t: Ticket, tr: Digest) {
 }
 
 /// A parsed ServerHello or HelloRetryRequest.
-struct Hello {
+pub(pkg) struct Hello {
     pub(pkg) hrr: bool;
     pub(pkg) suite: u16;
     pub(pkg) group: u16;
@@ -328,9 +429,18 @@ struct Hello {
     pub(pkg) cookie: List<u8> | none;
     /// The selected PSK identity.
     pub(pkg) psk: usize | none;
+    /// TLS 1.2: the server's random and its extensions.
+    pub(pkg) tls12: bool;
+    pub(pkg) random: List<u8>;
+    pub(pkg) ems: bool;
+    pub(pkg) reneg: bool;
+    pub(pkg) status_ack: bool;
+    pub(pkg) alpn: Slice<u8> | none;
 }
 
-pub(pkg) const fn parse_server_hello(body: List<u8>, session_id: List<u8>) throws (TlsError) -> Hello {
+/// A ServerHello: TLS 1.3 (supported_versions says so), or TLS 1.2
+/// (none, legacy_version 1.2) when `allow12`.
+pub(pkg) const fn parse_server_hello(body: List<u8>, session_id: List<u8>, allow12: bool) throws (TlsError) -> Hello {
     let r = Rd::new(body[0:body.len()], "ServerHello");
     let version = try r.u16();
     let random32 = try r.bytes(32);
@@ -340,6 +450,32 @@ pub(pkg) const fn parse_server_hello(body: List<u8>, session_id: List<u8>) throw
     let exts = try extensions(try r.vec16(), "ServerHello");
     try r.end();
     let hrr = random32 == HRR_RANDOM[0:32];
+    if find_ext(exts, EXT_SUPPORTED_VERSIONS) is none && !hrr && allow12 {
+        if version != TLS12 as usize { throw proto("server chose a version below TLS 1.2", ALERT_PROTOCOL_VERSION); }
+        if comp != 0u8 { throw proto("bad ServerHello", ALERT_ILLEGAL_PARAMETER); }
+        // Resumption was not offered: an echoed session id claims one.
+        if sid.len() > 0 && sid.to_list() == session_id { throw proto("server resumed a TLS 1.2 session not offered", ALERT_ILLEGAL_PARAMETER); }
+        try only_exts(exts, [EXT_SERVER_NAME, EXT_STATUS_REQUEST, EXT_ALPN, EXT_EC_POINT_FORMATS, EXT_EXTENDED_MASTER_SECRET, EXT_RENEGOTIATION_INFO], "ServerHello");
+        let h = Hello { hrr, suite, group: 0u16, share: [], cookie: none, psk: none, tls12: true, random: random32.to_list(), ems: false, reneg: false, status_ack: false, alpn: none };
+        if let e: Slice<u8> = find_ext(exts, EXT_EXTENDED_MASTER_SECRET) {
+            if e.len() != 0 { throw decode_err("extended_master_secret"); }
+            h.ems = true;
+        }
+        if let e: Slice<u8> = find_ext(exts, EXT_RENEGOTIATION_INFO) {
+            // An initial handshake: an empty renegotiated_connection.
+            if e.len() != 1 || e[0] != 0u8 { throw proto("bad renegotiation_info", ALERT_HANDSHAKE_FAILURE); }
+            h.reneg = true;
+        }
+        if let e: Slice<u8> = find_ext(exts, EXT_STATUS_REQUEST) {
+            if e.len() != 0 { throw decode_err("status_request"); }
+            h.status_ack = true;
+        }
+        if let e: Slice<u8> = find_ext(exts, EXT_SERVER_NAME) {
+            if e.len() != 0 { throw proto("server_name acknowledged wrongly", ALERT_ILLEGAL_PARAMETER); }
+        }
+        h.alpn = find_ext(exts, EXT_ALPN);
+        return h;
+    }
     try only_exts(exts, if hrr { [EXT_SUPPORTED_VERSIONS, EXT_KEY_SHARE, EXT_COOKIE] } else { [EXT_SUPPORTED_VERSIONS, EXT_KEY_SHARE, EXT_PRE_SHARED_KEY] }, "ServerHello");
     match find_ext(exts, EXT_SUPPORTED_VERSIONS) {
         v: Slice<u8> => {
@@ -349,7 +485,7 @@ pub(pkg) const fn parse_server_hello(body: List<u8>, session_id: List<u8>) throw
     }
     if version != 0x0303 || comp != 0u8 { throw proto("bad ServerHello", ALERT_ILLEGAL_PARAMETER); }
     if sid.to_list() != session_id { throw proto("ServerHello session id mismatch", ALERT_ILLEGAL_PARAMETER); }
-    let h = Hello { hrr, suite, group: 0u16, share: [], cookie: none, psk: none };
+    let h = Hello { hrr, suite, group: 0u16, share: [], cookie: none, psk: none, tls12: false, random: random32.to_list(), ems: false, reneg: false, status_ack: false, alpn: none };
     if let p: Slice<u8> = find_ext(exts, EXT_PRE_SHARED_KEY) {
         if hrr { throw proto("pre_shared_key in a HelloRetryRequest", ALERT_ILLEGAL_PARAMETER); }
         let pr = Rd::new(p, "pre_shared_key");
@@ -499,17 +635,34 @@ pub(pkg) fn pick_scheme(key: PrivateKey, cert_key: PubKey, offered: List<u16>) t
     throw proto("peer accepts no signature scheme for our key", ALERT_HANDSHAKE_FAILURE);
 }
 
-/// A CertificateVerify message: `msg` signed with `key` under `scheme`
-/// (from `pick_scheme`). Every key was checked when it was loaded.
-pub(pkg) fn cert_verify(key: PrivateKey, scheme: u16, msg: List<u8>) -> List<u8> {
-    let sig: List<u8> = match key.key {
+/// `msg` signed with `key` under `scheme` (from `pick_scheme` or
+/// `pick_scheme12`). Every key was checked when it was loaded.
+fn sign_with(key: PrivateKey, scheme: u16, msg: List<u8>) -> List<u8> {
+    match key.key {
         KeyKind::Ed25519(k) => k.sign(msg),
         KeyKind::Ec(k) => k.sign(if k.curve() == EcCurve::P256 { HashAlgorithm::Sha256 } else { HashAlgorithm::Sha384 }, msg),
         KeyKind::Rsa(k) => {
+            if let h: HashAlgorithm = pkcs1_hash(scheme) {
+                return try k.sign_pkcs1v15(h, msg) catch _ { panic("RSA key") };
+            }
             let h = pss_hash(scheme);
             try k.sign_pss(h, msg, random::bytes(h.output_len())) catch _ { panic("RSA key") }
         },
-    };
+    }
+}
+
+/// The hash of an RSA PKCS #1 v1.5 scheme (TLS 1.2 only), or none.
+const fn pkcs1_hash(scheme: u16) -> HashAlgorithm | none {
+    if scheme == RSA_PKCS1_SHA256 { return HashAlgorithm::Sha256; }
+    if scheme == RSA_PKCS1_SHA384 { return HashAlgorithm::Sha384; }
+    if scheme == RSA_PKCS1_SHA512 { return HashAlgorithm::Sha512; }
+    none
+}
+
+/// A CertificateVerify message: `msg` signed with `key` under `scheme`
+/// (from `pick_scheme`). Every key was checked when it was loaded.
+pub(pkg) fn cert_verify(key: PrivateKey, scheme: u16, msg: List<u8>) -> List<u8> {
+    let sig = sign_with(key, scheme, msg);
     let b: List<u8> = [];
     put_u16(b, scheme as usize);
     vec16(b, sig);
@@ -517,10 +670,21 @@ pub(pkg) fn cert_verify(key: PrivateKey, scheme: u16, msg: List<u8>) -> List<u8>
 }
 
 /// A parsed ClientHello.
-struct ClientHelloInfo {
+pub(pkg) struct ClientHelloInfo {
+    pub(pkg) random: List<u8>;
+    /// Versions offered: supported_versions, or legacy_version alone.
+    pub(pkg) offers13: bool;
+    pub(pkg) offers12: bool;
+    pub(pkg) has_share: bool;
+    pub(pkg) has_sig_algs: bool;
+    /// TLS 1.2: extended_master_secret; renegotiation_info empty or
+    /// its SCSV; ec_point_formats sent.
+    pub(pkg) ems: bool;
+    pub(pkg) reneg: bool;
+    pub(pkg) point_formats: bool;
     pub(pkg) session_id: List<u8>;
     pub(pkg) suites: List<u16>;
-    groups: List<u16>;
+    pub(pkg) groups: List<u16>;
     shares: List<(u16, Slice<u8>)>;
     pub(pkg) sig_algs: List<u16>;
     pub(pkg) alpn: List<List<u8>>;
@@ -556,8 +720,8 @@ pub(pkg) const fn u16_list(b: Slice<u8>, what: str) throws (TlsError) -> List<u1
 
 pub(pkg) const fn parse_client_hello(body: List<u8>) throws (TlsError) -> ClientHelloInfo {
     let r = Rd::new(body[0:body.len()], "ClientHello");
-    let _version = try r.u16();
-    let _random = try r.bytes(32);
+    let legacy = try r.u16();
+    let random = (try r.bytes(32)).to_list();
     let sid = (try r.vec8()).to_list();
     if sid.len() > 32 { throw decode_err("ClientHello"); }
     let cs = Rd::new(try r.vec16(), "ClientHello");
@@ -569,6 +733,8 @@ pub(pkg) const fn parse_client_hello(body: List<u8>) throws (TlsError) -> Client
     let exts = try extensions(try r.vec16(), "ClientHello");
     try r.end();
     let info = ClientHelloInfo {
+        random, offers13: false, offers12: false, has_share: false, has_sig_algs: false, ems: false, reneg: false,
+        point_formats: false,
         session_id: sid, suites, groups: [], shares: [], sig_algs: [], alpn: [], sni: none,
         status_request: false, early: false, psk_modes: [], psk_ids: [], binders: [], binders_len: 0,
     };
@@ -576,31 +742,50 @@ pub(pkg) const fn parse_client_hello(body: List<u8>) throws (TlsError) -> Client
         v: Slice<u8> => {
             let vr = Rd::new(v, "supported_versions");
             let vl = Rd::new(try vr.vec8(), "supported_versions");
-            let ok = false;
+            try vr.end();
+            if vl.left() % 2 != 0 { throw decode_err("supported_versions"); }
             while vl.left() >= 2 {
-                if (try vl.u16()) == 0x0304 { ok = true; }
+                let x = try vl.u16();
+                if x == TLS13 as usize { info.offers13 = true; }
+                if x == TLS12 as usize { info.offers12 = true; }
             }
-            if !ok { throw proto("client does not offer TLS 1.3", ALERT_PROTOCOL_VERSION); }
         },
-        none => throw proto("client does not offer TLS 1.3", ALERT_PROTOCOL_VERSION),
+        // No supported_versions: TLS 1.2 or below (RFC 8446 4.2.1).
+        none => { info.offers12 = legacy >= TLS12 as usize; },
     }
     if let g: Slice<u8> = find_ext(exts, EXT_SUPPORTED_GROUPS) { info.groups = try u16_list(g, "supported_groups"); }
-    match find_ext(exts, EXT_SIGNATURE_ALGORITHMS) {
-        s: Slice<u8> => { info.sig_algs = try u16_list(s, "signature_algorithms"); },
-        none => throw proto("ClientHello without signature_algorithms", ALERT_MISSING_EXTENSION),
+    if let s: Slice<u8> = find_ext(exts, EXT_SIGNATURE_ALGORITHMS) {
+        info.sig_algs = try u16_list(s, "signature_algorithms");
+        info.has_sig_algs = true;
     }
-    match find_ext(exts, EXT_KEY_SHARE) {
-        k: Slice<u8> => {
-            let kr = Rd::new(k, "key_share");
-            let kl = Rd::new(try kr.vec16(), "key_share");
-            try kr.end();
-            while kl.left() > 0 {
-                let g = (try kl.u16()) as u16;
-                let key = try kl.vec16();
-                info.shares.push((g, key));
-            }
-        },
-        none => throw proto("ClientHello without key_share", ALERT_MISSING_EXTENSION),
+    if let k: Slice<u8> = find_ext(exts, EXT_KEY_SHARE) {
+        let kr = Rd::new(k, "key_share");
+        let kl = Rd::new(try kr.vec16(), "key_share");
+        try kr.end();
+        while kl.left() > 0 {
+            let g = (try kl.u16()) as u16;
+            let key = try kl.vec16();
+            info.shares.push((g, key));
+        }
+        info.has_share = true;
+    }
+    if let e: Slice<u8> = find_ext(exts, EXT_EXTENDED_MASTER_SECRET) {
+        if e.len() != 0 { throw decode_err("extended_master_secret"); }
+        info.ems = true;
+    }
+    info.reneg = info.suites.contains(RENEGOTIATION_SCSV);
+    if let e: Slice<u8> = find_ext(exts, EXT_RENEGOTIATION_INFO) {
+        // An initial handshake: an empty renegotiated_connection.
+        if e.len() != 1 || e[0] != 0u8 { throw proto("bad renegotiation_info", ALERT_HANDSHAKE_FAILURE); }
+        info.reneg = true;
+    }
+    if let e: Slice<u8> = find_ext(exts, EXT_EC_POINT_FORMATS) {
+        let er = Rd::new(e, "ec_point_formats");
+        let f = try er.vec8();
+        try er.end();
+        // Uncompressed must be there (RFC 8422 5.1.2).
+        if !f.to_list().contains(0u8) { throw proto("no uncompressed point format", ALERT_ILLEGAL_PARAMETER); }
+        info.point_formats = true;
     }
     if let a: Slice<u8> = find_ext(exts, EXT_ALPN) {
         let ar = Rd::new(a, "ALPN");
@@ -715,4 +900,262 @@ pub(pkg) const fn server_hello(random32: List<u8>, session_id: List<u8>, suite: 
     }
     vec16(b, exts);
     message(SERVER_HELLO, b)
+}
+
+// TLS 1.2 (RFC 5246, RFC 8422): its Certificate and CertificateRequest
+// formats, ServerKeyExchange, and which suite and scheme fit a key.
+
+/// Whether TLS 1.2 suite `s` fits a certificate key: the ECDSA suites
+/// take EC and Ed25519 keys (RFC 8422), the RSA suites RSA keys.
+pub(pkg) const fn suite_fits(s: CipherSuite, k: PubKey) -> bool {
+    let ec = match s {
+        CipherSuite::EcdheEcdsaAes128GcmSha256 => true,
+        CipherSuite::EcdheEcdsaAes256GcmSha384 => true,
+        CipherSuite::EcdheEcdsaChaCha20Poly1305Sha256 => true,
+        _ => false,
+    };
+    match k {
+        PubKey::Ec(_, _) => ec,
+        PubKey::EdDsa(_) => ec,
+        PubKey::Rsa(_) => !ec,
+        PubKey::RsaPss(_, _, _) => !ec,
+        _ => false,
+    }
+}
+
+/// The TLS 1.2 signature scheme for `key` (of a certificate with key
+/// `cert_key`) that the peer offers: TLS 1.3's choice, else RSA PKCS #1
+/// v1.5 for an rsaEncryption key.
+pub(pkg) fn pick_scheme12(key: PrivateKey, cert_key: PubKey, offered: List<u16>) throws (TlsError) -> u16 {
+    let s = try pick_scheme(key, cert_key, offered) catch e {
+        if !(cert_key is PubKey::Rsa) { throw e; }
+        for w in [RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512] {
+            if offered.contains(w) { return w; }
+        }
+        throw e;
+    };
+    s
+}
+
+/// Check a TLS 1.2 signature by `key`: `scheme` (its hash and signature
+/// algorithm; an ECDSA code takes any of our curves in TLS 1.2), one we
+/// offer.
+pub(pkg) fn check_sig12(scheme: u16, key: PubKey, signed: List<u8>, sig: Slice<u8>) throws (TlsError) {
+    if !sig_schemes().contains(scheme) { throw proto(f"unsupported signature scheme {scheme:#06x}", ALERT_ILLEGAL_PARAMETER); }
+    let alg = SigAlg::Other("");
+    let key_ok = true;
+    if scheme == ED25519_SCHEME {
+        alg = SigAlg::EdDsa;
+        key_ok = key is PubKey::EdDsa;
+    } else if scheme == ECDSA_P256_SHA256 || scheme == ECDSA_P384_SHA384 {
+        alg = SigAlg::Ecdsa(if scheme == ECDSA_P256_SHA256 { HashAlgorithm::Sha256 } else { HashAlgorithm::Sha384 });
+        key_ok = key is PubKey::Ec;
+    } else if let h: HashAlgorithm = pkcs1_hash(scheme) {
+        alg = SigAlg::RsaPkcs1(h);
+        key_ok = key is PubKey::Rsa;
+    } else if scheme == RSA_PSS_SHA256 || scheme == RSA_PSS_SHA384 || scheme == RSA_PSS_SHA512 {
+        key_ok = key is PubKey::Rsa;
+        alg = SigAlg::RsaPss(pss_hash(scheme), pss_hash(scheme).output_len());
+    } else {
+        key_ok = key is PubKey::RsaPss;
+        alg = SigAlg::RsaPss(pss_hash(scheme), pss_hash(scheme).output_len());
+    }
+    if !key_ok || !x509::verify_sig(key, alg, signed[0:signed.len()], sig) {
+        throw proto("bad TLS 1.2 signature", ALERT_DECRYPT_ERROR);
+    }
+}
+
+/// A TLS 1.2 Certificate message body: the chain, no extensions.
+pub(pkg) const fn cert_list12(chain: List<Certificate>) -> List<u8> {
+    let cl: List<u8> = [];
+    for c in chain {
+        put_u24(cl, c.der.len());
+        put_list(cl, c.der);
+    }
+    let out: List<u8> = [];
+    put_u24(out, cl.len());
+    put_list(out, cl);
+    out
+}
+
+/// The certificates of a TLS 1.2 Certificate message (possibly none).
+pub(pkg) fn parse_certificate12(body: List<u8>) throws (TlsError) -> List<Certificate> {
+    let r = Rd::new(body[0:body.len()], "Certificate");
+    let list = Rd::new(try r.vec24(), "Certificate");
+    try r.end();
+    let out: List<Certificate> = [];
+    while list.left() > 0 {
+        let der = try list.vec24();
+        let c = try Certificate::from_der(der) catch e {
+            throw TlsError { kind: TlsErrorKind::Certificate, msg: e.msg, alert: ALERT_BAD_CERTIFICATE };
+        };
+        out.push(c);
+    }
+    out
+}
+
+/// A TLS 1.2 CertificateRequest: ECDSA and RSA certificates, our
+/// schemes, any authority.
+pub(pkg) const fn cert_request12() -> List<u8> {
+    let b: List<u8> = [];
+    // rsa_sign, ecdsa_sign.
+    vec8(b, [1u8, 64u8]);
+    let sa: List<u8> = [];
+    for s in sig_schemes() { put_u16(sa, s as usize); }
+    vec16(b, sa);
+    vec16(b, []);
+    message(CERTIFICATE_REQUEST, b)
+}
+
+/// The schemes of a TLS 1.2 CertificateRequest.
+pub(pkg) const fn parse_cert_request12(body: List<u8>) throws (TlsError) -> List<u16> {
+    let r = Rd::new(body[0:body.len()], "CertificateRequest");
+    let _ = try r.vec8();
+    let sa = try r.vec16();
+    let _ = try r.vec16();
+    try r.end();
+    let out: List<u16> = [];
+    let l = Rd::new(sa, "CertificateRequest");
+    if l.left() % 2 != 0 { throw decode_err("CertificateRequest"); }
+    while l.left() > 0 { out.push((try l.u16()) as u16); }
+    out
+}
+
+/// The X25519 ECParameters and point of a ServerKeyExchange (RFC 8422
+/// 5.4): named_curve, x25519, the 32-byte share.
+pub(pkg) const fn ske_params(public_key: List<u8>) -> List<u8> {
+    let p: List<u8> = [3u8];
+    put_u16(p, X25519_GROUP as usize);
+    vec8(p, public_key);
+    p
+}
+
+/// A ServerKeyExchange for the X25519 share `public_key`: the
+/// parameters signed with `key` under `scheme` over both randoms.
+pub(pkg) fn server_key_exchange(key: PrivateKey, scheme: u16, c_random: List<u8>, s_random: List<u8>, public_key: List<u8>) -> List<u8> {
+    let params = ske_params(public_key);
+    let signed: List<u8> = [];
+    put_list(signed, c_random);
+    put_list(signed, s_random);
+    put_list(signed, params);
+    let b = params.clone();
+    put_u16(b, scheme as usize);
+    vec16(b, sign_with(key, scheme, signed));
+    message(SERVER_KEY_EXCHANGE, b)
+}
+
+/// The server's X25519 share from a ServerKeyExchange, its signature
+/// checked against `key` (the leaf's).
+pub(pkg) fn parse_server_key_exchange(body: List<u8>, key: PubKey, c_random: List<u8>, s_random: List<u8>) throws (TlsError) -> List<u8> {
+    let r = Rd::new(body[0:body.len()], "ServerKeyExchange");
+    if (try r.u8()) != 3u8 { throw proto("ServerKeyExchange without a named curve", ALERT_ILLEGAL_PARAMETER); }
+    let group = (try r.u16()) as u16;
+    if group == SECP256R1_GROUP || group == SECP384R1_GROUP {
+        // Offered for certificates only.
+        throw proto("server chose a key exchange curve other than X25519", ALERT_HANDSHAKE_FAILURE);
+    }
+    if group != X25519_GROUP { throw proto("server chose a curve not offered", ALERT_ILLEGAL_PARAMETER); }
+    let point = (try r.vec8()).to_list();
+    if point.len() != 32 { throw proto("bad X25519 share", ALERT_ILLEGAL_PARAMETER); }
+    let scheme = (try r.u16()) as u16;
+    let sig = try r.vec16();
+    try r.end();
+    let signed: List<u8> = [];
+    put_list(signed, c_random);
+    put_list(signed, s_random);
+    put_list(signed, ske_params(point));
+    try check_sig12(scheme, key, signed, sig);
+    point
+}
+
+/// A TLS 1.2 ServerHello: our random, no session (no resumption), the
+/// suite, and the extensions the client asked for.
+pub(pkg) const fn server_hello12(random32: List<u8>, suite: CipherSuite, c: ClientHelloInfo, alpn: List<u8> | none, staple: bool) -> List<u8> {
+    let b: List<u8> = [3u8, 3u8];
+    put_list(b, random32);
+    vec8(b, []);
+    put_u16(b, suite_code(suite) as usize);
+    b.push(0u8);
+    let exts: List<u8> = [];
+    ext(exts, EXT_RENEGOTIATION_INFO, [0u8]);
+    ext(exts, EXT_EXTENDED_MASTER_SECRET, []);
+    if c.point_formats { ext(exts, EXT_EC_POINT_FORMATS, [1u8, 0u8]); }
+    if let p: List<u8> = alpn {
+        let l: List<u8> = [];
+        vec8(l, p);
+        let a: List<u8> = [];
+        vec16(a, l);
+        ext(exts, EXT_ALPN, a);
+    }
+    if staple { ext(exts, EXT_STATUS_REQUEST, []); }
+    vec16(b, exts);
+    message(SERVER_HELLO, b)
+}
+
+/// The chains a server may send for `name` (SNI), best first: those of
+/// `certs` whose leaf names it, then `default`, then the other entries.
+pub(pkg) fn cert_candidates(certs: List<CertifiedKey>, default: CertifiedKey, name: str | none) -> List<CertifiedKey> {
+    let first: List<CertifiedKey> = [];
+    let rest: List<CertifiedKey> = [];
+    for c in certs {
+        let named = match name {
+            n: str => x509::names_host(c.cert_chain[0].info, n, none),
+            none => false,
+        };
+        if named { first.push(c); } else { rest.push(c); }
+    }
+    first.push(default);
+    for c in rest { first.push(c); }
+    first
+}
+
+/// A ClientKeyExchange with X25519 share `public_key` (RFC 8422 5.7).
+pub(pkg) const fn client_key_exchange(public_key: List<u8>) -> List<u8> {
+    let b: List<u8> = [];
+    vec8(b, public_key);
+    message(CLIENT_KEY_EXCHANGE, b)
+}
+
+/// The X25519 share of a ClientKeyExchange.
+pub(pkg) const fn parse_client_key_exchange(body: List<u8>) throws (TlsError) -> List<u8> {
+    let r = Rd::new(body[0:body.len()], "ClientKeyExchange");
+    let p = (try r.vec8()).to_list();
+    try r.end();
+    if p.len() != 32 { throw proto("bad X25519 share", ALERT_ILLEGAL_PARAMETER); }
+    p
+}
+
+/// A CertificateStatus (RFC 6066 8) with OCSP response `r`.
+pub(pkg) const fn certificate_status(r: List<u8>) -> List<u8> {
+    let b: List<u8> = [1u8];
+    put_u24(b, r.len());
+    put_list(b, r);
+    message(CERTIFICATE_STATUS, b)
+}
+
+/// The OCSP response of a CertificateStatus.
+pub(pkg) const fn parse_certificate_status(body: List<u8>) throws (TlsError) -> List<u8> {
+    let r = Rd::new(body[0:body.len()], "CertificateStatus");
+    if (try r.u8()) != 1u8 { throw decode_err("CertificateStatus"); }
+    let o = (try r.vec24()).to_list();
+    try r.end();
+    if o.len() == 0 { throw decode_err("CertificateStatus"); }
+    o
+}
+
+/// A TLS 1.2 CertificateVerify: `scheme`, then `msgs` signed with `key`.
+pub(pkg) fn cert_verify12(key: PrivateKey, scheme: u16, msgs: List<u8>) -> List<u8> {
+    let b: List<u8> = [];
+    put_u16(b, scheme as usize);
+    vec16(b, sign_with(key, scheme, msgs));
+    message(CERTIFICATE_VERIFY, b)
+}
+
+/// Check a TLS 1.2 CertificateVerify over `msgs` by `key`.
+pub(pkg) fn check_cert_verify12(body: List<u8>, key: PubKey, msgs: List<u8>) throws (TlsError) {
+    let r = Rd::new(body[0:body.len()], "CertificateVerify");
+    let scheme = (try r.u16()) as u16;
+    let sig = try r.vec16();
+    try r.end();
+    try check_sig12(scheme, key, msgs, sig);
 }

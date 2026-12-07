@@ -1,0 +1,262 @@
+// needs: threads net
+// expect-exit: 0
+// expect-stdout:
+// 1.2 localhost: Tls12 localhost,*.nabi.test -> localhost|Tls12|hi
+// 1.2 other.test: Tls12 other.test -> other.test|Tls12|hi
+// 1.3 localhost: Tls13 localhost,*.nabi.test -> localhost|Tls13|hi
+// 1.3 other.test: Tls13 other.test -> other.test|Tls13|hi
+// 1.2 own stream: Tls12 localhost,*.nabi.test -> localhost|Tls12|hi
+// 1.2 own stream: stream saw bytes both ways true
+// 1.3 own stream: Tls13 localhost,*.nabi.test -> localhost|Tls13|hi
+// 1.3 own stream: stream saw bytes both ways true
+// downgraded: Protocol server signals a downgrade from TLS 1.3
+// server 6: PeerAlert peer sent alert 47
+
+// TLS 1.2 next to 1.3: SNI picks the certificate in both, a handshake
+// over a caller's own blocking stream type, and the downgrade sentinel
+// (RFC 8446 4.1.3) through a proxy that strips TLS 1.3 from the
+// ClientHello.
+use std::net::{tcp_listen, tcp_connect, TcpListener, TcpStream, Shutdown};
+use std::net::tls::{Client, Server, ClientConfig, ServerConfig, Certificate, CertifiedKey, PrivateKey, TlsVersion};
+use core::convert::AsBytes;
+use core::io::{Close, IoError, Read, Write};
+use std::thread;
+
+const CA: str = "-----BEGIN CERTIFICATE-----
+MIIBoTCCAUegAwIBAgIUAMG2sWToG5L5ISbjV0UpLU6cdUwwCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSbmFiaSB0bHMxMiB0ZXN0IENBMCAXDTI2MTIwNzA1NTYxN1oY
+DzIxMjYxMTEzMDU1NjE3WjAdMRswGQYDVQQDDBJuYWJpIHRsczEyIHRlc3QgQ0Ew
+WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQhzFCKcU45Lqq8281IhNiGHP+iVz5k
+AvexWbfL4FckpE59xAbC0ObKfsJIBizY1rnkmC91Ho5otw5/VCEsA6XNo2MwYTAd
+BgNVHQ4EFgQUsZVsAiAnZNmL7GVWUPJbhDww9EcwHwYDVR0jBBgwFoAUsZVsAiAn
+ZNmL7GVWUPJbhDww9EcwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAgQw
+CgYIKoZIzj0EAwIDSAAwRQIgEFc76rl1/pOneXrmjCnccyPokr5xq/98iUWQOVFu
+DZ8CIQD6PdTe8gdSUNd+1zcgblFzWNyM6pFkXOHEEB53+PvwcA==
+-----END CERTIFICATE-----
+";
+
+const EC: str = "-----BEGIN CERTIFICATE-----
+MIIB1TCCAXugAwIBAgIULlcKq19fK8nf1ScNZsJbt3xZaTswCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSbmFiaSB0bHMxMiB0ZXN0IENBMCAXDTI2MTIwNzA1NTYyNFoY
+DzIxMjYxMTEzMDU1NjI0WjANMQswCQYDVQQDDAJlYzBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABM/TiMP8TCNdsky1iBzu0sVuGXHCfF3MvuBTmAcbTH8+h05wfcla
+QyjfJcgItknkzGXnLq2nouCrxFM+Sp3j0QSjgaYwgaMwJwYDVR0RBCAwHoIJbG9j
+YWxob3N0ggsqLm5hYmkudGVzdIcEfwAAATAdBgNVHSUEFjAUBggrBgEFBQcDAQYI
+KwYBBQUHAwIwDgYDVR0PAQH/BAQDAgeAMAkGA1UdEwQCMAAwHQYDVR0OBBYEFDkb
+NOC4qoG2xMVYML/nKCKrWeD3MB8GA1UdIwQYMBaAFLGVbAIgJ2TZi+xlVlDyW4Q8
+MPRHMAoGCCqGSM49BAMCA0gAMEUCIFa23u+5AO174D9fz8WLwaeKXt4cJdxerEhX
+FVKt5zv4AiEAwB0dkaiubDu2AKdeHVLaYm1poXrVsXsnI6mLoVjYW9A=
+-----END CERTIFICATE-----
+";
+
+const EC_KEY: str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgKFGzlu9Uz5f8egEw
+hIhYtKCxH2VVrlZPaitrDbdzU6KhRANCAATP04jD/EwjXbJMtYgc7tLFbhlxwnxd
+zL7gU5gHG0x/PodOcH3JWkMo3yXICLZJ5Mxl5y6tp6Lgq8RTPkqd49EE
+-----END PRIVATE KEY-----
+";
+
+const OTHER: str = "-----BEGIN CERTIFICATE-----
+MIIBxTCCAWygAwIBAgIULlcKq19fK8nf1ScNZsJbt3xZaT0wCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSbmFiaSB0bHMxMiB0ZXN0IENBMCAXDTI2MTIwNzA1NTYyNFoY
+DzIxMjYxMTEzMDU1NjI0WjAQMQ4wDAYDVQQDDAVvdGhlcjBZMBMGByqGSM49AgEG
+CCqGSM49AwEHA0IABNEIkqi8GUv+l1h7PzQ+5vhdkjtIKaNZqOLFdVsfZIz332jg
+jMkFn0xTeR3sKo8s+lS0jFHuCJJ0BlC6xRa/V3GjgZQwgZEwFQYDVR0RBA4wDIIK
+b3RoZXIudGVzdDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwDgYDVR0P
+AQH/BAQDAgeAMAkGA1UdEwQCMAAwHQYDVR0OBBYEFKKJdYGWnjzLxTOB2/48bkQ4
+5XYvMB8GA1UdIwQYMBaAFLGVbAIgJ2TZi+xlVlDyW4Q8MPRHMAoGCCqGSM49BAMC
+A0cAMEQCIBaxN6Xuz5GnDO0VF07yKvJ6U0yAICRMHoo9qo2f0sIWAiAV653+kXey
+3PGkPRcmLfNuZMlv1hsXTmcPKtqMbKxafA==
+-----END CERTIFICATE-----
+";
+
+const OTHER_KEY: str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgjtzp/5g7iCwKvj/7
+UowZbnPzTpH7tZN2hIuVQdvuGkmhRANCAATRCJKovBlL/pdYez80Pub4XZI7SCmj
+WajixXVbH2SM999o4IzJBZ9MU3kd7CqPLPpUtIxR7giSdAZQusUWv1dx
+-----END PRIVATE KEY-----
+";
+
+/// A caller's stream: a TcpStream that counts what goes through it.
+struct Counted {
+    s: TcpStream;
+    n: List<usize>;
+}
+
+impl Read for Counted {
+    fn read(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let k = try self.s.read(buf);
+        self.n[0] += k;
+        k
+    }
+}
+
+impl Write for Counted {
+    fn write<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize {
+        let k = try self.s.write(buf);
+        self.n[1] += k;
+        k
+    }
+
+    fn flush(ref self) throws (IoError) { try self.s.flush(); }
+}
+
+impl Close for Counted {
+    fn close(self) throws (IoError) { try self.s.close(); }
+}
+
+fn names(certs: List<Certificate>) -> str {
+    if certs.len() == 0 { return "none"; }
+    let out = "";
+    for n in certs[0].dns_names() {
+        out = if out == "" { n } else { f"{out},{n}" };
+    }
+    out
+}
+
+fn server_config(min: TlsVersion, max: TlsVersion) -> ServerConfig {
+    ServerConfig {
+        cert_chain: try! Certificate::from_pem(EC),
+        private_key: try! PrivateKey::from_pem(EC_KEY),
+        certificates: [try! CertifiedKey::new(try! Certificate::from_pem(OTHER), try! PrivateKey::from_pem(OTHER_KEY))],
+        min_version: min,
+        max_version: max,
+        ticket_store: none,
+    }
+}
+
+/// One TLS server per connection; the lines of those that failed. A
+/// connection's server is over a Counted when `counted`.
+fn serve(l: TcpListener, n: i32, counted: i32) -> str {
+    let out = "";
+    for i in 0..n {
+        let (s, _) = try! l.accept();
+        let cfg = server_config(TlsVersion::Tls12, TlsVersion::Tls13);
+        let srv = if i == counted {
+            try Server::with_stream(Counted { s: s, n: [0usize, 0usize] }, cfg) catch e {
+                out = f"{out}server {i}: {e.kind():?} {e.message()}\n";
+                continue;
+            }
+        } else {
+            try Server::new(s, cfg) catch e {
+                out = f"{out}server {i}: {e.kind():?} {e.message()}\n";
+                continue;
+            }
+        };
+        let buf: List<u8> = [];
+        for _ in 0..256 { buf.push(0u8); }
+        let k = try srv.read(buf) catch _ { 0usize };
+        let sni = match srv.server_name() { s: str => s, none => "none" };
+        let v = srv.negotiated_version();
+        let req = try str::from_utf8(buf[0:k]) catch _ { "?" };
+        try srv.write_all(f"{sni}|{v:?}|{req}") catch _ {};
+        try srv.close_notify() catch _ {};
+        try! srv.close();
+    }
+    try! l.close();
+    out
+}
+
+fn pump(from: TcpStream, to: TcpStream) {
+    let buf: List<u8> = [];
+    for _ in 0..4096 { buf.push(0u8); }
+    loop {
+        let k = try from.read(buf) catch _ { break; };
+        if k == 0 { break; }
+        try to.write_all(buf[0:k]) catch _ { break; };
+    }
+    try to.shutdown(Shutdown::Write) catch _ {};
+    try from.close() catch _ {};
+    try to.close() catch _ {};
+}
+
+fn be16(b: List<u8>, i: usize) -> usize { ((b[i] as usize) << 8) | (b[i + 1] as usize) }
+
+/// Rewrite TLS 1.3 (0x0304) to TLS 1.1 (0x0302) in the supported_versions
+/// of the ClientHello record `rec`.
+fn strip13(rec: List<u8>) {
+    // record (5), handshake header (4), version (2), random (32)
+    let i = 5usize + 4 + 2 + 32;
+    i += 1 + (rec[i] as usize);
+    i += 2 + be16(rec, i);
+    i += 1 + (rec[i] as usize);
+    let end = i + 2 + be16(rec, i);
+    i += 2;
+    while i + 4 <= end {
+        let n = be16(rec, i + 2);
+        if be16(rec, i) == 0x2b {
+            let j = i + 5;
+            while j + 1 < i + 4 + n {
+                if rec[j] == 3u8 && rec[j + 1] == 4u8 { rec[j + 1] = 2u8; }
+                j += 2;
+            }
+        }
+        i += 4 + n;
+    }
+}
+
+/// A proxy to `port` for one connection that strips TLS 1.3 from the
+/// ClientHello.
+fn proxy(l: TcpListener, port: u16) {
+    let (c, _) = try! l.accept();
+    let s = try! tcp_connect(f"127.0.0.1:{port}");
+    let rec: List<u8> = [0u8, 0u8, 0u8, 0u8, 0u8];
+    try! c.read_exact(rec);
+    for _ in 0..be16(rec, 3) { rec.push(0u8); }
+    try! c.read_exact(rec[5:rec.len()]);
+    strip13(rec);
+    try! s.write_all(rec);
+    let c2 = try! c.try_clone();
+    let s2 = try! s.try_clone();
+    let up = thread::spawn(|| pump(c2, s2));
+    pump(s, c);
+    try! up.join();
+    try! l.close();
+}
+
+fn ask(what: str, port: u16, name: str, cfg: ClientConfig, counted: bool) {
+    let s = try! tcp_connect(f"127.0.0.1:{port}");
+    let n: List<usize> = [0usize, 0usize];
+    let c = if counted {
+        try Client::with_stream(Counted { s: s, n: n }, name, cfg) catch e {
+            println(f"{what}: {e.kind():?} {e.message()}");
+            return;
+        }
+    } else {
+        try Client::with_config(s, name, cfg) catch e {
+            println(f"{what}: {e.kind():?} {e.message()}");
+            return;
+        }
+    };
+    try! c.write_all("hi");
+    let got = try c.read_to_end() catch e { println(f"{what}: read {e}"); try! c.close(); return; };
+    let reply = try str::from_utf8(got) catch _ { "?" };
+    println(f"{what}: {c.negotiated_version():?} {names(c.peer_certificates())} -> {reply}");
+    if counted { println(f"{what}: stream saw bytes both ways {n[0] > 0 && n[1] > 0}"); }
+    try! c.close();
+}
+
+fn main() {
+    let l = try! tcp_listen("127.0.0.1:0");
+    let port = (try! l.local_addr()).port();
+    let t = thread::spawn(|| serve(l, 7, 4));
+    let roots = try! Certificate::from_pem(CA);
+    let v12 = ClientConfig { root_certs: roots, min_version: TlsVersion::Tls12, max_version: TlsVersion::Tls12, session_cache: none };
+    let v13 = ClientConfig { root_certs: roots, session_cache: none };
+    let both = ClientConfig { max_version: TlsVersion::Tls13, ..v12 };
+    ask("1.2 localhost", port, "localhost", v12, false);
+    ask("1.2 other.test", port, "other.test", v12, false);
+    ask("1.3 localhost", port, "localhost", v13, false);
+    ask("1.3 other.test", port, "other.test", v13, false);
+    ask("1.2 own stream", port, "localhost", v12, true);
+    ask("1.3 own stream", port, "localhost", v13, true);
+
+    // Through the proxy the server sees a 1.2-only client and marks its
+    // random; a client that has 1.3 refuses that.
+    let pl = try! tcp_listen("127.0.0.1:0");
+    let pport = (try! pl.local_addr()).port();
+    let p = thread::spawn(|| proxy(pl, port));
+    ask("downgraded", pport, "localhost", both, false);
+    try! p.join();
+    print(try! t.join());
+}

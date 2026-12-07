@@ -11,10 +11,21 @@
 // none stapled: hello
 // must-staple, none stapled: Certificate certificate requires a stapled OCSP response (alert 113)
 // must-staple, good: hello
+// 1.2 good: hello
+// 1.2 delegated responder: hello
+// 1.2 sha-256 CertID: hello
+// 1.2 revoked: Certificate certificate revoked (alert 44)
+// 1.2 for another certificate: Certificate OCSP response: no status for the certificate (alert 113)
+// 1.2 bad signature: Certificate OCSP response: bad signature (alert 113)
+// 1.2 not successful: Certificate OCSP response: not successful (alert 113)
+// 1.2 none stapled: hello
+// 1.2 must-staple, none stapled: Certificate certificate requires a stapled OCSP response (alert 113)
+// 1.2 must-staple, good: hello
 
-// Stapled OCSP responses; a must-staple leaf without one fails.
+// Stapled OCSP responses, in TLS 1.3 and then 1.2 (CertificateStatus);
+// a must-staple leaf without one fails.
 use std::net::{tcp_listen, tcp_connect, TcpListener};
-use std::net::tls::{Client, Server, ClientConfig, ServerConfig, Certificate, PrivateKey};
+use std::net::tls::{Client, Server, ClientConfig, ServerConfig, Certificate, PrivateKey, TlsVersion};
 use std::thread;
 
 const CA: str = "-----BEGIN CERTIFICATE-----
@@ -152,14 +163,18 @@ fn cases() -> List<(str, str, List<u8>)> {
 }
 
 fn serve(l: TcpListener) {
-    for (leaf, key, resp) in cases() {
-        let cfg = try! ServerConfig::new(try! Certificate::from_pem(leaf), try! PrivateKey::from_pem(key));
-        cfg.ocsp_response = resp;
-        cfg.ticket_store = none;
-        let (s, _) = try! l.accept();
-        let srv = try Server::new(s, cfg) catch _ { continue; };
-        try srv.write_all("hello") catch _ {};
-        try! srv.close();
+    for v in [TlsVersion::Tls13, TlsVersion::Tls12] {
+        for (leaf, key, resp) in cases() {
+            let cfg = try! ServerConfig::new(try! Certificate::from_pem(leaf), try! PrivateKey::from_pem(key));
+            cfg.ocsp_response = resp;
+            cfg.ticket_store = none;
+            cfg.min_version = v;
+            cfg.max_version = v;
+            let (s, _) = try! l.accept();
+            let srv = try Server::new(s, cfg) catch _ { continue; };
+            try srv.write_all("hello") catch _ {};
+            try! srv.close();
+        }
     }
     try! l.close();
 }
@@ -170,15 +185,21 @@ fn main() {
     let t = thread::spawn(|| serve(l));
     let cfg = try! ClientConfig::new();
     cfg.root_certs = try! Certificate::from_pem(CA);
-    for what in ["good", "delegated responder", "sha-256 CertID", "revoked", "for another certificate", "bad signature", "not successful", "none stapled", "must-staple, none stapled", "must-staple, good"] {
-        let s = try! tcp_connect(f"127.0.0.1:{port}");
-        let c = try Client::with_config(s, "localhost", cfg) catch e {
-            println(f"{what}: {e.kind():?} {e.message()} (alert {e.alert()})");
-            continue;
-        };
-        let got = try c.read_to_end() catch e { println(f"{what}: read {e}"); try! c.close(); continue; };
-        println(f"{what}: {try str::from_utf8(got) catch _ { "?" }}");
-        try! c.close();
+    for v in [TlsVersion::Tls13, TlsVersion::Tls12] {
+        cfg.min_version = v;
+        cfg.max_version = v;
+        let pre = if v == TlsVersion::Tls12 { "1.2 " } else { "" };
+        for w in ["good", "delegated responder", "sha-256 CertID", "revoked", "for another certificate", "bad signature", "not successful", "none stapled", "must-staple, none stapled", "must-staple, good"] {
+            let what = f"{pre}{w}";
+            let s = try! tcp_connect(f"127.0.0.1:{port}");
+            let c = try Client::with_config(s, "localhost", cfg) catch e {
+                println(f"{what}: {e.kind():?} {e.message()} (alert {e.alert()})");
+                continue;
+            };
+            let got = try c.read_to_end() catch e { println(f"{what}: read {e}"); try! c.close(); continue; };
+            println(f"{what}: {try str::from_utf8(got) catch _ { "?" }}");
+            try! c.close();
+        }
     }
     try! t.join();
 }
