@@ -63,6 +63,28 @@ pub(pkg) fn park(key: usize, waker: Waker) {
     }
 }
 
+/// Take back the entry `park(key, waker)` made, for a wait that found
+/// itself ready on the look after parking: nobody else may ever unpark
+/// `key`, and the entry would stay until the task finishes. Drops the
+/// newest entry of `waker`'s task only (no other future of the task
+/// parked since, the task being in this poll); none left means an
+/// `unpark` took it already (a spurious wake).
+pub(pkg) fn unpark_mine(key: usize, waker: Waker) {
+    let p = PARKING;
+    using g = p.lock.lock() {
+        if let l: List<Waker> = p.waiting.get(key) {
+            let at: usize | none = none;
+            for i in 0..l.len() {
+                if buf_same(l[i].task.state, waker.task.state) { at = i; }
+            }
+            if let i: usize = at {
+                l.remove(i);
+                if l.len() == 0 { p.waiting.remove(key); }
+            }
+        }
+    }
+}
+
 /// Is `t` in `key`'s list? (Under `p.lock`.)
 const fn parked_on(p: Parking, key: usize, t: TaskRef) -> bool {
     if let l: List<Waker> = p.waiting.get(key) {
@@ -299,6 +321,8 @@ impl Future for IoReady {
         // Park first, then look: an edge after the look unparks us.
         park(io_key(self.fd, self.write), ctx.waker);
         if unsafe { nabi_net_wait(self.fd, self.write, 0) } != 0 {
+            // Ready already: the edge may have come before the park.
+            unpark_mine(io_key(self.fd, self.write), ctx.waker);
             return Poll::Ready(());
         }
         self.armed = true;
@@ -387,6 +411,7 @@ pub(pkg) extern "C" fn hook_io(fd: i32, interest: u32, w: GcBuf<Waker>) {
                 // Park first, then look (as `readable`).
                 park(io_key(fd, dir), waker);
                 if nabi_net_wait(fd, dir, 0) != 0 {
+                    unpark_mine(io_key(fd, dir), waker);
                     waker.wake();
                 }
             }
