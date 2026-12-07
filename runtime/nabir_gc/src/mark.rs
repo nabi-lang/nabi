@@ -186,19 +186,23 @@ pub(crate) fn clear_dead_weak(full: bool) {
 #[allow(clippy::missing_const_for_fn)] // const only where it is a no-op
 pub(crate) fn prefetch(p: *const u8) {
     // SAFETY (each): a prefetch does not access memory architecturally.
-    #[cfg(target_arch = "aarch64")]
+    // Miri runs no inline assembly.
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
     unsafe {
         core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, readonly, preserves_flags));
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
     unsafe {
         core::arch::x86_64::_mm_prefetch(p.cast(), core::arch::x86_64::_MM_HINT_T0);
     }
-    #[cfg(target_arch = "x86")]
+    #[cfg(all(target_arch = "x86", not(miri)))]
     unsafe {
         core::arch::x86::_mm_prefetch(p.cast(), core::arch::x86::_MM_HINT_T0);
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "x86")))]
+    #[cfg(any(
+        miri,
+        not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "x86"))
+    ))]
     let _ = p;
 }
 

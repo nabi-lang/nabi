@@ -3,6 +3,8 @@
 //! writer and the fatal-error path.
 
 #![no_std]
+// Miri is always nightly; `tls::block` is a `#[thread_local]` there.
+#![cfg_attr(miri, feature(thread_local))]
 
 pub mod cpu;
 pub mod header;

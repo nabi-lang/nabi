@@ -158,9 +158,10 @@ pub(crate) fn lap(phase: Phase) {
 }
 
 /// End of a pause of `kind`: `ns` long, `ttsp` of it until the world
-/// stood still.
-pub(crate) fn record(kind: Kind, ns: u64, ttsp: u64) {
-    heap().pauses[kind as usize].add(ns, ttsp);
+/// stood still. Takes the caller's `h`: a second `heap()` would
+/// invalidate it.
+pub(crate) fn record(h: &mut Heap, kind: Kind, ns: u64, ttsp: u64) {
+    h.pauses[kind as usize].add(ns, ttsp);
 }
 
 /// `ns` as `ms.us` for the stats lines.

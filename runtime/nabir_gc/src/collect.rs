@@ -152,7 +152,7 @@ impl Pause {
             h.full_cpu_ns += cpu;
             h.full_cpu_max_ns = h.full_cpu_max_ns.max(cpu);
         }
-        record(kind, dt, ttsp);
+        record(h, kind, dt, ttsp);
         if matches!(kind, Kind::Minor) {
             note_minor(h, self.young, dt - ttsp);
         }

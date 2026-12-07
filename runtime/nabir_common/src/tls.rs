@@ -102,7 +102,7 @@ compile_error!("nabir: no `nabi_tls` definition for this target");
 /// Address of this thread's block (on `wasm32-wasip1-threads` nabic's
 /// startup object defines the block and the accessor: stable Rust cannot
 /// define wasm TLS).
-#[cfg(not(all(nabi_solo, target_family = "wasm")))]
+#[cfg(not(any(miri, all(nabi_solo, target_family = "wasm"))))]
 fn block() -> *mut u8 {
     unsafe extern "C" {
         fn nabi_tls_addr() -> *mut u8;
@@ -122,6 +122,17 @@ fn block() -> *mut u8 {
     // SAFETY: one thread.
     unsafe impl Sync for Block {}
     #[unsafe(export_name = "nabi_tls")]
+    static BLOCK: Block = Block(core::cell::UnsafeCell::new([0; N]));
+    BLOCK.0.get().cast()
+}
+
+/// Miri runs no assembly: the block is a Rust thread local there.
+#[cfg(miri)]
+fn block() -> *mut u8 {
+    const N: usize = tls_abi::SIZE.offset(size_of::<usize>() as u32) as usize;
+    #[repr(C, align(16))]
+    struct Block(core::cell::UnsafeCell<[u8; N]>);
+    #[thread_local]
     static BLOCK: Block = Block(core::cell::UnsafeCell::new([0; N]));
     BLOCK.0.get().cast()
 }
