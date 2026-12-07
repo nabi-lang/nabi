@@ -1,5 +1,6 @@
 // A dedicated worker of browser.mjs's page: runs one program through
-// nabi.mjs and posts its output and then its exit code back.
+// nabi.mjs (`app.run()`, on the worker's event loop) and posts its
+// output and then its exit code back.
 
 import { load } from "/nabi.mjs";
 
@@ -15,7 +16,7 @@ onmessage = async ({ data: { wasm, args, env, stdin } }) => {
   let exit;
   try {
     const app = await load(fetch(wasm), { args, env, stdin: unb64(stdin), write });
-    exit = app.main();
+    exit = await app.run();
   } catch (e) {
     write(2, new TextEncoder().encode(`${e?.name}: ${e?.message}\n`));
     exit = 134;

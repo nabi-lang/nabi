@@ -63,6 +63,9 @@ mod str;
 mod term;
 mod thread;
 mod types;
+/// The JS host's async calls: the browser (and node through nabi.mjs).
+#[cfg(all(target_os = "wasi", nabi_solo, target_env = "p1"))]
+mod web;
 #[cfg(any(windows, test))]
 mod winargs;
 mod xfer;

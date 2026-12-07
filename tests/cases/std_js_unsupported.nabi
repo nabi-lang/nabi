@@ -1,0 +1,29 @@
+// skip-target: wasm32-unknown-unknown
+// expect-exit: 0
+// expect-stdout:
+// call: Unsupported
+// fetch: Unsupported
+// lines: InvalidInput
+// ok: true false
+// header: text/plain none
+// text: hi
+
+// Only a wasm32-unknown-unknown program has a JS host: elsewhere
+// `std::js` reports `IoErrorKind::Unsupported` at run time. A request
+// with a line break in a header is refused before any host sees it,
+// and a `Response` reads the same everywhere.
+use core::io::IoError;
+use std::js;
+
+async fn main() {
+    try await js::call("f", "x") catch e: IoError { println(f"call: {e.kind():?}"); };
+    try await js::fetch(js::Request::get("https://example.org/")) catch e: IoError { println(f"fetch: {e.kind():?}"); };
+    try await js::fetch(js::Request::get("/").header("a", "b\nc")) catch e: IoError { println(f"lines: {e.kind():?}"); };
+    let headers: List<(str, str)> = List::new();
+    headers.push(("content-type", "text/plain"));
+    let r = js::Response { status: 200, status_text: "OK", url: "/", headers, body: "hi".bytes().collect() };
+    let gone = js::Response { status: 404, status_text: "", url: "/", headers: List::new(), body: List::new() };
+    println(f"ok: {r.ok()} {gone.ok()}");
+    println(f"header: {r.header("Content-Type") ?? "none"} {r.header("x") ?? "none"}");
+    println(f"text: {try! r.text()}");
+}

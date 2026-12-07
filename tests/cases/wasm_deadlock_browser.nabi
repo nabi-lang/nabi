@@ -1,0 +1,17 @@
+// only-target: wasm32-unknown-unknown
+// expect-exit: 101
+// expect-stderr: fatal error: deadlock: the only thread waits for another
+// expect-stdout:
+// waiting
+
+// The browser's one thread awaits what nothing will send: no task, no
+// timer and no JS call can end the wait, so the program ends, as on
+// WASI, rather than wait forever.
+use core::channel;
+
+async fn main() {
+    let (tx, rx) = channel::channel::<i32>();
+    println("waiting");
+    let v = await rx.recv_async();
+    println(f"{v:?} {tx:?}");
+}

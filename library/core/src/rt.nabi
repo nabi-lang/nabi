@@ -48,6 +48,12 @@ extern "nabi" {
     fn nabi_io_poll(out: GcBuf<i64>, max: usize) -> i32;
     fn nabi_io_wait(out: GcBuf<i64>, max: usize, timeout_ns: i64) -> i32;
     fn nabi_io_armed() -> i32;
+    // The JS host's async calls (wasm32-unknown-unknown): `std::js`.
+    fn nabi_web_start(kind: i32, text: str, buf: GcBuf<u8>, off: usize, len: usize) -> i32;
+    fn nabi_web_state(id: i32) -> i32;
+    fn nabi_web_part(id: i32, part: i32, buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    fn nabi_web_drop(id: i32);
+    fn nabi_web_wait(out: GcBuf<i64>, max: usize, timeout_ns: i64) -> i32;
     fn nabi_net_wait(fd: i32, write: i32, timeout_ns: i64) -> i32;
     // Completions the I/O driver wakes (`io_uring`, IOCP, pidfd,
     // `EVFILT_PROC`): an op or watch of 0 / `< 0` means the blocking lane.

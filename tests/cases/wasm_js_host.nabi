@@ -1,0 +1,43 @@
+// only-target: wasm32-unknown-unknown
+// expect-exit: 0
+// expect-stdout:
+// b 0
+// a 0
+// b 1
+// a 1
+// a 2
+// lines: InvalidInput
+// call: true
+// slept: true
+// partial line, then the rest
+
+// The browser's executor waits for its timers through the JS host:
+// on the event loop where the engine has JSPI, else blocking. Tasks
+// interleave by their timers either way. The harness's host has no
+// JS functions: a call is `NotFound` (`Unsupported` without JSPI).
+use core::io::IoError;
+use core::task;
+use core::time::{Duration, Instant};
+use std::js;
+
+async fn tick(name: str, n: i32, ms: i64) {
+    for i in 0..n {
+        await task::sleep(Duration::ms(ms));
+        println(f"{name} {i}");
+    }
+}
+
+async fn main() {
+    let a = task::spawn(tick("a", 3, 40));
+    await tick("b", 2, 25);
+    await a;
+    try await js::fetch(js::Request::get("/").header("a", "b\nc")) catch e: IoError { println(f"lines: {e.kind():?}"); };
+    let k = try await js::call("missing", "") catch e: IoError { f"{e.kind():?}" };
+    println(f"call: {k == "NotFound" || k == "Unsupported"}");
+    let t = Instant::now();
+    std::thread::sleep(Duration::ms(20));
+    println(f"slept: {t.elapsed() >= Duration::ms(20)}");
+    print("partial line, ");
+    await task::sleep(Duration::ms(5));
+    println("then the rest");
+}

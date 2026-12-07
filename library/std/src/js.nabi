@@ -1,0 +1,151 @@
+//! std::js: the JS host of a `wasm32-unknown-unknown` program
+//! (`nabi.mjs`, in a browser or node): the JS functions the page hands
+//! it, and `fetch`. Each call is a JS promise the task awaits; the
+//! program's other tasks run meanwhile, and so does the page.
+//!
+//! Only a program the host runs on its event loop can wait for a
+//! promise: nabi.mjs's `run` or `app.run()`, where the engine suspends
+//! wasm on a promise (JSPI). Without that (`app.main()`, an engine
+//! without JSPI) and on every other target, the calls throw
+//! `IoErrorKind::Unsupported`.
+
+use bare::mem::GcBuf;
+use core::io::{IoError, IoErrorKind};
+use core::task;
+use std::sys::{fetch as host_part, region, text_of};
+
+/// `call`'s kind of host call.
+const CALL: i32 = 0;
+/// `fetch`'s.
+const FETCH: i32 = 1;
+
+/// Call the JS function the host has as `name` (nabi.mjs's
+/// `load(wasm, { functions })`) with `arg`, and await what it returns:
+/// that value, or the value of the promise it returns, as text
+/// (`String(v)`; `""` for `undefined` and `null`). A rejection, or a
+/// throw, is an `Other` error with its message; `NotFound` when the
+/// host has no function `name`.
+pub async fn call(name: str, arg: str) throws (IoError) -> str {
+    let (text, _) = try await settle(CALL, name, arg);
+    text
+}
+
+/// An HTTP request for `fetch`.
+#[derive(Clone, Debug)]
+pub struct Request {
+    /// `GET`, `POST`, ...
+    pub method: str;
+    /// Absolute, or relative to the page.
+    pub url: str;
+    /// `(name, value)` pairs, sent in order.
+    pub headers: List<(str, str)>;
+    /// Sent unless the method is `GET` or `HEAD`.
+    pub body: List<u8>;
+}
+
+impl Request {
+    /// A `method` request for `url`, without headers or body.
+    pub const fn new(method: str, url: str) -> Request {
+        Request { method, url, headers: List::new(), body: List::new() }
+    }
+
+    /// A `GET` of `url`.
+    pub const fn get(url: str) -> Request { Request::new("GET", url) }
+
+    /// A `POST` of `body` to `url`.
+    pub const fn post(url: str, body: List<u8>) -> Request {
+        Request { method: "POST", url, headers: List::new(), body }
+    }
+
+    /// Add the header `name: value`.
+    pub const fn header(self, name: str, value: str) -> Request {
+        self.headers = self.headers.clone();
+        self.headers.push((name, value));
+        self
+    }
+}
+
+/// The response to a `fetch`, its body read in full.
+#[derive(Clone, Debug)]
+pub struct Response {
+    /// The HTTP status (0 for an opaque response).
+    pub status: u16;
+    /// Its reason phrase (empty over HTTP/2).
+    pub status_text: str;
+    /// The URL it came from, after redirects.
+    pub url: str;
+    /// `(name, value)` pairs, names in lowercase.
+    pub headers: List<(str, str)>;
+    pub body: List<u8>;
+}
+
+impl Response {
+    /// A status of 200 to 299.
+    pub const fn ok(self) -> bool { self.status >= 200 && self.status < 300 }
+
+    /// The value of header `name` (in any case), or `none`.
+    pub fn header(self, name: str) -> str | none {
+        let want = name.to_lowercase();
+        for (k, v) in self.headers {
+            if k == want { return v; }
+        }
+        none
+    }
+
+    /// The body as text, or `InvalidData` when it is not UTF-8.
+    pub fn text(self) throws (IoError) -> str { try text_of(self.body) }
+}
+
+/// Send `req` with the host's `fetch` and read the whole response. An
+/// HTTP error status is a response; a failure to get one (the network,
+/// CORS) is an `Other` error with the host's message.
+pub async fn fetch(req: Request) throws (IoError) -> Response {
+    let head = req.method + "\n" + req.url;
+    for (k, v) in req.headers {
+        head = head + "\n" + k + ": " + v;
+    }
+    if head.split("\n").count() != req.headers.len() + 2 || head.contains("\r") {
+        throw IoError::new(IoErrorKind::InvalidInput, "js::fetch: a line break in the method, the URL or a header");
+    }
+    let (text, body) = try await settle(FETCH, head, req.body);
+    let lines: List<str> = List::new();
+    for l in text.split("\n") { lines.push(l); }
+    let headers: List<(str, str)> = List::new();
+    for i in 3..lines.len() {
+        if let (k, v) = lines[i].split_once(": ") { headers.push((k, v)); }
+    }
+    let status = try lines[0].parse::<u16>() catch _ { 0u16 };
+    Response { status, status_text: lines[1], url: lines[2], headers, body }
+}
+
+/// Start host call `kind` on `text` and the bytes of `arg`, and await
+/// its settlement: its text and bytes.
+#[cfg(target_os = "unknown")]
+async fn settle<B: AsBytes>(kind: i32, text: str, arg: B) throws (IoError) -> (str, List<u8>) {
+    let (buf, at, n) = region(arg);
+    let id = unsafe { nabi_web_start(kind, text, buf, at, n) };
+    if id == -2 {
+        throw IoError::new(IoErrorKind::NotFound, f"js::call: the host has no function `{text}`");
+    }
+    if id < 0 {
+        throw IoError::new(IoErrorKind::Unsupported, "js: only a program the JS host runs on its event loop (nabi.mjs `run`, with JSPI) can wait for a promise");
+    }
+    let r = {
+        await task::completion(task::web_key(id), || true, || unsafe { nabi_web_state(id) } != 0, 0i64);
+        let out = try text_of(try host_part(|b: GcBuf<u8>, off: usize, len: usize| unsafe { nabi_web_part(id, 0, b, off, len) }, "js"));
+        if unsafe { nabi_web_state(id) } != 1 {
+            throw IoError::new(IoErrorKind::Other, out);
+        }
+        let data = try host_part(|b: GcBuf<u8>, off: usize, len: usize| unsafe { nabi_web_part(id, 1, b, off, len) }, "js");
+        (out, data)
+    } finally {
+        unsafe { nabi_web_drop(id) };
+    };
+    r
+}
+
+/// No JS host.
+#[cfg(not(target_os = "unknown"))]
+async fn settle<B: AsBytes>(kind: i32, text: str, arg: B) throws (IoError) -> (str, List<u8>) {
+    throw IoError::new(IoErrorKind::Unsupported, "js: only a wasm32-unknown-unknown program has a JS host");
+}

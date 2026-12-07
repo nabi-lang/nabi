@@ -7,7 +7,9 @@
 //! the blocking lane and the I/O driver. `block_on` and `par::*` attach
 //! the calling thread as a guest until their future and its
 //! `spawn_local` tasks are done. Without threads (wasm32-wasip2, the
-//! browser) the guest runs everything itself, waiting in `nabi_io_wait`.
+//! browser) the guest runs everything itself, waiting in `nabi_io_wait`
+//! (the browser: `nabi_web_wait`, which gives the JS host's event loop
+//! the thread).
 //!
 //! Cancellation: `Task::cancel` sets a flag and
 //! wakes the task; each `await` checks it on entry and after each resume
@@ -69,7 +71,7 @@ pub(pkg) use core::task::combine::first_done;
 pub use core::task::combine::{SelectFuture, Within, join, race, select, spawn_local, within};
 pub use core::task::group::{JoinNext, TaskGroup};
 pub use core::task::handle::{CancellationError, Join, TaskId, current_id, id};
-pub use core::task::parking::{completion, readable, registrations, wake_io, writable};
+pub use core::task::parking::{completion, readable, registrations, wake_io, web_key, writable};
 pub(pkg) use core::task::parking::{park, unpark, unpark_mine};
 pub use core::task::timer::{Interval, Tick, TimeoutError, interval, sleep, sleep_until, timeout, yield_now};
 

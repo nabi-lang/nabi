@@ -379,6 +379,161 @@ fn browser_module_exports_to_js() {
     }
 }
 
+/// The program `app.run()` runs, for `browser_host_runs_on_the_event_loop`.
+const EVENT_LOOP_APP: &str = r#"use core::io::IoError;
+use core::task;
+use core::time::Duration;
+use std::js;
+
+#[export_name("nap")]
+extern "C" fn nap(ms: i32) -> i32 {
+    std::thread::sleep(Duration::ms(ms as i64));
+    ms
+}
+
+async fn tick(n: i32) {
+    for i in 0..n {
+        await task::sleep(Duration::ms(20));
+        println(f"tick {i}");
+    }
+}
+
+async fn main() {
+    let t = task::spawn(tick(2));
+    let s = try await js::call("greet", "nabi") catch e: IoError { f"{e.kind():?}" };
+    println(f"greet: {s}");
+    try await js::call("reject", "") catch e: IoError { println(f"reject: {e.kind():?} {e}"); };
+    try await js::call("missing", "") catch e: IoError { println(f"missing: {e.kind():?}"); };
+    await t;
+    let base = std::env::args()[1];
+    let r = try! await js::fetch(js::Request::get(base + "/hello").header("x-test", "1"));
+    println(f"get: {r.status} {r.header("Content-Type") ?? "-"} {try! r.text()}");
+    let p = try! await js::fetch(js::Request::post(base + "/echo", "abc".bytes().collect()));
+    println(f"post: {p.status} {try! p.text()}");
+    let hung = task::spawn(async { try await js::call("never", "") catch _: IoError { "" } });
+    try await task::timeout(Duration::ms(30), hung) catch _ { println("never: timed out"); };
+    print("partial ");
+    std::thread::sleep(Duration::ms(5));
+    println("line");
+}
+"#;
+
+/// Its host: a server for its fetches, the JS functions it calls, a
+/// timer that only runs while the program waits.
+const EVENT_LOOP_HOST: &str = r#"import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [wasm, mjs] = process.argv.slice(1);
+const { load, canSuspend } = await import(pathToFileURL(mjs));
+if (!canSuspend) {
+  console.log("no JSPI");
+  process.exit(0);
+}
+const server = createServer(async (req, res) => {
+  let body = "";
+  for await (const c of req) body += c;
+  if (req.url === "/hello") {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end(`hi ${req.headers["x-test"]}`);
+  } else {
+    res.writeHead(201);
+    res.end(`${req.method} ${body}`);
+  }
+});
+await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+let out = "";
+const write = (fd, b) => (out += new TextDecoder().decode(b));
+const app = await load(readFileSync(wasm), {
+  args: ["app", `http://127.0.0.1:${server.address().port}`],
+  write,
+  functions: {
+    greet: async (s) => {
+      await new Promise((ok) => setTimeout(ok, 5));
+      return `hello ${s}`;
+    },
+    reject: () => Promise.reject(new TypeError("nope")),
+    never: () => new Promise(() => {}),
+  },
+});
+let ticks = 0;
+const timer = setInterval(() => ticks++, 2);
+const run = app.run();
+const early = out;
+const code = await run;
+clearInterval(timer);
+server.close();
+console.log(out + `code ${code}`);
+console.log("suspended", early === "", ticks > 10);
+console.log("sync export sleeps", app.exports.nap(5));
+out = "";
+console.log("main", app.main(), out.split("\n")[0]);
+"#;
+
+/// `app.run()` drives the program on the event loop (JSPI): sleeps and
+/// idle waits give the thread back, `std::js` awaits JS functions and
+/// fetches; outside it the same module still runs, its JS calls
+/// `Unsupported`.
+#[test]
+fn browser_host_runs_on_the_event_loop() {
+    let dir = scratch("browser-event-loop");
+    let _ = setup();
+    let t = Path::new(NABIC)
+        .parent()
+        .unwrap()
+        .join("../lib/nabi/targets/wasm32-unknown-unknown");
+    if !t.is_dir() {
+        eprintln!("skipped: no {} (targets/build.sh)", t.display());
+        return;
+    }
+    put(dir.join("app.nabi"), EVENT_LOOP_APP).unwrap();
+    let mjs = workspace().join("targets/nabi.mjs").display().to_string();
+    for o in ["-O0", "-O2"] {
+        let out = nabic(
+            None,
+            &dir,
+            &[
+                "-q",
+                "build",
+                "app.nabi",
+                "--target",
+                "wasm32-unknown-unknown",
+                o,
+                "-o",
+                "app.wasm",
+            ],
+        );
+        assert_exit(&out, 0);
+        let Ok(run) = Command::new("node")
+            .args([
+                "--input-type=module",
+                "-e",
+                EVENT_LOOP_HOST,
+                "app.wasm",
+                &mjs,
+            ])
+            .current_dir(&dir)
+            .output()
+        else {
+            eprintln!("skipped: no node");
+            return;
+        };
+        assert_exit(&run, 0);
+        let got = text(&run.stdout);
+        if got == "no JSPI\n" {
+            eprintln!("skipped: this node has no JSPI");
+            return;
+        }
+        assert_eq!(
+            got,
+            "greet: hello nabi\nreject: Other TypeError: nope\nmissing: NotFound\n\
+             tick 0\ntick 1\nget: 200 text/plain hi 1\npost: 201 POST abc\n\
+             never: timed out\npartial line\ncode 0\nsuspended true true\n\
+             sync export sleeps 5\nmain 101 greet: Unsupported\n",
+            "{o}"
+        );
+    }
+}
+
 /// A Linux executable for `t`: machine, class, static (musl) or a PIE
 /// with glibc's loader and versions up to 2.34.
 pub(crate) fn check_linux_elf(spec: &TargetSpec, b: &[u8]) {
