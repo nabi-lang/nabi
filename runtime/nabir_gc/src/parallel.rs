@@ -171,8 +171,8 @@ static POOL_COND: sys::Cond = sys::Cond::new();
 static IDLE: AtomicUsize = AtomicUsize::new(0);
 
 fn pool() -> &'static mut Pool {
-    // SAFETY: callers hold `POOL_LOCK` (or are the collector between
-    // phases); no caller keeps the reference across another call.
+    // SAFETY: callers hold `POOL_LOCK`; no caller keeps the reference
+    // across another call.
     unsafe { &mut *POOL.0.get() }
 }
 
@@ -331,11 +331,15 @@ pub(crate) fn drain_parallel() {
     WAKE_LOCK.unlock();
     work(slot(0));
     // Every marker that joined idles now: its slot is final, though it
-    // may not have left `work` yet (the next phase waits for that).
+    // may not have left `work` yet (the next phase waits for that). A
+    // worker woken by the closing broadcast still reads `len` and
+    // `closed` under the lock, so take the stack back under it too.
     let m = mark();
+    POOL_LOCK.lock();
     let p = pool();
     (m.stack, m.len, m.stack_cap) = (p.stack, 0, p.cap);
     (p.stack, p.len, p.cap) = (ptr::null_mut(), 0, 0);
+    POOL_LOCK.unlock();
     for i in 0..=n {
         let w = slot(i);
         m.marked += w.marked;
