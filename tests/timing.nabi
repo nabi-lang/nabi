@@ -51,8 +51,10 @@ fn leak(xs: List<i64>, cls: List<bool>) -> f64 {
 }
 
 /// Time `op(class, i)` for `n` samples in random class order and print
-/// the probe's t. `prep(class, i)` runs before each sample, untimed. The
-/// first tenth warms caches and is dropped.
+/// the probe's t. `prep(class, i)` runs before each sample, untimed: it
+/// puts the class's input where `op` reads it, so `op` does the same
+/// work for both classes (choosing an input inside `op` is timed, and
+/// alone shows |t| 40). The first tenth warms caches and is dropped.
 fn probe(name: str, n: usize, prep: fn(bool, usize), op: fn(bool, usize) -> bool) {
     let bits = random::bytes(n);
     let xs: List<i64> = [];
@@ -77,12 +79,13 @@ fn arg_scale() -> usize {
     1
 }
 
-/// Copy `src` into `dst` in place, so both classes read one buffer.
+/// Copy `src` into `dst` in place, so both classes read one buffer,
+/// and read it back: the copy's stores then land here, untimed, not
+/// while the operation reads them (alone |t| 20 and more on x86_64).
 fn load(dst: List<u8>, src: List<u8>) {
     for i in 0..src.len() { dst[i] = src[i]; }
+    for i in 0..src.len() { assert(dst[i] == src[i]); }
 }
-
-fn none_prep(_c: bool, _i: usize) {}
 
 /// Byte compare that stops at the first difference.
 fn leaky_eq(a: List<u8>, b: List<u8>) -> bool {
@@ -154,8 +157,9 @@ fn main() {
     for _ in 0..n_keys { rand_keys.push(random::bytes(32)); }
     let pt = random::bytes(64);
     let nonce12 = random::bytes(12);
-    probe("aes256gcm_seal_key", 100000 * k, none_prep, |c, i| {
-        let kk = if c { rand_keys[i % n_keys] } else { zero_key };
+    let kk = random::bytes(32);
+    let pick_key = |c: bool, i: usize| { load(kk, if c { rand_keys[i % n_keys] } else { zero_key }); };
+    probe("aes256gcm_seal_key", 100000 * k, pick_key, |_c, _i| {
         let ae = try! Aead::new(AeadAlgorithm::Aes256Gcm, kk);
         (try! ae.seal(nonce12, "", pt)).len() > 0
     });
@@ -163,18 +167,15 @@ fn main() {
     // Keyed hashes and PBKDF2: an all-zero key or password vs random
     // ones. (Argon2id's second half reads memory at password-dependent
     // addresses by design: no probe.)
-    probe("blake3_keyed", 100000 * k, none_prep, |c, i| {
-        let kk = if c { rand_keys[i % n_keys] } else { zero_key };
+    probe("blake3_keyed", 100000 * k, pick_key, |_c, _i| {
         (try! Blake3::keyed_hash(kk, msg)).len() > 0
     });
-    probe("blake2b_keyed", 100000 * k, none_prep, |c, i| {
-        let kk = if c { rand_keys[i % n_keys] } else { zero_key };
+    probe("blake2b_keyed", 100000 * k, pick_key, |_c, _i| {
         let h = try! Blake2b::new_keyed(kk, 32);
         h.update(msg);
         h.finish().len() > 0
     });
-    probe("pbkdf2_sha256", 20000 * k, none_prep, |c, i| {
-        let kk = if c { rand_keys[i % n_keys] } else { zero_key };
+    probe("pbkdf2_sha256", 20000 * k, pick_key, |_c, _i| {
         (try! pbkdf2::derive(HashAlgorithm::Sha256, kk, msg, 4u32, 32)).len() > 0
     });
 
@@ -187,9 +188,9 @@ fn main() {
     let x_rand: List<x25519::PrivateKey> = [];
     for _ in 0..n_keys { x_rand.push(try! x25519::PrivateKey::from_bytes(random::bytes(32))); }
     let peer = (try! x25519::PrivateKey::from_bytes(random::bytes(32))).public_key();
-    probe("x25519", 10000 * k, none_prep, |c, i| {
-        let sk = if c { x_rand[i % n_keys] } else { x_low };
-        match sk.diffie_hellman(peer) { s: Secret => s.len() > 0, none => false }
+    let x_sk = [x_low];
+    probe("x25519", 10000 * k, |c: bool, i: usize| { x_sk[0] = if c { x_rand[i % n_keys] } else { x_low }; }, |_c, _i| {
+        match x_sk[0].diffie_hellman(peer) { s: Secret => s.len() > 0, none => false }
     });
 
     let one: List<u8> = [];
@@ -198,17 +199,17 @@ fn main() {
     let e_low = try! ecdsa::SigningKey::from_bytes(EcCurve::P256, one);
     let e_rand: List<ecdsa::SigningKey> = [];
     for _ in 0..n_keys { e_rand.push(try! ecdsa::SigningKey::from_bytes(EcCurve::P256, random::bytes(32))); }
-    probe("ecdsa_p256_sign", 4000 * k, none_prep, |c, i| {
-        let sk = if c { e_rand[i % n_keys] } else { e_low };
-        sk.sign(HashAlgorithm::Sha256, msg).len() > 0
+    let e_sk = [e_low];
+    probe("ecdsa_p256_sign", 4000 * k, |c: bool, i: usize| { e_sk[0] = if c { e_rand[i % n_keys] } else { e_low }; }, |_c, _i| {
+        e_sk[0].sign(HashAlgorithm::Sha256, msg).len() > 0
     });
 
     let ed_fixed = try! ed25519::SigningKey::from_seed(low);
     let ed_rand: List<ed25519::SigningKey> = [];
     for _ in 0..n_keys { ed_rand.push(try! ed25519::SigningKey::from_seed(random::bytes(32))); }
-    probe("ed25519_sign", 10000 * k, none_prep, |c, i| {
-        let sk = if c { ed_rand[i % n_keys] } else { ed_fixed };
-        sk.sign(msg).len() > 0
+    let ed_sk = [ed_fixed];
+    probe("ed25519_sign", 10000 * k, |c: bool, i: usize| { ed_sk[0] = if c { ed_rand[i % n_keys] } else { ed_fixed }; }, |_c, _i| {
+        ed_sk[0].sign(msg).len() > 0
     });
 
     // Implicit rejection: a valid vs a corrupted ciphertext.
