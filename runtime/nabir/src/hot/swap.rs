@@ -605,7 +605,10 @@ fn load(h: &mut Hot, l: &mut Load) -> Result<(), MBuf<u8>> {
     // SAFETY: a path and a writable record.
     let r = unsafe { crate::plugin::raw_load(l.path.ptr, l.path.len, &raw mut e) };
     if r == 0 {
-        return Err(load_error(&e));
+        let why = load_error(&e);
+        // SAFETY: the loader's texts, copied into `why`.
+        unsafe { e.free() };
+        return Err(why);
     }
     l.loaded = true;
     h.versions.push(Version {
@@ -1813,16 +1816,25 @@ mod tests {
         }
     }
 
-    fn slice<T>(v: Vec<T>) -> Slice<T> {
-        let v = v.leak();
+    /// A fixture that lives as long as the process: `v` in a block of
+    /// its own (`lsan.supp` names these helpers).
+    fn leak<T>(v: T) -> &'static T {
+        Box::leak(Box::new(v))
+    }
+
+    /// The same for `v`'s items.
+    fn leak_vec<T>(v: Vec<T>) -> &'static mut [T] {
+        let mut c = Vec::with_capacity(v.len());
+        c.extend(v);
+        c.leak()
+    }
+
+    fn slice<T: 'static>(v: Vec<T>) -> Slice<T> {
+        let v = leak_vec(v);
         Slice {
             ptr: v.as_ptr(),
             len: v.len(),
         }
-    }
-
-    fn leak<T>(v: T) -> &'static T {
-        Box::leak(Box::new(v))
     }
 
     fn prim(name: &'static str, size: u64, k: u16) -> &'static TypeDesc {
@@ -1904,7 +1916,7 @@ mod tests {
     ) -> &'static ModuleDesc {
         let nt = tables.len();
         let tabs: Vec<*const u8> = tables.iter().map(|t| t.as_ptr().cast()).collect();
-        let tabs = tabs.leak();
+        let tabs = leak_vec(tabs);
         world::lock();
         // SAFETY: `nt` scan tables, no roots.
         let (_, base) =
@@ -1937,7 +1949,7 @@ mod tests {
             exports: slice(exports),
             gc_types: GcTypes {
                 tables: tabs.as_ptr(),
-                ids: ids.leak().as_mut_ptr(),
+                ids: leak_vec(ids).as_mut_ptr(),
                 n: nt as u32,
                 reserved: 0,
             },
@@ -1981,7 +1993,7 @@ mod tests {
     }
 
     fn table(words: &[u32]) -> &'static [u32] {
-        words.to_vec().leak()
+        leak_vec(words.to_vec())
     }
 
     fn word(o: *mut u8, off: usize) -> usize {

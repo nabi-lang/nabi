@@ -537,6 +537,22 @@ jobs:
         run: |
           rustup toolchain install "$NABI_NIGHTLY_RUST" --profile minimal --component rust-src
           rustc "+$NABI_NIGHTLY_RUST" -vV
+      # LSan matches its suppressions against symbolized frames only, and
+      # the runner has no plain `llvm-symbolizer` on PATH (its LLVMs are
+      # versioned): without this every suppression silently misses.
+      - name: Point the sanitizers at an llvm-symbolizer
+        run: | # zizmor: ignore[github-env]
+          s=
+          for f in /usr/lib/llvm-*/bin/llvm-symbolizer; do
+            if [ -x "$f" ]; then s=$f; fi
+          done
+          s=${s:-$(command -v llvm-symbolizer || true)}
+          if [ -z "$s" ]; then
+            echo "::error::no llvm-symbolizer on the runner"
+            exit 1
+          fi
+          "$s" --version
+          echo "ASAN_SYMBOLIZER_PATH=$s" >>"$GITHUB_ENV"
       # The package lists split into words, unglobbed (`nabic*` is
       # cargo's pattern).
       - name: Test the runtime crates

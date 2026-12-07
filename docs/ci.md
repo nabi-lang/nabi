@@ -215,7 +215,8 @@ and `filter`). Each job runs the `integration::` and `differential::` corpora un
   with parallel passes. Not the corpora: the programs they build link a plain `libnabir.a`. Instrumented
   frames are larger: test threads get 64 MiB (`RUST_MIN_STACK`), and the two parser tests that nest to the
   depth cap (sized for the parser thread's fixed 16 MiB) are skipped. Suppressions, each with its reason, are
-  in `.github/sanitizers/` (`lsan.supp`; TSan has none).
+  in `.github/sanitizers/` (`lsan.supp`; TSan has none). They match symbolized frames only, so the job points
+  `ASAN_SYMBOLIZER_PATH` at the runner's newest `llvm-symbolizer` and fails without one.
 - `miri` (linux-x64): `nabir_gc`'s tests under Miri on the same nightly (`just miri` locally), with
   `-Zmiri-permissive-provenance` (the collector works in integer addresses) and `-Zmiri-ignore-leaks` (the
   marker thread is detached). Under `cfg(miri)` the runtime's TLS block is a Rust thread local, the block

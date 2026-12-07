@@ -1,9 +1,25 @@
-# LeakSanitizer suppressions of nightly.yml's asan lane. Each entry says
-# why the allocation is not a leak.
+# LeakSanitizer suppressions of nightly.yml's asan lane. Each entry names
+# the function that makes the allocation and says why it is not a leak.
+# LSan matches them against symbolized frames only: the lane points
+# ASAN_SYMBOLIZER_PATH at an llvm-symbolizer.
 
-# The collector's own C-heap memory (remembered-set and SATB log chunks,
-# small LOS objects, pin tables) is reachable only from its block heap
-# and metadata, address space it maps itself, which LSan does not scan.
-leak:nabir_gc::
-# The runtime's C-heap memory hangs off GC objects in that same heap.
-leak:nabir::
+# Indexes replaced whole and never freed: their readers take no lock and
+# may still be in the old one. One per module registered or unloaded.
+leak:nabir::types::rebuild
+leak:nabir::plugin::rebuild_dispatch
+# Scan tables grown by doubling, the old one never freed: the marker and
+# the barriers read it without the lock.
+leak:nabir_gc::index::register_type
+leak:nabir_gc::modules::set_table
+# A plugin's path: `nabi_plugin_info` hands it out past the loader lock,
+# so it outlives the plugin.
+leak:nabir::plugin::keep
+# The library's items, kept for every compile that shares its stage.
+leak:nabic_typeck::lower::collect::leak_library
+
+# Test fixtures: descriptors, tables and roots a test registers with the
+# runtime live as long as the process; each test module makes them in
+# its `leak` and `leak_vec` helpers only.
+leak:nabir::plugin::tests::leak
+leak:nabir::hot::swap::tests::leak
+leak:nabir::types::tests::leak

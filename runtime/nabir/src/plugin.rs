@@ -147,6 +147,22 @@ mod kind {
     pub const NOT_LOADED: u32 = 11;
 }
 
+impl PluginErr {
+    /// Free the texts [`Fail::put`] gave it, for a caller done with them.
+    ///
+    /// # Safety
+    /// Its texts came from `Fail::put` and nothing else holds them.
+    pub(crate) unsafe fn free(&mut self) {
+        for s in [&mut self.a, &mut self.b, &mut self.list] {
+            if s.len != 0 {
+                // SAFETY: an `MBuf` block `put` kept (empty texts have none).
+                unsafe { libc::free(s.ptr.cast_mut().cast()) };
+            }
+            *s = Str::EMPTY;
+        }
+    }
+}
+
 /// A failure while loading: its kind and texts.
 struct Fail {
     kind: u32,
@@ -179,13 +195,17 @@ impl Fail {
         self.list.extend(n);
     }
 
-    /// Into `out` (if any); the texts stay allocated: they are small and
-    /// failures are rare.
+    /// Into `out` (if any). The texts stay allocated until the caller
+    /// frees them ([`PluginErr::free`]); `std::plugin`'s last failure
+    /// keeps its texts for good (they are small, failures rare).
     fn put(self, out: *mut PluginErr) {
         if out.is_null() {
             return;
         }
         let keep = |m: MBuf<u8>| -> Str {
+            if m.is_empty() {
+                return Str::EMPTY;
+            }
             let s = Str {
                 ptr: m.as_slice().as_ptr(),
                 len: m.len(),
@@ -1055,8 +1075,21 @@ mod tests {
         }
     }
 
-    fn slice<T>(v: Vec<T>) -> Slice<T> {
-        let v = v.leak();
+    /// A fixture that lives as long as the process: `v` in a block of
+    /// its own (`lsan.supp` names these helpers).
+    fn leak<T>(v: T) -> &'static mut T {
+        Box::leak(Box::new(v))
+    }
+
+    /// The same for `v`'s items.
+    fn leak_vec<T>(v: Vec<T>) -> &'static mut [T] {
+        let mut c = Vec::with_capacity(v.len());
+        c.extend(v);
+        c.leak()
+    }
+
+    fn slice<T: 'static>(v: Vec<T>) -> Slice<T> {
+        let v = leak_vec(v);
         Slice {
             ptr: v.as_ptr(),
             len: v.len(),
@@ -1075,7 +1108,7 @@ mod tests {
     }
 
     fn import(name: &'static str) -> (Import, *mut usize) {
-        let slot = Box::leak(Box::new(0usize));
+        let slot = leak(0usize);
         (
             Import {
                 sym: s(name),
@@ -1101,7 +1134,7 @@ mod tests {
     }
 
     fn tdesc(path: &'static str, layout_hash: u64) -> *const TypeDesc {
-        Box::leak(Box::new(TypeDesc {
+        leak(TypeDesc {
             magic: nabir_abi::typedesc::MAGIC,
             version: 1,
             kind: tkind::STRUCT,
@@ -1121,7 +1154,7 @@ mod tests {
             attrs: Slice::EMPTY,
             ops: ptr::null(),
             reserved1: 0,
-        }))
+        })
     }
 
     #[derive(Default)]
@@ -1156,7 +1189,7 @@ mod tests {
         let ids: Vec<u32> = vec![0; sp.gc];
         let mut exports = sp.exports;
         exports.sort_by(|a, b| bytes(&a.sym).cmp(bytes(&b.sym)));
-        Box::leak(Box::new(ModuleDesc {
+        leak(ModuleDesc {
             magic: MAGIC,
             version: VERSION,
             flags: sp.flags,
@@ -1175,14 +1208,14 @@ mod tests {
             imports: slice(sp.imports),
             exports: slice(exports),
             gc_types: GcTypes {
-                tables: tables.leak().as_ptr(),
-                ids: ids.leak().as_mut_ptr(),
+                tables: leak_vec(tables).as_ptr(),
+                ids: leak_vec(ids).as_mut_ptr(),
                 n: sp.gc as u32,
                 reserved: 0,
             },
             tags: Tags {
-                keys: keys.leak().as_ptr(),
-                tags: tags.leak().as_mut_ptr(),
+                keys: leak_vec(keys).as_ptr(),
+                tags: leak_vec(tags).as_mut_ptr(),
                 n: nt,
                 reserved: 0,
             },
@@ -1192,7 +1225,7 @@ mod tests {
             functions: Slice::EMPTY,
             hot: core::ptr::null(),
             reserved: 0,
-        }))
+        })
     }
 
     fn admit_locked(d: *mut ModuleDesc) -> Result<usize, Fail> {
@@ -1213,7 +1246,10 @@ mod tests {
         };
         // SAFETY: a writable `PluginErr`.
         let r = unsafe { raw_unload(h, &raw mut e) };
-        (r, bytes(&e.a).to_vec())
+        let a = bytes(&e.a).to_vec();
+        // SAFETY: `raw_unload`'s texts, copied out above.
+        unsafe { e.free() };
+        (r, a)
     }
 
     const fn list(f: &Fail) -> &[u8] {
@@ -1303,11 +1339,13 @@ mod tests {
             );
             assert_eq!(e.kind, kind::NO_SUCH_ITEM);
             assert_eq!(bytes(&e.list), p);
+            e.free();
             assert_eq!(
                 raw_find(ha, p.as_ptr(), p.len(), 0, sym::DATA, &raw mut e),
                 0
             );
             assert_eq!(e.kind, kind::WRONG_TYPE);
+            e.free();
         }
 
         // A missing import is named; nothing stays registered.
@@ -1387,7 +1425,7 @@ mod tests {
         let held = nabir_gc::alloc(24, 8, id);
         // A root stays one for the rest of the process: not a word on
         // this thread's stack, which later collections would read.
-        let root = Box::leak(Box::new(AtomicUsize::new(held as usize)));
+        let root = leak(AtomicUsize::new(held as usize));
         nabir_gc::world::add_root(root.as_ptr());
         assert_eq!(unload(ha).0, 1);
         assert_eq!(nabi_plugin_state(ha), 1);
@@ -1465,7 +1503,7 @@ mod tests {
             })
             .collect();
         for round in 0..40 {
-            let word = Box::leak(Box::new(0usize));
+            let word = leak(0usize);
             let m = module(Spec {
                 flags: flags::PLUGIN,
                 name: "churn",

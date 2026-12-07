@@ -386,6 +386,9 @@ pub unsafe extern "C" fn nabi_types_unregister(descs: *const *const TypeDesc, _n
         let reg = unsafe { &*r };
         if reg.descs == descs {
             at.store(reg.next, Ordering::Relaxed);
+            // SAFETY: unlinked, and only walked under the lock (the
+            // indexes point at descriptors, not at registrations).
+            unsafe { nabir_common::sys::free_aligned(r.cast()) };
             break;
         }
         // SAFETY: `AtomicPtr<Reg>` and `*mut Reg` have one layout.
@@ -408,8 +411,14 @@ mod tests {
         }
     }
 
+    /// A fixture that lives as long as the process (`lsan.supp` names
+    /// this helper).
+    fn leak<T>(v: T) -> &'static mut T {
+        Box::leak(Box::new(v))
+    }
+
     fn desc(path: &'static str, layout_hash: u64, tag_index: u32) -> &'static TypeDesc {
-        Box::leak(Box::new(TypeDesc {
+        leak(TypeDesc {
             magic: nabir_abi::typedesc::MAGIC,
             version: 1,
             kind: kind::STRUCT,
@@ -429,16 +438,15 @@ mod tests {
             attrs: Slice::EMPTY,
             ops: ptr::null(),
             reserved1: 0,
-        }))
+        })
     }
 
     #[test]
     fn registers_finds_and_resolves() {
         let a = desc("t::A", 1, 0);
         let b = desc("t::B", 2, 1);
-        let descs: &'static [*const TypeDesc] =
-            Box::leak(Box::new([ptr::from_ref(a), ptr::from_ref(b)]));
-        let keys: &'static [TagKey] = Box::leak(Box::new([
+        let descs: &'static [*const TypeDesc] = leak([ptr::from_ref(a), ptr::from_ref(b)]);
+        let keys: &'static [TagKey] = leak([
             TagKey {
                 key: s("t::A"),
                 hash: fnv64(b"t::A"),
@@ -447,8 +455,8 @@ mod tests {
                 key: s("t::B"),
                 hash: fnv64(b"t::B"),
             },
-        ]));
-        let tags: &'static mut [u32] = Box::leak(Box::new([77, NO_TAG]));
+        ]);
+        let tags: &'static mut [u32] = leak([77, NO_TAG]);
         // SAFETY: leaked, so alive for the test.
         let r =
             unsafe { nabi_types_register(descs.as_ptr(), 2, keys.as_ptr(), tags.as_mut_ptr(), 2) };
@@ -465,8 +473,8 @@ mod tests {
         );
         // A second module: the known key keeps its tag; another layout clashes.
         let a2 = desc("t::A", 1, 0);
-        let more: &'static [*const TypeDesc] = Box::leak(Box::new([ptr::from_ref(a2)]));
-        let tags2: &'static mut [u32] = Box::leak(Box::new([NO_TAG]));
+        let more: &'static [*const TypeDesc] = leak([ptr::from_ref(a2)]);
+        let tags2: &'static mut [u32] = leak([NO_TAG]);
         // SAFETY: as above.
         let r =
             unsafe { nabi_types_register(more.as_ptr(), 1, keys.as_ptr(), tags2.as_mut_ptr(), 1) };
@@ -478,7 +486,7 @@ mod tests {
             ptr::from_ref(a2)
         );
         let bad = desc("t::B", 9, 1);
-        let clash: &'static [*const TypeDesc] = Box::leak(Box::new([ptr::from_ref(bad)]));
+        let clash: &'static [*const TypeDesc] = leak([ptr::from_ref(bad)]);
         // SAFETY: as above.
         assert_eq!(
             unsafe { nabi_types_register(clash.as_ptr(), 1, keys.as_ptr(), tags2.as_mut_ptr(), 0) },

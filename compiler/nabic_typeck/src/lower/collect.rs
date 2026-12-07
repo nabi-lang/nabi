@@ -580,7 +580,7 @@ pub fn lower_full(
         c.t.names.uses.clone_from(uses);
         (c, lib)
     } else if let Some(k) = key {
-        let lib: &'static mut Program = Box::leak(Box::new(lib));
+        let lib = leak_library(lib);
         let (c, lib) = match collect(
             lib,
             &lib_modules,
@@ -648,6 +648,14 @@ pub type KeptLibrary = Arc<Mutex<LibraryStage>>;
 /// The stage of `kept`, locked.
 pub fn stage(kept: &KeptLibrary) -> MutexGuard<'_, LibraryStage> {
     kept.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The library's items, leaked: a kept stage and every compile that
+/// shares it borrow them, and a stage that `keep_library` replaces may
+/// still be in use.
+#[inline(never)]
+fn leak_library(lib: Program) -> &'static mut Program {
+    Box::leak(Box::new(lib))
 }
 
 /// The library's stage of key `library`, if it is kept.
