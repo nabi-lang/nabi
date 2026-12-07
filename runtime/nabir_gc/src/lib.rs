@@ -162,10 +162,13 @@ pub const CARD_SIZE: usize = 1 << nabir_common::gc_abi::CARD_SHIFT;
 /// block heap is capped at 64 GiB. 32-bit (a heap of about
 /// 3.5 GB): at most 2 GiB, the rest of the address space left to LOS
 /// objects, `malloc` and the program. wasm32 and targets without an OS
-/// (`nabi_flat`) reserve nothing: see `blocks::spare_block`.
-#[cfg(target_pointer_width = "64")]
+/// (`nabi_flat`) reserve nothing: see `blocks::spare_block`. Miri
+/// allocates what it maps: the floor there.
+#[cfg(all(target_pointer_width = "64", not(miri)))]
 const RESERVE: usize = 64 << 30;
-#[cfg(all(target_pointer_width = "32", not(nabi_flat)))]
+#[cfg(all(miri, not(nabi_flat)))]
+const RESERVE: usize = RESERVE_MIN;
+#[cfg(all(target_pointer_width = "32", not(nabi_flat), not(miri)))]
 const RESERVE: usize = 2 << 30;
 #[cfg(not(nabi_flat))]
 const RESERVE_MIN: usize = 64 << 20;
@@ -847,6 +850,8 @@ mod tests {
         // unlinked before it dies.
         unsafe {
             let mut words = [x as usize, 0, y as usize];
+            // Written only through `w` once the frame holds it.
+            let w = words.as_mut_ptr();
             let mut lone = 0usize;
             let mut frame: (Frame, usize, *mut usize, *mut usize) = (
                 Frame {
@@ -854,16 +859,16 @@ mod tests {
                     count: 3,
                 },
                 (3 << 1) | 1,
-                words.as_mut_ptr(),
+                w,
                 &mut lone,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
             collect();
             assert_eq!(live_bytes(), base + 2 * 24);
-            words[2] = 0;
+            *w.add(2) = 0;
             *frame.3 = x as usize;
-            words[0] = 0;
+            *w = 0;
             collect();
             assert_eq!(live_bytes(), base + 24);
             *frame.3 = 0;
@@ -903,16 +908,18 @@ mod tests {
             };
             assert_eq!(core::mem::offset_of!(Fr, words), 3 * w);
             assert_eq!(core::mem::offset_of!(Fr, lone), 6 * w);
+            // Written only through `p` once linked.
+            let p = &raw mut fr;
             let top = nabir_common::tls::shadow_stack_top();
-            *top = (&raw mut fr).cast();
+            *top = p.cast();
             collect();
             assert_eq!(live_bytes(), base + 2 * 24);
-            fr.words[2] = 0;
-            fr.lone = x as usize;
-            fr.words[0] = 0;
+            (*p).words[2] = 0;
+            (*p).lone = x as usize;
+            (*p).words[0] = 0;
             collect();
             assert_eq!(live_bytes(), base + 24);
-            fr.lone = 0;
+            (*p).lone = 0;
             collect();
             assert_eq!(live_bytes(), base);
             *top = ptr::null_mut();
@@ -934,9 +941,11 @@ mod tests {
             let f = (*header(s)).gc_flags.load(Ordering::Relaxed);
             assert_eq!(f & (FLAG_LARGE | FLAG_WIPE), FLAG_LARGE | FLAG_WIPE);
             assert_eq!((*prefix(s)).size, HEADER_SIZE + 40);
-            let pay = core::slice::from_raw_parts_mut(s.add(HEADER_SIZE), 40);
-            assert!(pay.iter().all(|&b| b == 0));
-            pay.fill(0xa5);
+            // A fresh slice each time: `wipe` writes through its own
+            // pointer.
+            let pay = || core::slice::from_raw_parts_mut(s.add(HEADER_SIZE), 40);
+            assert!(pay().iter().all(|&b| b == 0));
+            pay().fill(0xa5);
             let mut root = s as usize;
             let mut frame: (Frame, *mut usize) = (
                 Frame {
@@ -948,10 +957,10 @@ mod tests {
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
             collect();
-            assert!(pay.iter().all(|&b| b == 0xa5));
+            assert!(pay().iter().all(|&b| b == 0xa5));
             wipe(s);
-            assert!(pay.iter().all(|&b| b == 0));
-            pay.fill(0x5a);
+            assert!(pay().iter().all(|&b| b == 0));
+            pay().fill(0x5a);
             let wiped = WIPED.load(Ordering::Relaxed);
             *frame.1 = 0;
             collect();
@@ -1005,12 +1014,13 @@ mod tests {
             // when it starts; read through the cell and stored into an
             // object younger than the mark (never scanned), it survives.
             set(a, 16, 0);
-            heap().concurrent = Concurrent::Always;
+            // `heap()` under the world lock: the marker thread takes it too.
             concurrent::HOLD.store(true, Ordering::Relaxed);
             world::lock();
+            heap().concurrent = Concurrent::Always;
             collect_locked(true, true);
-            world::unlock();
             assert!(heap().marking);
+            world::unlock();
             concurrent::lock_mark();
             let c = alloc(32, 8, USER_TYPE_BASE);
             set(c, 16, weak_get(cy) as usize);
@@ -1021,8 +1031,8 @@ mod tests {
             if heap().marking {
                 concurrent::finish(false);
             }
-            world::unlock();
             heap().concurrent = Concurrent::Auto;
+            world::unlock();
             assert_eq!(cell(cy), word(c, 16));
             assert_eq!(word(weak_get(cy), 16), 0xA);
             *frame.2 = 0;
@@ -1188,12 +1198,13 @@ mod tests {
             collect();
             // `b` may have moved (evacuation); `a` is rooted.
             let b = word(a, 16) as *mut u8;
-            heap().concurrent = Concurrent::Always;
+            // `heap()` under the world lock: the marker thread takes it too.
             concurrent::HOLD.store(true, Ordering::Relaxed);
             world::lock();
+            heap().concurrent = Concurrent::Always;
             collect_locked(true, true);
-            world::unlock();
             assert!(heap().marking);
+            world::unlock();
             concurrent::lock_mark();
             let c = alloc(32, 8, USER_TYPE_BASE);
             set(c, 16, b as usize);
@@ -1210,8 +1221,11 @@ mod tests {
             if heap().marking {
                 concurrent::finish(false);
             }
-            world::unlock();
+            // `object_in` reads block metadata the marker's lazy sweep
+            // writes: only in a pause, as the runtime does.
+            finish_sweep(heap());
             heap().concurrent = Concurrent::Auto;
+            world::unlock();
             assert_eq!(object_in::<false>(b as usize, false, true), Some(b));
             assert_eq!(word(b, 16), 0xB);
             collect_young();
@@ -1233,12 +1247,12 @@ mod tests {
     fn concurrent_allocation_is_not_fragmentation() {
         let leaf = USER_TYPE_BASE + 1;
         collect();
-        heap().concurrent = Concurrent::Always;
         concurrent::HOLD.store(true, Ordering::Relaxed);
         world::lock();
+        heap().concurrent = Concurrent::Always;
         collect_locked(true, true);
-        world::unlock();
         assert!(heap().marking);
+        world::unlock();
         concurrent::lock_mark();
         // Whole blocks of `BLACK` lines, more than the old ones.
         for i in 0..(64 * BLOCK_SIZE / 64) {
@@ -1252,9 +1266,9 @@ mod tests {
         }
         // The lazy sweep's verdict, as the next collection adopts it.
         finish_sweep(heap());
-        world::unlock();
         heap().concurrent = Concurrent::Auto;
         assert!(!heap().stw_next);
+        world::unlock();
         collect();
     }
 
@@ -1565,7 +1579,8 @@ mod tests {
         assert_eq!(at as usize % 4096, 0);
         collect();
         assert_eq!(live_bytes(), base);
-        #[cfg(unix)]
+        // Miri has no msync; its `map` is an allocation.
+        #[cfg(all(unix, not(miri)))]
         {
             // SAFETY: msync only queries the range; ENOMEM: not mapped.
             let rc = unsafe { libc::msync(at.cast(), 4096, libc::MS_ASYNC) };

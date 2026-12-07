@@ -1,0 +1,9 @@
+# LeakSanitizer suppressions of nightly.yml's asan lane. Each entry says
+# why the allocation is not a leak.
+
+# The collector's own C-heap memory (remembered-set and SATB log chunks,
+# small LOS objects, pin tables) is reachable only from its block heap
+# and metadata, address space it maps itself, which LSan does not scan.
+leak:nabir_gc::
+# The runtime's C-heap memory hangs off GC objects in that same heap.
+leak:nabir::

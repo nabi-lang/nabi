@@ -717,9 +717,11 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
             if !(*m).stack_top.is_null() {
                 let mut fr = (*(*m).stack_top).cast::<Frame>();
                 while !fr.is_null() {
-                    let slots = fr.add(1).cast::<usize>();
+                    // Slots read as pointers: they keep their provenance
+                    // (Miri), and a tag is only ever tested by its address.
+                    let slots = fr.add(1).cast::<*const usize>();
                     if (*fr).count == 0 {
-                        let desc = *slots as *const u16;
+                        let desc = (*slots).cast::<u16>();
                         let word = |e: u16| fr.cast::<usize>().offset(isize::from(e as i16 >> 1));
                         let mut at = 1;
                         while at <= usize::from(*desc) {
@@ -741,13 +743,14 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
                     let mut at = 0;
                     while at < (*fr).count {
                         let entry = *slots.add(at);
-                        if entry & 1 == 0 {
-                            f(*(entry as *const usize) as *mut u8);
+                        if entry.addr() & 1 == 0 {
+                            f(*entry as *mut u8);
                             at += 1;
                             continue;
                         }
                         // A run: `(n << 1) | 1`, then the first of `n` words.
-                        let first = *slots.add(at + 1) as *const usize;
+                        let entry = entry.addr();
+                        let first = *slots.add(at + 1);
                         for k in 0..entry >> 1 {
                             f(*first.add(k) as *mut u8);
                         }

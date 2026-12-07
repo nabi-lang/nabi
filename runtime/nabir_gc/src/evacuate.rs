@@ -64,6 +64,9 @@ pub(crate) fn evacuate() {
     h.copy_limit = 0;
     h.copy_line = 0;
     h.copy_phase = 0;
+    // `in_candidate` and `copy_alloc` take `heap()` themselves: `h`
+    // ends here.
+    let (base, nblocks) = (h.base, h.nblocks);
     let (pinned, npinned) = (mark().pinned, mark().pinned_len);
     for i in 0..npinned {
         // SAFETY: `pinned_len` recorded live block objects.
@@ -77,7 +80,6 @@ pub(crate) fn evacuate() {
             };
         }
     }
-    let (base, nblocks) = (h.base, h.nblocks);
     let mut moved = 0;
     for b in 0..nblocks {
         // SAFETY: `b < nblocks`; copied out, as `copy_alloc` may grow

@@ -84,9 +84,11 @@ pub(crate) fn for_each_logged(mut log: *mut LogChunk, mut f: impl FnMut(*mut u8)
     // SAFETY: retired chunks hold words up to their `end`.
     unsafe {
         while !log.is_null() {
-            let mut e = log.add(1).cast::<*mut u8>();
+            // Read as words and cast: `log_word` stores integers, and a
+            // pointer load of one has no provenance.
+            let mut e = log.add(1).cast::<usize>();
             while (e as usize) < (*log).end {
-                f(*e);
+                f(*e as *mut u8);
                 e = e.add(1);
             }
             log = (*log).next;

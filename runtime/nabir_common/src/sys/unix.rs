@@ -258,7 +258,7 @@ pub fn thread_cpu_ns() -> i64 {
 }
 
 /// Reserve `len` bytes of address space, inaccessible: null on failure.
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 pub fn reserve(len: usize) -> *mut u8 {
     // SAFETY: an anonymous PROT_NONE mapping touches nothing.
     let p = unsafe {
@@ -284,7 +284,7 @@ pub fn reserve(len: usize) -> *mut u8 {
 ///
 /// # Safety
 /// The pages around the range must lie inside a [`reserve`]d region.
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 pub unsafe fn commit(p: *mut u8, len: usize) -> bool {
     let page = page_size();
     let at = p as usize & !(page - 1);
@@ -305,7 +305,7 @@ pub unsafe fn commit(p: *mut u8, len: usize) -> bool {
 ///
 /// # Safety
 /// The range must be committed and hold nothing anyone still uses.
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 pub unsafe fn reset(p: *mut u8, len: usize) -> bool {
     let page = page_size();
     let (start, end) = (p as usize, p as usize + len);
@@ -345,7 +345,7 @@ pub fn page_size() -> usize {
 /// Pages of their own for `len` bytes aligned to `align` (a power of
 /// two), zero-filled on first touch; given back with [`unmap`]. Null on
 /// failure.
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 pub fn map(len: usize, align: usize) -> *mut u8 {
     let page = page_size();
     let len = len.next_multiple_of(page);
@@ -383,15 +383,63 @@ pub fn map(len: usize, align: usize) -> *mut u8 {
 
 /// # Safety
 /// `p..p + len` must be a whole [`map`] result nobody uses any more.
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 pub unsafe fn unmap(p: *mut u8, len: usize) {
     // SAFETY: caller contract.
     unsafe { libc::munmap(p.cast(), len.next_multiple_of(page_size())) };
 }
 
-/// No pages to map: a zeroed allocation.
-#[cfg(target_os = "wasi")]
+// Miri maps only readable and writable memory and unmaps no part of a
+// mapping: a reservation is committed from the start, `reset` zeroes,
+// and `map` is a zeroed allocation as on WASI.
+
+/// Reserve `len` bytes, readable and writable at once under Miri.
+#[cfg(all(unix, miri))]
+pub fn reserve(len: usize) -> *mut u8 {
+    // SAFETY: a fresh anonymous mapping.
+    let p = unsafe {
+        libc::mmap(
+            core::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANON,
+            -1,
+            0,
+        )
+    };
+    if p == libc::MAP_FAILED {
+        core::ptr::null_mut()
+    } else {
+        p.cast()
+    }
+}
+
+/// Under Miri a reservation is committed already.
+///
+/// # Safety
+/// As the OS version.
+#[cfg(all(unix, miri))]
+pub const unsafe fn commit(_p: *mut u8, _len: usize) -> bool {
+    true
+}
+
+/// Under Miri: zero the range.
+///
+/// # Safety
+/// As the OS version.
+#[cfg(all(unix, miri))]
+pub unsafe fn reset(p: *mut u8, len: usize) -> bool {
+    // SAFETY: caller contract.
+    unsafe { core::ptr::write_bytes(p, 0, len) };
+    true
+}
+
+/// No pages to map: a zeroed allocation (under Miri page-aligned, as
+/// a mapping is).
+#[cfg(any(target_os = "wasi", all(unix, miri)))]
 pub fn map(len: usize, align: usize) -> *mut u8 {
+    #[cfg(miri)]
+    let align = align.max(page_size());
     let p = alloc_aligned(len, align);
     if !p.is_null() {
         // SAFETY: a fresh block of `len` bytes.
@@ -402,7 +450,7 @@ pub fn map(len: usize, align: usize) -> *mut u8 {
 
 /// # Safety
 /// `p` must be a [`map`] result nobody uses any more.
-#[cfg(target_os = "wasi")]
+#[cfg(any(target_os = "wasi", all(unix, miri)))]
 pub unsafe fn unmap(p: *mut u8, _len: usize) {
     // SAFETY: caller contract.
     unsafe { free_aligned(p) };

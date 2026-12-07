@@ -26,6 +26,10 @@ pub fn available() -> usize {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn query() -> usize {
     let mut n = affinity().unwrap_or_else(online);
+    // Miri's isolation opens no files: no cgroup quota there.
+    if cfg!(miri) {
+        return n;
+    }
     if let Some(q) = cgroup::quota() {
         n = n.min(q);
     }

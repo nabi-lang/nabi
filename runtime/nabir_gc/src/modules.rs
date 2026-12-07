@@ -333,20 +333,16 @@ pub(crate) mod tests {
         static LEAF: [u32; 4] = [24, 1, 0, 0];
         let tables = [LEAF.as_ptr().cast::<u8>()];
         let mut own_static = 0usize;
+        // Accessed only through `own_p` once the module holds it.
+        let own_p = &raw mut own_static;
         world::lock();
         // SAFETY: one table; the root word outlives the module.
-        let (slot, id) = unsafe {
-            add(
-                tables.as_ptr(),
-                1,
-                &[(&raw const own_static as usize, 0)],
-                (0x1000, 0x2000),
-            )
-        }
-        .unwrap();
+        let (slot, id) =
+            unsafe { add(tables.as_ptr(), 1, &[(own_p as usize, 0)], (0x1000, 0x2000)) }.unwrap();
         world::unlock();
         let own = alloc(24, 8, id);
-        own_static = own as usize;
+        // SAFETY: `own_p` is the live local's address.
+        unsafe { *own_p = own as usize };
         let held = alloc(24, 8, id);
         // SAFETY: as in the collector's test: a one-slot frame linked
         // and unlinked here.
@@ -369,15 +365,15 @@ pub(crate) mod tests {
             assert!(!dead(slot), "the frame holds an object of its type");
             let code = alloc(24, 8, USER_TYPE_BASE + 1);
             *code.add(16).cast::<usize>() = 0x1800;
-            ptr::write_volatile(&raw mut root, code as usize);
+            ptr::write_volatile(frame.1, code as usize);
             collect();
             assert!(!dead(slot), "a heap word points into its code");
-            ptr::write_volatile(&raw mut root, 0);
+            ptr::write_volatile(frame.1, 0);
             collect();
             assert!(dead(slot));
             // What only its statics hold stays until it is freed.
             assert_eq!((*header(own)).type_id, id);
-            assert_eq!(own_static, own as usize);
+            assert_eq!(*own_p, own as usize);
             *top = ptr::null_mut();
         }
         world::lock();

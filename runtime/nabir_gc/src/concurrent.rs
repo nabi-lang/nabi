@@ -305,9 +305,10 @@ pub fn finish(forced: bool) {
         .div_ceil(BLOCK_SIZE)
         .saturating_sub(free_listed().len());
     begin_lazy(h, keep);
-    lap(Phase::Sweep);
     h.collections += 1;
     h.forced += u64::from(forced);
+    // After the last use of `h`: `lap` takes `heap()`.
+    lap(Phase::Sweep);
     p.end(Kind::Finish);
     // The marker sweeps: wake it if a mutator finished the mark.
     broadcast();
@@ -320,10 +321,11 @@ fn keep_marked(mut log: *mut LogChunk) -> *mut LogChunk {
     // SAFETY: retired chunks hold objects up to their `end`.
     unsafe {
         while !log.is_null() {
-            let first = log.add(1).cast::<*mut u8>();
+            // Words, cast to pointers (as in `for_each_logged`).
+            let first = log.add(1).cast::<usize>();
             let (mut r, mut w) = (first, first);
             while (r as usize) < (*log).end {
-                if (*header(*r)).gc_flags.load(Ordering::Relaxed) & FLAG_MARK != 0 {
+                if (*header(*r as *mut u8)).gc_flags.load(Ordering::Relaxed) & FLAG_MARK != 0 {
                     *w = *r;
                     w = w.add(1);
                 }
