@@ -1,0 +1,24 @@
+// needs: threads
+// expect-exit: 0
+// expect-stdout:
+// barrier: 2000 rounds, rounds that left a registration: 0
+// registrations left: 0
+
+// An async wait parks, then looks again: a wait the other side made
+// ready in between (before it saw anyone parked) completes and takes
+// its parking entry back. This task never finishes, so an entry left
+// behind would stay for the rest of the program.
+
+// Barrier of two with a task on another thread, which arrives while
+// this one parks.
+let leaked = 0;
+for _ in 0..2000 {
+    let before = task::registrations();
+    let pair = sync::Barrier::new(2);
+    let other = task::spawn(async { if await pair.wait_async() { 1 } else { 0 } });
+    _ = await pair.wait_async();
+    _ = await other;
+    if task::registrations() > before { leaked += 1; }
+}
+println(f"barrier: 2000 rounds, rounds that left a registration: {leaked}");
+println(f"registrations left: {task::registrations()}");

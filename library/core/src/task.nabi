@@ -70,7 +70,7 @@ pub use core::task::combine::{SelectFuture, Within, join, race, select, spawn_lo
 pub use core::task::group::{JoinNext, TaskGroup};
 pub use core::task::handle::{CancellationError, Join, TaskId, current_id, id};
 pub use core::task::parking::{completion, readable, registrations, wake_io, writable};
-pub(pkg) use core::task::parking::{park, unpark};
+pub(pkg) use core::task::parking::{park, unpark, unpark_mine};
 pub use core::task::timer::{Interval, Tick, TimeoutError, interval, sleep, sleep_until, timeout, yield_now};
 
 use core::collections::raw::{GcBuf, buf_new, buf_same};

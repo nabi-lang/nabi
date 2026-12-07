@@ -52,6 +52,13 @@ fn park_on(w: GcBuf<i32>, ctx: core::future::Context) {
     atomic_xchg(w, 1, 1, SeqCst);
 }
 
+/// Undo `park_on` for a wait the re-check found ready: whoever made it
+/// ready may have looked at the flag before it was set, and unparks
+/// nobody.
+fn unpark_ready(w: GcBuf<i32>, ctx: core::future::Context) {
+    core::task::unpark_mine(key(w), ctx.waker());
+}
+
 fn unpark_parked(w: GcBuf<i32>) {
     if atomic_xchg(w, 1, 0, SeqCst) != 0 {
         core::task::unpark(key(w));
@@ -453,6 +460,7 @@ impl<T> core::future::Future for LockFuture<T> {
         // the 2 and unparks us.
         core::task::park(key(m.state), ctx.waker());
         if atomic_xchg(m.state, 0, 2, SeqCst) == 0 {
+            core::task::unpark_mine(key(m.state), ctx.waker());
             return core::future::Poll::Ready(MutexGuard { mutex: m, noted: false });
         }
         core::future::Poll::Pending
@@ -652,6 +660,7 @@ impl<T> core::future::Future for ReadFuture<T> {
         }
         park_on(self.lock.state, ctx);
         if let g: RwLockReadGuard<T> = self.lock.try_read() {
+            unpark_ready(self.lock.state, ctx);
             return core::future::Poll::Ready(g);
         }
         core::future::Poll::Pending
@@ -679,6 +688,7 @@ impl<T> core::future::Future for WriteFuture<T> {
         }
         park_on(self.lock.state, ctx);
         if let g: RwLockWriteGuard<T> = self.lock.try_write() {
+            unpark_ready(self.lock.state, ctx);
             return core::future::Poll::Ready(g);
         }
         core::future::Poll::Pending
@@ -953,6 +963,7 @@ impl<T> core::future::Future for CondvarWait<T> {
                 if atomic_load(self.cv.seq, 0, SeqCst) == st[1] {
                     return core::future::Poll::Pending;
                 }
+                unpark_ready(self.cv.seq, ctx);
                 st[0] = 2;
             }
             let lf = m.lock_async();
@@ -1138,6 +1149,7 @@ impl core::future::Future for AcquireFuture {
         }
         park_on(self.sem.state, ctx);
         if self.sem.take() {
+            unpark_ready(self.sem.state, ctx);
             return core::future::Poll::Ready(SemaphorePermit { sem: self.sem });
         }
         core::future::Poll::Pending
@@ -1264,6 +1276,7 @@ impl core::future::Future for BarrierWait {
             }
             park_on(s, ctx);
             if atomic_load(s, 0, SeqCst) != st[1] {
+                unpark_ready(s, ctx);
                 return core::future::Poll::Ready(false);
             }
             core::future::Poll::Pending
