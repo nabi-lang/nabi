@@ -37,6 +37,9 @@ pub const MUTATOR_STATE: Slot = at(10, 9);
 pub const NO_SAFEPOINT: Slot = at(10, 10);
 /// How the thread joined the runtime (`u8`, `tls::ATTACHED_*`; 0: not).
 pub const ATTACHED: Slot = at(10, 11);
+/// A concurrent evacuation runs (`u8`, nonzero): the loaded-value
+/// barrier of code built with `-C gc-load-barrier` takes its slow path.
+pub const EVAC_FLAG: Slot = at(10, 12);
 pub const TASK_LANE: Slot = at(10, 16);
 pub const STATIC_INITS: Slot = at(11, 16);
 pub const HELD_LOCKS: Slot = at(12, 16);

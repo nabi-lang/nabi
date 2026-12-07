@@ -29,7 +29,7 @@
 //! blocks swept after its last pause while mutators run. Marks of both
 //! kinds run on worker threads too ([`parallel`]).
 //!
-//! Evacuation (full stop-the-world collections only): when a quarter of
+//! Evacuation: when a quarter of
 //! used lines are free, blocks at most half occupied are candidates
 //! ([`select_candidates`]); survivors move into holes elsewhere and one
 //! pass, on the worker threads too, rewrites every precise reference
@@ -37,9 +37,11 @@
 //! ambiguous word, pinned, or `NOMOVE` stays put: compiled code and
 //! runtime calls derive raw pointers from rooted values. Free pages
 //! beyond the next cycle's budget go back to the OS. Block objects are
-//! remembered whole; evacuation runs in pauses: compiled code reads and
-//! writes objects with no read barrier, so an object may move only while
-//! every mutator is stopped.
+//! remembered whole. A stop-the-world full collection evacuates in its
+//! pause. After a concurrent mark, if every module was built with the
+//! loaded-value barrier (`-C gc-load-barrier`), the copies and the
+//! reference fixing run while mutators do ([`relocate`]); without it, a
+//! fragmented heap waits for a stop-the-world full collection.
 //!
 //! A program steers it through [`control`]: a pause goal, minor
 //! collections on demand, no-collect regions, a heap limit.
@@ -62,7 +64,8 @@
 //! Debug knobs (read once): `NABIR_GC_STRESS=N` (a collection every `N`
 //! runtime allocations, every 8th full), `NABIR_GC_EVAC=always`,
 //! `NABIR_GC_WORKERS=N` (parallel markers),
-//! `NABIR_GC_CONCURRENT=always|off`, `NABIR_GC_STATS=1`, `NABIR_GC_LOG=1`
+//! `NABIR_GC_CONCURRENT=always|off`, `NABIR_GC_CONCURRENT_EVAC=off`,
+//! `NABIR_GC_STATS=1`, `NABIR_GC_LOG=1`
 //! ([`Pause`]), `NABIR_HEAP_DUMP=on_oom` ([`heap_dump`]). Other values warn
 //! ([`nabir_common::env_knob`]).
 
@@ -83,6 +86,7 @@ mod index;
 mod mark;
 mod parallel;
 mod pins;
+mod relocate;
 mod stats;
 mod sweep;
 
@@ -95,6 +99,7 @@ pub use crate::handles::*;
 pub use crate::index::*;
 pub use crate::mark::*;
 pub use crate::pins::*;
+pub use crate::relocate::{ACTIVE as EVACUATING, load_ref, lvb, note_module};
 pub(crate) use crate::stats::{
     Hist, Kind, Phase, Phases, Stderr, heap_dump, lap, now_ns, print_stats, record,
 };
@@ -232,8 +237,15 @@ struct BlockMeta {
     /// objects references reached by their start ([`push_start`]): the
     /// only start bits in its `TAKEN` lines, all of survivors.
     seeded: bool,
-    /// An evacuation candidate of the running full collection.
+    /// An evacuation candidate of the running full collection (or
+    /// concurrent evacuation).
     evac: bool,
+    /// Copies of a concurrent evacuation go here: in no claim list.
+    to: bool,
+    /// An ambiguous word a mark scanned points into the block where no
+    /// object start is known (lines allocated during a concurrent mark):
+    /// no candidate of the next concurrent evacuation.
+    held: bool,
     /// Free, and its pages were given back to the OS (they fault in
     /// zeroed when the block is used again).
     released: bool,
@@ -341,6 +353,14 @@ struct Heap {
     /// A concurrent mark found the heap fragmented: the next full
     /// collection stops the world and evacuates.
     stw_next: bool,
+    /// The same, with the barrier in every module: the next minor
+    /// collection starts a concurrent evacuation ([`relocate`]).
+    evac_next: bool,
+    /// `cycles` when the last concurrent evacuation started: the next
+    /// one waits for a newer mark. Ambiguous words hold what they reach
+    /// only through the marks since, and the last end cleared the holds
+    /// of what stayed.
+    evac_cycle: u64,
     /// `NABIR_GC_STATS`: concurrent marks, and those the allocation budget
     /// finished before the marker did.
     cycles: u64,
@@ -364,7 +384,7 @@ struct Heap {
     evacuations: u64,
     moved_bytes: u64,
     /// Pauses by [`Kind`].
-    pauses: [Hist; 4],
+    pauses: [Hist; 6],
     /// Where the running pause spends its time (`NABIR_GC_LOG`).
     phases: Phases,
     /// Blocks that may hold `TAKEN` lines: those claimed since the
@@ -447,6 +467,8 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     los_mark_head: ptr::null_mut(),
     mark_start_live: 0,
     stw_next: false,
+    evac_next: false,
+    evac_cycle: 0,
     cycles: 0,
     forced: 0,
     assisted: 0,
@@ -458,7 +480,7 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     fresh_blocks: 0,
     evacuations: 0,
     moved_bytes: 0,
-    pauses: [Hist::NEW; 4],
+    pauses: [Hist::NEW; 6],
     phases: Phases::NEW,
     young_blocks: ptr::null_mut(),
     young_len: 0,
@@ -717,6 +739,7 @@ mod tests {
         pause_histogram_percentiles();
         parallel_mark_keeps_every_object();
         mutators_keep_graphs_through_parallel_concurrent_marks();
+        mutators_keep_graphs_through_concurrent_evacuation();
         // A thread that ends attached would stall every later stop.
         world::detach();
     }
@@ -783,6 +806,8 @@ mod tests {
     const NODE: u32 = USER_TYPE_BASE + 15;
     /// A buffer of references, one per word after the header.
     const SLOTS: u32 = USER_TYPE_BASE + 16;
+    /// Slots of [`churn_graph`]'s stash (a block object, not a LOS one).
+    const STASH: usize = 512;
 
     /// A reference store as compiled code does it: the barrier, then the
     /// word (atomic: the markers read it meanwhile).
@@ -817,27 +842,46 @@ mod tests {
                 {
                     return false;
                 }
-                n = word(n as *mut u8, 16);
+                n = follow(n as *mut u8, 16);
             }
             n == 0
         };
         let check = |buf: *mut u8, shadow: &[VecDeque<usize>]| {
             (0..shadow.len())
-                .filter(|&i| !whole(word(buf, 16 + 8 * i), &shadow[i]))
+                .filter(|&i| !whole(follow(buf, 16 + 8 * i), &shadow[i]))
                 .count()
         };
         let buf = alloc(16 + 8 * slots, 8, SLOTS);
+        // Nodes reached through raw copies of reference words: each still
+        // one of this thread's (its value's top half is the seed).
+        let stash = alloc(16 + 8 * STASH, 8, SLOTS);
+        let ours = |n: usize| {
+            // SAFETY: a node this thread stashed (or a bad one).
+            n == 0
+                || (unsafe { (*header(n as *mut u8)).type_id } == NODE
+                    && word(n as *mut u8, 24) >> 32 == seed)
+        };
+        // A stashed node and the one after it.
+        let stashed = |stash: *mut u8| {
+            (0..STASH)
+                .filter(|&k| {
+                    let n = follow(stash, 16 + 8 * k);
+                    !ours(n) || (n != 0 && !ours(follow(n as *mut u8, 16)))
+                })
+                .count()
+        };
         // SAFETY: the frame (the buffer, a node being linked) is unlinked
         // before it dies.
         unsafe {
-            let (mut rb, mut rn) = (buf as usize, 0usize);
-            let mut frame: (Frame, *mut usize, *mut usize) = (
+            let (mut rb, mut rn, mut rs) = (buf as usize, 0usize, stash as usize);
+            let mut frame: (Frame, *mut usize, *mut usize, *mut usize) = (
                 Frame {
                     prev: ptr::null_mut(),
-                    count: 2,
+                    count: 3,
                 },
                 &mut rb,
                 &mut rn,
+                &mut rs,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -857,19 +901,49 @@ mod tests {
                     1 | 2 if len > 1 => {
                         // The roots pin the buffer only: walk the chain
                         // anew (an evacuation may have moved it).
-                        let mut n = word(buf, 16 + 8 * i) as *mut u8;
+                        let mut n = load(buf, 16 + 8 * i) as *mut u8;
                         for _ in 1..len / 2 {
-                            n = word(n, 16) as *mut u8;
+                            n = load(n, 16) as *mut u8;
                         }
                         store_ref(n, 16, 0);
                         shadow[i].truncate(len / 2);
+                    }
+                    // A value changes in place (an old node, mostly).
+                    3 if len > 0 => {
+                        let mut n = load(buf, 16 + 8 * i) as *mut u8;
+                        for _ in 0..len / 3 {
+                            n = load(n, 16) as *mut u8;
+                        }
+                        set(n, 24, word(n, 24) + 1);
+                        shadow[i][len / 3] += 1;
+                    }
+                    // Raw copies of a reference word, as runtime code
+                    // makes them (no barrier on the read): the head goes,
+                    // its `next` stored into the old buffer; or the head
+                    // is replaced by a young clone.
+                    4 if len > 0 => {
+                        let head = load(buf, 16 + 8 * i) as *mut u8;
+                        let next = raw(head, 16);
+                        store_ref(buf, 16 + 8 * i, next);
+                        store_ref(stash, 16 + 8 * ((x >> 40) % STASH), next);
+                        shadow[i].pop_front();
+                    }
+                    5 if len > 0 => {
+                        let n = alloc(32, 8, NODE);
+                        *frame.2 = n as usize;
+                        let head = load(buf, 16 + 8 * i) as *mut u8;
+                        set(n, 16, raw(head, 16));
+                        set(n, 24, word(head, 24));
+                        store_ref(buf, 16 + 8 * i, n as usize);
+                        store_ref(stash, 16 + 8 * ((x >> 40) % STASH), n as usize);
+                        *frame.2 = 0;
                     }
                     _ => {
                         let n = alloc(32, 8, NODE);
                         *frame.2 = n as usize;
                         let v = (seed << 32) | r;
                         set(n, 24, v);
-                        store_ref(n, 16, word(buf, 16 + 8 * i));
+                        store_ref(n, 16, load(buf, 16 + 8 * i));
                         store_ref(buf, 16 + 8 * i, n as usize);
                         *frame.2 = 0;
                         shadow[i].push_front(v);
@@ -877,22 +951,27 @@ mod tests {
                         if len >= 48 {
                             let mut m = n;
                             for _ in 1..len {
-                                m = word(m, 16) as *mut u8;
+                                m = load(m, 16) as *mut u8;
                             }
                             store_ref(m, 16, 0);
                             shadow[i].truncate(len);
                         }
                     }
                 }
+                // The chain just changed, whole (a lost write to an old
+                // copy, or a stale read, shows here).
+                if !whole(follow(buf, 16 + 8 * i), &shadow[i]) {
+                    bad += 1;
+                }
                 if r % 64 == 0 {
                     world::safepoint();
                 }
                 if r % 4096 == 4095 {
-                    bad += check(buf, &shadow);
+                    bad += check(buf, &shadow) + stashed(stash);
                 }
             }
             world::safepoint();
-            bad += check(buf, &shadow);
+            bad += check(buf, &shadow) + stashed(stash);
             *top = ptr::null_mut();
         }
         world::detach();
@@ -1001,6 +1080,112 @@ mod tests {
         (h.young, h.stress, h.evac_always) = saved;
         h.concurrent = Concurrent::Auto;
         world::unlock();
+        collect();
+        assert_eq!(live_bytes(), base);
+    }
+
+    /// Threads push, cut and drop chains of nodes, loading references
+    /// through the barrier, while concurrent marks and concurrent
+    /// evacuations of every block run beside them (old copies poisoned
+    /// once free): every chain stays whole, the marker ends evacuations
+    /// itself, and objects really move.
+    fn mutators_keep_graphs_through_concurrent_evacuation() {
+        static N: [u32; 4] = [32, 1 | (1 << 16), 16, STRONG_REF];
+        static R: [u32; 4] = [8, 1 | TABLE_ARRAY as u32 | (1 << 16), 0, STRONG_REF];
+        register_type(NODE, N.as_ptr().cast());
+        register_type(SLOTS, R.as_ptr().cast());
+        let (threads, rounds, ballast) = if cfg!(miri) {
+            (2, 600, 64)
+        } else {
+            (4, 300_000, 1 << 15)
+        };
+        relocate::note_module(true);
+        collect();
+        let base = live_bytes();
+        let keep = alloc(16 + 8 * ballast, 8, SLOTS);
+        let (mut root, mut tmp) = (keep as usize, 0usize);
+        let mut frame: (Frame, *mut usize, *mut usize) = (
+            Frame {
+                prev: ptr::null_mut(),
+                count: 2,
+            },
+            &mut root,
+            &mut tmp,
+        );
+        let stack = nabir_common::tls::shadow_stack_top();
+        // SAFETY: the frame is unlinked before it dies.
+        unsafe { *stack = (&raw mut frame).cast() };
+        for i in 0..ballast {
+            let a = alloc(32, 8, NODE);
+            set(a, 24, i);
+            // SAFETY: the frame's slot.
+            unsafe { *frame.2 = a as usize };
+            let b = alloc(32, 8, NODE);
+            set(b, 24, !i);
+            store_ref(a, 16, b as usize);
+            store_ref(keep, 16 + 8 * i, a as usize);
+        }
+        // SAFETY: as above.
+        unsafe { *frame.2 = 0 };
+        world::lock();
+        let h = heap();
+        let saved = (h.young, h.stress, h.evac_always);
+        (h.young, h.stress, h.evac_always) = (16 << 20, 1 << 40, true);
+        h.concurrent = Concurrent::Always;
+        world::unlock();
+        collect();
+        let (moved0, ends0) = (moved_bytes(), relocate::MARKER_ENDS.load(Ordering::Relaxed));
+        let done = std::sync::Arc::new(AtomicUsize::new(0));
+        #[allow(clippy::needless_collect)]
+        let hs: Vec<_> = (0..threads)
+            .map(|t| {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    let bad = churn_graph(t + 11, rounds * 4, 128);
+                    done.fetch_add(1, Ordering::Release);
+                    bad
+                })
+            })
+            .collect();
+        while done.load(Ordering::Acquire) < threads {
+            world::lock();
+            let h = heap();
+            adopt_sweep(h);
+            if !h.marking && !relocate::ACTIVE.load(Ordering::Relaxed) {
+                // A fragmented heap (every block, `evac_always`) after a
+                // mark: a minor collection starts an evacuation.
+                let evac = h.evac_next;
+                collect_locked(!evac, true);
+            }
+            world::unlock();
+            world::enter_native();
+            std::thread::sleep(std::time::Duration::from_micros(500));
+            world::leave_native();
+        }
+        world::enter_native();
+        let bad: usize = hs.into_iter().map(|h| h.join().unwrap()).sum();
+        world::leave_native();
+        assert_eq!(bad, 0, "chains broken");
+        collect();
+        assert!(moved_bytes() > moved0, "nothing moved");
+        assert!(HEALED.load(Ordering::Relaxed) > 0, "no load healed");
+        assert!(
+            relocate::MARKER_ENDS.load(Ordering::Relaxed) > ends0,
+            "no evacuation ended on the marker"
+        );
+        for i in 0..ballast {
+            let a = word(keep, 16 + 8 * i) as *mut u8;
+            assert_eq!(word(a, 24), i);
+            assert_eq!(word(word(a, 16) as *mut u8, 24), !i);
+        }
+        // SAFETY: the frame's own.
+        unsafe { *stack = ptr::null_mut() };
+        world::lock();
+        let h = heap();
+        (h.young, h.stress, h.evac_always) = saved;
+        h.concurrent = Concurrent::Auto;
+        world::unlock();
+        relocate::forget_modules();
         collect();
         assert_eq!(live_bytes(), base);
     }
@@ -1284,6 +1469,42 @@ mod tests {
         // SAFETY: tests read words inside their own objects.
         unsafe { o.add(off).cast::<usize>().read_unaligned() }
     }
+
+    /// A reference load as code built with `-C gc-load-barrier` does it:
+    /// the word (atomic: the fix pass heals it meanwhile), then the
+    /// barrier.
+    fn load(o: *mut u8, off: usize) -> usize {
+        // SAFETY: tests read reference words inside their own objects.
+        unsafe {
+            let at = o.add(off).cast::<usize>();
+            // Acquire: compiled code's address dependency, for TSan.
+            let v = core::sync::atomic::AtomicUsize::from_ptr(at).load(Ordering::Acquire);
+            let r = load_ref(at, v);
+            if r != v {
+                HEALED.fetch_add(1, Ordering::Relaxed);
+            }
+            r
+        }
+    }
+
+    /// A reference word read with no barrier, as runtime copies do
+    /// (atomic: the fix pass heals it meanwhile).
+    fn raw(o: *mut u8, off: usize) -> usize {
+        // SAFETY: tests read reference words inside their own objects.
+        unsafe {
+            core::sync::atomic::AtomicUsize::from_ptr(o.add(off).cast()).load(Ordering::Acquire)
+        }
+    }
+
+    /// [`load`] for the checks: always through the barrier, healing
+    /// nothing (what the evacuation's own fixing missed stays to show).
+    fn follow(o: *mut u8, off: usize) -> usize {
+        // SAFETY: tests read reference words inside their own objects.
+        unsafe { load_ref(ptr::null_mut(), raw(o, off)) }
+    }
+
+    /// Loads [`load`]'s barrier changed.
+    static HEALED: AtomicUsize = AtomicUsize::new(0);
 
     fn set(o: *mut u8, off: usize, v: usize) {
         // SAFETY: tests write words inside their own objects.

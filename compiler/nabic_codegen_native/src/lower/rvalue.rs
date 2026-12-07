@@ -341,7 +341,9 @@ impl FnLower<'_, '_> {
                 let field = struct_fields(ty)[*index as usize].clone();
                 let off = HEADER_SIZE + t.field_offsets(ty)[*index as usize];
                 if let Some(d) = dst {
-                    self.store(Val::M(Mem::Ind(ps, off as i32)), &field, d);
+                    let src = Mem::Ind(ps, off as i32);
+                    self.store(Val::M(src), &field, d);
+                    self.load_barrier(&field, src, d);
                 }
             }
             RValue::HeapLoad { ptr, ty } => {
@@ -355,7 +357,9 @@ impl FnLower<'_, '_> {
                 }
                 let ps = self.in_slot(pv, k);
                 if let Some(d) = dst {
-                    self.store(Val::M(Mem::Ind(ps, HEADER_SIZE as i32)), ty, d);
+                    let src = Mem::Ind(ps, HEADER_SIZE as i32);
+                    self.store(Val::M(src), ty, d);
+                    self.load_barrier(ty, src, d);
                 }
             }
             RValue::BufAlloc { elem_ty, len } => {
@@ -414,6 +418,7 @@ impl FnLower<'_, '_> {
                 let ps = self.in_slot(a, k);
                 if let Some(d) = dst {
                     self.store(Val::M(Mem::Ind(ps, 0)), ty, d);
+                    self.load_barrier(ty, Mem::Ind(ps, 0), d);
                 }
             }
             RValue::StaticAddr(name) => {
@@ -462,7 +467,9 @@ impl FnLower<'_, '_> {
             } => {
                 let (_, p) = self.buf_elem(buf, index, elem_ty);
                 if let Some(d) = dst {
-                    self.store(Val::M(Mem::Ind(p, HEADER_SIZE as i32)), elem_ty, d);
+                    let src = Mem::Ind(p, HEADER_SIZE as i32);
+                    self.store(Val::M(src), elem_ty, d);
+                    self.load_barrier(elem_ty, src, d);
                 }
             }
             RValue::BufAtomic {
@@ -484,6 +491,12 @@ impl FnLower<'_, '_> {
                     unreachable!()
                 };
                 let ptr = Mem::Ind(asl, 0);
+                // A reference word: compared and returned as the address
+                // that stays.
+                let refs = self.c.load_barrier && t.has_gc_ref(elem_ty);
+                if refs && *op != "load" {
+                    self.heal_slot(ptr);
+                }
                 let ops: Vec<V> = args.iter().map(|x| self.scalar(x, elem_ty).0).collect();
                 let d = out(self, elem_ty);
                 // A cas orders its failed load as well: one ordering for both.
@@ -552,6 +565,9 @@ impl FnLower<'_, '_> {
                             ord,
                         });
                     }
+                }
+                if refs && matches!(*op, "load" | "xchg" | "cas") {
+                    self.load_barrier(elem_ty, ptr, d);
                 }
             }
         }

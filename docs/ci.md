@@ -209,7 +209,8 @@ and `filter`). Each job runs the `integration::` and `differential::` corpora un
   spawn` runs each executable in the simulator, with the harness's environment.
 - `opts` (linux-x64, macos-arm64), per level and shard (2): `-O1`, `-O3`, `-Os` and `-O2 -g`.
 - `gc-stress` (linux-x64, linux-arm64), per shard (4): the `integration::` corpus at `-O2` with
-  `NABIR_GC_STRESS=50 NABIR_GC_EVAC=always`.
+  `NABIR_GC_STRESS=50 NABIR_GC_EVAC=always`; on linux-arm64 built with `-C gc-load-barrier`, so its
+  concurrent runs evacuate concurrently ([gc-evacuation.md](gc-evacuation.md)).
 - `fuzz` (linux-x64, macos-arm64): every fuzz target for ten minutes, `NABI_FUZZ_SEED` the run number (see
   Fuzzing below). A new crash fails the job and its minimized repro is the `fuzz-crashes-<host>` artifact; the
   corpus carries over from night to night in the Actions cache (`fuzz-corpus-<host>-*`).

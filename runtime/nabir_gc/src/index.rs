@@ -96,7 +96,7 @@ pub(crate) fn set_start(m: *mut BlockMeta, off: usize) {
 }
 
 /// Word `i` of the start bitmap of the block whose metadata is `m`.
-fn start_word(m: *const BlockMeta, i: usize) -> u64 {
+pub(crate) fn start_word(m: *const BlockMeta, i: usize) -> u64 {
     // SAFETY: as in `set_start`.
     unsafe {
         nabir_common::AtomicU64::from_ptr((&raw const (*m).starts).cast::<u64>().cast_mut().add(i))

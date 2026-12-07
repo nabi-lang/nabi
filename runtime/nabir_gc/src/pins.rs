@@ -108,7 +108,7 @@ pub(crate) static PINS: Pins = Pins {
     }),
 };
 
-fn with_pins<R>(f: impl FnOnce(&mut PinTable) -> R) -> R {
+pub(crate) fn with_pins<R>(f: impl FnOnce(&mut PinTable) -> R) -> R {
     PINS.lock.lock();
     // SAFETY: we hold the lock.
     let r = f(unsafe { &mut *PINS.table.get() });
@@ -131,11 +131,7 @@ pub unsafe fn pin(obj: *mut u8) {
             *e = (obj as usize, 0);
             t.len += 1;
             // SAFETY: caller contract.
-            unsafe {
-                (*header(obj))
-                    .gc_flags
-                    .fetch_or(FLAG_PINNED, Ordering::Relaxed)
-            };
+            crate::relocate::pin(unsafe { &(*header(obj)).gc_flags });
         }
         e.1 += 1;
     });
@@ -198,7 +194,9 @@ pub fn weak_new(obj: *mut u8) -> *mut u8 {
 /// `cell` must be a live cell from [`weak_new`].
 pub unsafe fn weak_get(cell: *mut u8) -> *mut u8 {
     // SAFETY: caller contract.
-    let w = load_word(unsafe { cell.add(HEADER_SIZE) });
+    let at = unsafe { cell.add(HEADER_SIZE) };
+    // SAFETY: a weak word, precise.
+    let w = unsafe { relocate::load_ref(at.cast(), load_word(at)) };
     // No safepoint between the load and the log: a running mark sees it.
     if w != 0 && concurrent::MARKING.load(Ordering::Relaxed) {
         concurrent::shade(w);

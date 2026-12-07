@@ -34,6 +34,7 @@ void *nabi_gc_alloc_slow(usize size, usize align, unsigned t) {
 void nabi_gc_register_type(unsigned id, const void *t) { (void)id; (void)t; }
 void nabi_gc_register_types(unsigned b, const void *t, usize n) { (void)b; (void)t; (void)n; }
 void nabi_gc_wb_slow(void *o, const void *s, usize n) { (void)o; (void)s; (void)n; }
+void nabi_gc_module_barrier(unsigned b) { (void)b; }
 void nabi_panic_at(NabiStr m, NabiStr at) { _write(2, m.p, (unsigned)m.n); (void)at; exit(101); }
 int nabi_static_init_begin(unsigned char *s, const char *at, usize n) { (void)at; (void)n; if (*s == 0) { *s = 1; return 1; } return 0; }
 void nabi_static_init_end(unsigned char *s) { *s = 2; }

@@ -148,7 +148,11 @@ pub(crate) fn visit_word(out: &mut impl Out, o: *mut u8, off: usize, kind: u32) 
     } else if kind == STRONG_REF {
         push_start(out, load_word(at));
     } else {
-        push_to(out, load_word(at), kind == AMBIGUOUS);
+        let w = load_word(at);
+        if kind == AMBIGUOUS {
+            crate::relocate::hold(w);
+        }
+        push_to(out, w, kind == AMBIGUOUS);
     }
 }
 
@@ -366,7 +370,11 @@ pub(crate) fn scan_children(out: &mut impl Out, o: *mut u8) {
                 }
                 _ => continue,
             };
-            push_to(out, load_word(o.add(off)), !precise);
+            let w = load_word(o.add(off));
+            if !precise {
+                crate::relocate::hold(w);
+            }
+            push_to(out, w, !precise);
         }
     }
 }

@@ -30,6 +30,8 @@ pub struct Mutator {
     /// The owner's TLS slots, published by [`attach`] (null before).
     yield_flag: *const AtomicU8,
     state: *const AtomicU8,
+    /// `nabi_tls_evac_flag`: set while a concurrent evacuation runs.
+    evac: *const AtomicU8,
     stack_top: *const *mut u8,
     /// `nabi_tls_tlab_cursor` / `nabi_tls_tlab_limit` and the medium
     /// range: a collection empties every thread's bump ranges (their
@@ -376,6 +378,7 @@ pub fn register(root: *mut u8, worker_id: u64) -> *mut Mutator {
             next: *WORLD.threads.get(),
             yield_flag: ptr::null(),
             state: ptr::null(),
+            evac: ptr::null(),
             stack_top: ptr::null(),
             tlab: [ptr::null_mut(); 2],
             medium: [ptr::null_mut(); 2],
@@ -409,6 +412,12 @@ pub unsafe fn attach(m: *mut Mutator) {
     unsafe {
         (*m).yield_flag = tls::yield_flag();
         (*m).state = tls::mutator_state();
+        (*m).evac = tls::evac_flag();
+        // No pause runs: the flag is the running evacuation's.
+        tls::evac_flag().store(
+            u8::from(crate::relocate::ACTIVE.load(Ordering::Relaxed)),
+            Ordering::Relaxed,
+        );
         (*m).stack_top = tls::shadow_stack_top();
         (*m).tlab = tls::tlab();
         (*m).medium = tls::medium();
@@ -672,6 +681,22 @@ pub fn for_each_satb(mut f: impl FnMut([*mut usize; 2])) {
         }
     }
     f(tls::satb_log());
+}
+
+/// With the world stopped: set every registered thread's
+/// `nabi_tls_evac_flag` and the caller's to `on`.
+pub fn set_evac_flags(on: bool) {
+    // SAFETY: as in `reset_tlabs`; the flag is atomic.
+    unsafe {
+        let mut m = *WORLD.threads.get();
+        while !m.is_null() {
+            if !(*m).evac.is_null() {
+                (*(*m).evac).store(u8::from(on), Ordering::Relaxed);
+            }
+            m = (*m).next;
+        }
+    }
+    tls::evac_flag().store(u8::from(on), Ordering::Relaxed);
 }
 
 /// With the lock held: end the pause and wake every parked mutator.

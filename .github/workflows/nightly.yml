@@ -430,6 +430,9 @@ jobs:
 
   # Every allocation a collection, and every collection moves the objects
   # it can (evacuation), so a GC ref not rooted across a safepoint fails.
+  # linux-arm64 builds with the loaded-value barrier: its concurrent runs
+  # evacuate while the program runs; linux-x64 keeps the stop-the-world
+  # evacuation.
   gc-stress:
     needs: [plan]
     if: contains(needs.plan.outputs.jobs, ' gc-stress ')
@@ -437,17 +440,17 @@ jobs:
       fail-fast: false
       matrix:
         host:
-          - { name: linux-x64, os: ubuntu-24.04 }
-          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: linux-x64, os: ubuntu-24.04, flags: "" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, flags: " -C gc-load-barrier" }
         shard: [1, 2, 3, 4]
-    name: Test corpus under GC stress (${{ matrix.host.name }}, -O2, ${{ matrix.shard }}/4)
+    name: Test corpus under GC stress (${{ matrix.host.name }}, -O2${{ matrix.host.flags }}, ${{ matrix.shard }}/4)
     runs-on: ${{ matrix.host.os }}
     timeout-minutes: 240
     permissions:
       contents: read
       id-token: write # OIDC -> the sccache role
     env:
-      NABI_TEST_OPT: -O2
+      NABI_TEST_OPT: -O2${{ matrix.host.flags }}
       NABI_TEST_SHARD: ${{ matrix.shard }}/4
       NABIR_GC_STRESS: "50"
       NABIR_GC_EVAC: always

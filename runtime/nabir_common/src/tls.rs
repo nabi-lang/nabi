@@ -186,6 +186,12 @@ pub fn mutator_state() -> &'static AtomicU8 {
     unsafe { &*at(tls_abi::MUTATOR_STATE).cast::<AtomicU8>() }
 }
 
+/// This thread's `nabi_tls_evac_flag` (set by a pause).
+pub fn evac_flag() -> &'static AtomicU8 {
+    // SAFETY: as in `yield_flag`.
+    unsafe { &*at(tls_abi::EVAC_FLAG).cast::<AtomicU8>() }
+}
+
 /// This thread's depth of bracketed `#[no_safepoint]` calls.
 pub fn no_safepoint() -> *mut u8 {
     at(tls_abi::NO_SAFEPOINT)

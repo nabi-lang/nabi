@@ -96,7 +96,7 @@ def build(a, nabic, names):
         if f.endswith(".nabi") and names(name):
             exe = os.path.join(out, name)
             src = os.path.join(BENCH, f)
-            r = subprocess.run([nabic, "-q", "build", src, "-O2", *nabic_args(src), "-o", exe], cwd=ROOT)
+            r = subprocess.run([nabic, "-q", "build", src, "-O2", *nabic_args(src), *a.flags.split(), "-o", exe], cwd=ROOT)
             if r.returncode != 0:
                 print(f"BUILD FAILED: {f}", file=sys.stderr)
                 continue
@@ -192,7 +192,7 @@ def scaling(a, nabic, runs):
     """bench/threads.nabi's work split over 1, 2, 4, 8 threads, best of `runs`."""
     exe = os.path.join(target_dir(a), "bench", "threads")
     os.makedirs(os.path.dirname(exe), exist_ok=True)
-    sh([nabic, "-q", "build", os.path.join(BENCH, "threads.nabi"), "-O2", "-o", exe], cwd=ROOT)
+    sh([nabic, "-q", "build", os.path.join(BENCH, "threads.nabi"), "-O2", *a.flags.split(), "-o", exe], cwd=ROOT)
     out = {}
     for kind in ("cpu", "alloc"):
         for n in SCALING:
@@ -248,7 +248,7 @@ def pauses(a, nabic, runs):
     exes = {}
     for probe in sorted({p for p, _ in PAUSES.values()}):
         exes[probe] = os.path.join(out_dir, probe)
-        sh([nabic, "-q", "build", os.path.join(PAUSE, probe + ".nabi"), "-O2", "-o", exes[probe]], cwd=ROOT)
+        sh([nabic, "-q", "build", os.path.join(PAUSE, probe + ".nabi"), "-O2", *a.flags.split(), "-o", exes[probe]], cwd=ROOT)
     env = dict(os.environ, NABIR_GC_LOG="1")
     for k in ("NABIR_GC_CONCURRENT", "NABIR_GC_EVAC", "NABIR_GC_STRESS", "NABIR_GC_YOUNG"):
         env.pop(k, None)
@@ -366,6 +366,8 @@ def main():
     ap.add_argument("--runs", type=int, default=3, help="best of N (default 3)")
     ap.add_argument("--threshold", type=float, default=3.0, help="regression threshold in %% (default 3)")
     ap.add_argument("--no-record", action="store_true", help="do not append to history.jsonl")
+    ap.add_argument("--flags", default="",
+                    help="more nabic flags for the benchmarks, e.g. '-C gc-load-barrier'")
     ap.add_argument("--target-dir", help="build directory (default: $CARGO_TARGET_DIR, else target/)")
     ap.add_argument("--compile", action="store_true", help="also time hello builds, with an empty cache and a warm one")
     ap.add_argument("--scaling", action="store_true", help="also time bench/threads.nabi on 1, 2, 4, 8 threads")

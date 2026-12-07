@@ -3,7 +3,7 @@
 //! Layout (offsets in bytes):
 //!   0  : `type_id`   u32
 //!   4  : `gc_flags`  u32 (bit 0=MARK, 1=STICKY, 2=PINNED, 3=FORWARDED,
-//!                          4=LARGE, 5=IMMORTAL (unused); 6=UNLOGGED, 7=CARDED
+//!                          4=LARGE, 5=COPYING; 6=UNLOGGED, 7=CARDED
 //!                          are this runtime's write-barrier bits,
 //!                          8=NOMOVE, 9=NOEVAC its evacuation bits,
 //!                          10=SATB, 11=SCANNED a concurrent mark's,
@@ -30,6 +30,9 @@ pub const FLAG_STICKY: u32 = 1 << 1;
 pub const FLAG_PINNED: u32 = 1 << 2;
 pub const FLAG_FORWARDED: u32 = 1 << 3;
 pub const FLAG_LARGE: u32 = 1 << 4;
+/// Collector-internal, one concurrent evacuation: a thread is copying
+/// the object; others wait for `FORWARDED` (or `NOEVAC`).
+pub const FLAG_COPYING: u32 = 1 << 5;
 /// An old (`STICKY`) object not yet in the remembered set.
 ///
 /// Implementation bit (bits 6 and up). The write barrier's fast path tests

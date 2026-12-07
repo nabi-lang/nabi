@@ -506,6 +506,11 @@ impl FnLower<'_, '_> {
     ) -> Func {
         let w = MirTy::Prim(PrimTy::Usize);
         let i32_ = MirTy::Prim(PrimTy::I32);
+        // Whether this module's code has the loaded-value barrier: the
+        // collector evacuates concurrently only if every module's has.
+        let mb = self.c.sym("nabi_gc_module_barrier");
+        let on = Self::imm(i64::from(self.c.load_barrier), K::I32);
+        self.call_sym(mb, &[i32_.clone()], &MirTy::Unit, &[on], None);
         if let Some((base, arr, n)) = list {
             let regs = self.c.sym("nabi_gc_register_types");
             let p = self.word_tmp();

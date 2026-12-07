@@ -150,6 +150,7 @@ pub fn compile(path: &Path, f: &Flags, spec: &TargetSpec) -> Result<Output, Stri
     let copts = nabic_codegen_native::Options {
         opt_level: level,
         overflow_checks: false,
+        load_barrier: false,
         debug: f.debug,
         repl: None,
         fresh_fns: None,
