@@ -54,6 +54,7 @@ pub fn mir_with<'m>(
         return std::borrow::Cow::Borrowed(&module.mir);
     }
     let mut m = module.mir.clone();
+    m.float_reassoc = opts.float_reassoc;
     take_facts(&mut m, &module.facts);
     nabic_diagnostic::time("opt", || nabic_mir::optimize_with(&mut m, opt, memo));
     std::borrow::Cow::Owned(m)

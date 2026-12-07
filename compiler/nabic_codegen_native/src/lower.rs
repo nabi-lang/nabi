@@ -78,6 +78,7 @@ pub(crate) struct How {
 }
 
 /// Module-wide state the functions share.
+#[allow(clippy::struct_excessive_bools)] // independent options, not a state
 pub struct Ctx<'a> {
     pub t: &'a Target,
     /// The compile's source files (panic locations).
@@ -93,6 +94,8 @@ pub struct Ctx<'a> {
     /// symbols (`Lower::gc_tid`).
     pub gc_pkg: Option<&'a str>,
     pub overflow_checks: bool,
+    /// `MirModule::float_reassoc`: a vector loop may sum floats.
+    pub reassoc: bool,
     /// Above `-O0`.
     pub opt: bool,
     /// `-O<level>` (`-Os` / `-Oz`: no vector loops).

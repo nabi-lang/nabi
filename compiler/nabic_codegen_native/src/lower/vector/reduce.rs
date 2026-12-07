@@ -5,7 +5,9 @@ use crate::lower::vector::*;
 
 impl Builder<'_, '_, '_> {
     /// `acc = acc op x` for reduction `acc` (a `p`), `x` the other
-    /// operand: one of its updates, done at the end of the iteration.
+    /// operand: one of its updates, done at the end of the iteration. A
+    /// float `+` / `-` only with `-C float-reassoc`: lanes add in
+    /// another order than the program's.
     pub(crate) fn reduce(
         &mut self,
         acc: LocalId,
@@ -13,7 +15,13 @@ impl Builder<'_, '_, '_> {
         p: PrimTy,
         x: &Operand,
     ) -> Result<(), No> {
-        if !(p.is_signed_int() || p.is_unsigned_int()) || self.accs.iter().any(|a| a.local == acc) {
+        let float = p.is_float()
+            && self.lw.c.reassoc
+            && matches!(op, PrimOp::Add | PrimOp::Sub)
+            && self.isa.bin(VBin::FAdd, self.w);
+        if !(float || p.is_signed_int() || p.is_unsigned_int())
+            || self.accs.iter().any(|a| a.local == acc)
+        {
             return Err(());
         }
         let ty = MirTy::Prim(p);
@@ -66,6 +74,10 @@ impl Builder<'_, '_, '_> {
             });
         }
         for (acc, p, ups) in std::mem::take(&mut self.ups) {
+            if p.is_float() {
+                self.float_sum(acc, &ups)?;
+                continue;
+            }
             let kind = |op: PrimOp| match op {
                 PrimOp::Add | PrimOp::WrappingAdd => 0,
                 PrimOp::Sub | PrimOp::WrappingSub => 1,
@@ -165,6 +177,65 @@ impl Builder<'_, '_, '_> {
         Ok(())
     }
 
+    /// A float sum's updates `acc + x` / `acc - x` (`-C float-reassoc`):
+    /// each lane adds its terms from `-0.0`, which changes no sum (one
+    /// from `+0.0` would turn a sum of `-0.0`s positive), and lanes that
+    /// skip an update add `-0.0`. A term taken off is `-x` (`a - x` is `a + -x`
+    /// in IEEE 754): a lone `acc - x` subtracts it in its lane, others
+    /// flip its sign. Summing the `x`s and taking the sum off instead
+    /// would round a zero to the wrong sign.
+    fn float_sum(&mut self, acc: LocalId, ups: &[Up]) -> Result<(), No> {
+        let sub = matches!(ups, [(PrimOp::Sub, ..)]);
+        let mut delta: Option<VReg> = None;
+        for &(op, x, _, m) in ups {
+            let x = if op == PrimOp::Sub && !sub {
+                let s = self.konst(self.sign())?;
+                self.bin(VBin::Xor, x, s)?
+            } else {
+                x
+            };
+            let x = match m {
+                None => x,
+                // `+0.0` subtracted, `-0.0` added.
+                Some(m) if sub => self.bin(VBin::And, x, m)?,
+                Some(m) => {
+                    let z = self.konst(self.sign())?;
+                    let a = self.bin(VBin::And, x, m)?;
+                    let b = self.bin(VBin::AndNot, z, m)?;
+                    self.bin(VBin::Or, a, b)?
+                }
+            };
+            delta = Some(match delta {
+                None => x,
+                Some(d) => self.bin(VBin::FAdd, d, x)?,
+            });
+        }
+        let x = delta.ok_or(())?;
+        let op = if sub { VBin::FSub } else { VBin::FAdd };
+        if !self.isa.bin(op, self.w) {
+            return Err(());
+        }
+        let a = self.reg()?;
+        let bits = self.sign();
+        self.pre.push(VOp::Const { dst: a, bits });
+        self.pinned.push(a);
+        self.tail.push(VOp::Bin {
+            op,
+            dst: a,
+            a,
+            b: x,
+        });
+        let k = if self.w == 8 { K::F64 } else { K::F32 };
+        self.accs.push(Acc {
+            local: acc,
+            k,
+            lane: k,
+            red: Red::FSum,
+            regs: vec![a],
+        });
+        Ok(())
+    }
+
     /// The block whose lanes mask `m` is: one the builder started with
     /// it.
     pub(crate) fn pred_block(&self, m: Option<VReg>) -> Option<usize> {
@@ -228,7 +299,9 @@ impl Builder<'_, '_, '_> {
                 tail(self, VBin::Add, cnt, cnt, m);
                 vec![pos, neg, cnt, ovf]
             }
-            Red::Count { .. } | Red::MinMax { .. } | Red::Dot { .. } => return Err(()),
+            Red::Count { .. } | Red::MinMax { .. } | Red::Dot { .. } | Red::FSum => {
+                return Err(());
+            }
             Red::Checked { signed: false, .. } => {
                 let pos = acc_reg(self, 0)?;
                 let ovf = acc_reg(self, 0)?;

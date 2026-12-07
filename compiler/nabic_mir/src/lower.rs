@@ -269,6 +269,7 @@ pub fn lower(module: &HirModule, target: &Target) -> MirModule {
         link: crate::Link::default(),
         type_descs,
         plugin: crate::plugin::Plugin::default(),
+        float_reassoc: false,
     };
     let wrappers = fnv.wrappers.borrow();
     crate::plugin::finish(&mut m, module, &|id| wrappers.get(&id).copied());

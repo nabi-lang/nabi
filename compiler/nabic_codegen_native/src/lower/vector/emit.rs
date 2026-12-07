@@ -537,6 +537,21 @@ impl FnLower<'_, '_> {
                         b: V::M(t),
                     });
                 }
+                Red::FSum => {
+                    // The lanes summed in order, then into the
+                    // accumulator: one order of many, which
+                    // `-C float-reassoc` allows.
+                    let o = out.next().expect("a result");
+                    let t = sum(self, o, Bin::Add, None);
+                    self.push(Inst::Bin {
+                        op: Bin::Add,
+                        k,
+                        signed: false,
+                        dst: r,
+                        a: V::M(am),
+                        b: V::M(t),
+                    });
+                }
                 Red::WrapSub => {
                     let o = out.next().expect("a result");
                     let t = sum(self, o, Bin::Add, None);

@@ -70,6 +70,7 @@ impl EmitKind {
 
 /// How to build native code; the target is the compiled module's.
 #[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)] // independent options, not a state
 pub struct BuildOptions {
     /// `0`..`3`, `s` or `z`: `-O<level>`.
     pub opt_level: String,
@@ -113,6 +114,9 @@ pub struct BuildOptions {
     pub incremental: Option<PathBuf>,
     /// `-C icf=yes|no`: fold identical code at link; `None`: in `release`.
     pub icf: Option<bool>,
+    /// `-C float-reassoc`: a vectorized loop may sum floats in another
+    /// order (`MirModule::float_reassoc`).
+    pub float_reassoc: bool,
     /// `--remap-path-prefix` and a release build's own rules
     /// (`SourceMap::set_remap`): in debug info, so in its units' keys.
     pub remap: Vec<(PathBuf, String)>,
@@ -152,6 +156,7 @@ impl Default for BuildOptions {
             subsystem: crate::windows::Subsystem::Console,
             incremental: None,
             icf: None,
+            float_reassoc: false,
             remap: Vec::new(),
         }
     }

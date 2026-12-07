@@ -112,6 +112,9 @@ build options:
   -C overflow-checks[=yes|no]  integer overflow panics (default: on)
   -C icf[=yes|no]              fold identical functions at link (default:
                                on in release, off in debug)
+  -C float-reassoc[=yes|no]    a vectorized loop may add a float sum in
+                               another order, which may round differently
+                               (default: off; sums stay in program order)
   -C target-cpu=<cpu>|native   build for that CPU's features instead of the
                                target's baseline (native: this machine's;
                                x86_64: avx2 vector loops, popcnt / lzcnt /

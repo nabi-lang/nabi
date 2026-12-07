@@ -446,6 +446,10 @@ pub fn codegen_option(a: &mut Args, v: &str) {
         }
         "icf" | "icf=yes" | "icf=on" => a.opts.icf = Some(true),
         "icf=no" | "icf=off" => a.opts.icf = Some(false),
+        "float-reassoc" | "float-reassoc=yes" | "float-reassoc=on" => {
+            a.opts.float_reassoc = true;
+        }
+        "float-reassoc=no" | "float-reassoc=off" => a.opts.float_reassoc = false,
         _ if v.starts_with("target-cpu=") && v.len() > 11 => {
             a.target_cpu = Some(v[11..].to_owned());
         }
@@ -474,7 +478,7 @@ pub fn codegen_option(a: &mut Args, v: &str) {
                         cli::did_you_mean(key, CODEGEN, &[])
                     ),
                     "`-C` takes `overflow-checks[=yes|no]`, `icf[=yes|no]`, \
-                     `target-cpu=<cpu>`, `target-feature=+f1,-f2` or \
+                     `float-reassoc[=yes|no]`, `target-cpu=<cpu>`, `target-feature=+f1,-f2` or \
                      `subsystem=console|windows`",
                 )
             }
@@ -500,9 +504,10 @@ pub fn developer_option(v: &str) {
 const DEVELOPER: [&str; 1] = ["time-passes"];
 
 /// The `-C` keys, for "did you mean".
-const CODEGEN: [&str; 5] = [
+const CODEGEN: [&str; 6] = [
     "overflow-checks",
     "icf",
+    "float-reassoc",
     "target-cpu",
     "target-feature",
     "subsystem",
