@@ -1,7 +1,8 @@
 name: Nightly / Extended targets
 
 # What ci.yml's nightly leaves out: the corpora of the targets no gate host
-# runs (wasm32, the qemu-user Linux targets, i686 Windows, FreeBSD), the
+# runs (wasm32, the qemu-user Linux targets, i686 Windows, FreeBSD,
+# x86_64 Android on an emulator, the iOS simulator), the
 # FreeBSD host archive, the other opt levels, and the GC stress lane. ci.yml's nightly runs -O0 and
 # -O2 on every host; this runs -O1, -O3, -Os and -O2 -g. Also the
 # sanitizer lanes, Miri on the collector, and the coverage report.
@@ -11,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Jobs: all, or some of wasm qemu i686-windows freebsd freebsd-dist opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
+        description: "Jobs: all, or some of wasm qemu i686-windows freebsd freebsd-dist android ios-sim opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
         default: all
       filter:
         description: "NABI_TEST_FILTER: the integration cases to run (empty: all)"
@@ -50,7 +51,7 @@ jobs:
           IN_JOBS: ${{ inputs.jobs }}
         run: |
           jobs=${IN_JOBS:-all}
-          [ "$jobs" = all ] && jobs="wasm qemu i686-windows freebsd freebsd-dist opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
+          [ "$jobs" = all ] && jobs="wasm qemu i686-windows freebsd freebsd-dist android ios-sim opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
           echo "jobs= $jobs " | tee -a "$GITHUB_OUTPUT"
 
   # The three wasm32 targets at -O0 and -O2 under wasmtime and node
@@ -270,6 +271,110 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Build and install the archive with dist/freebsd.sh
         run: scripts/dist/freebsd.sh --out "$RUNNER_TEMP/dist"
+
+  # x86_64-linux-android on a headless emulator (API 29, KVM), each
+  # executable pushed and run over adb (scripts/test/android.sh,
+  # targets/android/adb.sh). The runner image's SDK and NDK.
+  android:
+    needs: [plan]
+    if: contains(needs.plan.outputs.jobs, ' android ')
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: ["-O0", "-O2"]
+    name: Test corpus on an Android emulator (linux-x64, x86_64-linux-android, ${{ matrix.opt }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write # OIDC -> the sccache role
+    env:
+      NABI_TEST_TARGET: x86_64-linux-android
+      NABI_TEST_OPT: ${{ matrix.opt != '-O0' && matrix.opt || '' }}
+      NABI_TEST_CASE_TIMEOUT: "1200"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - name: Configure AWS credentials for sccache writes
+        if: vars.NABI_SCCACHE_ROLE != '' && github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.NABI_SCCACHE_ROLE }}
+          aws-region: us-east-1
+      - name: Set up sccache
+        uses: ./.github/actions/setup-sccache
+      - name: Build the target sysroot with targets/build.sh
+        run: |
+          targets/build.sh "$(rustc -vV | sed -n 's/^host: //p')" "$NABI_TEST_TARGET"
+      - name: Boot the emulator
+        run: scripts/test/android.sh up
+      - name: Run the corpora on the emulator
+        run: |
+          export ADB="$ANDROID_HOME/platform-tools/adb"
+          export NABI_TEST_RUNNER="$PWD/targets/android/adb.sh emulator-5560"
+          scripts/test/filter.sh -p nabic --test main -- "integration::" "differential::" "native::abi::" "native::ffi::"
+      - name: Stop the emulator
+        if: always()
+        run: scripts/test/android.sh down
+
+  # aarch64-apple-ios-sim on an iPhone simulator of the runner's Xcode,
+  # each executable started with `xcrun simctl spawn`
+  # (scripts/test/ios-sim.sh, targets/ios/simrun.sh).
+  ios-sim:
+    needs: [plan]
+    if: contains(needs.plan.outputs.jobs, ' ios-sim ')
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: ["-O0", "-O2"]
+    name: Test corpus on an iOS simulator (macos-arm64, aarch64-apple-ios-sim, ${{ matrix.opt }})
+    runs-on: macos-26
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write # OIDC -> the sccache role
+    env:
+      NABI_TEST_TARGET: aarch64-apple-ios-sim
+      NABI_TEST_OPT: ${{ matrix.opt != '-O0' && matrix.opt || '' }}
+      NABI_TEST_CASE_TIMEOUT: "1200"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the host environment
+        uses: ./.github/actions/setup-host-env
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - name: Configure AWS credentials for sccache writes
+        if: vars.NABI_SCCACHE_ROLE != '' && github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.NABI_SCCACHE_ROLE }}
+          aws-region: us-east-1
+      - name: Set up sccache
+        uses: ./.github/actions/setup-sccache
+      - name: Build the target's runtime with targets/build.sh
+        run: targets/build.sh "$NABI_TEST_TARGET"
+      - name: Boot the simulator
+        run: echo "NABI_IOS_SIM=$(scripts/test/ios-sim.sh up)" >> "$GITHUB_ENV"
+      - name: Run the corpora on the simulator
+        run: |
+          export NABI_TEST_RUNNER="$PWD/targets/ios/simrun.sh $NABI_IOS_SIM"
+          scripts/test/filter.sh -p nabic --test main -- "integration::" "differential::" "native::abi::" "native::ffi::"
+      - name: Delete the simulator
+        if: always()
+        run: scripts/test/ios-sim.sh down
 
   # The opt levels ci.yml's nightly does not run, on one host of each
   # object format the gate builds most (ELF, Mach-O).
@@ -766,7 +871,7 @@ jobs:
   # open; the next passing nightly closes it.
   report:
     name: Report nightly result
-    needs: [plan, wasm, qemu, i686-windows, freebsd, freebsd-dist, opts, gc-stress, timing, fuzz, incr-verify, sanitizers, miri, coverage-build, coverage, coverage-report]
+    needs: [plan, wasm, qemu, i686-windows, freebsd, freebsd-dist, android, ios-sim, opts, gc-stress, timing, fuzz, incr-verify, sanitizers, miri, coverage-build, coverage, coverage-report]
     if: always() && github.event_name == 'schedule' && vars.NABI_NIGHTLY == 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
