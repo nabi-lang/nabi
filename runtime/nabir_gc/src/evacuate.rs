@@ -55,8 +55,10 @@ pub(crate) fn select_candidates() -> bool {
 /// new address in the old header's `gc_word`, `FORWARDED`), rewrite
 /// every precise reference to a moved object, then recompute the
 /// candidates' lines. A survivor stays put if it is pinned, address-
-/// taken (`NOMOVE`), reached through a root or an ambiguous word, or no
-/// free line is left for it.
+/// taken (`NOMOVE`), reached through a root (other than an exact stack
+/// map word) or an ambiguous word, or no free line is left for it.
+/// `NABIR_GC_EVAC=poison`: the old copies' bytes in lines left free are
+/// overwritten with [`POISON`], so a stale pointer reads garbage.
 pub(crate) fn evacuate() {
     let h = heap();
     h.evacuations += 1;
@@ -115,7 +117,9 @@ pub(crate) fn evacuate() {
     }
     if moved > 0 {
         fix_references();
+        fix_roots();
     }
+    let poison = heap().evac_poison && moved > 0;
     for b in 0..nblocks {
         // SAFETY: `b < nblocks`; nothing else touches the table here.
         let m = unsafe { &mut *heap().meta.add(b) };
@@ -138,8 +142,62 @@ pub(crate) fn evacuate() {
             }
         });
         m.used = m.lines.contains(&LIVE);
+        if poison {
+            poison_old(block, &lines, &starts, &m.lines);
+        }
     }
     heap().moved_bytes += moved as u64;
+}
+
+/// The byte the old copies of moved objects are filled with
+/// (`NABIR_GC_EVAC=poison`): a word of it is no address on any target.
+pub(crate) const POISON: u8 = 0xa5;
+
+/// Fill the bytes of the moved objects of the candidate block at
+/// `block` (its lines and starts before the evacuation) that lie in
+/// lines now free with [`POISON`].
+fn poison_old(block: usize, lines: &[u8; LINES], starts: &[u64; GRANULES / 64], now: &[u8; LINES]) {
+    for_each_start(lines, starts, true, |off| {
+        let obj = (block + off) as *mut u8;
+        // SAFETY: an object header of the candidate, untouched since the
+        // copy (lines are only handed out after the pause).
+        let (f, to) = unsafe {
+            let h = &*header(obj);
+            (h.gc_flags.load(Ordering::Relaxed), h.gc_word as usize)
+        };
+        if f & FLAG_FORWARDED == 0 {
+            return;
+        }
+        let end = off + obj_size(to as *mut u8);
+        let mut at = off;
+        while at < end {
+            let next = ((at / LINE_SIZE) + 1) * LINE_SIZE;
+            let stop = next.min(end);
+            if now[at / LINE_SIZE] == FREE {
+                // SAFETY: bytes of the dead old copy, in a free line.
+                unsafe { ptr::write_bytes((block + at) as *mut u8, POISON, stop - at) };
+            }
+            at = stop;
+        }
+    });
+}
+
+/// After the copies and [`fix_references`]: point every exact stack
+/// root word ([`push_exact_root`]) that holds a moved object at its
+/// copy.
+pub(crate) fn fix_roots() {
+    let m = mark();
+    for i in 0..m.moving_len {
+        // SAFETY: `moving_len` addresses of root words of stopped
+        // threads' frames, each holding a live object's start.
+        unsafe {
+            let at = *m.moving.add(i) as *mut usize;
+            let w = at.read();
+            if in_candidate(w) {
+                at.write(forwarded(w));
+            }
+        }
+    }
 }
 
 /// After the copies: rewrite every precise (or weak) reference word of

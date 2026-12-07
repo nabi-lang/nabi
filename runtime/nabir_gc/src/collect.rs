@@ -216,8 +216,14 @@ pub(crate) fn mark_roots(pin: bool) {
     // Roots pin their referents: a root word may be an inline `any`
     // payload, and compiled code / runtime calls derive pointers from
     // rooted values (`str` bytes handed to C, element addresses), so an
-    // object a frame reaches directly never moves.
-    world::for_each_root(|word| push(word as usize, pin));
+    // object a frame reaches directly never moves. Except through an
+    // exact word of a stack map (`MAP_MOVE`): the compiler proved no
+    // pointer derived from it outlives the safepoint, and the code reads
+    // the word again after it.
+    world::for_each_root_word(|word, exact| match exact {
+        Some(at) if pin => push_exact_root(at),
+        _ => push(word, pin),
+    });
 }
 
 /// In a pause: mark from all registered threads' shadow stacks, pinned
@@ -264,6 +270,7 @@ pub(crate) fn mark_sweep(full: bool) {
         let m = mark();
         m.evacuating = false;
         m.pinned_len = 0;
+        m.moving_len = 0;
     }
     let h = heap();
     let live = if full {

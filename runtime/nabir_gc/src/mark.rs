@@ -90,6 +90,33 @@ pub(crate) fn push_to(out: &mut impl Out, word: usize, pin: bool) {
     out.obj(obj);
 }
 
+/// [`push`] of an exact stack root word at `at` (`MAP_MOVE`): when it
+/// holds a block object's start and this collection evacuates, the
+/// object may move and the word is rewritten afterwards; anything else
+/// it holds is pinned as a root's.
+pub(crate) fn push_exact_root(at: *mut usize) {
+    // SAFETY: `at` is a live root word of a stopped thread's frame.
+    let word = unsafe { at.read() };
+    let v = view();
+    if !v.evacuating || word < v.base || word >= v.base + v.nblocks * BLOCK_SIZE {
+        return push(word, true);
+    }
+    let Some(obj) = object_in::<false>(word, !v.full, true) else {
+        return;
+    };
+    if obj as usize != word {
+        return push(word, true);
+    }
+    let m = mark();
+    append(
+        &mut m.moving,
+        &mut m.moving_len,
+        &mut m.moving_cap,
+        at as usize,
+    );
+    Main.obj(obj);
+}
+
 /// [`push`] of a precise reference to an object's start (a `GcRef`
 /// word, a boxed `any` payload). A minor collection takes a young
 /// object in an unparsed block as it is: it sets the object's start bit

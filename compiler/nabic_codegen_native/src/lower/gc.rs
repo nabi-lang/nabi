@@ -739,6 +739,7 @@ impl FnLower<'_, '_> {
         let caller = self.f.params.last().filter(|_| self.f.facts.track_caller);
         let mut roots: Vec<Mem> = Vec::new();
         let mut slots = Vec::new();
+        let mut exact = Vec::new();
         for (local, offsets) in self.f.locals.iter().zip(words) {
             // A read-only array is read where it is (`read_only`); an
             // in-place parameter or result is the caller's.
@@ -760,10 +761,15 @@ impl FnLower<'_, '_> {
                 let size = self.c.t.size_align(&local.ty).0;
                 self.push(Inst::Zero { dst: m, size });
             }
-            roots.extend(offsets.into_iter().map(|o| m.at(o)));
-            if let Mem::Frame(s, _) = m {
+            if let Mem::Frame(s, o) = m {
                 slots.push(s);
+                for (w, e) in t.root_kinds(&local.ty) {
+                    if e {
+                        exact.push((s, o + w));
+                    }
+                }
             }
+            roots.extend(offsets.into_iter().map(|o| m.at(o)));
         }
         // A hot build links the frame of a function holding a hot type
         // even with no roots: the hot runtime finds it there.
@@ -787,10 +793,16 @@ impl FnLower<'_, '_> {
             }
             roots.push(at);
         }
+        // A stack map needs every root word in this frame; a hot build's
+        // frame lists them for the hot runtime.
+        self.maps = crate::maps::on(self.c.t)
+            && self.c.hot.is_none()
+            && roots.iter().all(|r| matches!(r, Mem::Frame(..)));
         let wb = self.pw() / 8;
         let w = self.word();
         let n = roots.len() as u32;
-        let frame = self.out.slot(wb * (2 + n.max(1)), wb);
+        let words = n.max(1);
+        let frame = self.out.slot(wb * (2 + words), wb);
         let top = self.tls(tls_abi::SHADOW_STACK_TOP);
         self.push(Inst::Mov {
             k: w,
@@ -814,6 +826,9 @@ impl FnLower<'_, '_> {
         });
         self.gc_frame = Some((frame, top));
         self.out.gc_frame = Some((frame, slots));
+        if self.maps {
+            self.out.gc_maps = Some(exact);
+        }
         let rooted = self.rooted.clone();
         self.deaths = nabic_mir::deaths(self.f, |l| rooted.contains(&l.0));
         if self.c.opt {
@@ -893,6 +908,9 @@ impl FnLower<'_, '_> {
         }
     }
 
+    /// A root's death: cleared, so no collection keeps what it held. A
+    /// stack map drops the clears of roots it lists only where live
+    /// (`maps::frame`).
     pub(crate) fn clear(&mut self, l: LocalId) {
         if let Some(m) = self.local_mem(l) {
             let size = self.c.t.size_align(&self.local_ty(l)).0;

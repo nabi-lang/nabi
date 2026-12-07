@@ -62,7 +62,8 @@
 //! one only retains and pins the object it hits.
 //!
 //! Debug knobs (read once): `NABIR_GC_STRESS=N` (a collection every `N`
-//! runtime allocations, every 8th full), `NABIR_GC_EVAC=always`,
+//! runtime allocations, every 8th full), `NABIR_GC_EVAC=always`
+//! (`poison`: also every stress collection full, old copies poisoned),
 //! `NABIR_GC_WORKERS=N` (parallel markers),
 //! `NABIR_GC_CONCURRENT=always|off`, `NABIR_GC_CONCURRENT_EVAC=off`,
 //! `NABIR_GC_STATS=1`, `NABIR_GC_LOG=1`
@@ -341,6 +342,10 @@ struct Heap {
     /// `NABIR_GC_EVAC=always`: every full collection evacuates every block
     /// it may (tests); otherwise only when fragmented.
     evac_always: bool,
+    /// `NABIR_GC_EVAC=poison`: `evac_always`, every stress collection
+    /// full, and the old copies of moved objects poisoned
+    /// ([`evacuate::POISON`]).
+    evac_poison: bool,
     /// `NABIR_GC_CONCURRENT`: whether full collections mark concurrently.
     concurrent: Concurrent,
     /// A concurrent mark runs: refills hand out `BLACK` lines.
@@ -462,6 +467,7 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     los: ptr::null_mut(),
     los_count: 0,
     evac_always: false,
+    evac_poison: false,
     concurrent: Concurrent::Auto,
     marking: false,
     los_mark_head: ptr::null_mut(),
@@ -532,6 +538,11 @@ struct Mark {
     pinned: *mut usize,
     pinned_len: usize,
     pinned_cap: usize,
+    /// Addresses of exact stack root words (`MAP_MOVE`) whose object
+    /// may move: an evacuation rewrites them ([`evacuate::fix_roots`]).
+    moving: *mut usize,
+    moving_len: usize,
+    moving_cap: usize,
     /// Addresses of the `WEAK_REF` words of the scanned objects.
     weak: *mut usize,
     weak_len: usize,
@@ -563,6 +574,9 @@ static MARK: Global<Mark> = Global(UnsafeCell::new(Mark {
     pinned: ptr::null_mut(),
     pinned_len: 0,
     pinned_cap: 0,
+    moving: ptr::null_mut(),
+    moving_len: 0,
+    moving_cap: 0,
     weak: ptr::null_mut(),
     weak_len: 0,
     weak_cap: 0,
@@ -663,6 +677,7 @@ pub fn moved_bytes() -> u64 {
 )]
 mod tests {
     use super::*;
+    use nabir_common::gc_abi::{MAP_MOVE, MAP_RELOAD, MAP_RUN_SHIFT, MAP_VERSION};
     use std::collections::VecDeque;
 
     #[repr(C)]
@@ -727,6 +742,7 @@ mod tests {
         minor_collection_keeps_logged_children();
         minor_collection_scans_dirty_cards();
         evacuation_moves_objects_and_fixes_references();
+        stack_map_words_move_or_pin();
         sum_payloads_scan_the_active_variant();
         concurrent_mark_keeps_the_snapshot();
         concurrent_allocation_is_not_fragmentation();
@@ -1619,6 +1635,68 @@ mod tests {
             *top = ptr::null_mut();
         }
         heap().evac_always = false;
+    }
+
+    /// A stack-map frame (`gc_abi::STACK_MAP`): only the words of the
+    /// site the frame is stopped at are roots; an exact one (`MAP_MOVE`)
+    /// lets its object move and is rewritten, a plain one pins; poisoned
+    /// old copies read `POISON`.
+    #[allow(clippy::cast_ptr_alignment)] // frame words are word-aligned
+    fn stack_map_words_move_or_pin() {
+        let leaf = USER_TYPE_BASE + 1;
+        heap().evac_always = true;
+        heap().evac_poison = true;
+        let base = live_bytes();
+        // Frame words: 0 prev, 1 tag, 2 map, 3 site, 4..=7 roots.
+        // Site 0: word 4 exact, words 5 and 6 (a run) pinned. Site 1:
+        // word 7 exact only.
+        let mv = MAP_MOVE | MAP_RELOAD;
+        #[rustfmt::skip]
+        let map: [u16; 12] = [
+            MAP_VERSION, 2, 4, 9,
+            2, 4, mv, 5, MAP_RELOAD | (1 << MAP_RUN_SHIFT),
+            1, 7, mv,
+        ];
+        let objs: [*mut u8; 4] = core::array::from_fn(|_| alloc(24, 8, leaf));
+        for (i, o) in objs.iter().enumerate() {
+            set(*o, 16, 0x100 + i);
+        }
+        // SAFETY: an eight-word frame, unlinked before it dies.
+        unsafe {
+            let mut frame = [0usize; 8];
+            frame[1] = !0;
+            frame[2] = map.as_ptr() as usize;
+            for (i, o) in objs.iter().enumerate() {
+                frame[4 + i] = *o as usize;
+            }
+            let top = nabir_common::tls::shadow_stack_top();
+            *top = frame.as_mut_ptr().cast();
+            collect();
+            let f = core::ptr::read_volatile(&raw const frame);
+            // The exact word moved, its old copy poisoned (or its
+            // pages given back).
+            assert_ne!(f[4], objs[0] as usize);
+            assert_eq!(word(f[4] as *mut u8, 16), 0x100);
+            assert!(matches!(*objs[0].add(16), evacuate::POISON | 0));
+            // The run pinned in place.
+            assert_eq!(f[5..7], [objs[1] as usize, objs[2] as usize]);
+            assert_eq!(word(objs[2], 16), 0x102);
+            // Word 7 is no root at site 0.
+            assert_eq!(object_in::<false>(objs[3] as usize, false, true), None);
+            assert_eq!(live_bytes(), base + 3 * 24);
+            core::ptr::write_volatile(&raw mut frame[1], !1);
+            core::ptr::write_volatile(&raw mut frame[7], f[4]);
+            collect();
+            let g = core::ptr::read_volatile(&raw const frame);
+            assert_ne!(g[7], f[4]);
+            assert_eq!(word(g[7] as *mut u8, 16), 0x100);
+            assert_eq!(live_bytes(), base + 24);
+            *top = ptr::null_mut();
+        }
+        collect();
+        assert_eq!(live_bytes(), base);
+        heap().evac_always = false;
+        heap().evac_poison = false;
     }
 
     /// A concurrent mark (held off by the test, so the stores below

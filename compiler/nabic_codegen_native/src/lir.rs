@@ -469,6 +469,10 @@ pub struct Func {
     pub files: Vec<(u32, u32, u32)>,
     /// The shadow-stack frame's slot and the slots it roots.
     pub gc_frame: Option<(Slot, Vec<Slot>)>,
+    /// The frame is described by a stack map (`maps`), not by its list
+    /// of root words: the root words that are exact (`GcRef`s, which a
+    /// collection may move), as `(slot, offset)`.
+    pub gc_maps: Option<Vec<(Slot, u32)>>,
     /// Labels of rarely run blocks (slow paths of polls, allocation,
     /// barriers).
     pub cold: Vec<Label>,
@@ -608,6 +612,7 @@ impl Func {
             lines: self.lines,
             files: self.files.clone(),
             gc_frame: self.gc_frame.clone(),
+            gc_maps: self.gc_maps.clone(),
             cold: self.cold.clone(),
             byref: self.byref.clone(),
             caps: self.caps.clone(),

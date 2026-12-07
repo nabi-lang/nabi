@@ -610,7 +610,8 @@ fn collect_if(stressed: bool, want: usize) {
         let full = h.old_bytes >= h.full_at
             || h.old_lines * LINE_SIZE >= h.full_lines_at
             || (over && limited)
-            || (stressed && (h.allocs / h.stress) % 8 == 0 && h.since_full >= h.old_bytes / 16);
+            || (stressed && (h.allocs / h.stress) % 8 == 0 && h.since_full >= h.old_bytes / 16)
+            || (stressed && h.evac_poison);
         if full {
             h.since_full = 0;
         }
@@ -637,7 +638,9 @@ pub(crate) fn configure(h: &mut Heap) {
     h.phases.epoch = now_ns();
     h.stress = env_num(c"NABIR_GC_STRESS", false).unwrap_or(0);
     h.young = env_num(c"NABIR_GC_YOUNG", true).map_or(0, |n| n as usize);
-    h.evac_always = env_choice(c"NABIR_GC_EVAC", "always").is_some();
+    let evac = env_choice(c"NABIR_GC_EVAC", "always|poison");
+    h.evac_always = evac.is_some();
+    h.evac_poison = evac == Some("poison");
     relocate::configure();
     h.concurrent = match env_choice(c"NABIR_GC_CONCURRENT", "auto|always|off") {
         Some("always") => Concurrent::Always,

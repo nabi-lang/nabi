@@ -28,7 +28,7 @@ const MIN_RUN: u32 = 3;
 const MIN_DESC: usize = 2;
 
 /// Instructions of `f` replaced: by index, what goes in their place.
-pub struct Runs(HashMap<usize, Vec<Inst>>);
+pub struct Runs(pub(crate) HashMap<usize, Vec<Inst>>);
 
 impl Runs {
     /// What to emit for instruction `n`: `None` to emit it as it is.
@@ -62,6 +62,11 @@ pub fn frame_from(
     gone: &dyn Fn(Slot) -> bool,
     min: usize,
 ) -> Option<Runs> {
+    if f.gc_maps.is_some() {
+        if let Some(r) = crate::maps::frame(obj, f, off, word, gone) {
+            return Some(r);
+        }
+    }
     // A hot build's frame says where its `FrameInfo` is: always a
     // descriptor, the word before it pointing there (or 0).
     let info = obj.hot_frames.get(&f.sym).copied();
@@ -232,7 +237,7 @@ pub fn frame_from(
 /// The roots lowering clears before linking the frame (`Zero`s back
 /// from `at - 1`, between them only clears of the roots' cached copies)
 /// cleared at the first of them, adjacent ones as one range.
-fn zeros(
+pub(crate) fn zeros(
     f: &Func,
     at: usize,
     off: &[u32],

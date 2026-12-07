@@ -98,6 +98,17 @@ impl Em<'_> {
                 // Straight into the register (kept zero-extended).
                 Some(a) if a.fp => self.load_fp(a.reg, *src, *k),
                 Some(a) => self.load(a.reg, *src, *k, false),
+                // A constant into a frame word (stack-map sites, root
+                // clears): one `mov m, imm32`.
+                None if matches!((src, dst), (V::I(c), Mem::Frame(s, o))
+                    if matches!(k, K::I32 | K::I64) && i32::try_from(*c).is_ok()
+                        && !self.waits.contains_key(&(*s, *o))) =>
+                {
+                    let V::I(c) = *src else { unreachable!() };
+                    let rm = self.mem(*dst, R11);
+                    self.wrote(*dst, k.size());
+                    self.a.mov_mi(sz(*k), rm, c as i32);
+                }
                 None => {
                     let r = self.reg(*src, *k, false, &[]);
                     self.store(r, *dst, *k);

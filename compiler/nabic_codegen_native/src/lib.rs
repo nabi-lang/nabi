@@ -19,6 +19,7 @@ mod isa;
 mod lines;
 mod lir;
 mod lower;
+mod maps;
 mod module;
 mod obj;
 mod plugin;

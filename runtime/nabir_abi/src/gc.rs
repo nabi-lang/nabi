@@ -65,3 +65,30 @@ pub const SUM_DESC_SHIFT: u32 = 8;
 pub const TABLE_ARRAY: u32 = 0x8000;
 /// `any` tag bit: the payload word is a box reference, not the value.
 pub const ANY_BOXED: u32 = 1 << 31;
+
+/// Shadow-stack frame `count` bit of a frame described by a stack map.
+///
+/// The frame is `{ prev, !site, map }`: its count word holds the
+/// complement of the safepoint it is stopped at (all ones at site 0,
+/// so the bit is set), `map` the address of the function's map. No
+/// root list is that long.
+///
+/// A map is `u16`s: `[version, nsites, at[nsites]]`, then the lists
+/// `at` points to (in `u16`s from the map's start). A list is a count
+/// and that many entries of two `u16`s: a word's offset from the frame
+/// in words (signed), and its `MAP_*` flags with the run length less
+/// one above `MAP_RUN_SHIFT` (the words after it, same flags).
+pub const STACK_MAP: usize = 1 << (usize::BITS - 1);
+/// The map format [`STACK_MAP`] frames point to.
+pub const MAP_VERSION: u16 = 1;
+/// An exact word: an object's start or null. The collector may move
+/// the object and rewrite the word. Without it the word pins whatever
+/// it points into.
+pub const MAP_MOVE: u16 = 1 << 0;
+/// Compiled code reads the word again after the safepoint before any
+/// use of it: what the collector writes there is what it sees.
+pub const MAP_RELOAD: u16 = 1 << 1;
+/// Flag bits a reader must know; others make the map unreadable.
+pub const MAP_FLAGS: u16 = MAP_MOVE | MAP_RELOAD;
+/// Where an entry's run length less one starts.
+pub const MAP_RUN_SHIFT: u16 = 8;

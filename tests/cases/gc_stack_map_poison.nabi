@@ -1,0 +1,77 @@
+// run-env: NABIR_GC_STRESS=1
+// run-env: NABIR_GC_EVAC=poison
+// expect-exit: 0
+// expect-stdout:
+// boxes 4950 4950
+// lists 300 [0, 1, 2] [97, 98, 99]
+// pairs 100 a-99 b-99
+// strs 1000 s-0 s-999
+// deep 465
+
+// Stack roots exact in the stack map move: every allocation collects,
+// every collection is full and moves what it may, and the old copies
+// are overwritten. References held in locals, in registers across
+// calls, passed down, returned, and kept in loops all read what they
+// held before.
+use bare::gc::GcPtr;
+
+struct Pair { a: str; b: str; }
+
+#[inline(never)]
+fn boxed(i: i64) -> GcPtr<i64> { GcPtr::new(i) }
+
+#[inline(never)]
+fn sum(xs: List<GcPtr<i64>>) -> i64 {
+    let s = 0i64;
+    for x in xs { s += x.get(); }
+    s
+}
+
+#[inline(never)]
+fn fill(l: List<i64>, n: i64) {
+    for i in 0..n { l.push(i); }
+}
+
+#[inline(never)]
+fn pair(i: i64) -> Pair { Pair { a: f"a-{i}", b: f"b-{i}" } }
+
+#[inline(never)]
+fn depth(n: i64, acc: GcPtr<i64>) -> i64 {
+    if n == 0 { return acc.get(); }
+    let here = GcPtr::new(acc.get() + n);
+    let r = depth(n - 1, here);
+    // `acc` lived across the call: it reads its own value still.
+    r + acc.get() - acc.get()
+}
+
+fn main() {
+    let bs: List<GcPtr<i64>> = [];
+    let total = 0i64;
+    for i in 0..100 {
+        let b = boxed(i);
+        bs.push(b);
+        total += b.get();
+    }
+    println(f"boxes {total} {sum(bs)}");
+
+    let ls: List<List<i64>> = [];
+    for _ in 0..3 {
+        let l: List<i64> = [];
+        fill(l, 100);
+        ls.push(l);
+    }
+    let n = 0;
+    for l in ls { n += l.len(); }
+    println(f"lists {n} {ls[0][0:3]:?} {ls[2][97:]:?}");
+
+    let ps: List<Pair> = [];
+    for i in 0..100 { ps.push(pair(i)); }
+    let last = ps[99];
+    println(f"pairs {ps.len()} {last.a} {last.b}");
+
+    let ss: List<str> = [];
+    for i in 0..1000 { ss.push(f"s-{i}"); }
+    println(f"strs {ss.len()} {ss[0]} {ss[999]}");
+
+    println(f"deep {depth(30, GcPtr::new(0i64))}");
+}

@@ -19,6 +19,7 @@ use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use nabir_common::gc_abi::{MAP_FLAGS, MAP_MOVE, MAP_RUN_SHIFT, MAP_VERSION, STACK_MAP};
 use nabir_common::sys;
 #[cfg(target_os = "none")]
 use nabir_common::sys::libc;
@@ -715,10 +716,20 @@ pub fn resume() {
     broadcast();
 }
 
-/// With the world stopped: call `f` with the address of every root word
-/// of every registered thread (shadow-stack slots, spawn roots).
-#[allow(clippy::cast_ptr_alignment)] // frames and slots are word-aligned
+/// With the world stopped: call `f` with every root word of every
+/// registered thread (shadow-stack slots, spawn roots, statics).
 pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
+    for_each_root_word(|w, _| f(w as *mut u8));
+}
+
+/// With the world stopped: call `f` with every root word of every
+/// registered thread (shadow-stack slots, spawn roots, statics).
+///
+/// An exact one (`MAP_MOVE` of a stack map) comes with its address: it holds
+/// an object's start or null, and the collector may move the object
+/// and rewrite the word. Any other word pins what it points into.
+#[allow(clippy::cast_ptr_alignment)] // frames and slots are word-aligned
+pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
     #[repr(C)]
     struct Frame {
         prev: *mut Frame,
@@ -727,7 +738,9 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
         // of `n` words as `(n << 1) | 1` and the first's address. A
         // count of 0: one slot, the address of a static descriptor, a
         // `u16` count and the entries in `u16`s, each address as its
-        // offset from the frame in words, doubled.
+        // offset from the frame in words, doubled. With `STACK_MAP` set:
+        // the site's complement, and one slot, the map's address
+        // (`gc_abi::STACK_MAP`).
     }
     // SAFETY: every frame on a stopped thread's chain was linked by
     // compiled code and stays live until its function returns, which
@@ -737,28 +750,57 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
         let mut m = *WORLD.threads.get();
         while !m.is_null() {
             if !(*m).root.is_null() {
-                f((*m).root);
+                f((*m).root as usize, None);
             }
             if !(*m).stack_top.is_null() {
                 let mut fr = (*(*m).stack_top).cast::<Frame>();
                 while !fr.is_null() {
                     // Slots read as pointers: they keep their provenance
                     // (Miri), and a tag is only ever tested by its address.
-                    let slots = fr.add(1).cast::<*const usize>();
+                    let slots = fr.add(1).cast::<*mut usize>();
+                    let word = |w: i16| fr.cast::<usize>().offset(isize::from(w));
+                    if (*fr).count & STACK_MAP != 0 {
+                        let map = (*slots).cast::<u16>().cast_const();
+                        let n = usize::from(*map.add(1));
+                        if *map != MAP_VERSION || n == 0 {
+                            nabir_common::fatal(b"fatal error: a stack map of an unknown version");
+                        }
+                        let site = !(*fr).count;
+                        if site >= n {
+                            nabir_common::fatal(
+                                b"fatal error: a frame stopped at no site of its map",
+                            );
+                        }
+                        let list = map.add(usize::from(*map.add(2 + site)));
+                        for e in 0..usize::from(*list) {
+                            let (off, fl) = (*list.add(1 + 2 * e), *list.add(2 + 2 * e));
+                            if fl & !MAP_FLAGS & ((1 << MAP_RUN_SHIFT) - 1) != 0 {
+                                nabir_common::fatal(
+                                    b"fatal error: a stack map flag of a later format",
+                                );
+                            }
+                            let first = word(off as i16);
+                            for k in 0..=usize::from(fl >> MAP_RUN_SHIFT) {
+                                let at = first.add(k);
+                                f(*at, (fl & MAP_MOVE != 0).then_some(at));
+                            }
+                        }
+                        fr = (*fr).prev;
+                        continue;
+                    }
                     if (*fr).count == 0 {
                         let desc = (*slots).cast::<u16>();
-                        let word = |e: u16| fr.cast::<usize>().offset(isize::from(e as i16 >> 1));
                         let mut at = 1;
                         while at <= usize::from(*desc) {
                             let entry = *desc.add(at);
                             let (len, first) = if entry & 1 == 0 {
-                                (1, word(entry))
+                                (1, word(entry as i16 >> 1))
                             } else {
                                 at += 1;
-                                (entry >> 1, word(*desc.add(at)))
+                                (entry >> 1, word(*desc.add(at) as i16 >> 1))
                             };
                             for k in 0..usize::from(len) {
-                                f(*first.add(k) as *mut u8);
+                                f(*first.add(k), None);
                             }
                             at += 1;
                         }
@@ -769,7 +811,7 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
                     while at < (*fr).count {
                         let entry = *slots.add(at);
                         if entry.addr() & 1 == 0 {
-                            f(*entry as *mut u8);
+                            f(*entry, None);
                             at += 1;
                             continue;
                         }
@@ -777,7 +819,7 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
                         let entry = entry.addr();
                         let first = *slots.add(at + 1);
                         for k in 0..entry >> 1 {
-                            f(*first.add(k) as *mut u8);
+                            f(*first.add(k), None);
                         }
                         at += 2;
                     }
@@ -788,10 +830,10 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
         }
         let g = &*GLOBAL_ROOTS.0.get();
         for i in 0..g.len {
-            f(*(*g.words.add(i)) as *mut u8);
+            f(*(*g.words.add(i)), None);
         }
     }
-    crate::modules::for_each_root(&mut f);
+    crate::modules::for_each_root(&mut |w| f(w as usize, None));
 }
 
 /// Addresses of words outside any stack that hold GC references
