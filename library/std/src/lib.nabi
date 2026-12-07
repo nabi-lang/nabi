@@ -1,4 +1,5 @@
 //! std: the target-dependent tier. fs, net, time, thread (OS), env,
+//! js (the JS host of wasm32-unknown-unknown: its functions, fetch),
 //! backtrace (the call stack, captured),
 //! process, path, panic (the panic hook), random (the OS random source),
 //! nabion (the NABION data format), notebook (`nabi jupyter` display
@@ -9,6 +10,7 @@
 pub mod backtrace;
 pub mod env;
 pub mod fs;
+pub mod js;
 pub mod nabion;
 pub mod net;
 pub mod notebook;

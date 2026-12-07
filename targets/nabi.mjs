@@ -5,19 +5,33 @@
 // so at its end at once), clocks to `Date.now` / `performance.now`, randomness
 // to `crypto.getRandomValues`; every other import fails with ENOSYS, so
 // files, sockets and the rest are `IoErrorKind::Unsupported`. The
-// runtime's own `nabi` import `time_zone` gives `TimeZone::local()` the
-// zone `Intl` and `Date` report.
+// runtime's own `nabi` imports give `TimeZone::local()` the zone `Intl`
+// and `Date` report, and `std::js` its calls: the JS functions given as
+// `functions` (a name to a function of one string that returns a value
+// or a promise of one) and `fetch`.
 //
-// The module is a reactor: `main` runs the program, and the runtime
-// stays up after it for the module's other exports, its
-// `#[export_name("x")] extern "C" fn`s (numbers in and out, 64-bit
-// integers as BigInt; other values through linear memory).
+// `run` and `app.run()` drive the program on the event loop where the
+// engine has JSPI (`WebAssembly.Suspending`): a sleep, an executor with
+// nothing to run until a timer, and an await on a JS call give the
+// thread back to the page, and the program resumes from the timer or
+// the promise. Without JSPI, and in `app.main()`, the program runs to
+// its end in one call: a sleep blocks (`Atomics.wait` where the thread
+// may block, a busy wait on a browser's main thread), and `std::js`
+// calls fail with `Unsupported`.
+//
+// The module is a reactor: the runtime stays up after the program for
+// the module's other exports, its `#[export_name("x")] extern "C" fn`s
+// (numbers in and out, 64-bit integers as BigInt; other values through
+// linear memory), which run synchronously. `imports` adds import
+// modules for the program's `#[link(wasm_import_module = "m")]` externs.
 //
 //   import { run, load } from "./nabi.mjs";
 //   const code = await run(fetch("app.wasm"), { args: ["app"] });
 //
-//   const app = await load(fetch("app.wasm"));
-//   const code = app.main();
+//   const app = await load(fetch("app.wasm"), {
+//     functions: { title: (s) => (document.title = s) },
+//   });
+//   const code = await app.run();
 //   app.exports.add(2, 3);
 //
 //   node nabi.mjs app.wasm [args..]     (the environment is node's)
@@ -41,6 +55,57 @@ function consoleWriter() {
     line[i] = parts.pop();
     for (const p of parts) (i === 0 ? console.log : console.error)(p);
   };
+}
+
+/// Whether the engine can suspend a wasm call on a promise (JSPI), so
+/// `run` gives the event loop the thread while the program waits.
+export const canSuspend =
+  typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
+
+// A rejection or a thrown value as one line of text.
+function message(e) {
+  return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+}
+
+// A timer's delay in ms for `ns` (setTimeout takes at most 2^31 - 1).
+const delay = (ns) => Math.min(2147483647, Math.max(0, Math.ceil(ns / 1e6)));
+
+// An import wrapped in `WebAssembly.Suspending` traps when called
+// outside `WebAssembly.promising`, even to return a plain value. The
+// gate, a small module, calls `poll` / `wait` through the wrapper while
+// its global `live` is set (in `run()`), else directly (`main()`, the
+// other exports). Its sections are each under 128 bytes.
+//
+//   (import "h" "a" (func $sp (param i32 i32 i32 i32) (result i32)))
+//   (import "h" "b" (func $pp (param i32 i32 i32 i32) (result i32)))
+//   (import "h" "c" (func $sw (param i64 i32 i32) (result i32)))
+//   (import "h" "d" (func $pw (param i64 i32 i32) (result i32)))
+//   (import "h" "g" (global $live (mut i32)))
+//   (func (export "p") (param i32 i32 i32 i32) (result i32)
+//     (if (result i32) (global.get $live)
+//       (then (call $sp (local.get 0) .. (local.get 3)))
+//       (else (call $pp (local.get 0) .. (local.get 3)))))
+//   (func (export "w") (param i64 i32 i32) (result i32) ...)
+function suspendGate(poll, wait) {
+  const sec = (id, ...b) => [id, b.length, ...b];
+  const imp = (name, kind, ...rest) => [1, 0x68, 1, name.charCodeAt(0), kind, ...rest];
+  const body = (n, f) => {
+    const args = Array.from({ length: n }, (_, i) => [0x20, i]).flat();
+    const b = [0, 0x23, 0, 0x04, 0x7f, ...args, 0x10, f, 0x05, ...args, 0x10, f + 1, 0x0b, 0x0b];
+    return [b.length, ...b];
+  };
+  const bytes = new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...sec(1, 2, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f, 0x60, 3, 0x7e, 0x7f, 0x7f, 1, 0x7f),
+    ...sec(2, 5, ...imp("a", 0, 0), ...imp("b", 0, 0), ...imp("c", 0, 1), ...imp("d", 0, 1), ...imp("g", 3, 0x7f, 1)),
+    ...sec(3, 2, 0, 1),
+    ...sec(7, 2, 1, 0x70, 0, 4, 1, 0x77, 0, 5),
+    ...sec(10, 2, ...body(4, 0), ...body(3, 2)),
+  ]);
+  const live = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+  const h = { a: new WebAssembly.Suspending(poll), b: poll, c: new WebAssembly.Suspending(wait), d: wait, g: live };
+  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { h });
+  return { poll: exports.p, wait: exports.w, live };
 }
 
 // Block for `ms`: `Atomics.wait` where the thread may block (node, a
@@ -127,16 +192,29 @@ export function localZone(now = Date.now()) {
 }
 
 /// Instantiate `wasm` (bytes, a `WebAssembly.Module`, or a `Response` /
-/// promise of one) and run its `main`: the exit code.
+/// promise of one) and run its program on the event loop: the exit code.
 export async function run(wasm, opts) {
-  return (await load(wasm, opts)).main();
+  return (await load(wasm, opts)).run();
 }
 
-/// Instantiate `wasm` and initialize it: `{ exports, main }`. `main()`
-/// runs the program: its exit code (an exit or a failure included). An
+/// Instantiate `wasm` and initialize it: `{ exports, main, run }`.
+/// `run()` runs the program on the event loop (where the engine has
+/// JSPI): a promise of its exit code (an exit or a failure included).
+/// `main()` runs it in one call: its exit code. One run at a time. An
 /// export that exits or traps throws.
-export async function load(wasm, { args = ["main"], env = {}, write = consoleWriter(), stdin = new Uint8Array(0) } = {}) {
+export async function load(
+  wasm,
+  {
+    args = ["main"],
+    env = {},
+    write = consoleWriter(),
+    stdin = new Uint8Array(0),
+    functions = {},
+    imports = {},
+  } = {},
+) {
   const enc = new TextEncoder();
+  const dec = new TextDecoder();
   const input = typeof stdin === "string" ? enc.encode(stdin) : stdin;
   let inputAt = 0;
   const argv = args.map((a) => enc.encode(a + "\0"));
@@ -255,19 +333,148 @@ export async function load(wasm, { args = ["main"], env = {}, write = consoleWri
         if (at < wake) [best, wake] = [i, at];
       }
       if (best < 0) return ENOSYS;
-      sleep(wake - t);
-      const ev = new Uint8Array(memory.buffer, events, 32);
-      ev.fill(0);
-      view().setBigUint64(events, view().getBigUint64(subs + 48 * best, true), true);
-      view().setUint32(nevents, 1, true);
-      return 0;
+      const fired = () => {
+        const ev = new Uint8Array(memory.buffer, events, 32);
+        ev.fill(0);
+        view().setBigUint64(events, view().getBigUint64(subs + 48 * best, true), true);
+        view().setUint32(nevents, 1, true);
+        return 0;
+      };
+      if (!live || wake <= t) {
+        sleep(wake - t);
+        return fired();
+      }
+      return suspend((resume) => setTimeout(() => resume(fired()), delay((wake - t) * 1e6)));
+    },
+  };
+
+  // `std::js`'s calls, each a promise the host numbers. `live`: in
+  // `run()` with JSPI and not suspended, where an import may return a
+  // promise to suspend the program on; `settled`: the ids settled since
+  // the program last looked; `onSettle`: ends the program's current wait.
+  let live = false;
+  const setLive = (v) => {
+    live = v;
+    if (gate) gate.live.value = v ? 1 : 0;
+  };
+  let running = false;
+  const ops = new Map();
+  let nextOp = 1;
+  let settled = [];
+  let onSettle = null;
+  const finish = (id, state, text, data = new Uint8Array(0)) => {
+    const op = ops.get(id);
+    if (op?.state !== 0) return;
+    Object.assign(op, { state, text: enc.encode(text), data, abort: null });
+    settled.push(id);
+    onSettle?.();
+  };
+  // Give the event loop the thread until `start(resume)` resumes the
+  // program; what it printed so far shows first.
+  const suspend = (start) => {
+    instance.exports.nabi_stdio_flush?.();
+    instance.exports.fflush?.(0);
+    setLive(false);
+    return new Promise((ok) =>
+      start((v) => {
+        setLive(true);
+        ok(v);
+      }),
+    );
+  };
+  // `head`: the method, the URL and a `name: value` line per header.
+  const startFetch = (id, head, body) => {
+    const [method, url, ...lines] = head.split("\n");
+    const headers = lines.map((l) => {
+      const i = l.indexOf(":");
+      return [l.slice(0, i), l.slice(i + 1).trimStart()];
+    });
+    const ac = new AbortController();
+    ops.get(id).abort = () => ac.abort();
+    const init = { method, headers, signal: ac.signal };
+    if (method !== "GET" && method !== "HEAD") init.body = body;
+    fetch(url, init)
+      .then(async (res) => {
+        const data = new Uint8Array(await res.arrayBuffer());
+        const hs = [...res.headers].map(([k, v]) => `\n${k}: ${v}`).join("");
+        finish(id, 1, `${res.status}\n${res.statusText}\n${res.url}${hs}`, data);
+      })
+      .catch((e) => finish(id, 2, message(e)));
+  };
+  const web = {
+    // Start call `kind` (0: `functions[text]` on the bytes as text; 1: a
+    // fetch of the request head `text` with the bytes as its body): its
+    // id; -1 where nothing can wait for it, -2 without such a function.
+    web_start(kind, tp, tl, bp, bl) {
+      if (!live) return -1;
+      const text = dec.decode(bytes(tp, tl));
+      const body = bytes(bp, bl).slice();
+      const f = kind === 0 && Object.hasOwn(functions, text) ? functions[text] : undefined;
+      if (kind === 0 && typeof f !== "function") return -2;
+      const id = nextOp++;
+      ops.set(id, { state: 0 });
+      if (kind === 1) {
+        startFetch(id, text, body);
+      } else {
+        new Promise((ok) => ok(f(dec.decode(body)))).then(
+          (v) => finish(id, 1, v == null ? "" : String(v)),
+          (e) => finish(id, 2, message(e)),
+        );
+      }
+      return id;
+    },
+    // 0 while call `id` runs, 1 once it resolved, 2 once it failed.
+    web_state: (id) => ops.get(id)?.state ?? 2,
+    // Part `part` (0 the text, 1 the bytes) of a settled call into
+    // `buf`: its full length.
+    web_part(id, part, buf, len) {
+      const op = ops.get(id);
+      const src = (part === 0 ? op?.text : op?.data) ?? new Uint8Array(0);
+      bytes(buf, Math.min(len, src.length)).set(src.subarray(0, len));
+      return src.length;
+    },
+    web_drop(id) {
+      ops.get(id)?.abort?.();
+      ops.delete(id);
+    },
+    // Until a call settles or `timeout` ns pass (< 0: no limit): the ids
+    // settled meanwhile into `out`, their count; -1 for a wait nothing
+    // can end.
+    web_wait(timeout, out, max) {
+      const take = () => {
+        const k = Math.min(max, settled.length);
+        for (let i = 0; i < k; i++) view().setInt32(out + 4 * i, settled[i], true);
+        settled = settled.slice(k);
+        return k;
+      };
+      if (settled.length > 0) return take();
+      const pending = [...ops.values()].some((op) => op.state === 0);
+      if (timeout < 0n && !(live && pending)) return -1;
+      if (!live) {
+        // Nothing settles while the thread is held.
+        sleep(Number(timeout) / 1e6);
+        return 0;
+      }
+      if (timeout === 0n) return 0;
+      return suspend((resume) => {
+        const timer = timeout > 0n ? setTimeout(() => onSettle(), delay(Number(timeout))) : undefined;
+        onSettle = () => {
+          clearTimeout(timer);
+          onSettle = null;
+          resume(take());
+        };
+      });
     },
   };
   let zone;
-  const imports = {
-    wasi_snapshot_preview1: new Proxy(wasi, {
-      get: (target, name) => target[name] ?? (() => ENOSYS),
-    }),
+  // The waits that may suspend, through the gate where there is JSPI.
+  const gate = canSuspend ? suspendGate(wasi.poll_oneoff, web.web_wait) : null;
+  const all = {
+    ...imports,
+    wasi_snapshot_preview1: new Proxy(
+      { ...wasi, poll_oneoff: gate?.poll ?? wasi.poll_oneoff },
+      { get: (target, name) => target[name] ?? (() => ENOSYS) },
+    ),
     nabi: {
       // `TimeZone::local()`'s zone: up to `len` bytes at `buf`, its
       // full length.
@@ -276,6 +483,8 @@ export async function load(wasm, { args = ["main"], env = {}, write = consoleWri
         bytes(buf, Math.min(len, zone.length)).set(zone.subarray(0, len));
         return zone.length;
       },
+      ...web,
+      web_wait: gate?.wait ?? web.web_wait,
     },
   };
   const source = await wasm;
@@ -285,7 +494,7 @@ export async function load(wasm, { args = ["main"], env = {}, write = consoleWri
       : typeof Response !== "undefined" && source instanceof Response
         ? await WebAssembly.compileStreaming(source)
         : await WebAssembly.compile(source);
-  const instance = await WebAssembly.instantiate(module, imports);
+  const instance = await WebAssembly.instantiate(module, all);
   memory = instance.exports.memory;
   const fail = (msg) => {
     write(2, enc.encode(msg));
@@ -307,23 +516,53 @@ export async function load(wasm, { args = ["main"], env = {}, write = consoleWri
   for (const [name, v] of Object.entries(instance.exports)) {
     exports[name] = typeof v === "function" ? flushed(v) : v;
   }
+  // The exit code of a program that ended by throwing `err`.
+  const ended = (err) => {
+    if (err instanceof Exit) return err.code;
+    // The engine's call stack (runtime error: stack overflow): a
+    // RangeError in V8 and JavaScriptCore, SpiderMonkey's InternalError
+    // "too much recursion".
+    if (err instanceof RangeError || (err?.name === "InternalError" && /recursion/.test(err.message))) {
+      return fail("\nthread 'main' has overflowed its stack\nfatal runtime error: stack overflow, aborting\n");
+    }
+    if (err instanceof WebAssembly.RuntimeError) return fail(`wasm trap: ${err.message}\n`);
+    throw err;
+  };
+  const begin = () => {
+    if (running) throw new Error("nabi.mjs: the program is already running");
+    running = true;
+  };
   const main = () => {
+    begin();
     try {
       return exports.main();
     } catch (err) {
-      if (err instanceof Exit) return err.code;
-      // The engine's call stack (runtime error: stack overflow): a
-      // RangeError in V8 and JavaScriptCore, SpiderMonkey's InternalError
-      // "too much recursion".
-      if (err instanceof RangeError || (err?.name === "InternalError" && /recursion/.test(err.message))) {
-        return fail("\nthread 'main' has overflowed its stack\nfatal runtime error: stack overflow, aborting\n");
-      }
-      if (err instanceof WebAssembly.RuntimeError) return fail(`wasm trap: ${err.message}\n`);
-      throw err;
+      return ended(err);
+    } finally {
+      running = false;
+    }
+  };
+  const go = canSuspend ? WebAssembly.promising(instance.exports.main) : null;
+  const runAsync = async () => {
+    if (!go) return main();
+    begin();
+    setLive(true);
+    try {
+      return await go();
+    } catch (err) {
+      return ended(err);
+    } finally {
+      setLive(false);
+      running = false;
+      instance.exports.nabi_stdio_flush?.();
+      instance.exports.fflush?.(0);
+      // Calls the program left running.
+      for (const id of [...ops.keys()]) web.web_drop(id);
+      settled = [];
     }
   };
   instance.exports._initialize();
-  return { exports, main };
+  return { exports, main, run: runAsync };
 }
 
 if (typeof process !== "undefined" && process.argv?.[1]) {
@@ -333,6 +572,13 @@ if (typeof process !== "undefined" && process.argv?.[1]) {
     const { readFileSync, writeSync } = await import("node:fs");
     const [file, ...rest] = process.argv.slice(2);
     const env = Object.fromEntries(Object.entries(process.env));
+    // `run` runs on a JSPI stack of its own: as deep as node's
+    // `--stack-size` lets the main one go.
+    const deep = process.execArgv.map((a) => a.match(/^--stack[-_]size=(\d+)$/)?.[1]).find(Boolean);
+    if (canSuspend && deep) {
+      const v8 = await import("node:v8");
+      v8.setFlagsFromString(`--wasm-stack-switching-stack-size=${deep}`);
+    }
     const write = (fd, b) => {
       for (let off = 0; off < b.length; ) off += writeSync(fd, b, off);
     };

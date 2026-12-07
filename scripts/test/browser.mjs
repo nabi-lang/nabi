@@ -15,10 +15,11 @@
 // environment (this process's) and stdin to the server, writes the
 // program's stdout and stderr as they come and exits with its code. The
 // server runs it in a fresh dedicated Worker of an idle page (a page per
-// concurrent run, reused), as a web app runs a program that may block:
-// the main thread cannot. The pages are not cross-origin isolated (no
-// SharedArrayBuffer, nabi.mjs sleeps by spinning), as most sites are; no
-// case needs shared memory. A run whose client goes away (the harness's
+// concurrent run, reused), as a web app runs a program that may run
+// long. The pages are not cross-origin isolated (no SharedArrayBuffer),
+// as most sites are; no case needs shared memory. The worker runs it
+// with `app.run()`: on the event loop where the browser has JSPI, else
+// sleeping by spinning. A run whose client goes away (the harness's
 // timeout killed it) terminates its worker.
 
 import { createServer } from "node:http";

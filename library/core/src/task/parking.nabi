@@ -271,10 +271,31 @@ pub(pkg) fn solo_wait(next: i64) {
     }
 }
 
-/// Only WASI targets run solo.
-#[cfg(not(target_os = "wasi"))]
+/// Solo in a JS host (wasm32-unknown-unknown): wait for the host's
+/// calls or `next` ns (< 0: no limit), the event loop running
+/// meanwhile, and unpark the settled ones.
+#[cfg(target_os = "unknown")]
+pub(pkg) fn solo_wait(next: i64) {
+    unsafe {
+        let evs: GcBuf<i64> = buf_new(64);
+        let n = nabi_web_wait(evs, 64, next);
+        for i in 0..n {
+            unpark(web_key(evs[i as usize] as i32));
+        }
+    }
+}
+
+/// Only WASI targets and the JS host run solo.
+#[cfg(not(any(target_os = "wasi", target_os = "unknown")))]
 pub(pkg) fn solo_wait(next: i64) {
     unsafe { nabi_thread_sleep_ns(next) };
+}
+
+/// The parking key of the JS host's call `id` (`std::js`): 2 mod 8, so
+/// never a GC address, an fd's odd key or a child's `pid * 8 + 4`.
+#[internal]
+pub const fn web_key(id: i32) -> usize {
+    (id as usize) * 8 + 2
 }
 
 /// A socket is watched (only the solo executor watches them itself).
