@@ -1,4 +1,4 @@
-// needs: net
+// needs: net native-run
 // only-os: linux macos windows freebsd
 // expect-exit: 0
 // expect-stdout:

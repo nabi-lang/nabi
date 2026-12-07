@@ -1,4 +1,5 @@
 // needs: net
+// skip-target: wasm32-wasip2 wasm32-wasip1-threads wasm32-unknown-unknown
 // expect-exit: 0
 // expect-stdout:
 // tcp peek: hello
