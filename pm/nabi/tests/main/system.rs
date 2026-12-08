@@ -177,6 +177,54 @@ fn c_sources() {
     );
 }
 
+/// C calls through variadic function pointers, to nabicc's own variadic
+/// function and to the C library's `snprintf`: `int`, `double` and
+/// pointer extras arrive where a direct call puts them.
+#[test]
+fn c_variadic_fn_pointers() {
+    let root = scratch("cvaptr");
+    let home = root.join("home");
+    let app = root.join("app");
+    write(
+        &app.join("nabi.nabion"),
+        "Package {\n    name: \"app\",\n    c: { sources: [\"c/va.c\"] },\n}\n",
+    );
+    write(
+        &app.join("c/va.c"),
+        r#"#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+typedef void (*anyfn)(void);
+static int sum(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int i = va_arg(ap, int);
+    double d = va_arg(ap, double);
+    const char *s = va_arg(ap, const char *);
+    va_end(ap);
+    return n + i + (int)(d * 2) + (int)strlen(s);
+}
+static anyfn tbl[] = { (anyfn)sum, (anyfn)snprintf };
+int va_ptr(void) {
+    int (*f)(int, ...) = (int (*)(int, ...))tbl[0];
+    int (*pf)(char *, size_t, const char *, ...) =
+        (int (*)(char *, size_t, const char *, ...))tbl[1];
+    char buf[32];
+    pf(buf, sizeof buf, "%d %.1f %s", 7, 2.5, "ok");
+    return f(1, 7, 2.5, "abc") * 10 + (strcmp(buf, "7 2.5 ok") == 0);
+}
+"#,
+    );
+    write(
+        &app.join("src/main.nabi"),
+        "extern \"C\" {\n    fn va_ptr() -> i32;\n}\n\nfn main() {\n    \
+         println(f\"{unsafe { va_ptr() }}\");\n}\n",
+    );
+    for opt in [&["run", "-q"][..], &["run", "-q", "--release"]] {
+        assert_eq!(ok(&nabi(&home, &app, opt)), "161\n", "{opt:?}");
+    }
+}
+
 /// A cdylib whose C reads a thread-local it declares `extern` (defined
 /// by clang's object beside it), `dlopen`ed and called from two
 /// threads: each sees its own value. On Android the library reaches it

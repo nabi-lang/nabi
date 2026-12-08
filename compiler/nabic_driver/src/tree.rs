@@ -34,7 +34,7 @@ pub(crate) fn collect_extra_dir(
     let mut body = String::new();
     for s in &stems {
         body.push_str("mod ");
-        body.push_str(s);
+        body.push_str(&crate::harness::path_src(s));
         body.push_str(";\n");
     }
     if body.is_empty() {

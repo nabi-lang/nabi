@@ -306,7 +306,8 @@ fn prebuilt_dependency_sums_keep_their_tags() {
 /// imports neither the errors an untyped `throws` carries nor the std
 /// `List` (it declares its own), yet the dependent builds, with each
 /// package scoped to its dependencies too (the seeds name the library's
-/// own items from `pkg::`).
+/// own items from `pkg::`, a toolchain type by its public path:
+/// `core::io::Stderr`, not `core::io::stdio::Stderr`).
 #[test]
 fn prebuilt_any_seeds_name_types_by_path() {
     let env = setup();
@@ -331,7 +332,9 @@ fn prebuilt_any_seeds_name_types_by_path() {
              out\n\
          }\n\
          pub enum Mode { On, Off }\n\
-         pub fn mode() -> any { let m: any = Mode::Off; return m; }\n",
+         pub fn mode() -> any { let m: any = Mode::Off; return m; }\n\
+         pub struct Out<W> { pub w: W; }\n\
+         pub fn err_out() -> any { let o: any = Out { w: core::io::stderr() }; o }\n",
     )
     .unwrap();
     fs::create_dir_all(dir.join("app")).unwrap();
@@ -341,6 +344,7 @@ fn prebuilt_any_seeds_name_types_by_path() {
              println(f\"{try dep::a::size(\"app/src/main.nabi\")}\");\n\
              println(f\"{dep::a::boxed() is List<i32>} {dep::List { k: 3 }.k}\");\n\
              println(dep::a::mode() is dep::a::Mode);\n\
+             println(dep::a::err_out() is dep::a::Out<core::io::Stderr>);\n\
          }\n",
     )
     .unwrap();
@@ -351,11 +355,11 @@ fn prebuilt_any_seeds_name_types_by_path() {
     let out = build_run(Some(&env), &dir, &["-q", "app", "--extern", &ext]);
     assert_exit(&out, 0);
     let len = fs::read(dir.join("app/src/main.nabi")).unwrap().len();
-    assert_eq!(text(&out.stdout), format!("{len}\ntrue 3\ntrue\n"));
+    assert_eq!(text(&out.stdout), format!("{len}\ntrue 3\ntrue\ntrue\n"));
     let scoped = ["-q", "app", "--extern", &ext, "--extern-dep", "pkg=dep"];
     let out = build_run(Some(&env), &dir, &scoped);
     assert_exit(&out, 0);
-    assert_eq!(text(&out.stdout), format!("{len}\ntrue 3\ntrue\n"));
+    assert_eq!(text(&out.stdout), format!("{len}\ntrue 3\ntrue\ntrue\n"));
 }
 
 /// Hand-off summaries survive in a prebuilt dependency's NABIHIR.

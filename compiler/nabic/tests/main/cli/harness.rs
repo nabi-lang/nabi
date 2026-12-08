@@ -79,6 +79,41 @@ fn tests_in_private_modules_run() {
     assert!(err.contains("`util::checks::h` is private"), "{err}");
 }
 
+/// `tests/gen.nabi`, `benches/gen.nabi` and `fn r#match`: the harness
+/// writes a keyword name `r#gen`.
+#[test]
+fn keyword_named_tests_and_benches() {
+    let env = setup();
+    let dir = scratch("kwharness");
+    let app = new_package(&dir, "kwapp", false);
+    put(
+        app.join("tests/gen.nabi"),
+        "#[test]\nfn r#match() {}\n#[test]\nfn plain() {}\n",
+    )
+    .unwrap();
+    put(
+        app.join("benches/gen.nabi"),
+        "use core::bench::Bench;\n#[bench]\nfn r#do(b: Bench) { b.iter(|| 1i64); }\n",
+    )
+    .unwrap();
+    let (code, stdout, err) = harness(&env, &app, "test", &[]);
+    assert_eq!(code, 0, "{stdout}{err}");
+    for line in [
+        "test tests::gen::match ... ok",
+        "test tests::gen::plain ... ok",
+    ] {
+        assert!(stdout.contains(line), "{line}\n{stdout}");
+    }
+    let args = ["--iters=3", "--samples=2", "--format=json"];
+    let (code, out, _, err) = harness_json(&env, &app, "bench", &args);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        records(&out)[0].get("name").as_str(),
+        Some("benches::gen::do"),
+        "{out}"
+    );
+}
+
 /// Each line of `out` as JSON.
 #[track_caller]
 pub(crate) fn records(out: &str) -> Vec<nabic_diagnostic::Json> {

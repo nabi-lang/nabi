@@ -589,7 +589,8 @@ pub enum RValue {
         index: u32,
     },
     // Indirect call through a function-typed operand: a nabi `fn`
-    // value's code, or an `extern "C" fn` pointer.
+    // value's code, or an `extern "C" fn` pointer. `arg_tys`: a C
+    // variadic callee's fixed parameters, `args` past them its `...`.
     CallIndirect {
         callee: Operand,
         args: Vec<Operand>,
