@@ -51,6 +51,8 @@ pub use std::os::linux::process::ChildExt;
 #[cfg(target_family = "unix")]
 pub use std::os::unix::fs::PermissionsExt;
 #[cfg(target_family = "unix")]
+pub use std::os::unix::net::UnixSocketExt;
+#[cfg(target_family = "unix")]
 pub use std::os::unix::process::{CommandExt, ExitStatusExt};
 #[cfg(target_os = "windows")]
-pub use std::os::windows::process::{ChildExt, CommandExt};
+pub use std::os::windows::process::ChildExt;

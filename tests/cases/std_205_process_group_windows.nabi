@@ -5,13 +5,14 @@
 // no group: InvalidInput
 // group: exit status: 1
 // terminate: exit status: 1
+// other group: Unsupported
 // user1: Unsupported
 // break: ok
 
-// Windows: `new_process_group()` starts the child in a new process group
+// Windows: `process_group(0)` starts the child in a new process group
 // and a job object, and `signal_group(Signal::Terminate)` ends the job
 // (the shell and the ping it started); `send_signal(Signal::Terminate)`
-// is `TerminateProcess`.
+// is `TerminateProcess`. Joining another group is not supported.
 use std::process::{Command, Signal, Stdio};
 use core::io::IoError;
 
@@ -26,7 +27,7 @@ fn main() throws (IoError) {
     try c.send_signal(Signal::Terminate);
     _ = try c.wait();
 
-    let c = try pinger().new_process_group().spawn();
+    let c = try pinger().process_group(0).spawn();
     try c.signal_group(Signal::Terminate);
     println(f"group: {try c.wait()}");
 
@@ -34,7 +35,10 @@ fn main() throws (IoError) {
     try c.send_signal(Signal::Terminate);
     println(f"terminate: {try c.wait()}");
 
-    let c = try pinger().new_process_group().spawn();
+    let e = try { _ = pinger().process_group(4).spawn(); "spawned" } catch e { f"{e.kind():?}" };
+    println(f"other group: {e}");
+
+    let c = try pinger().process_group(0).spawn();
     let k = try { c.signal_group(Signal::User1); "sent" } catch e { f"{e.kind():?}" };
     println(f"user1: {k}");
     try c.send_ctrl_break();
