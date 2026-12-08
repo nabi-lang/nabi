@@ -629,6 +629,10 @@ pub(crate) fn any_link(
                     }
                     None => ok = false,
                 }
+            } else if w.contains("::") {
+                // A toolchain item by its public path: `core::io::Stderr`,
+                // not `core::io::stdio::Stderr`.
+                out.push_str(env.names.visible_path(w));
             } else {
                 out.push_str(w);
             }
