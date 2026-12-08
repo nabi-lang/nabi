@@ -53,7 +53,8 @@ fn ok(out: &Output) {
 }
 
 /// A nest of counted loops gets a copy entered when its bounds are at
-/// most 8.
+/// most 8. At `-O0`, whatever `NABI_TEST_OPT` says: the test counts the
+/// copy's two guards, which the passes above it merge.
 #[cfg(unix)]
 #[test]
 fn short_nest_polls_nowhere() {
@@ -83,7 +84,7 @@ fn main() -> i32 {
     ok(&build(
         &env,
         &dir.join("main.nabi"),
-        &["--emit=mir", "-o", path.to_str().unwrap()],
+        &["-O0", "--emit=mir", "-o", path.to_str().unwrap()],
     ));
     let mir = fs::read_to_string(path).unwrap();
     let square = &mir[mir.find("fn square").unwrap()..];

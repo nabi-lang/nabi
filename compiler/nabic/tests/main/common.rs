@@ -603,7 +603,8 @@ pub fn exe_name(name: &str) -> String {
 /// `node` with the toolchain's `nabi.mjs`; a native one under
 /// `NABI_TEST_RUNNER` when set. Its temp directory is [`case_tmp`];
 /// `PWD` names its working directory, as `nabi run` does (a WASI
-/// program starts there).
+/// program starts there). On Unix it starts with the termination
+/// signals at their default action ([`default_signals`]).
 pub fn run_command(exe: &Path) -> Command {
     let mut c = runner_command(exe);
     for v in ["TMPDIR", "TMP", "TEMP"] {
@@ -612,7 +613,27 @@ pub fn run_command(exe: &Path) -> Command {
     if let Ok(cwd) = env::current_dir() {
         c.env("PWD", cwd);
     }
+    #[cfg(unix)]
+    default_signals(&mut c);
     c
+}
+
+/// Reset `SIGHUP` / `SIGINT` / `SIGQUIT` / `SIGTERM` to `SIG_DFL` in the
+/// child. An ignored signal survives `exec`: a test binary started by
+/// `nohup` or as a shell's background job (`SIGINT` / `SIGQUIT`) would
+/// hand that on to every case, and a case that signals its own children
+/// (`std_stdout_signal_flush`) would see them live on.
+#[cfg(unix)]
+fn default_signals(c: &mut Command) {
+    // SAFETY: `signal` is async-signal-safe.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(c, || {
+            for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM] {
+                libc::signal(sig, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
 }
 
 // `-C cache=n`: every case is a fresh module, so wasmtime's code cache

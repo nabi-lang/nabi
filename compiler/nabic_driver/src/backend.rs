@@ -654,7 +654,11 @@ pub fn link_shared(
             opts,
         )?);
         inputs.extend(frameworks);
-        inputs.extend(release_link_args(t, opts).into_iter().map(OsString::from));
+        // The exports stay exported: no `-no_exported_symbols`.
+        let keep = release_link_args(t, opts)
+            .into_iter()
+            .filter(|a| *a != "-no_exported_symbols");
+        inputs.extend(keep.map(OsString::from));
     }
     nabic_diagnostic::time("link", || {
         nabild::link_shared(t, &inputs, out, opts.libc.as_deref(), &sh)
