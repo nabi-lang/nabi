@@ -899,6 +899,12 @@ impl Fb<'_, '_> {
             }
         } else {
             let c = self.val(f)?;
+            // The fixed parameters only: codegen passes the rest as the
+            // callee's `...` (Apple arm64 on the stack, wasm32 in the
+            // buffer).
+            if ft.variadic {
+                tys.truncate(ft.params.len());
+            }
             RValue::CallIndirect {
                 callee: c,
                 args: ops,

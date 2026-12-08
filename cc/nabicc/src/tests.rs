@@ -723,6 +723,79 @@ fn wide_thread_local_vla_for_every_target() {
     }
 }
 
+/// A call through a variadic function pointer passes its `...` as a
+/// direct call does: on the stack on Apple arm64, in the buffer the
+/// callee's wasm type names on wasm32, with `al` set on `x86_64`.
+#[test]
+fn variadic_calls_through_pointers() {
+    // The lines of function `name`, up to its call.
+    fn body<'a>(asm: &'a str, name: &str) -> Vec<&'a str> {
+        asm.lines()
+            .skip_while(|l| l.trim_end() != format!("{name}:"))
+            .take_while(|l| !l.contains("call") && !l.contains("bl"))
+            .collect()
+    }
+    let d = scratch("vaptr");
+    let src = d.join("v.c");
+    put(
+        &src,
+        "int g(int a, ...);\n\
+         int (*p)(int, ...) = g;\n\
+         int x;\n\
+         int d(void) { return g(1, 7, 2.5, &x); }\n\
+         int i(void) { return p(1, 7, 2.5, &x); }\n",
+    );
+    for name in [
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "wasm32-wasip2",
+        "wasm32-unknown-unknown",
+    ] {
+        let t = nabic_target::TargetSpec::resolve_any(Some(name)).unwrap();
+        for opt in ["0", "2"] {
+            let f = crate::flags::Flags {
+                mode: crate::flags::Mode::Asm,
+                pp: vec!["-nostdlibinc".to_owned()],
+                opt: opt.to_owned(),
+                ..crate::flags::Flags::default()
+            };
+            let o = crate::unit::compile(&src, &f, &t)
+                .unwrap_or_else(|e| panic!("{name} -O{opt}: {e}"));
+            let asm = String::from_utf8(o.bytes).unwrap();
+            let at = format!("{name} -O{opt}:\n{asm}");
+            match t.arch.as_str() {
+                "aarch64" => {
+                    // The three extras in the first three stack slots.
+                    for f in ["_d", "_i"] {
+                        let b = body(&asm, f);
+                        for slot in ["[sp]", "[sp, #0x8]", "[sp, #0x10]"] {
+                            let stored = b
+                                .iter()
+                                .any(|l| l.trim_start().starts_with("str") && l.ends_with(slot));
+                            assert!(stored, "{f} {slot}: {at}");
+                        }
+                    }
+                }
+                "x86_64" => {
+                    let b = body(&asm, "i");
+                    assert!(b.iter().any(|l| l.trim() == "mov\teax, 0x1"), "{at}");
+                }
+                _ => {
+                    let want = asm
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix(".functype\tg "))
+                        .unwrap_or_else(|| panic!("{at}"));
+                    let call = asm
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("call_indirect\t"))
+                        .unwrap_or_else(|| panic!("{at}"));
+                    assert!(call.ends_with(want), "{at}");
+                }
+            }
+        }
+    }
+}
+
 const MAC: TargetInfo<'static> = TargetInfo {
     triple: "arm64-apple-macosx11.0",
     arch: "aarch64",
