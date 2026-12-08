@@ -1,5 +1,6 @@
 //! Atom contents and relocation application.
 
+use crate::elf::write::dwarf;
 #[allow(clippy::wildcard_imports)]
 use crate::elf::write::*;
 
@@ -127,6 +128,14 @@ pub(crate) fn apply_relocs(out: &Out<'_>, buf: &mut [u8]) -> Result<Vec<Rela>, S
             let start = (s.off + out.addrs[a as usize] - s.addr) as usize;
             let b = &mut buf[start..start + at.size as usize];
             let base = out.addrs[a as usize];
+            // A unit's base address stays 0, not an all-ones tombstone:
+            // its range and location list entries are offsets from it,
+            // and -1 plus an offset wraps.
+            let bases = if s.name == ".debug_info" && matches!(tomb, u64::MAX | 0xffff_ffff) {
+                unit_bases(l, a)
+            } else {
+                Vec::new()
+            };
             for (ri, r) in at.relocs.iter().enumerate() {
                 if l.arch.riscv() && r.kind == riscv::SET_ULEB128 {
                     // The pair's difference at once: either half alone
@@ -168,6 +177,7 @@ pub(crate) fn apply_relocs(out: &Out<'_>, buf: &mut [u8]) -> Result<Vec<Rela>, S
                 };
                 if dead && !s.alloc() {
                     let at_ = r.off as usize;
+                    let tomb = if bases.contains(&at_) { 0 } else { tomb };
                     match (l.arch, r.kind) {
                         (
                             Arch::X86_64,
@@ -298,6 +308,46 @@ pub(crate) fn apply_relocs(out: &Out<'_>, buf: &mut [u8]) -> Result<Vec<Rela>, S
         return Err(errors.join("\n"));
     }
     Ok(rela)
+}
+
+/// Offsets in `.debug_info` atom `a` of its units' base addresses. A
+/// unit header's abbreviation offset is a relocation to the input's
+/// `.debug_abbrev`, or (none) an offset into it.
+fn unit_bases(l: &Link, a: AtomId) -> Vec<usize> {
+    let at = &l.atoms[a as usize];
+    let f = &l.files[at.file as usize];
+    let bytes = |sect: u32, off: u64| {
+        let s = &f.sects[sect as usize];
+        let start = usize::try_from(s.off.checked_add(off)?).ok()?;
+        let end = usize::try_from(s.off + s.size).ok()?;
+        f.data.get(start..end)
+    };
+    let Some(info) = bytes(at.sect, at.off).and_then(|b| b.get(..at.size as usize)) else {
+        return Vec::new();
+    };
+    let en = l.arch.endian();
+    let abbrev = |field: usize| {
+        let Some(r) = at.relocs.iter().find(|r| r.off as usize == field) else {
+            let s = f.sects.iter().position(|s| s.name == ".debug_abbrev")?;
+            return bytes(s as u32, u64::from(en.u32(info, field)));
+        };
+        let (t, off) = match r.target {
+            Target::Atom(t) => (t, 0),
+            Target::Sym(id) => match l.syms.get(id).def {
+                Def::Defined { atom, off } => (atom, off),
+                _ => return None,
+            },
+        };
+        let ta = &l.atoms[t as usize];
+        if ta.file != at.file {
+            return None;
+        }
+        bytes(
+            ta.sect,
+            ta.off.checked_add(off)?.checked_add_signed(r.addend)?,
+        )
+    };
+    dwarf::unit_bases(info, en, abbrev)
 }
 
 /// An address-sized field.

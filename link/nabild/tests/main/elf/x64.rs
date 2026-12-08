@@ -345,3 +345,99 @@ fn folding_does_not_depend_on_stripping() {
     assert_eq!(text(false), text(true));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A unit whose only code `--gc-sections` drops: a base address its
+/// range list entries are offsets from, a subprogram with a length.
+const DEAD_UNIT: &str = "
+.section .text._start,\"ax\",@progbits
+.globl _start
+_start:
+    mov $60, %eax
+    xor %edi, %edi
+    syscall
+.section .text.dead,\"ax\",@progbits
+dead:
+    nop
+    nop
+    nop
+    ret
+.Ldead_end:
+.section .debug_abbrev,\"\",@progbits
+.Labbrev:
+    .byte 1, 0x11, 1, 0x25, 0x08, 0x11, 0x01, 0x55, 0x17, 0, 0
+    .byte 2, 0x2e, 0, 0x11, 0x01, 0x12, 0x06, 0, 0
+    .byte 0
+.section .debug_info,\"\",@progbits
+    .long .Linfo_end - .Linfo
+.Linfo:
+    .short 4
+    .long .Labbrev
+    .byte 8
+    .byte 1
+    .asciz \"t\"
+    .quad dead
+    .long .Lranges
+    .byte 2
+    .quad dead
+    .long .Ldead_end - dead
+    .byte 0
+.Linfo_end:
+.section .debug_ranges,\"\",@progbits
+.Lranges:
+    .quad 0, 2
+    .quad 3, 4
+    .quad 0, 0
+";
+
+/// Dead code's debug info points at the tombstone nabic asks for (-1),
+/// but a unit's base address stays 0: its range list entries are
+/// offsets from it, and -1 plus an offset wraps (`llvm-dwarfdump
+/// --verify`: invalid address range [0xffffffffffffffff, ...)).
+#[test]
+fn dead_unit_ranges_do_not_wrap() {
+    let dir = scratch("dead-unit");
+    let s = dir.join("dead.s");
+    std::fs::write(&s, DEAD_UNIT).unwrap();
+    let o = dir.join("dead.o");
+    let built = std::process::Command::new("clang")
+        .args(["--target=x86_64-linux-gnu", "-c", "-o"])
+        .arg(&o)
+        .arg(&s)
+        .status();
+    if !built.is_ok_and(|s| s.success()) {
+        eprintln!("no clang: skipped");
+        return;
+    }
+    let exe = dir.join("dead");
+    let args = [
+        "-m".into(),
+        "elf_x86_64".into(),
+        "-static".into(),
+        "--gc-sections".into(),
+        "-z".into(),
+        "dead-reloc-in-nonalloc=.debug_info=0xffffffffffffffff".into(),
+        "-o".into(),
+        exe.clone().into_os_string(),
+        o.into_os_string(),
+    ];
+    nabild::elf::link(&nabild::elf::parse_args(&args).unwrap()).unwrap();
+    let b = std::fs::read(&exe).unwrap();
+    let info = section(&b, ".debug_info");
+    // The header (11 bytes), the abbreviation code and "t": the unit's
+    // low_pc, its ranges, then the subprogram's code and low_pc.
+    let base = u64_at(info, 14);
+    assert_eq!(base, 0, "unit base");
+    assert_eq!(u64_at(info, 27), u64::MAX, "subprogram low_pc");
+    let mut n = 0;
+    for e in section(&b, ".debug_ranges").chunks_exact(16) {
+        let (lo, hi) = (u64_at(e, 0), u64_at(e, 8));
+        if lo == 0 && hi == 0 {
+            break;
+        }
+        let (lo, hi) = (base.checked_add(lo), base.checked_add(hi));
+        assert!(lo.is_some_and(|lo| hi.is_some_and(|hi| lo <= hi)), "{e:x?}");
+        n += 1;
+    }
+    assert_eq!(n, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
