@@ -2,6 +2,7 @@
 //! linking sections, GOT / PLT, segments, the symbol table and the
 //! section headers.
 
+mod dwarf;
 mod exidx;
 mod headers;
 mod islands;
