@@ -806,8 +806,8 @@ mod tests {
     const NODE: u32 = USER_TYPE_BASE + 15;
     /// A buffer of references, one per word after the header.
     const SLOTS: u32 = USER_TYPE_BASE + 16;
-    /// Slots of [`churn_graph`]'s stash (a block object, not a LOS one).
-    const STASH: usize = 512;
+    /// Slots of [`churn_graph`]'s stash (a LOS object: carded).
+    const STASH: usize = 1024;
 
     /// A reference store as compiled code does it: the barrier, then the
     /// word (atomic: the markers read it meanwhile).
@@ -851,10 +851,6 @@ mod tests {
                 .filter(|&i| !whole(follow(buf, 16 + 8 * i), &shadow[i]))
                 .count()
         };
-        let buf = alloc(16 + 8 * slots, 8, SLOTS);
-        // Nodes reached through raw copies of reference words: each still
-        // one of this thread's (its value's top half is the seed).
-        let stash = alloc(16 + 8 * STASH, 8, SLOTS);
         let ours = |n: usize| {
             // SAFETY: a node this thread stashed (or a bad one).
             n == 0
@@ -870,10 +866,11 @@ mod tests {
                 })
                 .count()
         };
-        // SAFETY: the frame (the buffer, a node being linked) is unlinked
-        // before it dies.
+        // SAFETY: the frame (the buffer, a node being linked, the stash)
+        // is unlinked before it dies.
         unsafe {
-            let (mut rb, mut rn, mut rs) = (buf as usize, 0usize, stash as usize);
+            let buf = alloc(16 + 8 * slots, 8, SLOTS);
+            let (mut rb, mut rn, mut rs) = (buf as usize, 0usize, 0usize);
             let mut frame: (Frame, *mut usize, *mut usize, *mut usize) = (
                 Frame {
                     prev: ptr::null_mut(),
@@ -885,6 +882,13 @@ mod tests {
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
+            // Only now: a LOS allocation takes the world lock and may
+            // collect, which frees an unrooted buffer. Nodes reached
+            // through raw copies of reference words: each still one of
+            // this thread's (its value's top half is the seed). Rooted
+            // objects never move, so both pointers stay valid.
+            let stash = alloc(16 + 8 * STASH, 8, SLOTS);
+            *frame.3 = stash as usize;
             let mut shadow = vec![VecDeque::new(); slots];
             let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
             for r in 0..rounds {
