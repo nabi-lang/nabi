@@ -24,6 +24,7 @@ mod alias;
 mod cfg;
 mod counted;
 mod escape;
+mod fence;
 mod fill;
 mod inline;
 mod licm;
@@ -65,7 +66,19 @@ pub fn optimize(m: &mut MirModule, opt: Opt) {
 }
 
 /// `optimize`, taking the results of unchanged bodies from `memo`.
+///
+/// In a hot build the functions of hot packages are opaque to their
+/// callers (`fence`), and nothing is taken from `memo`.
 pub fn optimize_with(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
+    if let Some(f) = fence::raise(m) {
+        passes(m, opt, None);
+        fence::lower(m, &f);
+    } else {
+        passes(m, opt, memo);
+    }
+}
+
+fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
     let pw = m.target.pointer_width;
     let t = m.target.clone();
     let reassoc = m.float_reassoc;

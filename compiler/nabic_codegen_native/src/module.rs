@@ -469,14 +469,14 @@ pub fn compile(
     let track = opt && opts.debug;
     let hot = module.plugin.hot.is_some();
     // What each callee does with the pointers it is passed (`frame`).
-    // Not where a callee may be swapped for another body at `-O0` (a
-    // hot build, a REPL cell's reused code): a caller's frame would rest
-    // on the old one.
+    // Not where a callee may be swapped for another body (a hot build,
+    // a REPL cell's reused code): a caller's frame would rest on the
+    // old one.
     let byref: Vec<_> = funcs
         .iter_mut()
         .flat_map(|f| std::mem::take(&mut f.0.byref))
         .collect();
-    let caps = (opt || !(hot || repl)).then(|| {
+    let caps = (!(hot || repl)).then(|| {
         let all: Vec<&Func> = funcs.iter().map(|f| &f.0).collect();
         std::sync::Arc::new(crate::frame::caps(&all, &byref, t.pointer_width / 8))
     });

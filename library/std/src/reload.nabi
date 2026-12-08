@@ -1,10 +1,10 @@
-//! std::reload - hot reload under `nabi dev`: where changes apply, code
+//! std::reload - hot reload under `nabi run --hot`: where changes apply, code
 //! that runs around them, and state that lives through them.
 //!
-//! `nabi dev` swaps in each package you edit while the program runs.
+//! `nabi run --hot` swaps in each package you edit while the program runs.
 //! Calls reach the new code at once; a change to a type's fields
 //! applies at a moment when no running frame uses the type, usually
-//! `point()`. Outside `nabi dev` everything here does nothing.
+//! `point()`. Outside `nabi run --hot` everything here does nothing.
 //!
 //! ```nabi
 //! fn main() {
@@ -40,7 +40,7 @@ extern "nabi" {
 pub struct Reload {
     /// The package that changed.
     pub package: str;
-    /// Its new version (counted by `nabi dev`).
+    /// Its new version (counted by `nabi run --hot`).
     pub version: u64;
     /// The functions whose code changed, as `game::spawn_wave`.
     pub functions: List<str>;
@@ -71,14 +71,14 @@ fn table() -> GcBuf<Mutex<Dict<str, fn(Reload) + Send + Sync>>> {
     unsafe { transmute_unchecked(won) }
 }
 
-/// Running under `nabi dev`.
+/// Running under `nabi run --hot`.
 pub fn active() -> bool {
     unsafe { nabi_hot_active() } != 0
 }
 
 /// Apply a change that is ready, here. Call it where no local holds a
 /// value of a type you may edit (the top of a frame loop); it does
-/// nothing when no change waits or outside `nabi dev`.
+/// nothing when no change waits or outside `nabi run --hot`.
 pub fn point() {
     if !active() {
         return;
@@ -211,8 +211,8 @@ impl<T> State<T> {
     }
 }
 
-/// The whole `main` of the program `nabi dev` runs: connect to
-/// `nabi dev`, load the packages' first versions (`NABI_DEV_PLUGINS`,
+/// The whole `main` of the program `nabi run --hot` runs: connect to
+/// `nabi run --hot`, load the packages' first versions (`NABI_DEV_PLUGINS`,
 /// one path a line, dependencies first) and call `NABI_DEV_MAIN` of the
 /// last one.
 pub fn host_main() {
@@ -220,15 +220,15 @@ pub fn host_main() {
     if endpoint != "" {
         let err = unsafe { nabi_hot_connect(endpoint) };
         if err != "" {
-            eprintln(f"nabi dev: cannot reach {endpoint}: {err}; running without reload");
+            eprintln(f"hot reload: cannot reach {endpoint}: {err}; running without reload");
         }
     }
     let files = try env::var("NABI_DEV_PLUGINS") catch _ {
-        eprintln("nabi dev: NABI_DEV_PLUGINS is not set; run the program with `nabi dev`");
+        eprintln("hot reload: NABI_DEV_PLUGINS is not set; run the program with `nabi run --hot`");
         process::exit(101);
     };
     let main_path = try env::var("NABI_DEV_MAIN") catch _ {
-        eprintln("nabi dev: NABI_DEV_MAIN is not set; run the program with `nabi dev`");
+        eprintln("hot reload: NABI_DEV_MAIN is not set; run the program with `nabi run --hot`");
         process::exit(101);
     };
     let last: plugin::Plugin | none = none;
@@ -237,7 +237,7 @@ pub fn host_main() {
             continue;
         }
         let p = try plugin::load(f) catch e {
-            eprintln(f"nabi dev: {f}: {e.message()}");
+            eprintln(f"hot reload: {f}: {e.message()}");
             process::exit(101);
         };
         last = p;
@@ -245,12 +245,12 @@ pub fn host_main() {
     let root = match last {
         p: plugin::Plugin => p,
         none => {
-            eprintln("nabi dev: NABI_DEV_PLUGINS names no file; run the program with `nabi dev`");
+            eprintln("hot reload: NABI_DEV_PLUGINS names no file; run the program with `nabi run --hot`");
             process::exit(101);
         }
     };
     let run = try root.get::<fn()>(main_path) catch e {
-        eprintln(f"nabi dev: {e.message()}");
+        eprintln(f"hot reload: {e.message()}");
         process::exit(101);
     };
     run();

@@ -89,9 +89,11 @@ build options:
                                aarch64-apple-ios and aarch64-apple-ios-sim)
   --bundle=<dep>               a plugin links dependency <dep> in instead of
                                taking it from the program that loads it
-  --hot                        a hot-reload plugin for `nabi dev` (implies
-                               --crate-type=plugin, -O0 only); also writes
-                               <output stem>.layout beside it
+  --hot                        a hot-reload plugin for `nabi run --hot`
+                               (implies --crate-type=plugin); also writes
+                               <output stem>.layout beside it. Above -O0
+                               the functions of hot packages are never
+                               inlined nor summarized for their callers
   --hot-base=<file>            the .layout of the version the program runs:
                                the new version is checked against it
   --hot-dep=<dep>              dependency <dep> is hot too: called through

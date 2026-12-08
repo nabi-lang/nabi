@@ -1,4 +1,5 @@
-//! `nabi dev`: run the program and apply each saved edit while it runs.
+//! `nabi run --hot`: run the program and apply each saved edit while it
+//! runs.
 //!
 //! The host (runtime, standard library state and every registry or git
 //! package) is built once. Each local package (the root, its path
@@ -6,12 +7,13 @@
 //! hot packages depending on it, and the program loads the new versions
 //! at its next safepoint, keeping its state. A compile error leaves the
 //! old code running. A manifest, lock or toolchain change restarts.
+//! With `--release` every build is optimized, under the hot rules.
 //!
 //! ```text
-//! <target>/dev/host/main.nabi     the host's source (build::HOST_MAIN)
-//! <target>/dev/<root>-host        the host
-//! <target>/dev/<pkg>.<n>.<ext>    build n (from 1) of hot package pkg, and its .layout
-//! <target>/dev/dev.sock           the dev channel (Windows: a named pipe)
+//! <target>/hot/host/main.nabi     the host's source (build::HOST_MAIN)
+//! <target>/hot/<root>-host        the host
+//! <target>/hot/<pkg>.<n>.<ext>    build n (from 1) of hot package pkg, and its .layout
+//! <target>/hot/dev.sock           the dev channel (Windows: a named pipe)
 //! ```
 //!
 //! The channel carries lines: `load <path>` to the program, and per load
@@ -19,15 +21,14 @@
 //! `refused <pkg> v<n>: ..` or `superseded <pkg> v<n>` back; the replies
 //! of one package come in the order of its loads.
 
-pub(crate) mod watch;
+pub(crate) mod ui;
 
 mod build;
-mod ui;
 
 use crate::Global;
-use crate::tools::dev::build::{LOAD_FAILED, Plan};
-use crate::tools::dev::ui::{Key, Keys, Reply};
-use crate::tools::dev::watch::{Changes, Kind, TICK, Watcher};
+use crate::tools::hot::build::{LOAD_FAILED, Plan};
+use crate::tools::hot::ui::{Key, Keys, Reply};
+use crate::tools::watch::{Changes, Kind, TICK, Watcher};
 use std::collections::VecDeque;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use std::os::unix::process::CommandExt;
@@ -35,34 +36,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-const DEBUG_ONLY: &str = "hot reload runs debug builds; drop `--release`";
-
-/// `nabi dev [path] [-p member] [--bin name] [options] [-- args]`.
-pub(crate) fn cmd_dev(g: &Global, pre: &[String], post: &[String]) -> Result<i32, String> {
+/// `nabi run --hot [path] [--bin name] [options] [-- args]`, `post`
+/// without `--hot` and `--bin`.
+pub(crate) fn cmd_hot(g: &Global, pre: &[String], post: &[String]) -> Result<i32, String> {
     let opts = options(post)?;
-    if let Some(m) = &opts.member {
-        let dir = member(m)?;
-        std::env::set_current_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    } else if let Some(p) = &opts.path {
+    if let Some(p) = &opts.path {
         let dir = crate::package_dir(Path::new(p))
             .ok_or_else(|| format!("`{p}` is not inside a package"))?;
         std::env::set_current_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    if let Some(bin) = &opts.bin {
-        let here = std::env::current_dir().map_err(|e| e.to_string())?;
-        let name = crate::manifest::find(&here)
-            .and_then(|m| crate::manifest::load(&m).ok()?.name)
-            .unwrap_or_else(|| {
-                nabic_interface::discover(&here)
-                    .map(|p| p.name)
-                    .unwrap_or_default()
-            });
-        if !crate::manifest::same(bin, &name) {
-            return Err(format!(
-                "`{name}` has one executable, `{name}`, not `{bin}`: write `nabi dev` (or \
-                 `--bin {name}`), or `-p {bin}` for a workspace member"
-            ));
-        }
+    if opts.release {
+        ui::status(
+            "Optimized",
+            "hot build: release optimizations under the hot-reload rules, not the shipped binary",
+        );
     }
     ui::catch_interrupt();
     let keys = Keys::start();
@@ -78,51 +65,38 @@ pub(crate) fn cmd_dev(g: &Global, pre: &[String], post: &[String]) -> Result<i32
     }
 }
 
-/// `nabi dev`'s own options taken out of `post`.
+/// `nabi run --hot`'s own options taken out of `post`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Options {
-    member: Option<String>,
-    bin: Option<String>,
     path: Option<String>,
+    /// `--release` or a level above `-O0`.
+    release: bool,
     /// nabic's options, without the program's arguments.
     rest: Vec<String>,
 }
 
 fn options(post: &[String]) -> Result<Options, String> {
     let mut o = Options::default();
-    let mut it = post.iter();
-    let value = |it: &mut std::slice::Iter<'_, String>, flag: &str| {
-        it.next()
-            .cloned()
-            .ok_or_else(|| format!("`{flag}` needs a value: `{flag} <name>`"))
-    };
-    while let Some(a) = it.next() {
-        let (name, inline) = match a.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_owned())),
-            _ => (a.as_str(), None),
+    for a in post {
+        let name = match a.split_once('=') {
+            Some((n, _)) if n.starts_with("--") => n,
+            _ => a.as_str(),
         };
         match name {
             "--" => break,
-            "-p" | "--package" => {
-                o.member = Some(inline.map_or_else(|| value(&mut it, name), Ok)?);
+            "--release" => {
+                o.release = true;
+                o.rest.push(a.clone());
             }
-            "--bin" => o.bin = Some(inline.map_or_else(|| value(&mut it, name), Ok)?),
-            "--workspace" => {
-                return Err(
-                    "`nabi dev` runs one program: name it with `-p <member>`, not `--workspace`"
-                        .to_owned(),
-                );
-            }
-            "--release" => return Err(DEBUG_ONLY.to_owned()),
-            // The dev profile's own level; nabic takes none with `--hot`.
-            "-O0" => {}
-            o2 if o2.starts_with("-O") => {
-                return Err(format!("hot reload runs debug builds; drop `{o2}`"));
+            "-O0" => o.rest.push(a.clone()),
+            l if l.starts_with("-O") => {
+                o.release = true;
+                o.rest.push(a.clone());
             }
             "--target" | "--crate-type" | "-o" | "--output" | "--emit" => {
                 return Err(format!(
-                    "`nabi dev` builds for this machine only; drop `{name}` (use `nabi build \
-                     {name} ..` for other outputs)"
+                    "`nabi run --hot` builds for this machine only; drop `{name}` (use `nabi \
+                     build {name} ..` for other outputs)"
                 ));
             }
             p if !p.starts_with('-')
@@ -137,31 +111,6 @@ fn options(post: &[String]) -> Result<Options, String> {
         }
     }
     Ok(o)
-}
-
-/// The directory of workspace member `name`.
-fn member(name: &str) -> Result<PathBuf, String> {
-    let here = crate::package_dir(Path::new("."));
-    let ws = match here.as_deref() {
-        Some(d) if crate::workspace::is_root(d) => crate::workspace::load(d)?,
-        Some(d) => crate::workspace::of(d)?,
-        None => None,
-    };
-    let Some(ws) = ws else {
-        return Err(
-            "`-p` works inside a workspace (a nabi.nabion with `Workspace { members: [..] }`); \
-             here, run `nabi dev` alone"
-                .to_owned(),
-        );
-    };
-    if let Some(m) = (ws.members.iter()).find(|m| crate::manifest::same(&m.name, name)) {
-        return Ok(m.dir.clone());
-    }
-    let names: Vec<&str> = ws.members.iter().map(|m| m.name.as_str()).collect();
-    Err(format!(
-        "the workspace has no member `{name}` (members: {})",
-        names.join(", ")
-    ))
 }
 
 /// How a session ended.
@@ -736,21 +685,21 @@ mod tests {
 
     #[test]
     fn takes_its_options() {
-        let o = options(&s(&["-p", "game", "--features", "x", "--", "-p"])).unwrap();
-        assert_eq!(o.member.as_deref(), Some("game"));
+        let o = options(&s(&["--features", "x", "--", "-p"])).unwrap();
         assert_eq!(o.rest, ["--features", "x"]);
-        let o = options(&s(&["app", "--bin=app", "-O0", "-g"])).unwrap();
+        assert!(!o.release);
+        let o = options(&s(&["app", "-O0", "-g"])).unwrap();
         assert_eq!(o.path.as_deref(), Some("app"));
-        assert_eq!(o.bin.as_deref(), Some("app"));
-        assert_eq!(o.rest, ["-g"]);
-        assert_eq!(options(&s(&["--release"])).unwrap_err(), DEBUG_ONLY);
-        assert!(options(&s(&["-O2"])).unwrap_err().contains("drop `-O2`"));
+        assert_eq!(o.rest, ["-O0", "-g"]);
+        let o = options(&s(&["--release"])).unwrap();
+        assert!(o.release);
+        assert_eq!(o.rest, ["--release"]);
+        assert!(options(&s(&["-O3"])).unwrap().release);
         assert!(
             options(&s(&["--target", "x"]))
                 .unwrap_err()
                 .contains("drop `--target`")
         );
-        assert!(options(&s(&["-p"])).unwrap_err().contains("`-p <name>`"));
     }
 
     #[test]
@@ -768,7 +717,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn channel_lines() {
-        let dir = nabic_core::tmp::test_dir("dev-channel");
+        let dir = nabic_core::tmp::test_dir("hot-channel");
         std::fs::create_dir_all(&dir).unwrap();
         let mut ch = Channel::open(&dir).unwrap();
         // Queued until the program connects.

@@ -496,7 +496,7 @@ fn run(g: &Global, cmd: &str, pre: &[String], post: &[String]) -> i32 {
             tool(g, cmd, pre, &post)
         }
         "test" | "bench" => harness(g, cmd, pre, post),
-        "dev" => tools::cmd_dev(g, pre, post),
+        "run" => tools::cmd_run_front(g, pre, post),
         "cc" => return cc(g),
         c if DELEGATED.contains(&c) => delegate(g, cmd, pre, post),
         c if tools::TOOLS.contains(&c) => tool(g, cmd, pre, post),

@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn sees_edits_adds_and_removes() {
-        let dir = nabic_core::tmp::test_dir("dev-watch");
+        let dir = nabic_core::tmp::test_dir("watch");
         let main = dir.join("a/src/main.nabi");
         let lib = dir.join("b/src/lib.nabi");
         let m = dir.join("a/nabi.nabion");

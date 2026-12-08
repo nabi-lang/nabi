@@ -5,10 +5,10 @@
 
 mod bindgen;
 mod debug;
-mod dev;
 mod doc;
 mod fix;
 mod fmt;
+mod hot;
 mod jupyter;
 mod lsp;
 mod output;

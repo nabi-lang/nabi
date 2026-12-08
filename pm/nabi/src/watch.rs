@@ -1,5 +1,6 @@
 //! `nabi watch`: run a nabi command, then again after each change to the
-//! package's sources, manifest or lock (polled, as `nabi dev` does).
+//! package's sources, manifest or lock (polled, as `nabi run --watch`
+//! does).
 
 use crate::tools::watch::{Kind, TICK, Watcher};
 #[allow(clippy::wildcard_imports)]
@@ -111,7 +112,7 @@ pub(crate) fn cmd_watch(g: &Global, args: &[String]) -> Result<i32, String> {
 
 /// The directories whose changes count: the package (or workspace root)
 /// at `dir`, its workspace members and the path dependencies they name.
-fn watched(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn watched(dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![nabic_core::real_path(dir).unwrap_or_else(|_| dir.to_path_buf())];
     let ws = if workspace::is_root(dir) {
         workspace::load(dir)

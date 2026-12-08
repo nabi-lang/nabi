@@ -4,7 +4,7 @@
 //! process, path, panic (the panic hook), random (the OS random source),
 //! nabion (the NABION data format), notebook (`nabi jupyter` display
 //! updates and comms), plugin (loading plugins), reload
-//! (hot reload under `nabi dev`), terminal (size and raw mode), wit (the
+//! (hot reload under `nabi run --hot`), terminal (size and raw mode), wit (the
 //! component model's async ABI under WIT bindings).
 
 pub mod backtrace;
