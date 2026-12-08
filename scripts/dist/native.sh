@@ -101,10 +101,12 @@ native() {
 }
 # What ships names no path of this machine: the checkout is /nabi, the
 # Rust sources /rustc/<commit>, the crates /cargo, and nabic looks for no
-# repository library (NABI_DIST). Encoded flags keep spaces in paths.
+# repository library (NABI_DIST). Encoded flags keep spaces in paths and
+# replace .cargo/config.toml's rustflags, so its unwind tables are here.
 sep=$(printf '\037')
 rustc_commit=$(rustc -vV | sed -n 's/^commit-hash: //p')
-flags="--remap-path-prefix=$(native "$(pwd)")=/nabi"
+flags="-Cforce-unwind-tables=yes"
+flags="$flags$sep--remap-path-prefix=$(native "$(pwd)")=/nabi"
 flags="$flags$sep--remap-path-prefix=$(native "$(rustc --print sysroot)/lib/rustlib/src/rust")=/rustc/$rustc_commit"
 flags="$flags$sep--remap-path-prefix=$(native "${CARGO_HOME:-$HOME/.cargo}")=/cargo"
 for w in ${RUSTFLAGS-}; do flags="$flags$sep$w"; done

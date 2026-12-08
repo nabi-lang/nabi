@@ -9,3 +9,10 @@ RUST_LIBC_UNSTABLE_GNU_TIME_BITS = "64"
 [target.armv7-unknown-linux-musleabihf]
 rustflags = ["--cfg", "libc_unstable_musl_v1_2"]
 
+# Unwind tables on every target (cargo joins these with the above). With
+# panic = "abort" Linux gets none, and LLVM may then keep a noreturn
+# function's return address only in lr (nabir::panic_at): a debugger
+# stopped in a panic cannot unwind out of the runtime to the code that
+# panicked. scripts/dist/native.sh passes the same flag.
+[target.'cfg(all())']
+rustflags = ["-Cforce-unwind-tables=yes"]
