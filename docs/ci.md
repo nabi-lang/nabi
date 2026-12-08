@@ -36,7 +36,8 @@ arm64, `windows-2022` x86_64, `windows-11-arm` aarch64 (nightly and manual runs 
 - `test`, per host and part: every test but the two corpora from that archive, `nextest --partition
   hash:i/3`, with no build but `libnabir.a` (`NABI_TEST_PREBUILT=1`). Seven tests build C with `clang`:
   windows-2022 has it on PATH; on windows-11-arm, when the image's clang is missing or not an arm64 one, the
-  job installs LLVM 23.1.6's `woa64` MSI (SHA-256 pinned).
+  job installs LLVM 23.1.6's `woa64` MSI (SHA-256 pinned). On Linux the job puts `llvm-dwarfdump` on PATH (the
+  image's LLVM, else apt's `llvm`): `native::debug` runs `llvm-dwarfdump --verify` and skips without it.
 - `corpus`, per host, level and shard: the `integration::` and `differential::` tests of nabic's `main` binary
   from the same archive with `NABI_TEST_SHARD=i/4`. A shard takes every fourth integration case of the sorted
   list (and every fourth differential suite); unset, the tests run everything. `NABI_TEST_FILTER` comes from

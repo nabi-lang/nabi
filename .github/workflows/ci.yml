@@ -477,6 +477,24 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           targets/build.sh "$(rustc -vV | sed -n 's/^host: //p')"
+      # native::debug checks DWARF with llvm-dwarfdump --verify and skips
+      # without one on PATH: the image's LLVM, else the distribution's.
+      - name: Put llvm-dwarfdump on PATH (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          image() {
+            for f in /usr/lib/llvm-*/bin/llvm-dwarfdump; do [ -x "$f" ] && echo "$f"; done | sort -V | tail -1
+          }
+          t=$(command -v llvm-dwarfdump || image)
+          if [ -z "$t" ]; then
+            sudo apt-get update -q
+            sudo apt-get install -yq --no-install-recommends llvm
+            t=$(image)
+          fi
+          "$t" --version
+          mkdir -p "$RUNNER_TEMP/dwarfdump"
+          ln -sf "$t" "$RUNNER_TEMP/dwarfdump/llvm-dwarfdump"
+          echo "$RUNNER_TEMP/dwarfdump" >>"$GITHUB_PATH"
       # Seven tests build C with clang, which windows-2022 has on PATH
       # (C:\Program Files\LLVM). windows-11-arm gets an arm64 one when
       # the image's clang is missing or does not target aarch64.
