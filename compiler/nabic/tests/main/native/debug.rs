@@ -30,7 +30,8 @@ struct P { x: i32; y: f64; }
 
 /// `-g`: a subprogram named by the nabi path with its parameters and
 /// locals, and a line table pointing into the `.nabi`;
-/// `llvm-dwarfdump --verify` finds no error.
+/// `llvm-dwarfdump --verify` finds no error. At `-O0` whatever
+/// `NABI_TEST_OPT` says: above it `add` is inlined and its locals go.
 #[test]
 fn debug_info_names_functions_lines_and_locals() {
     let env = setup();
@@ -47,7 +48,7 @@ fn debug_info_names_functions_lines_and_locals() {
     ok(&build(
         &env,
         &dir.join("main.nabi"),
-        &["-g", "-o", exe.to_str().unwrap()],
+        &["-O0", "-g", "-o", exe.to_str().unwrap()],
     ));
     let run = Command::new(&exe).output().unwrap();
     ok(&run);
@@ -292,7 +293,8 @@ fn call(g: fn(i32) -> i32, k: i32) -> i32 {
 ";
 
 /// `-g` DWARF for sums, `any`, `GcBuf`, captured variables and `fn`
-/// values, as lldb (with nabi's formatters) and gdb show them.
+/// values, as lldb (with nabi's formatters) and gdb show them. At `-O0`:
+/// above it a parameter of `show` may have no location.
 #[test]
 fn debug_info_shows_sums_and_gc_objects() {
     let env = setup();
@@ -309,7 +311,7 @@ fn debug_info_shows_sums_and_gc_objects() {
     ok(&build(
         &env,
         &dir.join("main.nabi"),
-        &["-g", "-o", exe.to_str().unwrap()],
+        &["-O0", "-g", "-o", exe.to_str().unwrap()],
     ));
     let dsym = dir.join("out.dSYM");
     let target = if dsym.exists() { &dsym } else { &exe };
@@ -639,7 +641,7 @@ fn debug_info_optimized_coroutines_closures() {
         return;
     };
     let mut units = Vec::new();
-    for (name, args) in [("o0", &[][..]), ("o2", &["-O2"][..])] {
+    for (name, args) in [("o0", &["-O0"][..]), ("o2", &["-O2"][..])] {
         let dir = scratch(&format!("debug_opt_{name}"));
         fs::write(dir.join("main.nabi"), DEBUGGEE_OPT).unwrap();
         let exe = dir.join("out");

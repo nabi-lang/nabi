@@ -5,15 +5,18 @@
 // C heap, which (wasm32) owns the same linear memory: neither may take
 // memory the other holds. Every thread keeps small objects (new blocks)
 // and large lists (new `malloc` memory, nothing freed to reuse), then
-// checks both.
+// checks both. Under `NABIR_GC_STRESS` (a collection every few
+// allocations, each full one moving the whole heap) a quarter of the
+// rounds still grows both, in time under qemu.
+use std::env;
 use std::thread;
 
-fn work(seed: i64) -> i64 {
+fn work(seed: i64, rounds: i64) -> i64 {
     let bad: i64 = 0;
     let keep: List<List<i64>> = [];
     let bigs: List<List<i64>> = [];
     let round: i64 = 0;
-    while round < 12 {
+    while round < rounds {
         let big: List<i64> = [];
         let n = 8192 + round * 4096 + seed * 64;
         let i: i64 = 0;
@@ -41,6 +44,7 @@ fn work(seed: i64) -> i64 {
 }
 
 fn main() -> i32 {
+    let rounds: i64 = if (try? env::var("NABIR_GC_STRESS")) is str { 3 } else { 12 };
     let bad: i64 = 0;
     let r: i64 = 0;
     while r < 2 {
@@ -48,7 +52,7 @@ fn main() -> i32 {
         let t: i64 = 0;
         while t < 8 {
             let seed = r * 8 + t;
-            hs.push(thread::spawn(|| work(seed)));
+            hs.push(thread::spawn(|| work(seed, rounds)));
             t += 1;
         }
         for h in hs { bad += try! h.join(); }
