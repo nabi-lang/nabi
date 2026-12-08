@@ -427,9 +427,14 @@ mod tests {
         "Inspect",
     ];
     /// Added on unix targets, then on Linux: the OS Ext traits.
-    const PRELUDE_UNIX: &[&str] = &["PermissionsExt", "CommandExt", "ExitStatusExt"];
+    const PRELUDE_UNIX: &[&str] = &[
+        "PermissionsExt",
+        "UnixSocketExt",
+        "CommandExt",
+        "ExitStatusExt",
+    ];
     const PRELUDE_LINUX: &[&str] = &["ChildExt", "TcpStreamExt"];
-    const PRELUDE_WINDOWS: &[&str] = &["ChildExt", "CommandExt"];
+    const PRELUDE_WINDOWS: &[&str] = &["ChildExt"];
     const PRELUDE_FNS: &[&str] = &[
         "channel",
         "channel_bounded",
