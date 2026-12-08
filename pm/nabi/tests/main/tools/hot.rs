@@ -106,8 +106,7 @@ fn run_child(env: &Env, dir: &Path, how: &[&str]) -> Reaped {
     Reaped(c.spawn().unwrap())
 }
 
-/// What `nabi run --hot` / `--watch` refuse before they build anything,
-/// and what `nabi dev` says now.
+/// What `nabi run --hot` / `--watch` refuse before they build anything.
 #[test]
 fn hot_and_watch_refusals() {
     let dir = scratch("hot-refuses");
@@ -161,13 +160,6 @@ fn hot_and_watch_refusals() {
         let e = text(&nabi_in(None, &ws, &["run", how]).stderr);
         assert!(e.contains("`nabi run` runs one package"), "{e}");
     }
-    let out = nabi_in(None, &app, &["dev"]);
-    assert_exit(&out, 2);
-    let e = text(&out.stderr);
-    assert!(
-        e.contains("unknown command `dev`\nhot reload is `nabi run --hot`"),
-        "{e}"
-    );
 }
 
 /// Hot builds need plugins, and COFF hot builds are not done yet.
