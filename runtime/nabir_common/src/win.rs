@@ -74,7 +74,6 @@ pub const WSAEAFNOSUPPORT: i32 = 10047;
 pub const WSAEADDRINUSE: i32 = 10048;
 pub const WSAECONNABORTED: i32 = 10053;
 pub const WSAECONNRESET: i32 = 10054;
-pub const WSAENOTCONN: i32 = 10057;
 pub const WSAESHUTDOWN: i32 = 10058;
 pub const WSAETIMEDOUT: i32 = 10060;
 pub const WSAHOST_NOT_FOUND: i32 = 11001;
@@ -683,7 +682,6 @@ unsafe extern "system" {
 
     pub fn CreateDirectoryW(name: *const u16, sa: *mut SECURITY_ATTRIBUTES) -> BOOL;
     pub fn DeleteFileW(name: *const u16) -> BOOL;
-    pub fn GetTempPathW(n: DWORD, buf: *mut u16) -> DWORD;
     pub fn RemoveDirectoryW(name: *const u16) -> BOOL;
     pub fn MoveFileExW(from: *const u16, to: *const u16, flags: DWORD) -> BOOL;
     pub fn GetFullPathNameW(

@@ -1,5 +1,5 @@
 // only-os: macos linux
-// (fd passing and datagrams are unix-only)
+// (Unix domain sockets are unix-only)
 // needs: net
 // skip-target: aarch64-linux-android x86_64-linux-android
 // (under adb, SELinux denies the shell domain a socket file anywhere it may write)
@@ -12,11 +12,11 @@
 // dgram: [one] [two]
 // closed
 
-// The async twins of `net::unix`: stream io through the io traits,
+// The async twins of `os::unix::net`: stream io through the io traits,
 // `close_async` through `AsyncClose`, and the socket's own
 // `connect_async`, `shutdown_async`, `send_with_fd_async`,
 // `recv_with_fd_async`, `send_async` / `recv_async` (datagrams).
-use std::net::unix::{UnixListener, UnixStream, UnixDatagram};
+use std::os::unix::net::{UnixListener, UnixStream, UnixDatagram};
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::net::Shutdown;
 use std::fs;

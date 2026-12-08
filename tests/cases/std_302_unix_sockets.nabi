@@ -1,5 +1,5 @@
 // only-os: macos linux
-// (fd passing and datagrams are unix-only)
+// (Unix domain sockets are unix-only)
 // needs: net
 // skip-target: aarch64-linux-android x86_64-linux-android
 // (under adb, SELinux denies the shell domain a socket file anywhere it may write)
@@ -13,9 +13,9 @@
 // via passed fd
 // dgram
 
-// Unix domain sockets (`net::unix`) - socketpair, a bound listener and a
+// Unix domain sockets (`os::unix::net`) - socketpair, a bound listener and a
 // connecting client, SCM_RIGHTS fd passing, datagram pairs.
-use std::net::unix::{UnixListener, UnixStream, UnixDatagram};
+use std::os::unix::net::{UnixListener, UnixStream, UnixDatagram};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::fs;
 use std::env;
