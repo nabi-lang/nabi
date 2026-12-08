@@ -1327,18 +1327,20 @@ impl Client {
 
     /// `with_config` over any blocking stream: a pipe, a Unix socket, a
     /// proxy tunnel, an inner TLS connection. The connection owns the
-    /// stream and closes it. Its `*_async` methods block the worker on
-    /// it. `split` needs a stream whose reads and writes may run at once
-    /// from two threads, as a socket's do.
-    pub fn with_stream<S: Read + Write + Close>(stream: S, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+    /// stream and closes it; the stream is `Send`, as the connection
+    /// moves between threads and tasks. Its `*_async` methods block the
+    /// worker on it. `split` needs a stream whose reads and writes may
+    /// run at once from two threads, as a socket's do.
+    pub fn with_stream<S: Read + Write + Close + Send>(stream: S, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
         try client_over(Stream::blocking(stream), server_name, cfg)
     }
 
     /// `with_config` over any async stream, without blocking the worker.
-    /// The connection owns the stream and closes it; only the `*_async`
-    /// methods work on it (the blocking ones throw `Unsupported`; a drop
-    /// does not close it: `close_async` does).
-    pub async fn with_stream_async<S: AsyncRead + AsyncWrite + AsyncClose>(stream: S, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
+    /// The connection owns the stream (`Send`, as `with_stream`) and
+    /// closes it; only the `*_async` methods work on it (the blocking
+    /// ones throw `Unsupported`; a drop does not close it: `close_async`
+    /// does).
+    pub async fn with_stream_async<S: AsyncRead + AsyncWrite + AsyncClose + Send>(stream: S, server_name: str, cfg: ClientConfig) throws (TlsError) -> Client {
         try await client_over_async(Stream::nonblocking(stream), server_name, cfg)
     }
 
@@ -1500,12 +1502,12 @@ impl Server {
     }
 
     /// `new` over any blocking stream, as `Client::with_stream`.
-    pub fn with_stream<S: Read + Write + Close>(stream: S, cfg: ServerConfig) throws (TlsError) -> Server {
+    pub fn with_stream<S: Read + Write + Close + Send>(stream: S, cfg: ServerConfig) throws (TlsError) -> Server {
         try server_over(Stream::blocking(stream), cfg)
     }
 
     /// `new` over any async stream, as `Client::with_stream_async`.
-    pub async fn with_stream_async<S: AsyncRead + AsyncWrite + AsyncClose>(stream: S, cfg: ServerConfig) throws (TlsError) -> Server {
+    pub async fn with_stream_async<S: AsyncRead + AsyncWrite + AsyncClose + Send>(stream: S, cfg: ServerConfig) throws (TlsError) -> Server {
         try await server_over_async(Stream::nonblocking(stream), cfg)
     }
 
