@@ -1,0 +1,31 @@
+// nabic-arg: -O2
+// expect-exit: 0
+// expect-stdout:
+// 38 33
+
+// A join that numbers a product nothing after it reads, then the shape
+// array both arms loaded: the product's parameter is dropped and the
+// shape's renumbered, and the element reads after the join must name
+// the renumbered one (they named a local past the function's last).
+use core::array::{Array, Matrix};
+
+fn f(m: Matrix<f64>, c: bool, a: f64) -> f64 {
+    let r = 0.0;
+    if c {
+        let q = a * a;
+        let s = m.shape();
+        r = q + s[1] as f64;
+    } else {
+        let q = a * a;
+        let s = m.shape();
+        r = q - s[0] as f64;
+    }
+    let s = m.shape();
+    return r + (s[0] * 10 + s[1]) as f64;
+}
+
+fn main() -> i32 {
+    let m: Matrix<f64> = Array::zeros([3, 2]);
+    println(f"{f(m, true, 2.0)} {f(m, false, 2.0)}");
+    return 0;
+}
