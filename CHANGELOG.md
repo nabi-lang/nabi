@@ -13,7 +13,7 @@ Summary: Fixes a compiler crash at -O2 that broke release builds using the stats
 - Tests/ and benches/ files named after a keyword (`gen.nabi`) build (#295)
 - An internal compiler error at -O2 when value numbering joined an array an element read used (the stats package) (#300)
 
-<!-- silent: #293 #297 #298 #299 -->
+<!-- silent: #293 #297 #298 #299 #303 #308 -->
 
 ## 0.1.14 (2026-12-08)
 
