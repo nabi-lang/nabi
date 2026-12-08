@@ -68,15 +68,21 @@ def variant_name(sum_name, name):
     return name[len(sum_name) + 2 :] if name.startswith(sum_name + "::") else name
 
 
+def part_name(name):
+    """Variant field `__0` (rustc's tuple field name) as `0`."""
+    return name[2:] if name.startswith("__") and name[2:].isdigit() else name
+
+
 def child(v, c):
     """Field `c` of the active variant as a child of `v`; a pointer to a
     `box<T>` object as its value."""
     t = c.GetType()
+    name = part_name(c.GetName())
     if t.IsPointerType() and t.GetPointeeType().GetName().startswith("box<") and c.GetValueAsUnsigned():
         b = c.Dereference().GetChildMemberWithName("value")
         if b.IsValid():
-            return v.CreateValueFromAddress(c.GetName(), b.GetLoadAddress(), b.GetType())
-    return v.CreateChildAtOffset(c.GetName(), c.GetLoadAddress() - v.GetLoadAddress(), t)
+            return v.CreateValueFromAddress(name, b.GetLoadAddress(), b.GetType())
+    return v.CreateChildAtOffset(name, c.GetLoadAddress() - v.GetLoadAddress(), t)
 
 
 class Sum:

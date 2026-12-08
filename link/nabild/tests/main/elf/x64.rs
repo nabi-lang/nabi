@@ -114,7 +114,7 @@ fn static_executable_from_an_archive() {
     let (vaddr, memsz) = (u64_at(&b, p + 16), u64_at(&b, p + 40));
     assert!(entry >= vaddr && entry < vaddr + memsz, "{entry:#x}");
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        let s = std::process::Command::new(&exe).status().unwrap();
+        let s = crate::run(&mut std::process::Command::new(&exe)).status;
         assert_eq!(s.code(), Some(7));
     }
     let _ = std::fs::remove_dir_all(&dir);

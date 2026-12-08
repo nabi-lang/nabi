@@ -130,7 +130,7 @@ fn archive_links_and_runs() {
     let exe = dir.join("main");
     let l = format!("-L{}", dir.display());
     nabild::link_executable(host, &[l.as_str(), "-lmain"], &exe, true, None).unwrap();
-    let run = Command::new(&exe).output().unwrap();
+    let run = crate::run(&mut Command::new(&exe));
     assert_eq!(run.status.code(), Some(42));
     let sig = Command::new("codesign")
         .arg("-v")
@@ -161,7 +161,7 @@ fn binds_libsystem_and_reports_undefined() {
     std::fs::write(&o, object(&code, &syms, &[(4, 1, 2, true)])).unwrap();
     let exe = dir.join("exit");
     nabild::link_executable(host, &[&o], &exe, true, None).unwrap();
-    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(7));
+    assert_eq!(crate::run(&mut Command::new(&exe)).status.code(), Some(7));
     let syms = [("_main", 0x0f, 0), ("_nabi_no_such_fn", 0x01, 0)];
     let o = dir.join("undef.o");
     std::fs::write(&o, object(&code, &syms, &[(4, 1, 2, true)])).unwrap();
@@ -314,7 +314,7 @@ fn eh_frame_cie_pointer_relocation() {
     assert!(ok.success());
     let exe = dir.join("eh");
     nabild::link_executable(TargetSpec::host(), &[&o], &exe, true, None).unwrap();
-    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+    assert_eq!(crate::run(&mut Command::new(&exe)).status.code(), Some(42));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

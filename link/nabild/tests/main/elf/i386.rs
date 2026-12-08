@@ -139,7 +139,7 @@ fn static_elf32_executable_with_rel_relocations() {
     let (vaddr, memsz) = (u32_at(&b, p + 8), u32_at(&b, p + 20));
     assert!(entry >= vaddr && entry < vaddr + memsz, "{entry:#x}");
     if RUN {
-        let s = Command::new(&exe).status().unwrap();
+        let s = crate::run(&mut Command::new(&exe)).status;
         assert_eq!(s.code(), Some(9));
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -319,7 +319,7 @@ fn c_programs_against_glibc() {
             assert!(b.starts_with(b"\x7fELF\x01\x01"));
             assert_eq!(u16_at(&b, 16), 3, "ET_DYN");
             if RUN {
-                let o = Command::new(&exe).output().unwrap();
+                let o = crate::run(&mut Command::new(&exe));
                 assert!(o.status.success(), "{v}: {o:?}");
                 assert_eq!(String::from_utf8_lossy(&o.stdout), OUT, "{v}");
             }
@@ -366,7 +366,7 @@ int main(void) {
         nabild::link_executable(&t, &inputs, &exe, strip, Some(&libc))
             .unwrap_or_else(|e| panic!("{e}"));
         if RUN {
-            let o = Command::new(&exe).output().unwrap();
+            let o = crate::run(&mut Command::new(&exe));
             assert!(o.status.success(), "{o:?}");
             assert_eq!(
                 String::from_utf8_lossy(&o.stdout),
@@ -436,7 +436,7 @@ int main(void) {
     nabild::link_executable(&t, &inputs, &exe, false, Some(&libc))
         .unwrap_or_else(|e| panic!("{e}"));
     if RUN {
-        let o = Command::new(&exe).output().unwrap();
+        let o = crate::run(&mut Command::new(&exe));
         assert!(o.status.success(), "{o:?}");
         assert_eq!(String::from_utf8_lossy(&o.stdout), "8 8 3 9 9\n");
     }
