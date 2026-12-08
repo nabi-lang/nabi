@@ -14,6 +14,10 @@ use std::sys::check;
 
 /// Unix-only `Command` settings.
 pub trait CommandExt {
+    /// Put the child in process group `pgid` (0: a new group it leads,
+    /// which `Child::signal_group` signals as a whole).
+    fn process_group(self, pgid: i32) -> Self;
+
     /// Run the child as user `id` (`setuid`); changing user needs the
     /// privilege to.
     fn uid(self, id: u32) -> Self;
