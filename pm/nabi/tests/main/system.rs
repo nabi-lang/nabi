@@ -179,9 +179,12 @@ fn c_sources() {
 
 /// C calls through variadic function pointers, to nabicc's own variadic
 /// function and to the C library's `snprintf`: `int`, `double` and
-/// pointer extras arrive where a direct call puts them.
+/// pointer extras arrive where a direct call puts them. nabicc defines no
+/// variadic function on Windows ARM64, so there `sum` is left out and only
+/// the call to `snprintf` goes through a pointer.
 #[test]
 fn c_variadic_fn_pointers() {
+    let own = !cfg!(all(windows, target_arch = "aarch64"));
     let root = scratch("cvaptr");
     let home = root.join("home");
     let app = root.join("app");
@@ -189,12 +192,11 @@ fn c_variadic_fn_pointers() {
         &app.join("nabi.nabion"),
         "Package {\n    name: \"app\",\n    c: { sources: [\"c/va.c\"] },\n}\n",
     );
-    write(
-        &app.join("c/va.c"),
-        r#"#include <stdarg.h>
+    let src = r#"#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 typedef void (*anyfn)(void);
+#ifdef OWN
 static int sum(int n, ...) {
     va_list ap;
     va_start(ap, n);
@@ -204,17 +206,29 @@ static int sum(int n, ...) {
     va_end(ap);
     return n + i + (int)(d * 2) + (int)strlen(s);
 }
-static anyfn tbl[] = { (anyfn)sum, (anyfn)snprintf };
+#endif
+static anyfn tbl[] = {
+    (anyfn)snprintf,
+#ifdef OWN
+    (anyfn)sum,
+#endif
+};
 int va_ptr(void) {
-    int (*f)(int, ...) = (int (*)(int, ...))tbl[0];
     int (*pf)(char *, size_t, const char *, ...) =
-        (int (*)(char *, size_t, const char *, ...))tbl[1];
+        (int (*)(char *, size_t, const char *, ...))tbl[0];
     char buf[32];
     pf(buf, sizeof buf, "%d %.1f %s", 7, 2.5, "ok");
-    return f(1, 7, 2.5, "abc") * 10 + (strcmp(buf, "7 2.5 ok") == 0);
+#ifdef OWN
+    int (*f)(int, ...) = (int (*)(int, ...))tbl[1];
+    int r = f(1, 7, 2.5, "abc");
+#else
+    int r = 16;
+#endif
+    return r * 10 + (strcmp(buf, "7 2.5 ok") == 0);
 }
-"#,
-    );
+"#;
+    let def = if own { "#define OWN\n" } else { "" };
+    write(&app.join("c/va.c"), &format!("{def}{src}"));
     write(
         &app.join("src/main.nabi"),
         "extern \"C\" {\n    fn va_ptr() -> i32;\n}\n\nfn main() {\n    \
