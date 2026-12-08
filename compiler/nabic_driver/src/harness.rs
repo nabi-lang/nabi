@@ -6,7 +6,7 @@
 
 use nabic_ast::{AttrArg, AttrBody, Attribute, Item, Literal, ThrowsKind};
 use nabic_diagnostic::{Code, NabiDiagnostic};
-use nabic_lexer::Lexer;
+use nabic_lexer::{Lexer, TokenKind};
 use nabic_parser::{ExtOps, parse_program_ext};
 
 /// Whether `attrs` carries `#[test]`.
@@ -157,6 +157,15 @@ pub fn install(
     tests.into_iter().map(|(c, _)| c).collect()
 }
 
+/// The `::` path `path` as source: a keyword segment (module
+/// `tests/gen.nabi`, `fn r#match`) written `r#gen`.
+pub(crate) fn path_src(path: &str) -> String {
+    path.split("::")
+        .map(|s| TokenKind::Ident(s.to_owned()).text())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
 /// `main` running the test named by `argv[1]` once.
 fn test_main(tests: &[(String, bool)]) -> String {
     let throws = tests.iter().any(|(_, t)| *t);
@@ -167,8 +176,9 @@ fn test_main(tests: &[(String, bool)]) -> String {
     src.push_str("{\n    let name = ::std::env::args()[1];\n");
     for (name, throws) in tests {
         let call = if *throws { "try " } else { "" };
+        let f = path_src(name);
         src.push_str(&format!(
-            "    if name == \"{name}\" {{ {call}{name}(); return; }}\n"
+            "    if name == \"{name}\" {{ {call}{f}(); return; }}\n"
         ));
     }
     src.push_str("    panic(\"nabic test: unknown test name\");\n}\n");
@@ -198,8 +208,9 @@ fn bench_main(benches: &[(String, bool)]) -> String {
     for (k, (name, throws)) in benches.iter().enumerate() {
         let call = if *throws { "try! " } else { "" };
         let kw = if k == 0 { "if" } else { "else if" };
+        let f = path_src(name);
         src.push_str(&format!(
-            "    {kw} name == \"{name}\" {{ {call}{name}(b); }}\n"
+            "    {kw} name == \"{name}\" {{ {call}{f}(b); }}\n"
         ));
     }
     if !benches.is_empty() {
