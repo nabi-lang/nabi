@@ -257,7 +257,7 @@ jobs:
             state=FANNED_OUT
           fi
           patch=$(jq -nc --arg b "$BRANCHES" --arg n "$NIX" --arg w "$WWW" --arg s "$SITE" --arg st "$state" \
-            'def part: if . == "" then "by hand" else . end;
+            'def part: {state: (if . == "" then "by hand" else . end)};
              {fanout: {branches: ($b | part), nix: ($n | part), www: ($w | part), site: ($s | part)}}
              + (if $st == "" then {} else {state: $st} end)')
           echo "patch=$patch" >> "$GITHUB_OUTPUT"
@@ -266,7 +266,7 @@ jobs:
             echo
             echo "| part | |"
             echo "|---|---|"
-            echo "$patch" | jq -r '.fanout | to_entries[] | "| \(.key) | \(.value) |"'
+            echo "$patch" | jq -r '.fanout | to_entries[] | "| \(.key) | \(.value.state) |"'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Record the fan-out
         uses: nabi-lang/.github/actions/record-release@16d093938c9bcce854cf6413d26a3ace4b0f755c # v1.0.3
