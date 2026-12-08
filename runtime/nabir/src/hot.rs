@@ -1,8 +1,8 @@
-//! Hot reload under `nabi dev`: the dev channel, the versions of each
+//! Hot reload under `nabi run --hot`: the dev channel, the versions of each
 //! hot package, and applying a new one at a stop of the world.
 //!
 //! A hot package is a plugin built with `--hot`: its calls to hot
-//! functions go through `HOT_FN` slots. `nabi dev` sends `load <path>`
+//! functions go through `HOT_FN` slots. `nabi run --hot` sends `load <path>`
 //! for each new version; the version applies when the world is stopped:
 //! every slot of every loaded version is bound to the newest code with
 //! the same signature. A change to a type's layout also needs no frame
@@ -47,7 +47,7 @@ pub extern "C" fn nabi_hot_hooks(table: usize) -> usize {
     HOOKS.load(Ordering::Acquire)
 }
 
-/// 1 while a `nabi dev` channel is connected.
+/// 1 while a `nabi run --hot` channel is connected.
 #[unsafe(no_mangle)]
 #[cfg_attr(
     any(target_family = "wasm", target_os = "none"),
@@ -60,7 +60,7 @@ pub extern "C" fn nabi_hot_active() -> i32 {
     0
 }
 
-/// Connect to `nabi dev` at `endpoint`: "" on success, else why not.
+/// Connect to `nabi run --hot` at `endpoint`: "" on success, else why not.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_hot_connect(endpoint: NabiStr) -> NabiStr {
     #[cfg(not(any(target_family = "wasm", target_os = "none")))]

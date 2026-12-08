@@ -890,13 +890,13 @@ codes! {
      quick fix replaces it.";
 
     149 HOT_RELOAD Type "change a running program cannot take"
-    "A hot-reload build (`nabi dev`, `nabic build --hot`) is checked against the version the \
-     program runs. Its values stay alive across the change, so a type may gain fields only \
+    "A hot-reload build (`nabi run --hot`, `nabic build --hot`) is checked against the version \
+     the program runs. Its values stay alive across the change, so a type may gain fields only \
      with a default (`mana: i32 = 0;`), may not change a field's type (give the new field its \
      own name), may name a field's old name only with `#[renamed_from(\"old\")]` naming a field \
      it had, and may not change its type parameters or turn from a struct into an enum. \
      Removing, reordering and renaming fields, and adding enum variants, are fine. Write the \
-     change the message suggests, or restart the program (`r` in `nabi dev`).";
+     change the message suggests, or restart the program (`r` in `nabi run --hot`).";
 }
 
 #[cfg(test)]

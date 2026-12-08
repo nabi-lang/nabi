@@ -37,8 +37,8 @@ pub const FEATURES: &[(&str, &str)] = &[
 ];
 
 /// The commands that take the feature options.
-pub const WITH_FEATURES: [&str; 15] = [
-    "build", "check", "run", "dev", "test", "bench", "lint", "fix", "doc", "emit", "repl", "lsp",
+pub const WITH_FEATURES: [&str; 14] = [
+    "build", "check", "run", "test", "bench", "lint", "fix", "doc", "emit", "repl", "lsp",
     "jupyter", "deps", "tree",
 ];
 
@@ -79,8 +79,8 @@ const GROUPS: &[(&str, &[&str])] = &[
     (
         "building",
         &[
-            "build", "run", "dev", "check", "test", "bench", "lint", "fix", "fmt", "doc", "clean",
-            "emit", "repl", "watch",
+            "build", "run", "check", "test", "bench", "lint", "fix", "fmt", "doc", "clean", "emit",
+            "repl", "watch",
         ],
     ),
     (
@@ -712,10 +712,23 @@ first uses it; --packages picks which. Bare `nabi` is `nabi repl`.",
     CmdHelp {
         name: "run",
         summary: "build, then run the program",
-        usage: &["run [path] [options] [-- args]"],
+        usage: &["run [path] [--watch | --hot] [--bin <name>] [options] [-- args]"],
         about: "\
 Build the executable, then run it. Arguments after `--` go to the program,
-and the exit code is the program's.",
+and the exit code is the program's.
+
+With --watch, each saved change to the package's sources or nabi.nabion
+ends the program, builds it again and starts it again.
+
+With --hot, the program keeps running and each save is applied to it:
+the changed local packages (the package and its path dependencies) are
+rebuilt and loaded at the program's next safepoint, keeping its state; a
+compile error keeps the old code running. A change to nabi.nabion,
+nabi.lock or the toolchain restarts the program. Press `r` to restart
+and `q` to quit; the program's standard input is empty. With --release
+the hot build is optimized, but under the hot-reload rules (functions of
+local packages are never inlined): it is not the binary `nabi build
+--release` makes.",
         examples: &[
             ("{tool} run", "run the package here"),
             ("{tool} run hello.nabi", "run one file"),
@@ -723,28 +736,22 @@ and the exit code is the program's.",
                 "{tool} run --release -- in.txt",
                 "optimized, with in.txt as argument",
             ),
-        ],
-        sections: &["build options"],
-        ..CmdHelp::EMPTY
-    },
-    CmdHelp {
-        name: "dev",
-        summary: "run the program, applying edits while it runs",
-        usage: &["dev [path] [-p <member>] [--bin <name>] [options] [-- args]"],
-        about: "\
-Build the program in hot mode and run it. Each save rebuilds the changed
-local packages (the package and its path dependencies) and the program
-loads them at its next safepoint, keeping its state; a compile error keeps
-the old code running. A change to nabi.nabion, nabi.lock or the toolchain
-restarts the program. Press `r` to restart and `q` to quit; the program's
-standard input is empty. Debug builds only.",
-        examples: &[
-            ("{tool} dev", "run the package here"),
-            ("{tool} dev -p game", "run workspace member game"),
-            ("{tool} dev -- level1", "with level1 as argument"),
+            ("{tool} run --watch", "run it again on every save"),
+            ("{tool} run --hot", "apply each save to the running program"),
+            (
+                "{tool} run --hot -p game",
+                "hot reload of workspace member game",
+            ),
         ],
         flags: &[
-            ("-p, --package <name>", "in a workspace: that member"),
+            (
+                "--watch",
+                "on each change, build again and restart the program",
+            ),
+            (
+                "--hot",
+                "hot reload: apply each change to the running program",
+            ),
             ("--bin <name>", "the executable (the package's own)"),
         ],
         sections: &["build options"],

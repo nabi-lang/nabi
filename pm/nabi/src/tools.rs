@@ -1,19 +1,23 @@
-//! The tools `nabi` runs itself, with the compiler linked in: `run`,
-//! `dev`, `lint`, `fix`, `repl`, `jupyter`, `lsp`, `fmt`, `doc`, `clean`,
-//! `bindgen`, `inspect` and `demangle`. They take nabic's options (`nabic::parse_args`)
-//! and build with nabic's functions, in this process.
+//! The tools `nabi` runs itself, with the compiler linked in: `run`
+//! (with `--watch` and `--hot`), `lint`, `fix`, `repl`, `jupyter`, `lsp`,
+//! `fmt`, `doc`, `clean`, `bindgen`, `inspect` and `demangle`. They take
+//! nabic's options (`nabic::parse_args`) and build with nabic's
+//! functions, in this process.
+
+pub(crate) mod watch;
 
 mod bindgen;
-mod dev;
 mod doc;
 mod fix;
 mod fmt;
+mod hot;
 mod inspect;
 mod repl;
+mod rerun;
 mod run;
 
-pub(crate) use crate::tools::dev::{cmd_dev, watch};
 pub(crate) use crate::tools::inspect::demangle_text;
+pub(crate) use crate::tools::run::cmd as cmd_run_front;
 
 use crate::tools::bindgen::cmd_bindgen;
 use crate::tools::doc::cmd_doc;

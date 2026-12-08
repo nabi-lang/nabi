@@ -390,6 +390,10 @@ fn help(cmd: &str) -> i32 {
 
 /// "unknown command" for `cmd`, with what to write instead.
 fn unknown_command(cmd: &str) -> String {
+    // A command that went: what does its work now.
+    if cmd == "dev" {
+        return "unknown command `dev`\nhot reload is `nabi run --hot`".to_owned();
+    }
     let names = help::all().map(|h| h.name).chain(["toolchain list"]);
     let hint = cli::did_you_mean(cmd, names, cli::CMD_SYNONYMS);
     format!("unknown command `{cmd}`{hint}")
@@ -496,7 +500,7 @@ fn run(g: &Global, cmd: &str, pre: &[String], post: &[String]) -> i32 {
             tool(g, cmd, pre, &post)
         }
         "test" | "bench" => harness(g, cmd, pre, post),
-        "dev" => tools::cmd_dev(g, pre, post),
+        "run" => tools::cmd_run_front(g, pre, post),
         "cc" => return cc(g),
         c if DELEGATED.contains(&c) => delegate(g, cmd, pre, post),
         c if tools::TOOLS.contains(&c) => tool(g, cmd, pre, post),

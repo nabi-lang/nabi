@@ -10,9 +10,13 @@
 //!   even when it roots nothing else.
 //! - `sigs`: the signature of every hot-package function, by symbol.
 //!
-//! Hot builds are `-O0` only: every local lives in its slot, which is
-//! its root word, so a migration that rewrites roots leaves no stale
-//! copy (8.4); and a hot function never counts as quiet.
+//! A migration rewrites root words, so a hot build keeps no stale copy
+//! of one across a safepoint (8.4.13): at `-O0` every local lives in its
+//! slot, which is its root word; above, a root is never allocated a
+//! register, a cached copy is reloaded after every call
+//! (`regalloc::cache_roots`) and stack maps are off. A hot function
+//! never counts as quiet, and its callers know nothing of its body
+//! (`nabic_mir::opt::fence`, no `Func::caps`).
 
 pub use crate::typeinfo::real_key;
 

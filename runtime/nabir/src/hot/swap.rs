@@ -40,7 +40,7 @@ struct Version {
 struct Load {
     path: Str,
     desc: *const ModuleDesc,
-    /// The number `nabi dev` gave it (its file name's), for replies.
+    /// The number `nabi run --hot` gave it (its file name's), for replies.
     n: u64,
     /// The loader has it (registered, not applied).
     loaded: bool,
@@ -273,14 +273,14 @@ fn live(h: &Hot, name: &[u8]) -> Option<*const ModuleDesc> {
         .map(|v| v.desc)
 }
 
-/// One line from `nabi dev`.
+/// One line from `nabi run --hot`.
 pub(crate) fn request(line: &[u8]) {
     let Some(path) = line.strip_prefix(b"load ") else {
         reply(
             b"refused ",
             line,
             None,
-            b": unknown request; `nabi dev` sends `load <path>`",
+            b": unknown request; `nabi run --hot` sends `load <path>`",
         );
         return;
     };

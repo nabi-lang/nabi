@@ -19,8 +19,8 @@ fn write(dir: &Path, files: &[(&str, &str)]) {
     }
 }
 
-/// `nabic -q build <pkg> <extra..>` in `dir` (hot builds are `-O0`: no
-/// level from the run).
+/// `nabic -q build <pkg> <extra..>` in `dir` (no level from the run:
+/// each test names its own).
 fn nabic(dir: &Path, pkg: &str, extra: &[&str]) -> Output {
     let mut c = Command::new(NABIC);
     c.current_dir(dir)
@@ -186,11 +186,22 @@ fn hot_plugin_and_layout() {
 /// functions are called through slots bound to its own plugin.
 #[test]
 fn hot_root_and_dependency() {
+    root_and_dependency("hot-root", "-O0");
+}
+
+/// The same at `-O2`: the hot functions stay behind their slots, and a
+/// generic one is still instantiated for its caller.
+#[test]
+fn hot_root_and_dependency_optimized() {
+    root_and_dependency("hot-root-o2", "-O2");
+}
+
+fn root_and_dependency(name: &str, level: &str) {
     let _ = setup();
     if !supported() {
         return;
     }
-    let dir = scratch("hot-root");
+    let dir = scratch(name);
     write(
         &dir,
         &[
@@ -222,13 +233,14 @@ fn hot_root_and_dependency() {
     ok(&nabic(
         &dir,
         "eng",
-        &["--hot", "-o", out_eng.to_str().unwrap()],
+        &["--hot", level, "-o", out_eng.to_str().unwrap()],
     ));
     ok(&nabic(
         &dir,
         "root",
         &[
             "--hot",
+            level,
             "--hot-dep",
             "eng",
             &eng,
@@ -236,9 +248,11 @@ fn hot_root_and_dependency() {
             out_root.to_str().unwrap(),
         ],
     ));
-    ok(&nabic(&dir, "app", &[]));
+    ok(&nabic(&dir, "app", &[level]));
+    let profile = if level == "-O0" { "debug" } else { "release" };
     let app = dir
-        .join("app/target/debug")
+        .join("app/target")
+        .join(profile)
         .join(crate::common::exe_name("app"));
     let out = exec(&app, &dir.join("dev"));
     ok(&out);
@@ -251,17 +265,6 @@ fn hot_options() {
     let _ = setup();
     let dir = scratch("hot-options");
     write(&dir, &[("game/src/lib.nabi", "pub fn f() {}\n")]);
-    let out = nabic(&dir, "game", &["--hot", "-O2"]);
-    assert_eq!(out.status.code(), Some(2));
-    let err = text(&out.stderr);
-    assert!(
-        err.contains("hot reload builds at `-O0`, not `-O2`"),
-        "{err}"
-    );
-    assert!(
-        err.contains("hot reload runs debug builds; drop `--release`"),
-        "{err}"
-    );
     let out = nabic(&dir, "game", &["--hot-base", "x.layout"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).contains("add `--hot`, or drop `--hot-base`"));

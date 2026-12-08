@@ -1,5 +1,5 @@
-//! The dev channel: lines with `nabi dev` over a unix stream socket or
-//! a named pipe (`NABI_DEV`), which `nabi dev` serves.
+//! The dev channel: lines with `nabi run --hot` over a unix stream socket or
+//! a named pipe (`NABI_DEV`), which `nabi run --hot` serves.
 //!
 //! The program connects once, says `hello 1 <pid>`, then a thread of its
 //! own reads `load <path>` lines and retries waiting changes every
@@ -86,7 +86,7 @@ extern "C" fn reader() {
         let n = os::read(&mut chunk, RETRY_MS);
         world::leave_native();
         let Some(n) = n else {
-            // The other end is gone: `nabi dev` ended.
+            // The other end is gone: `nabi run --hot` ended.
             CONNECTED.store(false, Ordering::Release);
             world::detach();
             return;

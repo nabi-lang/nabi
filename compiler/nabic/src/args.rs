@@ -399,30 +399,18 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
     a
 }
 
-/// `--hot` builds at `-O0` (8.4's root rule), and `--hot-base` /
-/// `--hot-dep` belong to it.
+/// `--hot-base` / `--hot-dep` belong to `--hot`.
 fn hot_options(a: &Args) {
-    if !a.hot {
-        if a.hot_base.is_some() || !a.hot_deps.is_empty() {
-            let flag = if a.hot_base.is_some() {
-                "--hot-base"
-            } else {
-                "--hot-dep"
-            };
-            option_error(
-                format!("`{flag}` is for hot-reload builds"),
-                format!("add `--hot`, or drop `{flag}`"),
-            );
-        }
-        return;
-    }
-    match a.opts.opt_level.as_str() {
-        "0" => {}
-        "1" => option_error("hot reload builds at `-O0`, not `-O1`", "drop `-O1`"),
-        l => option_error(
-            format!("hot reload builds at `-O0`, not `-O{l}`"),
-            "hot reload runs debug builds; drop `--release`",
-        ),
+    if !a.hot && (a.hot_base.is_some() || !a.hot_deps.is_empty()) {
+        let flag = if a.hot_base.is_some() {
+            "--hot-base"
+        } else {
+            "--hot-dep"
+        };
+        option_error(
+            format!("`{flag}` is for hot-reload builds"),
+            format!("add `--hot`, or drop `{flag}`"),
+        );
     }
 }
 

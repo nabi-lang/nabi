@@ -1,4 +1,4 @@
-//! What a dev session builds and how: the host, once, with every package
+//! What a hot session builds and how: the host, once, with every package
 //! that does not change while the program runs, and one hot plugin per
 //! local package per version. Every build is a `nabic` process on the
 //! root's resolved graph, so all of them agree on package hashes, and
@@ -30,7 +30,7 @@ pub(crate) struct Hot {
 pub(crate) struct Plan {
     /// Hot packages, dependencies first; the root is the last.
     pub(crate) hot: Vec<Hot>,
-    /// `<target>/dev`.
+    /// `<target>/hot`.
     pub(crate) dev: PathBuf,
     /// The manifests and locks whose change restarts the session.
     pub(crate) manifests: Vec<PathBuf>,
@@ -72,7 +72,7 @@ pub(crate) fn host_file(root: &str) -> String {
 /// The host's source: the runtime's dev entry loads the first builds in
 /// order, then calls the root's `main`.
 pub(crate) const HOST_MAIN: &str = "\
-// Written by `nabi dev`: the program's host. It loads the hot packages,
+// Written by `nabi run --hot`: the program's host. It loads the hot packages,
 // then runs the root's `main`; edits reach it through the dev channel.
 
 fn main() {
@@ -95,8 +95,8 @@ impl Plan {
         let pkg = nabic_interface::discover(&dir)?;
         if pkg.anonymous || !dir.join("src/main.nabi").is_file() {
             return Err(format!(
-                "`nabi dev` runs a program, and {} has no src/main.nabi: run it in the program's \
-                 package, or name a workspace member with `-p <member>`",
+                "`nabi run --hot` runs a package's program, and {} has no src/main.nabi: run it \
+                 in the program's package, or name a workspace member with `-p <member>`",
                 crate::shown(&dir)
             ));
         }
@@ -196,7 +196,7 @@ impl Plan {
         let target = std::path::absolute(&target).unwrap_or(target);
         plan.common
             .push(format!("--target-dir={}", target.display()));
-        plan.dev = target.join("dev");
+        plan.dev = target.join("hot");
         // What restarts the session.
         for h in &plan.hot {
             plan.manifests.extend(manifest::find(&h.dir));
@@ -219,7 +219,7 @@ impl Plan {
         format!("{}::main", nabic_interface::code_name(&self.root().name))
     }
 
-    /// Empty `<target>/dev` of an earlier session's files.
+    /// Empty `<target>/hot` of an earlier session's files.
     pub(crate) fn clean(&self) -> Result<(), String> {
         if let Ok(rd) = std::fs::read_dir(&self.dev) {
             for e in rd.flatten() {
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn orders_dependencies_first() {
-        let dir = nabic_core::tmp::test_dir("dev-order");
+        let dir = nabic_core::tmp::test_dir("hot-order");
         let w = |p: &str, t: &str| {
             let p = dir.join(p);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
