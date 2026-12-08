@@ -233,8 +233,3 @@ stays under 0.11 ms everywhere.
   released at the end): about 2x for `gcfragment`.
 - One evacuation per concurrent mark: a heap that fragments again quickly
   waits for the next mark.
-- `churn_graph` (the `nabir_gc` stress test) uses a block-sized stash: with
-  a LOS stash (`STASH` 1024) it fails about 1 run in 3 on x86_64, on this
-  branch and with concurrent evacuation off, and 7 in 60 with the same test
-  on main (stop-the-world evacuation only). That bug predates this change
-  and is left for its own issue.
