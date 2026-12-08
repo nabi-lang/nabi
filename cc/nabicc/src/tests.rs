@@ -515,7 +515,8 @@ fn intrinsic_headers() {
 }
 
 /// C that every target compiles: structs by value, unions, bitfields,
-/// switch, goto, function pointers, data with addresses, `va_arg`.
+/// switch, goto, function pointers, data with addresses, `va_arg`, a
+/// variadic definition.
 const PROGRAM: &str = r#"
 #include <stdarg.h>
 #include <stddef.h>
@@ -532,6 +533,13 @@ struct D twice(struct D d) { d.a *= 2; d.b *= 2; return d; }
 int va_sum(int n, va_list ap) {
     int s = 0;
     while (n-- > 0) s += va_arg(ap, int);
+    return s;
+}
+int va_def(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int s = va_sum(n, ap);
+    va_end(ap);
     return s;
 }
 int f(int x, struct B *b, union U *u) {
