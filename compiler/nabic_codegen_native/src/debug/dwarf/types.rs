@@ -312,18 +312,20 @@ impl Info<'_> {
         let size = self.t.size_align(mir).0;
         let at = self.t.field_offsets(mir)[1];
         // Each variant a struct over the whole sum (as Rust
-        // describes enums), its payload's parts at their offsets.
+        // describes enums), its payload's parts at their offsets, named
+        // `__0`, `__1`, ... as rustc names them: gdb before 16 prints a
+        // struct as a tuple only for those names.
         let mut arms = Vec::new();
         for (tag, v, p) in variants {
             let fields: Vec<_> = match p {
                 DebugTy::Mir(t @ MirTy::Tuple(ps)) => self
                     .members(t, ps, &[], &[])
                     .into_iter()
-                    .map(|(n, ty, o)| (n, ty, at + o))
+                    .map(|(n, ty, o)| (format!("__{n}"), ty, at + o))
                     .collect(),
                 p => self
                     .debug_ty(p)
-                    .map(|ty| ("0".to_owned(), ty, at))
+                    .map(|ty| ("__0".to_owned(), ty, at))
                     .into_iter()
                     .collect(),
             };
