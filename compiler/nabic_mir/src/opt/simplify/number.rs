@@ -922,6 +922,19 @@ fn add_params(f: &mut MirFunction, made: Vec<Made>, tys: Vec<MirTy>) -> bool {
     for b in &mut f.blocks {
         for s in &mut b.stmts {
             crate::opt::stmt_ops_mut(s, &mut |o| renum(o));
+            // A place is no operand, but `walk` may point an element
+            // read at a parameter (`stmt_reads` counts it as read above):
+            // left alone it names another local, or none at all.
+            if let Statement::Assign {
+                rvalue: RValue::ArrayIndex { array: l, .. } | RValue::AddrOf(l),
+                ..
+            }
+            | Statement::ArrayWrite { array: l, .. } = s
+            {
+                if let Some(k) = new(*l) {
+                    *l = id[k].expect("a read parameter is kept");
+                }
+            }
         }
         crate::opt::term_ops_mut(&mut b.terminator, &mut |o| renum(o));
     }
@@ -2304,6 +2317,82 @@ mod tests {
         );
         crate::opt::simplify::run(&mut f, 64, &calls(&[]));
         assert_eq!(raw_loads(&f), 2);
+    }
+
+    #[test]
+    fn an_element_read_of_a_joined_parameter_names_the_kept_one() {
+        // `if c { _3 = a * a; _4 = *p } else { _5 = a * a; _6 = *p };
+        // _7 = *p; _7[0]`: the join makes a parameter for the product,
+        // which nothing reads, and one for the array the element read
+        // now names. Dropping the first renumbers the second.
+        let arr = MirTy::Array(Box::new(I64), 2);
+        let tys = [
+            MirTy::GcRef,
+            I64,
+            MirTy::Prim(PrimTy::Bool),
+            I64,
+            arr.clone(),
+            I64,
+            arr.clone(),
+            arr.clone(),
+            I64,
+        ];
+        let load = || RValue::HeapLoad {
+            ptr: x(0),
+            ty: arr.clone(),
+        };
+        let mut f = func(
+            &tys,
+            &[0, 1, 2],
+            vec![
+                block(0, vec![], vec![], branch(2, 1, 2)),
+                block(
+                    1,
+                    vec![],
+                    vec![set(3, bin(PrimOp::Mul, x(1), x(1))), set(4, load())],
+                    goto(3, vec![]),
+                ),
+                block(
+                    2,
+                    vec![],
+                    vec![set(5, bin(PrimOp::Mul, x(1), x(1))), set(6, load())],
+                    goto(3, vec![]),
+                ),
+                block(
+                    3,
+                    vec![],
+                    vec![
+                        set(7, load()),
+                        set(
+                            8,
+                            RValue::ArrayIndex {
+                                array: LocalId(7),
+                                offset: 0,
+                                index: int(0),
+                                elem_ty: I64,
+                                len: 2,
+                            },
+                        ),
+                    ],
+                    Terminator::Return(Some(x(8))),
+                ),
+            ],
+        );
+        crate::opt::simplify::run(&mut f, 64, &calls(&[]));
+        let join = &f.blocks[3];
+        assert_eq!(join.params.len(), 1, "{f:#?}");
+        let p = join.params[0];
+        assert!((p.0 as usize) < f.locals.len());
+        let arrays: Vec<LocalId> = (f.blocks.iter().flat_map(|b| &b.stmts))
+            .filter_map(|s| match s {
+                Statement::Assign {
+                    rvalue: RValue::ArrayIndex { array, .. },
+                    ..
+                } => Some(*array),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(arrays, [p], "{f:#?}");
     }
 
     #[test]
