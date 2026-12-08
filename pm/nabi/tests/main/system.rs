@@ -183,7 +183,10 @@ fn c_sources() {
 /// ARM64: nabicc defines no variadic function there, and the UCRT
 /// `<stdio.h>` defines `snprintf` inline.
 #[test]
-#[cfg_attr(all(windows, target_arch = "aarch64"), ignore = "no variadic C definitions in nabicc there")]
+#[cfg_attr(
+    all(windows, target_arch = "aarch64"),
+    ignore = "no variadic C definitions in nabicc there"
+)]
 fn c_variadic_fn_pointers() {
     let root = scratch("cvaptr");
     let home = root.join("home");
