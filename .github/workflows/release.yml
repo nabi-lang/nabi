@@ -144,6 +144,13 @@ jobs:
           if [ "$MODE" = release ]; then
             c=$(git log origin/main --format=%H -n 1 --grep="^release: $VERSION\$")
           fi
+          # After an abort the old commit stays on main; a release branch
+          # on another commit is the new attempt, still to land.
+          b=$(git rev-parse -q --verify "origin/release/$VERSION" || true)
+          if [ -n "$c" ] && [ -n "$b" ] && [ "$b" != "$c" ]; then
+            echo "release/$VERSION is on $b, not the landed $c"
+            c=""
+          fi
           if [ -n "$c" ]; then
             echo "release: $VERSION is on main at $c"
             { echo "sha=$c"; echo "landed=true"; echo "ready_ref=$c"; } >> "$GITHUB_OUTPUT"
