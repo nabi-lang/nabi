@@ -1,0 +1,138 @@
+// needs: net
+// skip-wasm-runner: jco
+// (closing an accepted socket under preview2-shim 0.31.1 traps; see
+// std_302_5_tls_async)
+// expect-exit: 0
+// expect-stdout:
+// tcp: hello from a pool task
+// stream: hello from a pool task
+
+// A TLS connection is `Send`, over a `TcpStream` or a caller's own
+// stream: a pool task (`task::spawn`) holds the handshake's
+// `TryAsyncFuture<Client, TlsError>` across an `await`, then hands the
+// `Client` back over a channel.
+use std::net::{TcpListener, TcpStream, SocketAddr};
+use std::net;
+use std::net::tls::{Client, Server, ClientConfig, ServerConfig, Certificate, PrivateKey, TlsError};
+use core::convert::AsBytes;
+use core::io::{AsyncClose, AsyncRead, AsyncWrite, IoError};
+
+const CA: str = "-----BEGIN CERTIFICATE-----
+MIIBoTCCAUegAwIBAgIUAMG2sWToG5L5ISbjV0UpLU6cdUwwCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSbmFiaSB0bHMxMiB0ZXN0IENBMCAXDTI2MTIwNzA1NTYxN1oY
+DzIxMjYxMTEzMDU1NjE3WjAdMRswGQYDVQQDDBJuYWJpIHRsczEyIHRlc3QgQ0Ew
+WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQhzFCKcU45Lqq8281IhNiGHP+iVz5k
+AvexWbfL4FckpE59xAbC0ObKfsJIBizY1rnkmC91Ho5otw5/VCEsA6XNo2MwYTAd
+BgNVHQ4EFgQUsZVsAiAnZNmL7GVWUPJbhDww9EcwHwYDVR0jBBgwFoAUsZVsAiAn
+ZNmL7GVWUPJbhDww9EcwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAgQw
+CgYIKoZIzj0EAwIDSAAwRQIgEFc76rl1/pOneXrmjCnccyPokr5xq/98iUWQOVFu
+DZ8CIQD6PdTe8gdSUNd+1zcgblFzWNyM6pFkXOHEEB53+PvwcA==
+-----END CERTIFICATE-----
+";
+
+const EC: str = "-----BEGIN CERTIFICATE-----
+MIIB1TCCAXugAwIBAgIULlcKq19fK8nf1ScNZsJbt3xZaTswCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSbmFiaSB0bHMxMiB0ZXN0IENBMCAXDTI2MTIwNzA1NTYyNFoY
+DzIxMjYxMTEzMDU1NjI0WjANMQswCQYDVQQDDAJlYzBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABM/TiMP8TCNdsky1iBzu0sVuGXHCfF3MvuBTmAcbTH8+h05wfcla
+QyjfJcgItknkzGXnLq2nouCrxFM+Sp3j0QSjgaYwgaMwJwYDVR0RBCAwHoIJbG9j
+YWxob3N0ggsqLm5hYmkudGVzdIcEfwAAATAdBgNVHSUEFjAUBggrBgEFBQcDAQYI
+KwYBBQUHAwIwDgYDVR0PAQH/BAQDAgeAMAkGA1UdEwQCMAAwHQYDVR0OBBYEFDkb
+NOC4qoG2xMVYML/nKCKrWeD3MB8GA1UdIwQYMBaAFLGVbAIgJ2TZi+xlVlDyW4Q8
+MPRHMAoGCCqGSM49BAMCA0gAMEUCIFa23u+5AO174D9fz8WLwaeKXt4cJdxerEhX
+FVKt5zv4AiEAwB0dkaiubDu2AKdeHVLaYm1poXrVsXsnI6mLoVjYW9A=
+-----END CERTIFICATE-----
+";
+
+const EC_KEY: str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgKFGzlu9Uz5f8egEw
+hIhYtKCxH2VVrlZPaitrDbdzU6KhRANCAATP04jD/EwjXbJMtYgc7tLFbhlxwnxd
+zL7gU5gHG0x/PodOcH3JWkMo3yXICLZJ5Mxl5y6tp6Lgq8RTPkqd49EE
+-----END PRIVATE KEY-----
+";
+
+/// A caller's stream: a TcpStream that counts the bytes read through it
+/// (with a `List`: `Send`, not `Sync`).
+struct Counted {
+    s: TcpStream;
+    n: List<usize>;
+}
+
+impl AsyncRead for Counted {
+    async fn read_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let k = try await self.s.read_async(buf);
+        self.n[0] += k;
+        k
+    }
+}
+
+impl AsyncWrite for Counted {
+    async fn write_async<B: AsBytes>(ref self, buf: B) throws (IoError) -> usize { try await self.s.write_async(buf) }
+
+    async fn flush_async(ref self) throws (IoError) { try await self.s.flush_async(); }
+}
+
+impl AsyncClose for Counted {
+    async fn close_async(self) throws (IoError) { try await self.s.close_async(); }
+}
+
+async fn over_tcp(real: TcpStream, cfg: ClientConfig) throws (TlsError) -> Client {
+    try await Client::with_config_async(real, "localhost", cfg)
+}
+
+async fn over_counted(real: Counted, cfg: ClientConfig) throws (TlsError) -> Client {
+    try await Client::with_stream_async(real, "localhost", cfg)
+}
+
+/// The handshake in a pool task, as a package that keeps it off its
+/// caller does.
+async fn handshake(real: TcpStream, counted: bool) -> Client | str {
+    // Only the test CA: the host's trust store may be out of a wasm
+    // sandbox's reach.
+    let cfg = ClientConfig { root_certs: try! Certificate::from_pem(CA), session_cache: none };
+    let (tx, rx) = channel::<Client | str>();
+    _ = task::spawn(async {
+        let r: Client | str = if counted {
+            try await over_counted(Counted { s: real, n: [0usize] }, cfg) catch e: TlsError { e.message() }
+        } else {
+            try await over_tcp(real, cfg) catch e: TlsError { e.message() }
+        };
+        try! tx.send(r);
+        0
+    });
+    await rx.recv_async() ?? "handshake task ended"
+}
+
+let any: SocketAddr = try! "127.0.0.1:0".parse::<SocketAddr>();
+let l = try! TcpListener::bind(any);
+let addr = try! l.local_addr();
+let scfg = ServerConfig {
+    cert_chain: try! Certificate::from_pem(EC),
+    private_key: try! PrivateKey::from_pem(EC_KEY),
+    ticket_store: none,
+};
+let server = task::spawn_local(async {
+    for _ in 0..2 {
+        let (s, _) = try! await l.accept_async();
+        let srv = try! await Server::new_async(s, scfg);
+        let got = try! await srv.read_to_end_async();
+        try! await srv.write_all_async(got);
+        try! await srv.close_notify_async();
+        try! await srv.close_async();
+    }
+    try! l.close();
+});
+for counted in [false, true] {
+    let s = try! await net::tcp_connect_async(f"{addr}");
+    let got = await handshake(s, counted);
+    let c: Client = match got {
+        c: Client => c,
+        m: str => panic(m),
+    };
+    try! await c.write_all_async("hello from a pool task");
+    try! await c.close_notify_async();
+    let back = try! str::from_utf8(try! await c.read_to_end_async());
+    println(f"{if counted { "stream" } else { "tcp" }}: {back}");
+    try! await c.close_async();
+}
+await server;

@@ -1,0 +1,22 @@
+// expect-error: TryAsyncFuture<Conn, str>`, which is not `Send` because `Conn` is not `Send` because field `on_read` has type `fn(i32) -> i32`
+// forbid-error: field `resume`
+
+// A throwing async fn's future is `Send` when its value and error are
+// (`impl<T: Send, E: Send> Send for TryAsyncFuture<T, E>`): the error
+// names the value type, not the future's own `resume` field.
+struct Conn {
+    on_read: fn(i32) -> i32;
+}
+
+async fn open(k: i32) throws (str) -> Conn {
+    if k < 0 { throw "negative"; }
+    Conn { on_read: |x: i32| x + k }
+}
+
+async fn run(k: i32) throws (str) -> i32 {
+    let c = try await open(k);
+    (c.on_read)(1)
+}
+
+let t = task::spawn(async { try await run(1) catch _ { 0 } });
+println(f"{await t}");

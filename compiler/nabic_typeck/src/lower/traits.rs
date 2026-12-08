@@ -321,6 +321,24 @@ impl<'a> LowerCtx<'a> {
                         );
                     }
                 }
+                // A conditional impl (`impl<T: Send> Send for AsyncFuture<T>`)
+                // decides, not the fields: the argument its bound fails on.
+                let failed = self
+                    .env
+                    .impls
+                    .generic_by(Pick::Trait(key))
+                    .find_map(|gi| self.generic_impl_match(gi, ty, 0).err().flatten());
+                if let Some((t, want)) = failed {
+                    let name = self.ty_name(&t);
+                    let bound = leaf_name(&want.path);
+                    if below.contains(&t) || want.path != key {
+                        return format!(" because `{name}` is not `{bound}`");
+                    }
+                    return format!(
+                        " because `{name}` is not `{bound}`{}",
+                        self.cause_on(&t, key, depth + 1, &below)
+                    );
+                }
                 def.fields
                     .iter()
                     .filter(|f| lacks(&f.ty))

@@ -3,24 +3,27 @@
 // connection does not know the type, and `Client` / `Server` stay one
 // type. A stream of `Read + Write + Close` serves the blocking methods
 // and, blocking the worker, the async ones; a stream of `AsyncRead +
-// AsyncWrite + AsyncClose` only the async ones.
+// AsyncWrite + AsyncClose` only the async ones. The closures are
+// `Send`, so a connection (`Client`, `Server`) moves to another thread
+// or task like the `TcpStream` it may wrap.
 
 use bare::mem::{GcBuf, buf_new};
 use core::future::TryAsyncFuture;
 use core::io::{AsyncClose, AsyncRead, AsyncWrite, Close, IoError, IoErrorKind, Read, Write};
+use core::marker::Handoff;
 use std::net::{Sock, TcpStream};
 
-type ReadFn = fn(SliceMut<u8>) throws (IoError) -> usize;
+type ReadFn = fn(SliceMut<u8>) throws (IoError) -> usize + Send;
 
-type WriteFn = fn(Slice<u8>) throws (IoError);
+type WriteFn = fn(Slice<u8>) throws (IoError) + Send;
 
-type CloseFn = fn() throws (IoError);
+type CloseFn = fn() throws (IoError) + Send;
 
-type ReadAsyncFn = fn(SliceMut<u8>) -> TryAsyncFuture<usize, IoError>;
+type ReadAsyncFn = fn(SliceMut<u8>) -> TryAsyncFuture<usize, IoError> + Send;
 
-type WriteAsyncFn = fn(Slice<u8>) -> TryAsyncFuture<(), IoError>;
+type WriteAsyncFn = fn(Slice<u8>) -> TryAsyncFuture<(), IoError> + Send;
 
-type CloseAsyncFn = fn() -> TryAsyncFuture<(), IoError>;
+type CloseAsyncFn = fn() -> TryAsyncFuture<(), IoError> + Send;
 
 /// A connection's transport. Copies share the stream.
 pub(pkg) struct Stream {
@@ -75,14 +78,13 @@ impl Stream {
     }
 
     /// A blocking stream; its async use blocks the worker.
-    pub(pkg) fn blocking<S: Read + Write + Close>(s: S) -> Stream {
-        let cell: GcBuf<S> = unsafe { buf_new(1) };
-        unsafe { cell[0] = s; }
+    pub(pkg) fn blocking<S: Read + Write + Close + Send>(s: S) -> Stream {
+        let cell = owned(s);
         Stream {
             tcp: none,
-            rd: |b: SliceMut<u8>| -> usize { try read_cell(cell, b) },
-            wr: |b: Slice<u8>| { try write_cell(cell, b); },
-            cl: || { try unsafe { cell[0] }.close(); },
+            rd: |b: SliceMut<u8>| -> usize { try read_cell(cell.get(), b) },
+            wr: |b: Slice<u8>| { try write_cell(cell.get(), b); },
+            cl: || { try unsafe { cell.get()[0] }.close(); },
             ard: none,
             awr: none,
             acl: none,
@@ -90,17 +92,16 @@ impl Stream {
     }
 
     /// An async stream; blocking use throws `Unsupported`.
-    pub(pkg) fn nonblocking<S: AsyncRead + AsyncWrite + AsyncClose>(s: S) -> Stream {
-        let cell: GcBuf<S> = unsafe { buf_new(1) };
-        unsafe { cell[0] = s; }
+    pub(pkg) fn nonblocking<S: AsyncRead + AsyncWrite + AsyncClose + Send>(s: S) -> Stream {
+        let cell = owned(s);
         Stream {
             tcp: none,
             rd: none,
             wr: none,
             cl: none,
-            ard: |b: SliceMut<u8>| read_cell_async(cell, b),
-            awr: |b: Slice<u8>| write_cell_async(cell, b),
-            acl: || close_cell_async(cell),
+            ard: |b: SliceMut<u8>| read_cell_async(cell.get(), b),
+            awr: |b: Slice<u8>| write_cell_async(cell.get(), b),
+            acl: || close_cell_async(cell.get()),
         }
     }
 
@@ -143,6 +144,15 @@ impl Stream {
 
     /// Whether the blocking methods work.
     pub(pkg) const fn blocks(self) -> bool { self.rd is ReadFn }
+}
+
+/// `s` in a cell the stream's closures share. The connection is its
+/// one owner, so the cell goes where the connection goes: `S` need only
+/// be `Send`.
+fn owned<S: Send>(s: S) -> Handoff<GcBuf<S>> {
+    let cell: GcBuf<S> = unsafe { buf_new(1) };
+    unsafe { cell[0] = s; }
+    unsafe { Handoff::new(cell) }
 }
 
 fn read_cell<S: Read>(cell: GcBuf<S>, b: SliceMut<u8>) throws (IoError) -> usize {
