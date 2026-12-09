@@ -577,9 +577,14 @@ fn color(f: &Func, gone: &dyn Fn(Slot) -> bool, ptr: u32) -> Option<Groups> {
                     touched.push(v);
                 }
                 match a {
-                    // A read the live segments do not cover: of bytes
-                    // nothing wrote yet.
+                    // A held write runs on to this read: the live
+                    // segment only starts at the last whole overwrite.
+                    // Then a read the live segments do not cover: of
+                    // bytes nothing wrote yet.
                     Acc::Read => {
+                        if pend[v] != usize::MAX {
+                            ranges[v].push((pend[v], i));
+                        }
                         pend[v] = usize::MAX;
                         if first[v] == usize::MAX && !init(b, v) {
                             ranges[v].push((i, i));
@@ -956,6 +961,24 @@ mod tests {
                 fill(0),
                 fill(1),
                 call(&[0]),
+                call(&[1]),
+                Inst::Ret { vals: Vec::new() },
+            ],
+        );
+        assert_eq!(offs(&f), vec![0, 128]);
+    }
+
+    /// A store a whole overwrite kills before the next read still lands:
+    /// it stays apart from a slot live over it.
+    #[test]
+    fn dead_store_before_overwrite_keeps_its_bytes() {
+        let f = func(
+            2,
+            vec![
+                fill(0),
+                fill(1),
+                call(&[0]),
+                fill(1),
                 call(&[1]),
                 Inst::Ret { vals: Vec::new() },
             ],
