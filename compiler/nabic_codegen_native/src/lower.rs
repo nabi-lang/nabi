@@ -929,16 +929,8 @@ impl<'c, 'a> FnLower<'c, 'a> {
 
     /// `what` cannot be compiled for this target (`E0129`).
     fn err(&mut self, what: String) {
-        self.err_help(what, None);
-    }
-
-    /// `err`, with `help` (what to write instead).
-    fn err_help(&mut self, what: String, help: Option<String>) {
         let msg = format!("in `{}`: unsupported in codegen: {what}", self.f.name);
-        let mut d = nabic_codegen::unsupported(self.here(), msg);
-        if let Some(h) = help {
-            d = d.with_help(h);
-        }
+        let d = nabic_codegen::unsupported(self.here(), msg);
         self.c.errors.push(d);
     }
 
