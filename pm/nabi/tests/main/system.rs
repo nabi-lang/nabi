@@ -179,14 +179,8 @@ fn c_sources() {
 
 /// C calls through variadic function pointers, to nabicc's own variadic
 /// function and to the C library's `snprintf`: `int`, `double` and
-/// pointer extras arrive where a direct call puts them. Not on Windows
-/// ARM64: nabicc defines no variadic function there, and the UCRT
-/// `<stdio.h>` defines `snprintf` inline.
+/// pointer extras arrive where a direct call puts them.
 #[test]
-#[cfg_attr(
-    all(windows, target_arch = "aarch64"),
-    ignore = "no variadic C definitions in nabicc there"
-)]
 fn c_variadic_fn_pointers() {
     let root = scratch("cvaptr");
     let home = root.join("home");
