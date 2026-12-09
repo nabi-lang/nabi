@@ -1669,7 +1669,9 @@ mod tests {
         unsafe {
             let mut frame = [0usize; 8];
             frame[1] = !0;
-            frame[2] = map.as_ptr() as usize;
+            // Stored as a pointer: the collector reads it as one (Miri
+            // provenance).
+            frame.as_mut_ptr().add(2).cast::<*const u16>().write(map.as_ptr());
             for (i, o) in objs.iter().enumerate() {
                 frame[4 + i] = *o as usize;
             }
