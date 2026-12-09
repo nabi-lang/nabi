@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.15 (2026-12-09)
+
+<!-- begin summary -->
+Summary: Fixes a compiler crash at -O2 that broke release builds using the stats package, and variadic calls through function pointers.
+<!-- end summary -->
+
+### Fixed
+
+- Nabicc passes variadic arguments correctly through a variadic function pointer (Apple arm64, wasm32) (#295)
+- A dependent of a library that stores toolchain types in `any` no longer fails with E0034 on a private std path (#295)
+- Tests/ and benches/ files named after a keyword (`gen.nabi`) build (#295)
+- An internal compiler error at -O2 when value numbering joined an array an element read used (the stats package) (#300)
+
+<!-- silent: #293 #297 #298 #299 #303 #308 #309 -->
+
 ## 0.1.14 (2026-12-08)
 
 <!-- begin summary -->
