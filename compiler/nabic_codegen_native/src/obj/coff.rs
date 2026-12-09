@@ -9,7 +9,7 @@
 //! code, and `.debug$T`).
 
 use crate::debug::codeview::{Cv, CvRel};
-use crate::obj::{FnRange, Obj, RelKind, Reloc, Sect};
+use crate::obj::{FnRange, Obj, RelKind, Reloc, Saves, Sect};
 
 const MACHINE_AMD64: u16 = 0x8664;
 const MACHINE_ARM64: u16 = 0xaa64;
@@ -610,8 +610,10 @@ fn a64_xdata(obj: &Obj, f: &FnRange) -> Vec<(u32, Vec<u8>)> {
     let mut start = 0;
     while start < f.len {
         let mut end = (start + A64_FRAGMENT).min(f.len);
-        // An epilog is `mov sp, x29; ldp; ret`.
-        if let Some(&e) = epilogs.iter().find(|&&e| e < end && end < e + 12) {
+        // An epilog is `mov sp, x29; ldp; ret`, with `add sp` before the
+        // `ret` when the prolog homed `x0`-`x7`.
+        let n = if f.saves.home > 0 { 16 } else { 12 };
+        if let Some(&e) = epilogs.iter().find(|&&e| e < end && end < e + n) {
             end = e;
         }
         let here: Vec<u32> = epilogs
@@ -621,7 +623,7 @@ fn a64_xdata(obj: &Obj, f: &FnRange) -> Vec<(u32, Vec<u8>)> {
             .collect();
         out.push((
             start,
-            a64_fragment(end - start, &here, start == 0, &f.saves.win),
+            a64_fragment(end - start, &here, start == 0, &f.saves),
         ));
         start = end;
     }
@@ -631,8 +633,10 @@ fn a64_xdata(obj: &Obj, f: &FnRange) -> Vec<(u32, Vec<u8>)> {
 /// `.xdata` of a `len`-byte fragment: an epilog scope per epilog, the codes.
 /// Later fragments have no prolog (codes start with `end_c`); without an
 /// epilog, the `E` form's epilog starts at that `end_c`. A prolog saving
-/// registers has codes of its own (`win`), the epilog's shared ones after.
-fn a64_fragment(len: u32, epilogs: &[u32], prolog: bool, win: &[u8]) -> Vec<u8> {
+/// registers has codes of its own (`win`), the epilog's shared ones after
+/// (with the `alloc_s` of `home`).
+fn a64_fragment(len: u32, epilogs: &[u32], prolog: bool, saves: &Saves) -> Vec<u8> {
+    let win = &saves.win;
     let (codes, start) = if win.is_empty() {
         let c = if prolog {
             A64_CODES
@@ -647,7 +651,11 @@ fn a64_fragment(len: u32, epilogs: &[u32], prolog: bool, win: &[u8]) -> Vec<u8> 
         }
         c.extend_from_slice(win);
         let start = c.len() as u32;
-        c.extend_from_slice(&A64_CODES[..3]);
+        c.extend_from_slice(&A64_CODES[..2]);
+        if saves.home > 0 {
+            c.push((saves.home / 16) as u8);
+        }
+        c.push(0xe4);
         while c.len() % 4 != 0 {
             c.push(0xe3);
         }
@@ -790,7 +798,7 @@ mod tests {
         assert_eq!(word(second, 2), ((len - 12 - straddling) / 4) | (1 << 22));
         assert_eq!(&second[12..], &A64_CODES_NO_PROLOG);
         // A fragment with neither prolog nor epilog: the `E` form.
-        let x = a64_fragment(16, &[], false, &[]);
+        let x = a64_fragment(16, &[], false, &Saves::default());
         assert_eq!(word(&x, 0), 4 | (1 << 21) | (1 << 27));
         if let Some(p) = std::env::var_os("NABI_DUMP_A64_LONG") {
             std::fs::write(p, write(&o, None)).unwrap();

@@ -5,12 +5,19 @@ use crate::isa::a64::*;
 
 impl Em<'_> {
     pub(crate) fn prologue(&mut self) {
+        self.home();
         if self.obj.coff && !self.pairs.is_empty() {
             self.prologue_win();
             return;
         }
         for i in PRO {
             self.ins(i);
+        }
+        if self.va > 0 {
+            // set_fp, save_fplr_x, a nop per `stp`, alloc_s, end.
+            let mut codes = vec![0xe1, 0x81];
+            codes.extend(self.home_codes());
+            self.saves.win = codes;
         }
         self.alloc(self.frame);
         // stp second, first, [x29, #-16 * (i + 1)]: `first` higher.
@@ -29,6 +36,38 @@ impl Em<'_> {
             };
         }
         self.saves.at = 4 * self.a.pos() as u32;
+    }
+
+    /// A C variadic definition (Windows arm64): `x0`-`x7` stored right
+    /// below the stack arguments, so a `va_list` walks on from one into
+    /// the other.
+    fn home(&mut self) {
+        if self.va == 0 {
+            return;
+        }
+        let (va, sp) = (self.va, enc::SP);
+        self.ins(enc::add_imm(AddOp::Sub, true, sp, sp, va, false));
+        self.saves.home = va;
+        for r in (0..va / 8).step_by(2) {
+            self.ins(enc::pair(Pair::StpX, Index::Offset, r, r + 1, sp, r as i32));
+        }
+    }
+
+    /// Where the stack arguments start, from `x29`.
+    pub(crate) fn args(&self) -> i64 {
+        16 + i64::from(self.va)
+    }
+
+    /// The unwind codes of `home`, reversed: a `nop` per `stp`, the
+    /// `alloc_s`, `end`.
+    fn home_codes(&self) -> Vec<u8> {
+        if self.va == 0 {
+            return vec![0xe4];
+        }
+        let mut c = vec![0xe3; self.va as usize / 16];
+        c.push((self.va / 16) as u8);
+        c.push(0xe4);
+        c
     }
 
     /// `sub sp, sp, n`, touching every page on the way down (a guard page
@@ -76,7 +115,9 @@ impl Em<'_> {
         let a = 16 * n;
         self.ins(PRO[0]);
         self.ins(enc::add_imm(AddOp::Sub, true, enc::SP, enc::SP, a, false));
-        let mut codes = vec![0xe4, 0x81, a as u8 / 16]; // end, save_fplr_x, alloc_s
+        let mut codes = self.home_codes();
+        codes.reverse();
+        codes.extend_from_slice(&[0x81, a as u8 / 16]); // save_fplr_x, alloc_s
         for (i, &(lo, hi, fp)) in self.pairs.clone().iter().enumerate() {
             let z = 2 * (n - 1 - i as u32);
             let op = if fp { Pair::StpD } else { Pair::StpX };
@@ -115,9 +156,13 @@ impl Em<'_> {
             self.a
                 .push(enc::pair(op, Index::Offset, rt, rt2, R(FP), off));
         }
-        for i in EPI {
-            self.ins(i);
+        self.ins(EPI[0]);
+        self.ins(EPI[1]);
+        if self.va > 0 {
+            let sp = enc::SP;
+            self.ins(enc::add_imm(AddOp::Add, true, sp, sp, self.va, false));
         }
+        self.ins(EPI[2]);
     }
 
     pub(crate) fn copy(&mut self, dst: Mem, src: Mem, size: u32, zero: bool) {

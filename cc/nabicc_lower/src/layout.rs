@@ -286,6 +286,19 @@ impl Lx<'_> {
                     names.push(String::new());
                 }
                 let s = u64::from(self.t.size_align(&t).0);
+                // MSVC keeps a packed field's required alignment, and a
+                // record of pieces requires its own: bytes where C put
+                // it off that alignment.
+                let req = if self.t.env == "msvc" {
+                    u64::from(self.t.required_align(&t))
+                } else {
+                    0
+                };
+                let t = if req > 1 && off % req != 0 {
+                    MirTy::Array(Box::new(MirTy::Prim(PrimTy::U8)), s as u32)
+                } else {
+                    t
+                };
                 fields.push(t);
                 names.push(n);
                 at = off + s;

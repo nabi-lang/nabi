@@ -44,6 +44,14 @@ impl Cc {
             .is_some_and(|n| n == "gcc" || n.ends_with("-gcc") || n.starts_with("gcc-"))
     }
 
+    /// It is clang (`clang`, `clang-cl`).
+    pub(crate) fn clang(&self) -> bool {
+        Path::new(&self.words[0])
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("clang"))
+    }
+
     /// Its name, for messages.
     pub(crate) fn name(&self) -> String {
         self.words.join(" ")

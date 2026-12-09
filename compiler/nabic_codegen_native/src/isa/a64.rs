@@ -163,6 +163,9 @@ struct Em<'a> {
     /// An `ands` set the flags by this part for the `Cmp` with zero next.
     tested: Option<Mem>,
     ra: Alloc,
+    /// `Func::va_save`: bytes of `x0`-`x7` stored below the stack
+    /// arguments, under the frame record.
+    va: u32,
     /// Callee-saved pairs stored below `fp`, the first highest: `(first,
     /// second, fp)`.
     pairs: Vec<(u32, u32, bool)>,
@@ -253,6 +256,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             flags: None,
             tested: None,
             ra: ra.clone(),
+            va: f.va_save,
             pairs: pairs.clone(),
             saves: Saves::default(),
             short,
@@ -657,6 +661,7 @@ mod tests {
             flags: None,
             tested: None,
             ra: Alloc::default(),
+            va: 0,
             pairs: Vec::new(),
             saves: Saves::default(),
             short: false,
@@ -773,6 +778,59 @@ mod tests {
         assert_eq!(
             e.saves.win,
             [0xe2, 4, 0xd8, 0x00, 0xc8, 0x02, 0x02, 0x81, 0xe4]
+        );
+    }
+
+    /// Windows, a C variadic definition: `x0`-`x7` homed below the
+    /// stack arguments before the frame record, freed after the epilog's
+    /// `ldp`; a `nop` code per `stp`.
+    #[test]
+    fn windows_variadic_homes_argument_registers() {
+        let mut obj = Obj::new(false, false, true);
+        let mut e = em(&mut obj);
+        e.va = 64;
+        e.prologue();
+        assert_eq!(
+            e.a.code,
+            [
+                0xd101_03ff, // sub sp, sp, #64
+                0xa900_07e0, // stp x0, x1, [sp]
+                0xa901_0fe2, // stp x2, x3, [sp, #16]
+                0xa902_17e4, // stp x4, x5, [sp, #32]
+                0xa903_1fe6, // stp x6, x7, [sp, #48]
+                0xa9bf_7bfd, // stp x29, x30, [sp, #-16]!
+                0x9100_03fd, // mov x29, sp
+            ]
+        );
+        assert_eq!(
+            e.saves.win,
+            [0xe1, 0x81, 0xe3, 0xe3, 0xe3, 0xe3, 0x04, 0xe4]
+        );
+        assert_eq!(e.args(), 80);
+        e.a.code.clear();
+        e.epilogue();
+        assert_eq!(
+            e.a.code,
+            [
+                0x9100_03bf, // mov sp, x29
+                0xa8c1_7bfd, // ldp x29, x30, [sp], #16
+                0x9101_03ff, // add sp, sp, #64
+                0xd65f_03c0, // ret
+            ]
+        );
+        // With callee-saved pairs: the homing codes last, before `end`.
+        let mut obj = Obj::new(false, false, true);
+        let mut e = em(&mut obj);
+        e.va = 64;
+        e.pairs = vec![(19, 20, false)];
+        e.frame = 32;
+        e.prologue();
+        assert_eq!(e.a.code[5], 0xa9bf_7bfd);
+        assert_eq!(
+            e.saves.win,
+            [
+                0xe2, 2, 0xc8, 0x00, 0x01, 0x81, 0xe3, 0xe3, 0xe3, 0xe3, 0x04, 0xe4
+            ]
         );
     }
 

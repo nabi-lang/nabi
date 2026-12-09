@@ -94,6 +94,10 @@ struct Feats {
     /// starts a variadic tail right after the named arguments, not at
     /// the next 8 bytes; nabi follows clang.
     packed_stack_agg: bool,
+    /// A named 9-16 byte aggregate of a Windows arm64 variadic function
+    /// that starts at x7: MSVC splits it between x7 and the stack, clang
+    /// passes and takes it whole on the stack; nabi follows MSVC.
+    win_va_x7: bool,
 }
 
 impl Feats {
@@ -115,6 +119,7 @@ impl Feats {
             bf16_agg: true,
             odd_small_ret: true,
             packed_stack_agg: true,
+            win_va_x7: true,
         }
     }
 }
@@ -490,6 +495,33 @@ impl Gen {
         if !self.feats.packed_stack_agg {
             self.no_packed_stack_agg(c);
         }
+        if !self.feats.win_va_x7 && !c.extra.is_empty() {
+            self.no_win_va_x7(c);
+        }
+    }
+
+    /// A named aggregate that Windows arm64 would split at x7 becomes an
+    /// `i64` (`win_va_x7`): there every argument but a vector takes
+    /// 8-byte slots of x0-x7, a 16-aligned one from an even slot.
+    fn no_win_va_x7(&self, c: &mut Case) {
+        let mut slot = 0u32;
+        for p in &mut c.params {
+            let (size, align) = self.size_align(p);
+            let n = match p {
+                Ty::Vec(..) => continue,
+                Ty::Agg(_) if size > 16 => 1,
+                _ => size.div_ceil(8).max(1),
+            };
+            if align == 16 && n == 2 {
+                slot += slot % 2;
+            }
+            if slot == 7 && n == 2 {
+                *p = Ty::Sc(Sc::I(64, true));
+                slot = 8;
+            } else {
+                slot = (slot + n).min(8);
+            }
+        }
     }
 
     /// The base and count of a homogeneous float aggregate (no vectors
@@ -735,7 +767,10 @@ impl Gen {
             }
         }
         // Variadic tails: promoted narrow integers and floats, after a
-        // struct and after the registers run out.
+        // struct and after the registers run out; a 12- and a 16-byte
+        // struct at x7 (Windows arm64 splits them).
+        let f3 = st(self, vec![(f(Sc::F32), 3)]);
+        let l2 = st(self, vec![(f(i64_), 2)]);
         for (params, extra) in [
             (
                 vec![f(i32_)],
@@ -747,13 +782,23 @@ impl Gen {
             ),
             (vec![f(Sc::F64); 9], vec![Sc::F64, Sc::F64, Sc::I(64, true)]),
             (vec![f(i64_); 8], vec![Sc::I(32, true), Sc::F64]),
+            (
+                vec![f(i64_); 7].into_iter().chain([f3, f(i32_)]).collect(),
+                vec![Sc::I(32, true), Sc::F64],
+            ),
+            (
+                vec![f(i64_); 7].into_iter().chain([l2, f(i64_)]).collect(),
+                vec![Sc::I(64, true)],
+            ),
         ] {
-            out.push(Case {
+            let mut c = Case {
                 params,
                 ret: Some(f(Sc::F64)),
                 extra,
                 system: false,
-            });
+            };
+            self.legal(&mut c);
+            out.push(c);
         }
         out
     }
@@ -1253,6 +1298,8 @@ fn feats_of(cc: &crate::native::ffi::Cc, dir: &Path) -> Feats {
     f.bf16_agg = !(cc.gcc() && matches!(crate::common::spec().arch.as_str(), "aarch64" | "arm"));
     f.odd_small_ret = !(cc.cl && !cc.msvc && crate::common::spec().arch == "x86");
     f.packed_stack_agg = !(cc.gcc() && crate::common::spec().vendor == "apple");
+    let spec = crate::common::spec();
+    f.win_va_x7 = !(cc.clang() && spec.arch == "aarch64" && spec.os == "windows");
     f.simd = f.simd
         && has("typedef float v __attribute__((vector_size(16)));\nv f(v a) { return a; }\n");
     f

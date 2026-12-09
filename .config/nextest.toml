@@ -3,10 +3,17 @@
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 8 }
 
-# The corpus shards run hundreds of cases in one test; a slow Windows
-# runner needs more than 8 minutes for one.
+# The corpus shards run hundreds of cases in one test: a -O2 shard takes
+# 9 to 13 minutes on a macOS runner, more on a slow one. A hung case
+# fails by name at its own limit (`case_timeout`) before this.
 [[profile.default.overrides]]
 filter = "binary_id(nabic::main) & test(/^integration::/)"
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# Builds the whole library at -O0 and -O2 with a debug nabic: about 5
+# minutes on a macOS runner, alone.
+[[profile.default.overrides]]
+filter = "binary_id(nabic::main) & test(=cli::deps::check_library_compiles_every_body)"
 slow-timeout = { period = "60s", terminate-after = 15 }
 
 # nabi's tests run the nabicc and nabils beside it, binaries of packages

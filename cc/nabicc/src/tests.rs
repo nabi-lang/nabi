@@ -515,7 +515,8 @@ fn intrinsic_headers() {
 }
 
 /// C that every target compiles: structs by value, unions, bitfields,
-/// switch, goto, function pointers, data with addresses, `va_arg`.
+/// switch, goto, function pointers, data with addresses, `va_arg`, a
+/// variadic definition.
 const PROGRAM: &str = r#"
 #include <stdarg.h>
 #include <stddef.h>
@@ -532,6 +533,13 @@ struct D twice(struct D d) { d.a *= 2; d.b *= 2; return d; }
 int va_sum(int n, va_list ap) {
     int s = 0;
     while (n-- > 0) s += va_arg(ap, int);
+    return s;
+}
+int va_def(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int s = va_sum(n, ap);
+    va_end(ap);
     return s;
 }
 int f(int x, struct B *b, union U *u) {
@@ -794,6 +802,30 @@ fn variadic_calls_through_pointers() {
             }
         }
     }
+}
+
+/// MSVC: a packed record holds a union of doubles at offset 3 (no
+/// required alignment), 15 bytes passed in x0-x1, not by reference.
+#[test]
+fn msvc_packed_union_by_value() {
+    let d = scratch("msvcpacked");
+    let src = d.join("p.c");
+    put(
+        &src,
+        "typedef union { double d; unsigned u; } U;\n\
+         typedef struct __attribute__((packed)) { char c; short s; U u; float f; } S;\n\
+         long long g(S a, long long b) { return b; }\n",
+    );
+    let t = nabic_target::TargetSpec::resolve_any(Some("aarch64-pc-windows-msvc")).unwrap();
+    let f = crate::flags::Flags {
+        mode: crate::flags::Mode::Asm,
+        pp: vec!["-nostdlibinc".to_owned()],
+        opt: "2".to_owned(),
+        ..crate::flags::Flags::default()
+    };
+    let o = crate::unit::compile(&src, &f, &t).unwrap();
+    let asm = String::from_utf8(o.bytes).unwrap();
+    assert!(asm.contains(", x2") && !asm.contains("[x0"), "{asm}");
 }
 
 const MAC: TargetInfo<'static> = TargetInfo {

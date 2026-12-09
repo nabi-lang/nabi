@@ -487,8 +487,9 @@ pub struct Func {
     /// Functions it calls that are `#[cold]`.
     pub cold_fns: Vec<SymId>,
     /// A C variadic definition where the argument registers must sit
-    /// right below the stack arguments (32-bit ARM, RISC-V): bytes the
-    /// prologue stores them in first (`Loc::Area` counts from there).
+    /// right below the stack arguments (32-bit ARM, RISC-V, Windows
+    /// arm64): bytes the prologue stores them in first (`Loc::Area`
+    /// counts from there).
     pub va_save: u32,
 }
 

@@ -223,6 +223,10 @@ pub struct Saves {
     /// Windows, a prologue saving registers: x64 its `UNWIND_INFO`, arm64
     /// its prolog's unwind codes (`end` included); empty for `PROLOGUE`.
     pub win: Vec<u8>,
+    /// Windows arm64, a C variadic definition: bytes its prolog stores
+    /// `x0`-`x7` in below the stack arguments, freed after the epilog's
+    /// `ldp`.
+    pub home: u32,
     /// RISC-V: the frame's four instructions in their 16-bit forms.
     pub short: bool,
 }
