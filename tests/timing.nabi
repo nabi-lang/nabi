@@ -183,8 +183,13 @@ fn main() {
         let ae = try! Aead::new(AeadAlgorithm::Aes256Gcm, kk);
         (try! ae.seal(nonce12, "", pt)).len() > 0
     });
+    // The 16-byte keys cut once here: a fresh list per sample in `prep`
+    // alone shows |t| 10 to 35 at -O3 on x86_64.
     let kk16 = random::bytes(16);
-    probe("aes128gcm_seal_key", 100000 * k, |c: bool, i: usize| { load(kk16, if c { rand_keys[i % n_keys][0:16].to_list() } else { zero_key[0:16].to_list() }); }, |_c, _i| {
+    let zero16 = zero_key[0:16].to_list();
+    let rand16: List<List<u8>> = [];
+    for j in 0..n_keys { rand16.push(rand_keys[j][0:16].to_list()); }
+    probe("aes128gcm_seal_key", 100000 * k, |c: bool, i: usize| { load(kk16, if c { rand16[i % n_keys] } else { zero16 }); }, |_c, _i| {
         let ae = try! Aead::new(AeadAlgorithm::Aes128Gcm, kk16);
         (try! ae.seal(nonce12, "", pt)).len() > 0
     });
