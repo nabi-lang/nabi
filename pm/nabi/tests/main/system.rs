@@ -179,8 +179,14 @@ fn c_sources() {
 
 /// C calls through variadic function pointers, to nabicc's own variadic
 /// function and to the C library's `snprintf`: `int`, `double` and
-/// pointer extras arrive where a direct call puts them.
+/// pointer extras arrive where a direct call puts them. Not on Windows
+/// ARM64: nabicc defines no variadic function there, and the UCRT
+/// `<stdio.h>` defines `snprintf` inline.
 #[test]
+#[cfg_attr(
+    all(windows, target_arch = "aarch64"),
+    ignore = "no variadic C definitions in nabicc there"
+)]
 fn c_variadic_fn_pointers() {
     let root = scratch("cvaptr");
     let home = root.join("home");
@@ -189,9 +195,7 @@ fn c_variadic_fn_pointers() {
         &app.join("nabi.nabion"),
         "Package {\n    name: \"app\",\n    c: { sources: [\"c/va.c\"] },\n}\n",
     );
-    write(
-        &app.join("c/va.c"),
-        r#"#include <stdarg.h>
+    let src = r#"#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 typedef void (*anyfn)(void);
@@ -204,17 +208,17 @@ static int sum(int n, ...) {
     va_end(ap);
     return n + i + (int)(d * 2) + (int)strlen(s);
 }
-static anyfn tbl[] = { (anyfn)sum, (anyfn)snprintf };
+static anyfn tbl[] = { (anyfn)snprintf, (anyfn)sum };
 int va_ptr(void) {
-    int (*f)(int, ...) = (int (*)(int, ...))tbl[0];
     int (*pf)(char *, size_t, const char *, ...) =
-        (int (*)(char *, size_t, const char *, ...))tbl[1];
+        (int (*)(char *, size_t, const char *, ...))tbl[0];
     char buf[32];
     pf(buf, sizeof buf, "%d %.1f %s", 7, 2.5, "ok");
+    int (*f)(int, ...) = (int (*)(int, ...))tbl[1];
     return f(1, 7, 2.5, "abc") * 10 + (strcmp(buf, "7 2.5 ok") == 0);
 }
-"#,
-    );
+"#;
+    write(&app.join("c/va.c"), src);
     write(
         &app.join("src/main.nabi"),
         "extern \"C\" {\n    fn va_ptr() -> i32;\n}\n\nfn main() {\n    \
