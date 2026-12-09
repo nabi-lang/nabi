@@ -179,12 +179,15 @@ fn c_sources() {
 
 /// C calls through variadic function pointers, to nabicc's own variadic
 /// function and to the C library's `snprintf`: `int`, `double` and
-/// pointer extras arrive where a direct call puts them. nabicc defines no
-/// variadic function on Windows ARM64, so there `sum` is left out and only
-/// the call to `snprintf` goes through a pointer.
+/// pointer extras arrive where a direct call puts them. Not on Windows
+/// ARM64: nabicc defines no variadic function there, and the UCRT
+/// `<stdio.h>` defines `snprintf` inline.
 #[test]
+#[cfg_attr(
+    all(windows, target_arch = "aarch64"),
+    ignore = "no variadic C definitions in nabicc there"
+)]
 fn c_variadic_fn_pointers() {
-    let own = !cfg!(all(windows, target_arch = "aarch64"));
     let root = scratch("cvaptr");
     let home = root.join("home");
     let app = root.join("app");
@@ -196,7 +199,6 @@ fn c_variadic_fn_pointers() {
 #include <stdio.h>
 #include <string.h>
 typedef void (*anyfn)(void);
-#ifdef OWN
 static int sum(int n, ...) {
     va_list ap;
     va_start(ap, n);
@@ -206,29 +208,17 @@ static int sum(int n, ...) {
     va_end(ap);
     return n + i + (int)(d * 2) + (int)strlen(s);
 }
-#endif
-static anyfn tbl[] = {
-    (anyfn)snprintf,
-#ifdef OWN
-    (anyfn)sum,
-#endif
-};
+static anyfn tbl[] = { (anyfn)snprintf, (anyfn)sum };
 int va_ptr(void) {
     int (*pf)(char *, size_t, const char *, ...) =
         (int (*)(char *, size_t, const char *, ...))tbl[0];
     char buf[32];
     pf(buf, sizeof buf, "%d %.1f %s", 7, 2.5, "ok");
-#ifdef OWN
     int (*f)(int, ...) = (int (*)(int, ...))tbl[1];
-    int r = f(1, 7, 2.5, "abc");
-#else
-    int r = 16;
-#endif
-    return r * 10 + (strcmp(buf, "7 2.5 ok") == 0);
+    return f(1, 7, 2.5, "abc") * 10 + (strcmp(buf, "7 2.5 ok") == 0);
 }
 "#;
-    let def = if own { "#define OWN\n" } else { "" };
-    write(&app.join("c/va.c"), &format!("{def}{src}"));
+    write(&app.join("c/va.c"), src);
     write(
         &app.join("src/main.nabi"),
         "extern \"C\" {\n    fn va_ptr() -> i32;\n}\n\nfn main() {\n    \
