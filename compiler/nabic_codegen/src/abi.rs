@@ -404,6 +404,7 @@ pub fn classify(target: &Target, params: &[MirTy], ret: &MirTy, variadic: bool) 
                         }
                         ArgAbi::Coerce(CType::Array(..)) if ints && is_aggregate(p) => match size {
                             1..=8 => ArgAbi::Coerce(CType::int(64)),
+                            9..=16 if pair_align(p) == 16 => ArgAbi::Coerce(CType::int(128)),
                             9..=16 => ArgAbi::Coerce(CType::Array(2, CScalar::Int(64))),
                             _ => ArgAbi::Indirect { byval: false },
                         },
@@ -1141,6 +1142,13 @@ mod tests {
         assert_eq!(a.ret, RetAbi::Coerce(arr(3, CScalar::F32)));
         let fixed = classify(&t, &[st(&[F32; 3])], &MirTy::Unit, false).unwrap();
         assert_eq!(fixed.args[0], ArgAbi::Coerce(arr(3, CScalar::F32)));
+        // A 16-aligned HFA of 16 bytes: an `i128`, an even register pair.
+        let t = aligned(on("aarch64-pc-windows-msvc"), 6, 16);
+        let h = MirTy::Struct(StructId(6), vec![MirTy::Prim(F64), MirTy::Prim(F64)]);
+        let a = classify(&t, &[MirTy::Prim(I32), h.clone()], &MirTy::Unit, true).unwrap();
+        assert_eq!(a.args[1], ArgAbi::Coerce(CType::int(128)));
+        let fixed = classify(&t, &[h], &MirTy::Unit, false).unwrap();
+        assert_eq!(fixed.args[0], ArgAbi::Coerce(arr(2, CScalar::F64)));
     }
 
     #[test]
