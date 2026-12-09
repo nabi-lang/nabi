@@ -804,6 +804,30 @@ fn variadic_calls_through_pointers() {
     }
 }
 
+/// MSVC: a packed record holds a union of doubles at offset 3 (no
+/// required alignment), 15 bytes passed in x0-x1, not by reference.
+#[test]
+fn msvc_packed_union_by_value() {
+    let d = scratch("msvcpacked");
+    let src = d.join("p.c");
+    put(
+        &src,
+        "typedef union { double d; unsigned u; } U;\n\
+         typedef struct __attribute__((packed)) { char c; short s; U u; float f; } S;\n\
+         long long g(S a, long long b) { return b; }\n",
+    );
+    let t = nabic_target::TargetSpec::resolve_any(Some("aarch64-pc-windows-msvc")).unwrap();
+    let f = crate::flags::Flags {
+        mode: crate::flags::Mode::Asm,
+        pp: vec!["-nostdlibinc".to_owned()],
+        opt: "2".to_owned(),
+        ..crate::flags::Flags::default()
+    };
+    let o = crate::unit::compile(&src, &f, &t).unwrap();
+    let asm = String::from_utf8(o.bytes).unwrap();
+    assert!(asm.contains(", x2") && !asm.contains("[x0"), "{asm}");
+}
+
 const MAC: TargetInfo<'static> = TargetInfo {
     triple: "arm64-apple-macosx11.0",
     arch: "aarch64",
