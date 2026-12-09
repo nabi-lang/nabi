@@ -570,8 +570,11 @@ pub fn assign(
     let win64 = conv == Conv::Win64;
     let (mut nsrn, mut stack) = (0u8, if win64 { 32u32 } else { 0 });
     let darwin = conv == Conv::Darwin64;
+    // Windows arm64 variadic: the arguments laid out as one stack whose
+    // first 64 bytes are x0-x7, so an aggregate starting at x7 is split.
+    let win_va = conv == Conv::WinArm64 && variadic_from.is_some();
     let as_ints: Vec<Shape>;
-    let params = if conv == Conv::WinArm64 && variadic_from.is_some() {
+    let params = if win_va {
         // A vector stays in `v` registers: a 16-byte one, or the one
         // coerced aggregate of a lone `f64` leaf (`CScalar::V64`).
         let simd = |p: &Shape| {
@@ -656,11 +659,10 @@ pub fn assign(
         }
         // AArch64: an array of one kind takes consecutive registers, or
         // the stack (and no more registers of its class).
-        let block_k = p
-            .leaves
-            .first()
-            .map(|l| l.k)
-            .filter(|k| !conv.x86() && p.array && matches!(k, K::I64 | K::F32 | K::F64));
+        let block_k =
+            p.leaves.first().map(|l| l.k).filter(|k| {
+                !conv.x86() && !win_va && p.array && matches!(k, K::I64 | K::F32 | K::F64)
+            });
         if let Some(k) = block_k {
             let next = if k.is_float() { &mut nsrn } else { &mut ngrn };
             if usize::from(*next) + p.leaves.len() <= 8 {
@@ -1122,5 +1124,27 @@ mod tests {
         assert_eq!(at, [(Loc::Int(0), K::I64), (Loc::Int(1), K::I64)]);
         let l = assign(Conv::WinArm64, &ps, None, false, None);
         assert_eq!(l.params[1][0].loc, Loc::Fp(1));
+    }
+
+    /// Windows arm64: a 16-byte aggregate starting at x7 is split between
+    /// x7 and the stack in a variadic call (as MSVC does), all on the
+    /// stack otherwise.
+    #[test]
+    fn win_arm64_variadic_splits_at_x7() {
+        let mut ps = vec![coerced(&CType::int(64), 64); 7];
+        ps.push(coerced(&CType::Array(2, CScalar::Int(64)), 64));
+        ps.push(coerced(&CType::int(64), 64));
+        let l = assign(Conv::WinArm64, &ps, None, false, Some(9));
+        let at: Vec<Loc> = l.params[7..].iter().flatten().map(|p| p.loc).collect();
+        assert_eq!(at, [Loc::Int(7), Loc::Stack(0), Loc::Stack(8)]);
+        assert_eq!(l.stack, 16);
+        let l = assign(Conv::WinArm64, &ps, None, false, None);
+        let at: Vec<Loc> = l.params[7..].iter().flatten().map(|p| p.loc).collect();
+        assert_eq!(at, [Loc::Stack(0), Loc::Stack(8), Loc::Stack(16)]);
+        // An `i128` takes an even pair: past x7, all on the stack.
+        ps[7] = coerced(&CType::int(128), 64);
+        let l = assign(Conv::WinArm64, &ps, None, false, Some(9));
+        let at: Vec<Loc> = l.params[7..].iter().flatten().map(|p| p.loc).collect();
+        assert_eq!(at, [Loc::Stack(0), Loc::Stack(8), Loc::Stack(16)]);
     }
 }
