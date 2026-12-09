@@ -517,11 +517,12 @@ impl Em<'_> {
                 Loc::Fp(r) => self.store_fp(u32::from(r), *dst, part.k),
                 Loc::Vec(r) => self.vec_store(u32::from(r), *dst),
                 Loc::Stack(o) => {
-                    self.ldst(Self::load_op(part.k, false), X9, FP, 16 + i64::from(o));
+                    let at = self.args() + i64::from(o);
+                    self.ldst(Self::load_op(part.k, false), X9, FP, at);
                     self.store(X9, *dst, part.k);
                 }
                 Loc::VecStack(o) => {
-                    self.ldst(enc::LDRQ, V16, FP, 16 + i64::from(o));
+                    self.ldst(enc::LDRQ, V16, FP, self.args() + i64::from(o));
                     self.vec_store(V16, *dst);
                 }
                 Loc::Sret => self.store(8, *dst, K::I64),

@@ -231,9 +231,10 @@ impl FnLower<'_, '_> {
             cc::Conv::S390x => (5, 4, 8, 8),
             cc::Conv::Win64 => (4, 0, 8, 0),
             cc::Conv::Ppc64 => (8, 0, 8, 0),
-            cc::Conv::Riscv64 | cc::Conv::Riscv32 | cc::Conv::ArmHf => {
+            cc::Conv::Riscv64 | cc::Conv::Riscv32 | cc::Conv::ArmHf | cc::Conv::WinArm64 => {
                 // The prologue stores the argument registers below the
-                // stack arguments.
+                // stack arguments (Windows arm64: `x0`-`x7`, floats
+                // among them).
                 let regs = if self.c.conv == cc::Conv::ArmHf { 4 } else { 8 };
                 self.out.va_save = regs * self.pw() / 8;
                 return (n, None);
@@ -461,7 +462,7 @@ impl FnLower<'_, '_> {
                     src: V::M(v),
                 });
             }
-            cc::Conv::Riscv64 | cc::Conv::Riscv32 | cc::Conv::ArmHf => {
+            cc::Conv::Riscv64 | cc::Conv::Riscv32 | cc::Conv::ArmHf | cc::Conv::WinArm64 => {
                 let regs = if self.c.conv == cc::Conv::ArmHf { 4 } else { 8 };
                 let off = if n.gp < regs {
                     n.gp * pw
@@ -474,12 +475,6 @@ impl FnLower<'_, '_> {
                     dst: at(0),
                     src: V::M(st),
                 });
-            }
-            cc::Conv::WinArm64 => {
-                let msg = format!("a variadic C function definition on {}", self.c.t.name);
-                let help = "write a `va_list` version (`int vf(const char *fmt, va_list ap)`) \
-                            and call that from a non-variadic wrapper";
-                self.err_help(msg, Some(help.to_owned()));
             }
         }
     }
