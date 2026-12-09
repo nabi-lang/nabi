@@ -831,16 +831,64 @@ impl Drop for Slot {
     }
 }
 
+/// How long an item runs before `par_map` names it, and how often.
+const WATCH: Duration = Duration::from_secs(60);
+
 /// Run `f` over `items` on `NABI_TEST_JOBS` workers (default: all cores),
 /// shared with the other `par_map` calls running; results keep input order.
-pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+/// Every [`WATCH`], the items running longer than that are printed by
+/// `name`: output reaches the log only when the test ends, so a test
+/// killed for its time limit still says what was running.
+pub fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    name: impl Fn(&T) -> String + Sync,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let workers = env::var("NABI_TEST_JOBS")
         .ok()
         .and_then(|n| n.parse::<usize>().ok())
         .filter(|&n| n > 0)
         .unwrap_or_else(|| thread::available_parallelism().map_or(4, std::num::NonZero::get));
     let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let running = Mutex::new(Vec::<(usize, Instant)>::new());
+    let stop = (Mutex::new(false), Condvar::new());
     let mut out: Vec<(usize, R)> = thread::scope(|s| {
+        s.spawn(|| {
+            loop {
+                let stopped = stop
+                    .1
+                    .wait_timeout_while(
+                        stop.0.lock().unwrap_or_else(PoisonError::into_inner),
+                        WATCH,
+                        |s| !*s,
+                    )
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+                if *stopped {
+                    break;
+                }
+                drop(stopped);
+                let now = Instant::now();
+                let slow: Vec<String> = running
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .filter(|(_, t)| now - *t >= WATCH)
+                    .map(|&(i, t)| format!("{} {}s", name(&items[i]), (now - t).as_secs()))
+                    .collect();
+                if !slow.is_empty() {
+                    println!(
+                        "still running ({}/{} done): {}",
+                        done.load(Ordering::Relaxed),
+                        items.len(),
+                        slow.join(", ")
+                    );
+                }
+            }
+        });
+        // Ends the watchdog, also when a worker's panic unwinds here.
+        let _stop = Stop(&stop);
         // Collect first so every worker is spawned before any join.
         #[allow(clippy::needless_collect)]
         let handles: Vec<_> = (0..workers)
@@ -851,7 +899,11 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(item) = items.get(i) else { break };
                         let _slot = Slot::take(workers);
+                        let lock = || running.lock().unwrap_or_else(PoisonError::into_inner);
+                        lock().push((i, Instant::now()));
                         local.push((i, f(item)));
+                        lock().retain(|&(j, _)| j != i);
+                        done.fetch_add(1, Ordering::Relaxed);
                     }
                     local
                 })
@@ -864,6 +916,16 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     });
     out.sort_by_key(|(i, _)| *i);
     out.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Sets the flag of a `par_map` watchdog and wakes it, on drop.
+struct Stop<'a>(&'a (Mutex<bool>, Condvar));
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.0.1.notify_one();
+    }
 }
 
 /// Values after `// <key>` on every matching line.
