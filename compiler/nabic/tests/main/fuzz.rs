@@ -1181,16 +1181,20 @@ fn opt_differential() {
 fn known_crashes() {
     install_hook();
     let known: Vec<_> = known().into_iter().collect();
-    let results = par_map(&known, |((target, sig), path)| {
-        let src = fs::read_to_string(path).unwrap();
-        let now = match (target.as_str(), bytes::target(target)) {
-            ("check", _) => check_signature(&src),
-            ("diff", _) => diff_signature(&src),
-            (_, Some((test, _))) => bytes::replay(test, &src),
-            _ => front_end_watched(&src).err(),
-        };
-        (now.as_deref() == Some(sig.as_str()), path.clone(), now)
-    });
+    let results = par_map(
+        &known,
+        |(_, path)| path.display().to_string(),
+        |((target, sig), path)| {
+            let src = fs::read_to_string(path).unwrap();
+            let now = match (target.as_str(), bytes::target(target)) {
+                ("check", _) => check_signature(&src),
+                ("diff", _) => diff_signature(&src),
+                (_, Some((test, _))) => bytes::replay(test, &src),
+                _ => front_end_watched(&src).err(),
+            };
+            (now.as_deref() == Some(sig.as_str()), path.clone(), now)
+        },
+    );
     for (still, path, now) in results {
         if !still {
             println!(

@@ -60,15 +60,19 @@ fn end_to_end_cases() {
     );
     let cases = shard(cases);
 
-    let results = par_map(&cases, |(name, path)| {
-        let r = run_case(&env, name, path, &scratch);
-        if r.is_ok() {
-            println!("ok    {name}");
-            // Only failures keep their outputs (CI disks are small).
-            let _ = fs::remove_dir_all(scratch.join(name));
-        }
-        r.map_err(|e| format!("{name}: {e}"))
-    });
+    let results = par_map(
+        &cases,
+        |(name, _)| name.clone(),
+        |(name, path)| {
+            let r = run_case(&env, name, path, &scratch);
+            if r.is_ok() {
+                println!("ok    {name}");
+                // Only failures keep their outputs (CI disks are small).
+                let _ = fs::remove_dir_all(scratch.join(name));
+            }
+            r.map_err(|e| format!("{name}: {e}"))
+        },
+    );
     let ran = results.iter().filter(|r| matches!(r, Ok(true))).count();
     let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
     assert!(

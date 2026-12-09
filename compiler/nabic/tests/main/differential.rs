@@ -1336,7 +1336,11 @@ fn differential() {
     ]);
     let root = crate::common::scratch_root(&env.workspace)
         .join(format!("differential{}", crate::common::opt_suffix()));
-    let results = par_map(&suites, |s| run_suite(&env, py, s, &root.join(s.name)));
+    let results = par_map(
+        &suites,
+        |s| s.name.to_owned(),
+        |s| run_suite(&env, py, s, &root.join(s.name)),
+    );
     let mut fails = Vec::new();
     let mut known = Vec::new();
     for (s, r) in suites.iter().zip(results) {
