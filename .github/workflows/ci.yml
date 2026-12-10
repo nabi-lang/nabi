@@ -710,14 +710,20 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         if: runner.os == 'Windows'
         run: rustup toolchain install && rustc -vV
-      # Until the official packages are published, an archive leaves them
-      # out, as the rc does (docs/releasing.md, Bootstrap); dist/native.sh
-      # fails on an empty set otherwise.
-      - name: Leave out the official packages while the index has none
+      # Until the official packages of this series are published, an
+      # archive leaves them out, as the rc does (docs/releasing.md,
+      # Bootstrap); dist/native.sh fails on an empty set otherwise.
+      - name: Leave out the official packages while the index has none for this series
         run: |
           git clone -q --depth 1 https://github.com/nabi-lang/packages-index "$RUNNER_TEMP/index"
-          if ! grep -rqsE --exclude-dir='.*' --exclude='*.*' '^Package \{.*official: true' "$RUNNER_TEMP/index"; then
-            echo "::notice::no official package in the index yet: the archive leaves them out"
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          case $v in
+          0.*) series=$(echo "$v" | cut -d. -f1-2) ;;
+          *) series=${v%%.*} ;;
+          esac
+          re=${series//./\\.}
+          if ! grep -rqsE --exclude-dir='.*' --exclude='*.*' "^Package \\{.*nabi_version: \"$re\\.[0-9].*official: true" "$RUNNER_TEMP/index"; then
+            echo "::notice::no official package for $series in the index yet: the archive leaves them out"
             echo NABI_DIST_PACKAGES=0 >> "$GITHUB_ENV"
           fi
       - name: Build the archive with dist/native.sh
