@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.2.0 (2026-12-10)
+
+<!-- begin summary -->
+Summary: Unix sockets move to `net::unix` and work on Windows, process groups are one `Command` method on every OS, and Windows ARM64 gets variadic C definitions and C ABI fixes.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- Unix domain sockets live in `net::unix` and `UnixListener` / `UnixStream` work on Windows 10 1803 and later (#302)
+- `Command::process_group` works on every OS; Windows takes `process_group(0)` for a new group (#302)
+- nabicc compiles variadic C function definitions for aarch64-pc-windows-msvc, and variadic calls there now match MSVC (#304, #314)
+<!-- end highlights -->
+
+<!-- begin migration -->
+### Migration
+
+- `use os::unix::net::{UnixListener, UnixStream, UnixDatagram}` becomes `use net::unix::{...}` (#302)
+- `send_with_fd` / `recv_with_fd` (and `_async`) are now methods of `os::unix::net::UnixSocketExt`, which the prelude brings in on Unix: calls do not change (#302)
+- `use os::unix::process::CommandExt` for `process_group` goes: call `cmd.process_group(pgid)` directly (#302)
+- `os::windows::process::CommandExt::new_process_group()` becomes `process_group(0)` (#302)
+<!-- end migration -->
+
+### Added
+
+- `net::unix::UnixListener` and `UnixStream` on Windows (AF_UNIX, Windows 10 1803+); `UnixDatagram` throws `Unsupported` there (#302)
+- Variadic C function definitions (va_start, va_arg) on aarch64-pc-windows-msvc (#304)
+
+### Changed
+
+- `os::unix::net::{UnixListener, UnixStream, UnixDatagram}` moved to `net::unix` (#302)
+- `send_with_fd`, `recv_with_fd` and their `_async` twins are the trait `os::unix::net::UnixSocketExt`, in the prelude on Unix (#302)
+- `process_group(pgid)` moved from `os::unix::process::CommandExt` to `Command`; Windows takes only 0 (#302)
+
+### Fixed
+
+- Windows arm64 variadic calls with a 16-aligned 16-byte float struct passed later arguments one register off (#314)
+- Windows arm64 variadic calls split a 9-16 byte struct starting at x7 between x7 and the stack, as MSVC does (#314)
+- Nabicc on msvc targets laid out a packed struct holding a union or record with padding pieces too large (#314)
+- A stack slot could share memory with one a dead store still wrote, corrupting a value at -O1 and above (#313)
+
+### Removed
+
+- `os::windows::process::CommandExt` and `new_process_group`; write `process_group(0)` (#302)
+
+<!-- silent: #312 #315 #319 -->
+
 ## 0.1.15 (2026-12-09)
 
 <!-- begin summary -->
