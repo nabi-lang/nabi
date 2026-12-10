@@ -721,7 +721,7 @@ jobs:
           0.*) series=$(echo "$v" | cut -d. -f1-2) ;;
           *) series=${v%%.*} ;;
           esac
-          re=$(echo "$series" | sed 's/\./\\./g')
+          re=${series//./\\.}
           if ! grep -rqsE --exclude-dir='.*' --exclude='*.*' "^Package \\{.*nabi_version: \"$re\\.[0-9].*official: true" "$RUNNER_TEMP/index"; then
             echo "::notice::no official package for $series in the index yet: the archive leaves them out"
             echo NABI_DIST_PACKAGES=0 >> "$GITHUB_ENV"
