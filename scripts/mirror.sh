@@ -49,7 +49,7 @@ fd7b16d34b67f9ca97dd048636c229fa0a0e2dbcc927ade3731885f33284910f $ports/g/glibc/
 293cde3b863a8502d461aa232ff5e28fb1821384e7380b855e9f892d05b5e2c3 $ports/g/glibc/libc6-dev_2.36-9_riscv64.deb
 52234ad2798c2e58f0aebadf925d4c51d07fbf525e7721a36780c12abd4d250b $ports/l/linux/linux-libc-dev_6.1.20-2_riscv64.deb
 769f60a6eea2938ad6b7943cfbcc17dfaf7d1f7ba59a32b869a00349302df853 https://download.freebsd.org/releases/amd64/14.4-RELEASE/base.txz
-d09c62c18efcddffe4b2fdd8c5830109cc8e36130cdbc9acdc0bd1b204c942bb https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sysroot-25.0.tar.gz
+9d813544eeebe38b7b8f2244ed591de46b6db812c6dd1a257ff9f0d2a905a2be https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sysroot-34.0.tar.gz
 "
 
 tmp=$(mktemp -d)

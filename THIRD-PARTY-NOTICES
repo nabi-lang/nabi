@@ -33,14 +33,14 @@ Geist and Geist Mono (Vercel, with basement.studio)
   License: SIL Open Font License 1.1
   Text:    licenses/geist.txt
 
-The Rust standard library 1.85.1 and the libc crate 0.2.191
+The Rust standard library 1.100.1 and the libc crate 0.2.191
   Where:   bin/nabi, bin/nabic, bin/nabils, nabils.wasm; core in
            lib/libnabir.a and in each target's runtime under
            lib/nabi/targets/.
   License: MIT OR Apache-2.0
   Text:    licenses/rust.txt, LICENSE-APACHE
 
-compiler_builtins 0.1.140 (with libm)
+compiler_builtins 0.1.160 (with libm)
   Where:   linked into the same binaries and runtimes as Rust core.
   License: MIT AND Apache-2.0 WITH LLVM-exception; libm MIT (derived
            from musl)
@@ -60,7 +60,7 @@ mingw-w64 module definitions
 
 musl libc
   Where:   lib/nabi/targets/*-linux-musl*/ (crt1.o, crti.o, crtn.o, libc.a)
-           from the Rust 1.85.1 toolchain's self-contained musl.
+           from the Rust 1.100.1 toolchain's self-contained musl.
   License: MIT
   Text:    licenses/musl.txt
 
@@ -73,7 +73,7 @@ The GNU C Library 2.36 (Debian 12)
 
 wasi-libc
   Where:   lib/nabi/targets/wasm32-*/ (crt objects and libc.a) from the
-           Rust 1.85.1 toolchain's self-contained wasi-libc, which
+           Rust 1.100.1 toolchain's self-contained wasi-libc, which
            nabils.wasm links too.
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with
            parts under MIT (musl), BSD-2-Clause (cloudlibc),
