@@ -25,7 +25,9 @@
 //! thread-local's slot) is `WORLD`: other threads may reach it, so handing it
 //! over is an error. Paths split on known tags (`bool`,
 //! variant, carrier error) so `if`/`while`/`match`/`catch`/`try?`/`??`
-//! pass only the paths they let through; equal paths merge, and past
+//! pass only the paths they let through, and a value out of a block,
+//! `if`, `match` or `loop` has on each path the sources of the exit that
+//! path took (`Walk::slots`); equal paths merge, and past
 //! `MAX_PATHS` or `MAX_SPLIT_PASSES` all do. Joins are unions; loops run to
 //! a fixpoint. Exempt: `Sync` types, `unsafe`, a `match` on a
 //! variable (its bindings are the uses) and compiler-made locals.
@@ -232,6 +234,8 @@ const SHADOW: u32 = 0x4000_0000;
 const TEMP: u32 = 0x5000_0000;
 /// The places holding a tested or stored value's tag (`Walk::key`).
 const TAG_KEY: u32 = 0x6000_0000;
+/// The places holding a branching value on each path (`Walk::slots`).
+const SLOT: u32 = 0x6800_0000;
 const RET: LocalId = LocalId(0x7fff_ffff);
 /// The return value as a summary root.
 const RET_ROOT: u32 = u32::MAX;
@@ -998,6 +1002,9 @@ fn walk(c: &Checker<'_>, f: &HirFunction) -> WalkOut {
         exits: BTreeMap::new(),
         mixed: false,
         keys: HashMap::default(),
+        slots: HashMap::default(),
+        filling: Vec::new(),
+        filled: HashSet::default(),
         dests: Vec::new(),
         pinned: HashSet::default(),
         reported: HashSet::default(),
@@ -1115,6 +1122,14 @@ struct Walk<'c, 'h> {
     /// The places holding the tags of values being tested or stored (by
     /// the expression's address).
     keys: HashMap<usize, LocalId>,
+    /// The place each path's value of a block, `if`, `match` or `loop`
+    /// (by address) goes to, walked with a tag place (`expr_to`): its
+    /// sources are those of the exit the path took.
+    slots: HashMap<usize, LocalId>,
+    /// The slots being filled: tag place, expression, slot.
+    filling: Vec<(Place, usize, LocalId)>,
+    /// The slots filled and not yet read (`settle`).
+    filled: HashSet<usize>,
     /// Calls (by address) whose value's tag goes to a place, innermost
     /// last.
     dests: Vec<(usize, Place)>,

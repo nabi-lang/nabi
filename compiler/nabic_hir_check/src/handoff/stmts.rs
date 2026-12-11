@@ -76,6 +76,51 @@ impl<'h> Walk<'_, 'h> {
         for (t, _) in &mut self.cur.0 {
             t.retain(|q, _| !within(q, k));
         }
+        let branching = branching(e);
+        let fill = branching && !self.filling.iter().any(|(q, ..)| q == k);
+        if fill {
+            let n = self.slots.len();
+            #[allow(clippy::cast_possible_truncation)]
+            let v = *self
+                .slots
+                .entry(addr(e))
+                .or_insert(LocalId(SLOT + n as u32));
+            self.assign(&(v, Vec::new()));
+            self.filling.push((k.clone(), addr(e), v));
+        }
+        self.expr_to_kind(e, k);
+        if fill {
+            let (_, at, _) = self.filling.pop().expect("slot");
+            self.filled.insert(at);
+        } else if !branching {
+            // An exit: on these paths the value is this one.
+            let slot = self.filling.iter().rev().find(|(q, ..)| q == k);
+            if let Some(&(_, _, v)) = slot {
+                let mut fl = Vec::new();
+                self.flows(e, &mut fl);
+                let v = (v, Vec::new());
+                self.assign(&v);
+                self.store_flows(&v, &fl, false);
+            }
+        }
+    }
+
+    /// The value of `e` was taken: its slot holds nothing again.
+    pub(crate) fn settle(&mut self, e: &HirExpr) {
+        if self.filled.remove(&addr(e)) {
+            let v = self.slots[&addr(e)];
+            self.assign(&(v, Vec::new()));
+        }
+    }
+
+    /// The slot holding `e`'s value on each path, while it holds it.
+    pub(crate) fn slot(&self, e: &HirExpr) -> Option<LocalId> {
+        (branching(e) && self.filled.contains(&addr(e)))
+            .then(|| self.slots.get(&addr(e)).copied())
+            .flatten()
+    }
+
+    fn expr_to_kind(&mut self, e: &'h HirExpr, k: &Place) {
         match &e.kind {
             HirExprKind::Block(b) => {
                 let returning = std::mem::take(&mut self.returning);
@@ -254,6 +299,7 @@ impl<'h> Walk<'_, 'h> {
             base.untag(ks);
         }
         self.cur = if arms.is_empty() { base } else { out };
+        self.settle(scrutinee);
     }
 
     /// The paths reach an exit; `k` holds the returned value's tag.
@@ -308,6 +354,7 @@ impl<'h> Walk<'_, 'h> {
                         Some(err) => self.throw_escapes(err),
                         None => self.escapes_guard(e, Exit::Return),
                     }
+                    self.settle(e);
                 }
                 self.note_renews();
                 self.exit_with(Some(&RET_TAG));
@@ -475,6 +522,7 @@ impl<'h> Walk<'_, 'h> {
                     self.escapes_guard(value, Exit::Yield);
                     self.cur = kept;
                 }
+                self.settle(value);
                 if *is_final {
                     self.exit_with(Some(&RET_TAG));
                 } else {
@@ -674,4 +722,15 @@ fn body_locals(b: &HirBlock) -> Vec<LocalId> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// A value that comes out of one of several exits.
+const fn branching(e: &HirExpr) -> bool {
+    matches!(
+        e.kind,
+        HirExprKind::Block(_)
+            | HirExprKind::If { .. }
+            | HirExprKind::Match { .. }
+            | HirExprKind::Loop { .. }
+    )
 }
