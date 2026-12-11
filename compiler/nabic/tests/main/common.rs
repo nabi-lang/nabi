@@ -581,13 +581,14 @@ fn lacks(need: &str) -> bool {
 }
 
 /// A run's exit code `got` is the expected one. A `wasm32-wasip2`
-/// component exits through `wasi:cli/exit`, which carries only success
-/// or failure (1); wasmtime fails (1) a preview 1 module's exit with a
+/// component exits through `wasi:cli/exit`: wasi-libc's `exit` calls
+/// `exit-with-code`, and a host without it gives only success or
+/// failure (1). wasmtime fails (1) a preview 1 module's exit with a
 /// code of 126 or more (a trap, such as `abort`'s, still gives 134).
 pub fn exit_matches(got: i32, expected: i32) -> bool {
     let t = spec();
     if t.linker == Linker::WasmComponent {
-        got == i32::from(expected != 0)
+        got == expected || got == i32::from(expected != 0)
     } else if wasm() && !t.reactor() {
         got == expected || (expected >= 126 && got == 1)
     } else {

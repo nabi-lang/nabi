@@ -13,8 +13,8 @@
 //!     module's memory or `cabi_realloc` (lowered imports, the adapter's
 //!     exports, resource destructors);
 //!   - runs `_initialize` when the main module exports it;
-//!   - lifts the world's exports (and, for a command, the adapter's
-//!     `wasi:cli/run`), interfaces through a nested component that gives
+//!   - lifts the world's exports (and, for a command, wasi-libc's
+//!     `wasi:cli/run` or the adapter's), interfaces through a nested component that gives
 //!     their types names.
 
 mod bin;
@@ -44,7 +44,8 @@ const MAX_FLAT_ASYNC_PARAMS: usize = 4;
 /// The component of linked core module `core`.
 ///
 /// `core` is linked for `wasm32-wasip2`: it exports `memory`,
-/// `cabi_realloc` and, for a command, `_start`. `adapter` is the
+/// `cabi_realloc` and, for a command, `_start` or (wasi-libc's preview
+/// 2 command) `wasi:cli/run` itself. `adapter` is the
 /// `wasi_snapshot_preview1` adapter (command or reactor, matching
 /// `reactor`) serving its preview 1 imports; `wit` the directory
 /// (`component.wit` and `deps/`) of the program's own world. A
@@ -59,7 +60,20 @@ pub fn componentize(
     let main = Module::parse(core).map_err(|e| format!("core module: {e}"))?;
     let mut m = Model::default();
     let unit = [m.ty(Def::Stream(None)), m.ty(Def::Future(None))];
-    read_worlds(&mut m, &main, "core module")?;
+    let libc = read_worlds(&mut m, &main, "core module")?;
+    // wasi-libc's own world exports (its preview 2 command's
+    // `wasi:cli/run`) the main module defines: lifted from it, with no
+    // `_start` and no adapter's `wasi:cli/run`.
+    let libc_exports: Vec<usize> = (libc.iter().flat_map(|w| &w.exports))
+        .copied()
+        .filter(|&i| {
+            let f = &m.ifaces[i];
+            !f.funcs.is_empty()
+                && (f.funcs.iter())
+                    .all(|g| main.export_func(&format!("{}#{}", f.key, g.name)).is_some())
+        })
+        .collect();
+    let runs = !reactor && libc_exports.is_empty();
     let mut program = wit.map(|d| load_world(&mut m, d)).transpose()?;
     // World resources the program defines (its `[dtor]` says so) are
     // exported, their functions with them.
@@ -67,10 +81,10 @@ pub fn componentize(
     if let Some(w) = &mut program {
         w.root_exports.extend(take_resource_funcs(&mut m, &own));
     }
-    if !reactor && main.export_func("_start").is_none() {
+    if runs && main.export_func("_start").is_none() {
         return Err("a command's core module must export `_start`".to_owned());
     }
-    let adapter_mod = if !reactor || main.imports.iter().any(|i| i.module == P1) {
+    let adapter_mod = if runs || main.imports.iter().any(|i| i.module == P1) {
         Some(Module::parse(adapter).map_err(|e| format!("adapter: {e}"))?)
     } else {
         None
@@ -79,17 +93,19 @@ pub fn componentize(
         Some(a) => read_worlds(&mut m, a, "adapter")?.into_iter().next(),
         None => None,
     };
-    if !reactor && adapter_world.is_none() {
+    if runs && adapter_world.is_none() {
         return Err("the command adapter carries no world (no `wasi:cli/run`)".to_owned());
     }
     let groups = Groups::new(&m);
 
-    // What is exported: the program's world, and the command adapter's.
+    // What is exported: the program's world, wasi-libc's, and the
+    // command adapter's.
     let mut exports: Vec<(usize, Inst)> = Vec::new();
     if let Some(w) = &program {
         exports.extend(w.exports.iter().map(|&i| (i, Inst::Main)));
     }
-    if let Some(w) = adapter_world.as_ref().filter(|_| !reactor) {
+    exports.extend(libc_exports.iter().map(|&i| (i, Inst::Main)));
+    if let Some(w) = adapter_world.as_ref().filter(|_| runs) {
         exports.extend(w.exports.iter().map(|&i| (i, Inst::Adapter)));
     }
     let mut exported = HashSet::default();
