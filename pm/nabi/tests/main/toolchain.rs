@@ -4,6 +4,8 @@
 use crate::*;
 #[cfg(unix)]
 use nabi_toolchain::sign::testing::TestKey;
+#[cfg(unix)]
+use std::fmt::Write as _;
 
 #[cfg(unix)]
 /// The throwaway key fake releases are signed with; downloads trust it
@@ -63,7 +65,7 @@ pub(crate) fn sign_release(dir: &Path, wrong: Option<&str>) {
     let mut sums = String::new();
     for n in &names {
         let d = wrong.map_or_else(|| sha256_of(&dir.join(n)), str::to_owned);
-        sums.push_str(&format!("{d}  {n}\n"));
+        let _ = writeln!(sums, "{d}  {n}");
     }
     write(&dir.join("SHA256SUMS"), &sums);
     write(

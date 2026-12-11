@@ -46,6 +46,8 @@ struct Hole {
     own: bool,
 }
 
+// Short-lived, so the large variant is held whole.
+#[allow(clippy::large_enum_variant)]
 enum Spec {
     None,
     Static(FmtSpec),
@@ -378,10 +380,10 @@ fn callee_fn(ctx: &LowerCtx<'_>, callee: &Expr) -> Option<String> {
     if p.origin.is_some() {
         return None;
     }
-    if let [s] = p.segments.as_slice() {
-        if ctx.lookup(&s.name).is_some() {
-            return None;
-        }
+    if let [s] = p.segments.as_slice()
+        && ctx.lookup(&s.name).is_some()
+    {
+        return None;
     }
     let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
     ctx.resolve_fn_name(&segs)
@@ -568,13 +570,15 @@ fn write_all(
         return lower_expr(ctx, &mk(ExprKind::Literal(AstLit::Str(text)), span));
     }
     // `f"{s}"` of a `str` is `s`.
-    if let [Ok(h)] = pieces.as_slice() {
-        if h.kind == Kind::Str && !h.debug && matches!(h.spec, Spec::None) {
-            let Some(Ok(h)) = pieces.pop() else {
-                unreachable!("one hole")
-            };
-            return lower_expr(ctx, &h.value);
-        }
+    if let [Ok(h)] = pieces.as_slice()
+        && h.kind == Kind::Str
+        && !h.debug
+        && matches!(h.spec, Spec::None)
+    {
+        let Some(Ok(h)) = pieces.pop() else {
+            unreachable!("one hole")
+        };
+        return lower_expr(ctx, &h.value);
     }
     let lit_bytes: usize = pieces
         .iter()

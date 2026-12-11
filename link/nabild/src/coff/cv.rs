@@ -428,12 +428,12 @@ impl Syms<'_> {
                 self.procs.push((refk, here as u32, name_at(&body, 35)));
             }
             self.open.push(self.out.len());
-        } else if closes(kind) {
-            if let Some(o) = self.open.pop() {
-                // The opener's `end` field.
-                let at = o + 8;
-                self.out[at..at + 4].copy_from_slice(&(here as u32).to_le_bytes());
-            }
+        } else if closes(kind)
+            && let Some(o) = self.open.pop()
+        {
+            // The opener's `end` field.
+            let at = o + 8;
+            self.out[at..at + 4].copy_from_slice(&(here as u32).to_le_bytes());
         }
         self.out.extend_from_slice(&record(kind, &body));
     }

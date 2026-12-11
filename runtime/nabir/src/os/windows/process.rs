@@ -175,7 +175,7 @@ pub(crate) fn inheritable(hd: HANDLE) -> Result<HANDLE, i32> {
     // SAFETY: duplicates within this process.
     let ok = unsafe {
         let me = win::GetCurrentProcess();
-        win::DuplicateHandle(me, hd, me, &mut out, 0, 1, win::DUPLICATE_SAME_ACCESS)
+        win::DuplicateHandle(me, hd, me, &raw mut out, 0, 1, win::DUPLICATE_SAME_ACCESS)
     };
     if ok == 0 { Err(fail()) } else { Ok(out) }
 }
@@ -351,7 +351,7 @@ pub(crate) fn setup_stdio(modes: [i32; 3], ends: &mut [[HANDLE; 2]; 3]) -> Resul
                         nul.as_ptr(),
                         access,
                         win::FILE_SHARE_READ | win::FILE_SHARE_WRITE,
-                        &mut sa,
+                        &raw mut sa,
                         win::OPEN_EXISTING,
                         0,
                         0,
@@ -366,7 +366,7 @@ pub(crate) fn setup_stdio(modes: [i32; 3], ends: &mut [[HANDLE; 2]; 3]) -> Resul
                 let (child, parent) = if i == 0 {
                     let (mut r, mut w) = (0, 0);
                     // SAFETY: valid out-pointers; neither end is inheritable.
-                    if unsafe { win::CreatePipe(&mut r, &mut w, ptr::null_mut(), 0) } == 0 {
+                    if unsafe { win::CreatePipe(&raw mut r, &raw mut w, ptr::null_mut(), 0) } == 0 {
                         return Err(fail());
                     }
                     (r, w)
@@ -445,12 +445,12 @@ pub(crate) unsafe fn create(
     unsafe {
         let mut size = 0;
         let count = k.max(1) as DWORD;
-        win::InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
+        win::InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &raw mut size);
         let attrs = libc::malloc(size);
         if attrs.is_null() {
             nabir_common::oom();
         }
-        let r = if win::InitializeProcThreadAttributeList(attrs, count, 0, &mut size) == 0 {
+        let r = if win::InitializeProcThreadAttributeList(attrs, count, 0, &raw mut size) == 0 {
             Err(fail())
         } else {
             let r = if set[..k].iter().all(|&(a, v, z)| {
@@ -497,7 +497,7 @@ pub(crate) unsafe fn create(
                         env_p,
                         dir_p,
                         (&raw mut si).cast(),
-                        &mut pi,
+                        &raw mut pi,
                     )
                 });
                 if ok == 0 {
@@ -541,7 +541,7 @@ pub extern "C" fn nabi_os_waitpid(pid: i32, nohang: i32, out: *mut u8) -> i32 {
     }
     let mut code = 0;
     // SAFETY: as above.
-    if unsafe { win::GetExitCodeProcess(hd, &mut code) } == 0 {
+    if unsafe { win::GetExitCodeProcess(hd, &raw mut code) } == 0 {
         return fail();
     }
     children(|l| {
@@ -589,7 +589,7 @@ pub(crate) fn deliver(sig: i32) -> bool {
     let b = sig as u8;
     let mut n = 0;
     // SAFETY: one byte from a local to our pipe.
-    unsafe { win::WriteFile(pipe, (&raw const b).cast(), 1, &mut n, ptr::null_mut()) };
+    unsafe { win::WriteFile(pipe, (&raw const b).cast(), 1, &raw mut n, ptr::null_mut()) };
     true
 }
 
@@ -642,7 +642,7 @@ pub extern "C" fn nabi_os_signal_install(sig: i32, read_end: *mut u8) -> i32 {
         let (mut r, mut w) = (0, 0);
         // SAFETY: valid out-pointers; the handler is a plain function.
         unsafe {
-            if win::CreatePipe(&mut r, &mut w, ptr::null_mut(), 0) == 0 {
+            if win::CreatePipe(&raw mut r, &raw mut w, ptr::null_mut(), 0) == 0 {
                 return fail();
             }
             if win::SetConsoleCtrlHandler(Some(on_ctrl), 1) == 0 {
@@ -688,7 +688,7 @@ pub(crate) fn exited(hd: HANDLE) -> bool {
     // SAFETY: a live process handle. The wait catches a real exit code
     // of `STILL_ACTIVE`.
     unsafe {
-        win::GetExitCodeProcess(hd, &mut code) != 0
+        win::GetExitCodeProcess(hd, &raw mut code) != 0
             && (code != win::STILL_ACTIVE || win::WaitForSingleObject(hd, 0) == win::WAIT_OBJECT_0)
     }
 }
@@ -786,13 +786,13 @@ pub extern "C" fn nabi_io_child_watch(pid: i32, _pidfd: i32) -> i64 {
     unsafe {
         let me = win::GetCurrentProcess();
         let mut dup = 0;
-        if win::DuplicateHandle(me, hd, me, &mut dup, 0, 0, win::DUPLICATE_SAME_ACCESS) == 0 {
+        if win::DuplicateHandle(me, hd, me, &raw mut dup, 0, 0, win::DUPLICATE_SAME_ACCESS) == 0 {
             return i64::from(fail());
         }
         let mut wait = 0;
         let ctx = crate::aio::child_key(pid) as *mut c_void;
         if win::RegisterWaitForSingleObject(
-            &mut wait,
+            &raw mut wait,
             dup,
             on_child_exit,
             ctx,

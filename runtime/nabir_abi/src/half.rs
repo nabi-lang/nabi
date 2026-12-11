@@ -160,7 +160,7 @@ pub fn to_f32(f: Format, h: u16) -> f32 {
         0
     } else {
         // Subnormal: normal in `f32`.
-        let t = 31 - frac.leading_zeros();
+        let t = frac.ilog2();
         let e = t as i32 + 1 - bias - f.man as i32 + 127;
         ((e as u32) << 23) | ((frac ^ (1 << t)) << (23 - t))
     };
@@ -306,7 +306,7 @@ impl Decimal {
         Some(d)
     }
 
-    fn trim(&mut self) {
+    const fn trim(&mut self) {
         while self.len > 0 && self.digits[self.len - 1] == 0 {
             self.len -= 1;
         }

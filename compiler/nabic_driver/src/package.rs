@@ -205,8 +205,7 @@ pub(crate) fn scopes(config: &CompilerConfig) -> Option<Vec<(String, nabic_typec
     }
     let root = (out.iter())
         .find(|(k, _)| k.is_empty())
-        .map(|(_, s)| s.clone())
-        .unwrap_or_default();
+        .map_or_default(|(_, s)| s.clone());
     for (n, _) in externs {
         let Some(m) = mounted_of(n).filter(|m| !listed.contains(m)) else {
             continue;
@@ -539,13 +538,13 @@ pub(crate) fn cached<T: Clone>(
         slot.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    if let Some((k, added, v)) = lock().as_ref() {
-        if *k == key {
-            for (path, text) in added {
-                files.add(path.clone(), text.clone());
-            }
-            return v.clone();
+    if let Some((k, added, v)) = lock().as_ref()
+        && *k == key
+    {
+        for (path, text) in added {
+            files.add(path.clone(), text.clone());
         }
+        return v.clone();
     }
     // Not under the lock: a parse that never returns (a tool's
     // compiler panic, `nabic_tools::analysis::isolate`) must not hold it.

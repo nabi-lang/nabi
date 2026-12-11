@@ -26,6 +26,7 @@
 use crate::registry::{self, Entry};
 use nabic_core::hash::{hex, sha256};
 use nabic_nabion::{Doc, Value};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The list in a vendor directory.
@@ -137,10 +138,10 @@ impl Vendor {
                     ("dir", Value::str(&p.dir)),
                     ("sha256", Value::str(&p.sha256)),
                 ]);
-                if let Some(e) = p.entry.as_ref().map(Entry::to_line) {
-                    if let Ok(v) = nabic_nabion::parse(&e) {
-                        f.push(("entry", v));
-                    }
+                if let Some(e) = p.entry.as_ref().map(Entry::to_line)
+                    && let Ok(v) = nabic_nabion::parse(&e)
+                {
+                    f.push(("entry", v));
                 }
                 Value::record(Some("Vendored"), f)
             })
@@ -247,7 +248,7 @@ pub fn files_hash(dir: &Path) -> Result<String, String> {
     for f in files(dir)? {
         let path = dir.join(&f);
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        list.push_str(&format!("{f}\0{}\n", hex(&sha256(&bytes))));
+        let _ = writeln!(list, "{f}\0{}", hex(&sha256(&bytes)));
     }
     Ok(hex(&sha256(list.as_bytes())))
 }

@@ -434,8 +434,7 @@ impl Checker<'_> {
             self.env
                 .sources()
                 .file(s.file)
-                .map(|(_, text)| unsafe_regions(text))
-                .unwrap_or_default()
+                .map_or_default(|(_, text)| unsafe_regions(text))
         });
         regions.iter().any(|&(a, b)| a <= s.start && s.end <= b)
     }
@@ -480,10 +479,10 @@ fn unsafe_regions(text: &str) -> Vec<(u32, u32)> {
             }
             _ => None,
         };
-        if let Some(o) = open {
-            if let Some(end) = close(o) {
-                out.push((tokens[o].span.start, end));
-            }
+        if let Some(o) = open
+            && let Some(end) = close(o)
+        {
+            out.push((tokens[o].span.start, end));
         }
     }
     out
@@ -932,10 +931,9 @@ fn parents(all: &[&HirFunction]) -> HashMap<FunctionId, FunctionId> {
         nabic_hir::each_block(body, &mut |e| {
             if let HirExprKind::ClosureValue { fn_id: id, .. }
             | HirExprKind::CoroNew { body_fn: id, .. } = &e.kind
+                && *id != f.id
             {
-                if *id != f.id {
-                    out.entry(*id).or_insert(f.id);
-                }
+                out.entry(*id).or_insert(f.id);
             }
         });
     }
@@ -954,10 +952,9 @@ fn postorder(fns: &[&HirFunction]) -> Vec<FunctionId> {
                     if let HirExprKind::Call { callee: id, .. }
                     | HirExprKind::CoroNew { body_fn: id, .. }
                     | HirExprKind::ClosureValue { fn_id: id, .. } = &e.kind
+                        && ids.contains(id)
                     {
-                        if ids.contains(id) {
-                            v.push(*id);
-                        }
+                        v.push(*id);
                     }
                 });
             }
@@ -1087,10 +1084,11 @@ fn walk(c: &Checker<'_>, f: &HirFunction) -> WalkOut {
     w.exit_with(Some(&RET_TAG));
     let s = w.summarize();
     #[allow(clippy::cast_possible_truncation)]
-    if let Some((i, p)) = view {
-        if s.keeps.contains(&(i as u32)) && !w.diags.iter().any(NabiDiagnostic::is_error) {
-            w.view_kept(&p.name, f.span);
-        }
+    if let Some((i, p)) = view
+        && s.keeps.contains(&(i as u32))
+        && !w.diags.iter().any(NabiDiagnostic::is_error)
+    {
+        w.view_kept(&p.name, f.span);
     }
     ((s, w.deps), w.diags)
 }

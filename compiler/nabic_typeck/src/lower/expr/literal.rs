@@ -281,10 +281,10 @@ pub(crate) fn pick_literal_impl(
         LitVal::Int(_) => HirTy::Prim(DEFAULT_INT),
         LitVal::Float(_) => HirTy::Prim(PrimTy::F64),
     };
-    if let Some(i) = params.iter().position(|p| *p == default) {
-        if literal_fits(ctx, v, &default) {
-            return Ok(Some(i));
-        }
+    if let Some(i) = params.iter().position(|p| *p == default)
+        && literal_fits(ctx, v, &default)
+    {
+        return Ok(Some(i));
     }
     let mut fits: Vec<usize> = (0..params.len())
         .filter(|i| literal_fits(ctx, v, &params[*i]))
@@ -550,21 +550,21 @@ pub(crate) fn lower_nd_literal(
     // The slot fixes `T` and `N`, also for an empty literal.
     let expected = HirTy::Struct(id);
     let name = ctx.lang("array_literal_fn").to_owned();
-    if let Some(def) = ctx.env.generic_fn(&name) {
-        if let Some(ret) = def.ret_ty.as_ref() {
-            let names: nabic_core::HashSet<String> = def
-                .generics
-                .params
-                .iter()
-                .map(|gp| match gp {
-                    nabic_ast::GenericParam::Type { name, .. }
-                    | nabic_ast::GenericParam::Const { name, .. } => name.clone(),
-                })
-                .collect();
-            let mut subst = HashMap::default();
-            crate::lower::mono::unify_param_ty_with(ret, &expected, &names, &mut subst, ctx);
-            ctx.explicit_generics = subst;
-        }
+    if let Some(def) = ctx.env.generic_fn(&name)
+        && let Some(ret) = def.ret_ty.as_ref()
+    {
+        let names: nabic_core::HashSet<String> = def
+            .generics
+            .params
+            .iter()
+            .map(|gp| match gp {
+                nabic_ast::GenericParam::Type { name, .. }
+                | nabic_ast::GenericParam::Const { name, .. } => name.clone(),
+            })
+            .collect();
+        let mut subst = HashMap::default();
+        crate::lower::mono::unify_param_ty_with(ret, &expected, &names, &mut subst, ctx);
+        ctx.explicit_generics = subst;
     }
     lower_expected(ctx, &call, expected)
 }
@@ -624,16 +624,16 @@ pub(crate) fn lower_array_repeat(
         _ => HirTy::Unknown,
     };
     // `let xs: List<T> = [v; 3];`: `[v; N]` is a fixed array.
-    if let Some(want @ HirTy::Struct(_)) = ctx.current_expected().cloned() {
-        if ctx.ty_name(&want).starts_with("List<") {
-            let e = ctx.error_expr(
-                Code::MISMATCHED_TYPES,
-                span,
-                format!("`[v; N]` is a fixed array, not a `{}`", ctx.ty_name(&want)),
-            );
-            ctx.help_last(repeat_list_help(ctx, value, len));
-            return e;
-        }
+    if let Some(want @ HirTy::Struct(_)) = ctx.current_expected().cloned()
+        && ctx.ty_name(&want).starts_with("List<")
+    {
+        let e = ctx.error_expr(
+            Code::MISMATCHED_TYPES,
+            span,
+            format!("`[v; N]` is a fixed array, not a `{}`", ctx.ty_name(&want)),
+        );
+        ctx.help_last(repeat_list_help(ctx, value, len));
+        return e;
     }
     let v = lower_expected(ctx, value, elem_hint.clone());
     let v = if elem_hint == HirTy::Unknown {

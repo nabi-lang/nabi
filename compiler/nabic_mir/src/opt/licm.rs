@@ -154,10 +154,10 @@ fn live_bases(f: &MirFunction, dom: &crate::opt::Dom, h: usize) -> HashSet<Local
             continue;
         }
         for s in &b.stmts {
-            if let Some(l) = base(s) {
-                if here || defs.get(&l) == Some(&1) {
-                    out.insert(l);
-                }
+            if let Some(l) = base(s)
+                && (here || defs.get(&l) == Some(&1))
+            {
+                out.insert(l);
             }
         }
     }
@@ -310,12 +310,11 @@ fn place(f: &mut MirFunction, h: usize, ids: &HashSet<u32>, moved: Vec<Statement
         .filter(|(_, b)| !ids.contains(&b.id.0) && crate::opt::succs(&b.terminator).contains(&hid))
         .map(|(i, _)| i)
         .collect();
-    if let [p] = outside[..] {
-        if matches!(&f.blocks[p].terminator, Terminator::Goto { target, args } if *target == hid && args.is_empty())
-        {
-            f.blocks[p].stmts.extend(moved);
-            return;
-        }
+    if let [p] = outside[..]
+        && matches!(&f.blocks[p].terminator, Terminator::Goto { target, args } if *target == hid && args.is_empty())
+    {
+        f.blocks[p].stmts.extend(moved);
+        return;
     }
     let pre = crate::opt::fresh_block(f);
     for &p in &outside {

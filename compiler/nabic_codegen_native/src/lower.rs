@@ -1019,12 +1019,12 @@ impl<'c, 'a> FnLower<'c, 'a> {
         self.out.push(i);
     }
 
-    pub(crate) fn label(&mut self) -> Label {
+    pub(crate) const fn label(&mut self) -> Label {
         self.out.label()
     }
 
     /// `o` above `-O0`; `-O0` keeps every atomic sequentially consistent.
-    pub(crate) fn order(&self, o: Order) -> Order {
+    pub(crate) const fn order(&self, o: Order) -> Order {
         if self.c.opt { o } else { Order::SeqCst }
     }
 

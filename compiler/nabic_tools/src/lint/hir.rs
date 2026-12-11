@@ -180,10 +180,10 @@ impl Cx<'_> {
                     // An operation on integers only: `x + 0` of a float
                     // turns `-0.0` into `0.0`.
                     HirExprKind::PrimBinOp { .. } if is_int(&e.ty) => {
-                        if let Some(&kept) = self.identities.get(&whole(e.span)) {
-                            if !identities.iter().any(|(s, _)| *s == e.span) {
-                                identities.push((e.span, kept));
-                            }
+                        if let Some(&kept) = self.identities.get(&whole(e.span))
+                            && !identities.iter().any(|(s, _)| *s == e.span)
+                        {
+                            identities.push((e.span, kept));
                         }
                     }
                     _ => {}

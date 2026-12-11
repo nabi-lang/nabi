@@ -303,7 +303,7 @@ fn short_arrays(f: &MirFunction) -> bool {
 }
 
 /// A function the passes may change.
-fn eligible(f: &MirFunction) -> bool {
+const fn eligible(f: &MirFunction) -> bool {
     !f.blocks.is_empty()
 }
 
@@ -529,11 +529,11 @@ pub fn rpo(f: &MirFunction, idx: &HashMap<u32, usize>) -> Vec<usize> {
         let ss = succs(&f.blocks[b].terminator);
         if let Some(s) = ss.get(k) {
             top.1 += 1;
-            if let Some(&j) = idx.get(&s.0) {
-                if !seen[j] {
-                    seen[j] = true;
-                    stack.push((j, 0));
-                }
+            if let Some(&j) = idx.get(&s.0)
+                && !seen[j]
+            {
+                seen[j] = true;
+                stack.push((j, 0));
             }
             continue;
         }

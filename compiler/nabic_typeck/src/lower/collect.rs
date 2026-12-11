@@ -803,7 +803,7 @@ fn finish<'a>(c: Collected<'a>, programs: [&'a Program; 2], at: &Stage<'a>) -> H
     let (mut functions, unlowered) = nabic_diagnostic::time("hir bodies", || {
         lower_bodies(&env, &decl_roots, &prebuilt, incr.as_ref())
     });
-    let reuse = incr.map(|i| i.reuse.get()).unwrap_or_default();
+    let reuse = incr.map_or_default(|i| i.reuse.get());
     nabic_diagnostic::time("hir const fns", || {
         let origin = env.sink.fn_origin.borrow();
         let user_const = |f: &&HirFunction| match origin.get(&f.id) {
@@ -1163,7 +1163,7 @@ fn method_key(
     }
     let alt = format!(
         "{key}__by_{}{trait_args}",
-        trait_name.map_or("inherent".to_owned(), |t| t.replace("::", "_"))
+        trait_name.map_or_else(|| "inherent".to_owned(), |t| t.replace("::", "_"))
     );
     (!fn_table.contains_key(&alt)).then_some(alt)
 }

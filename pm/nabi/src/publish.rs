@@ -369,7 +369,7 @@ mod echo {
         unsafe {
             let h = GetStdHandle(STD_INPUT_HANDLE);
             let mut m = 0;
-            if GetConsoleMode(h, &mut m) == 0 {
+            if GetConsoleMode(h, &raw mut m) == 0 {
                 return false;
             }
             SAVED.store(m, Ordering::Relaxed);

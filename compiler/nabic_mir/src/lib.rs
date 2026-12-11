@@ -80,22 +80,22 @@ pub enum DebugTy {
     /// A sum or enum laid out `(i32 tag, payload)` (`.1`), or a `throws`
     /// carrier `(is_err, payload)`: its name and its variants, `(stored
     /// tag, name, payload)` (`()`: no data).
-    Sum(String, MirTy, Vec<(u32, String, DebugTy)>),
+    Sum(String, MirTy, Vec<(u32, String, Self)>),
     /// A reference to a `GcBuf` object (its name) of these elements.
-    Buf(String, Box<DebugTy>),
+    Buf(String, Box<Self>),
     /// `any Tr` (`any_ty`): a variant part over [`DebugTypes::any`].
     Any,
     /// A reference to a GC object holding one value after its header (an
     /// `any`'s boxed copy, a closure's environment), named for the
     /// debugger (which takes same-named types of a size for one).
-    Boxed(String, Box<DebugTy>),
+    Boxed(String, Box<Self>),
     /// A `[ref]`-captured variable's cell (a local only): shown as the
     /// value in it.
-    Cell(Box<DebugTy>),
+    Cell(Box<Self>),
     /// A function value (this fat `fn` type), named for the debugger,
     /// with its environment: the object (a `Boxed`) of a closure whose
     /// type is known, else `GcRef`.
-    Closure(String, MirTy, Box<DebugTy>),
+    Closure(String, MirTy, Box<Self>),
 }
 
 impl DebugTy {
@@ -646,13 +646,13 @@ pub enum MirTy {
     Unit,
     Prim(PrimTy),
     Any,
-    Tuple(Vec<MirTy>),
+    Tuple(Vec<Self>),
     // Concrete struct, fields stored in declaration order.
-    Struct(StructId, Vec<MirTy>),
+    Struct(StructId, Vec<Self>),
     // Fixed-size array of `MirTy` repeated `len` times.
-    Array(Box<MirTy>, u32),
+    Array(Box<Self>, u32),
     // First-class function pointer.
-    Fn(Vec<MirTy>, Box<MirTy>),
+    Fn(Vec<Self>, Box<Self>),
     /// Word that may hold a GC reference (an object's header
     /// address), lowered as a pointer-width integer: the payload of an `any`
     /// value, which holds small primitives inline instead. Codegen roots
@@ -665,5 +665,5 @@ pub enum MirTy {
     /// explicit layout past a word). A sum's payload slot
     /// ([`UnionKind::Sum`]) is scanned per the `i32` tag before it
     /// (`SUM_PAYLOAD`); any other one as ambiguous words.
-    Union(Vec<(u32, MirTy)>, u32, UnionKind),
+    Union(Vec<(u32, Self)>, u32, UnionKind),
 }

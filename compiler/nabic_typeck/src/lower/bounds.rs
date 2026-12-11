@@ -336,10 +336,10 @@ pub(crate) fn bound_methods<'e>(
         if only.is_some_and(|k| k != r.path) {
             continue;
         }
-        if let Some(gm) = env.bound_method(&r.path, method) {
-            if !out.iter().any(|g| std::ptr::eq(*g, gm)) {
-                out.push(gm);
-            }
+        if let Some(gm) = env.bound_method(&r.path, method)
+            && !out.iter().any(|g| std::ptr::eq(*g, gm))
+        {
+            out.push(gm);
         }
     }
     out
@@ -481,10 +481,10 @@ pub(crate) fn slot_choices(ctx: &LowerCtx<'_>, fn_def: &FnDef, p: u32, i: usize)
     };
     let mut out: Vec<HirTy> = Vec::new();
     for r in &cands {
-        if let Some(a) = r.args.get(k) {
-            if !out.contains(a) {
-                out.push(a.clone());
-            }
+        if let Some(a) = r.args.get(k)
+            && !out.contains(a)
+        {
+            out.push(a.clone());
         }
     }
     if out.len() < 2 {

@@ -514,10 +514,10 @@ impl<'h> Walk<'_, 'h> {
                 let body = self.f.body.as_ref()?;
                 let mut find = |b: &'h HirBlock| {
                     for s in &b.stmts {
-                        if let HirStmt::Let { local, init: i } = s {
-                            if local == x {
-                                init = Some(i);
-                            }
+                        if let HirStmt::Let { local, init: i } = s
+                            && local == x
+                        {
+                            init = Some(i);
                         }
                     }
                 };

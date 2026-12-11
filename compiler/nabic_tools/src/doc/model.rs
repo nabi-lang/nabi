@@ -202,9 +202,7 @@ fn scan(
             Ast::Mod(md) => {
                 let child = join(path, &md.name);
                 let public = md.vis == Visibility::Pub && !doc_hidden(&md.attrs);
-                let e = decls
-                    .entry(child.clone())
-                    .or_insert((public, String::new()));
+                let e = decls.entry(child).or_insert((public, String::new()));
                 e.0 = public;
                 let outer = doc_text(&md.attrs);
                 if !outer.is_empty() {
@@ -653,11 +651,11 @@ impl<'a> Mods<'a> {
         }
         for it in q.items.iter().filter(|it| it.kind == "use") {
             for (p, n) in &it.paths {
-                if n == "*" {
-                    if let Some(g) = self.glob_module(q, p).filter(|g| !g.public) {
-                        self.glob_into(g, v, names, depth - 1);
-                        continue;
-                    }
+                if n == "*"
+                    && let Some(g) = self.glob_module(q, p).filter(|g| !g.public)
+                {
+                    self.glob_into(g, v, names, depth - 1);
+                    continue;
                 }
                 if names.contains(n) {
                     continue;

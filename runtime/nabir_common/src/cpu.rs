@@ -60,7 +60,9 @@ fn query() -> usize {
     }
     let (mut proc, mut sys) = (0usize, 0usize);
     // SAFETY: both out-pointers are valid; the pseudo handle needs no close.
-    let ok = unsafe { win::GetProcessAffinityMask(win::GetCurrentProcess(), &mut proc, &mut sys) };
+    let ok = unsafe {
+        win::GetProcessAffinityMask(win::GetCurrentProcess(), &raw mut proc, &raw mut sys)
+    };
     if ok == 0 || proc == 0 {
         return all;
     }
@@ -99,7 +101,7 @@ fn affinity() -> Option<usize> {
     // SAFETY: zeroed is an empty set.
     let mut set: libc::cpu_set_t = unsafe { core::mem::zeroed() };
     // SAFETY: `set` is valid for writes of its size.
-    let rc = unsafe { libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut set) };
+    let rc = unsafe { libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &raw mut set) };
     let n = bits(&set);
     (rc == 0 && n > 0).then_some(n)
 }
@@ -115,7 +117,7 @@ fn affinity() -> Option<usize> {
             libc::CPU_WHICH_PID,
             -1,
             size_of::<libc::cpuset_t>(),
-            &mut set,
+            &raw mut set,
         )
     };
     let n = bits(&set);

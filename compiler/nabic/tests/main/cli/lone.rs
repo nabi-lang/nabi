@@ -13,7 +13,7 @@ fn lone_file_survives_the_cache_eviction() {
     let tmp = dir.join("tmp");
     let stamp = lone_cache(&tmp).join(".evicted");
     put(&stamp, "").unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_hours(72);
     fs::File::options()
         .write(true)
         .open(&stamp)

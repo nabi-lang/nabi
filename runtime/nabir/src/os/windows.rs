@@ -62,7 +62,7 @@ pub(crate) fn overlapped(hd: HANDLE) -> bool {
     // SAFETY: zeroed status block; a 4-byte FileModeInformation (16).
     let s = unsafe {
         let mut iosb: win::IO_STATUS_BLOCK = core::mem::zeroed();
-        win::NtQueryInformationFile(hd, &mut iosb, (&raw mut mode).cast(), 4, 16)
+        win::NtQueryInformationFile(hd, &raw mut iosb, (&raw mut mode).cast(), 4, 16)
     };
     s >= 0 && mode & SYNCHRONOUS == 0
 }
@@ -116,13 +116,13 @@ unsafe fn overlapped_io(
         let disk = win::GetFileType(hd) == win::FILE_TYPE_DISK;
         if disk {
             let mut pos = 0i64;
-            win::SetFilePointerEx(hd, 0, &mut pos, win::FILE_CURRENT);
+            win::SetFilePointerEx(hd, 0, &raw mut pos, win::FILE_CURRENT);
             ov.Offset = pos as u32;
             ov.OffsetHigh = (pos >> 32) as u32;
         }
-        let mut ok = call(&mut ov, n);
+        let mut ok = call(&raw mut ov, n);
         if ok == 0 && errno() == win::ERROR_IO_PENDING {
-            ok = win::GetOverlappedResult(hd, &mut ov, n, 1);
+            ok = win::GetOverlappedResult(hd, &raw mut ov, n, 1);
         }
         let e = win::GetLastError();
         if ok != 0 && disk {
@@ -173,7 +173,7 @@ pub fn console_vt() {
         let h = h(fd);
         let mut mode = 0;
         // SAFETY: valid out-pointer; any handle value is accepted.
-        if unsafe { win::GetConsoleMode(h, &mut mode) } != 0
+        if unsafe { win::GetConsoleMode(h, &raw mut mode) } != 0
             && mode & win::ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0
         {
             // SAFETY: as above; a failure changes nothing.

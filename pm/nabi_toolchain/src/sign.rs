@@ -90,9 +90,7 @@ pub fn trusted(file: Option<&std::path::Path>) -> Result<PublicKey, String> {
         ),
         key.id_hex(),
         file.display(),
-        PublicKey::parse(RELEASE_KEY)
-            .map(|k| k.id_hex())
-            .unwrap_or_default()
+        PublicKey::parse(RELEASE_KEY).map_or_default(|k| k.id_hex())
     );
     Ok(key)
 }
@@ -195,7 +193,7 @@ fn base64(s: &str) -> Option<Vec<u8>> {
         _ => None,
     };
     let b = s.as_bytes();
-    if b.is_empty() || b.len() % 4 != 0 {
+    if b.is_empty() || !b.len().is_multiple_of(4) {
         return None;
     }
     let pad = b.iter().rev().take_while(|&&c| c == b'=').count();
@@ -203,7 +201,7 @@ fn base64(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(b.len() / 4 * 3);
-    for (n, chunk) in b.chunks_exact(4).enumerate() {
+    for (n, chunk) in b.as_chunks::<4>().0.iter().enumerate() {
         let last = n == b.len() / 4 - 1;
         let mut v = 0u32;
         for (i, &c) in chunk.iter().enumerate() {

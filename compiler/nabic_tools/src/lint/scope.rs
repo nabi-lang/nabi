@@ -74,10 +74,11 @@ pub(crate) fn file_regions(
         let (parent, name) = (&f.module[..depth - 1], &f.module[depth - 1]);
         for p in user.iter().filter(|p| p.module == parent) {
             for item in &p.items {
-                if let Item::Mod(m) = item {
-                    if m.name == *name && m.items.is_none() {
-                        attrs.extend(m.attrs.iter().cloned());
-                    }
+                if let Item::Mod(m) = item
+                    && m.name == *name
+                    && m.items.is_none()
+                {
+                    attrs.extend(m.attrs.iter().cloned());
                 }
             }
         }

@@ -32,10 +32,10 @@ impl Rule {
     const fn count(&self, size: usize) -> usize {
         if !self.elems {
             1
-        } else if self.old == 0 {
-            0
+        } else if let Some(n) = (size - HEADER_SIZE).checked_div(self.old) {
+            n
         } else {
-            (size - HEADER_SIZE) / self.old
+            0
         }
     }
 
@@ -237,10 +237,10 @@ fn rooted(plan: &mut dyn Plan) -> MBuf<usize> {
     });
     let mut out: MBuf<usize> = MBuf::new();
     world::for_each_root(|r| {
-        if let Some(o) = object_in::<false>(r as usize, false, true) {
-            if rule_of(plan, o).is_some() {
-                out.push(o as usize);
-            }
+        if let Some(o) = object_in::<false>(r as usize, false, true)
+            && rule_of(plan, o).is_some()
+        {
+            out.push(o as usize);
         }
     });
     for &(w, v) in saved.as_slice() {
@@ -362,7 +362,7 @@ const fn remap(rule: &Rule, t: usize, w: usize) -> Option<usize> {
         return None;
     }
     let k = off - HEADER_SIZE;
-    if k % rule.old != 0 {
+    if !k.is_multiple_of(rule.old) {
         return None;
     }
     Some(HEADER_SIZE + k / rule.old * rule.new)
@@ -589,12 +589,12 @@ fn release(moved: &MBuf<usize>) {
     // SAFETY: walks the LOS list, unlinking moved objects before their
     // memory goes.
     unsafe {
-        let mut link: *mut *mut u8 = &mut h.los;
+        let mut link: *mut *mut u8 = &raw mut h.los;
         while !(*link).is_null() {
             let o = *link;
             let p = prefix(o);
             if (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_FORWARDED == 0 {
-                link = &mut (*p).next;
+                link = &raw mut (*p).next;
                 continue;
             }
             *link = (*p).next;

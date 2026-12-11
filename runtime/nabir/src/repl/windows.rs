@@ -142,7 +142,7 @@ pub(crate) unsafe fn host_symbol(name: *const u8) -> *mut c_void {
         }
         let mut a = GetProcAddress(GetModuleHandleA(ptr::null()), name);
         let shared = SHARED.get();
-        for &m in &(*shared).0[..(*shared).1] {
+        for &m in &(&(*shared).0)[..(*shared).1] {
             if !a.is_null() {
                 break;
             }
@@ -1219,7 +1219,7 @@ unsafe fn fail_cell() -> ! {
         (*b).running.store(false, Ordering::SeqCst);
         (*b).ended.store(true, Ordering::SeqCst);
         let w = why();
-        (*b).why[..w.len()].copy_from_slice(w);
+        (&mut (*b).why)[..w.len()].copy_from_slice(w);
         (*b).nwhy = w.len();
         rollback();
         RtlRestoreContext(&raw mut (*b).recover, ptr::null_mut())
@@ -1457,7 +1457,7 @@ pub(crate) unsafe fn host_main() -> i32 {
                 report!("error: no room to save the session before the cell\n");
             }
             if saved < 0 {
-                (*b).why[..11].copy_from_slice(b"interrupted");
+                (&mut (*b).why)[..11].copy_from_slice(b"interrupted");
                 (*b).nwhy = 11;
             }
             let ok = saved > 0 && run_cell(ir, n);

@@ -359,7 +359,7 @@ impl Analysis {
                 _ => None,
             })
         }
-        let library = self.library.map(|p| p.items.as_slice()).unwrap_or_default();
+        let library = self.library.map_or_default(|p| p.items.as_slice());
         let segs: Vec<&str> = path.split("::").collect();
         library
             .iter()
@@ -382,8 +382,7 @@ impl Analysis {
     /// The doc comment of the function defined at `span`.
     pub fn fn_doc(&self, span: Span) -> String {
         self.fn_def(span)
-            .map(|f| crate::doc::doc_text(&f.attrs))
-            .unwrap_or_default()
+            .map_or_default(|f| crate::doc::doc_text(&f.attrs))
     }
 
     /// The `some ..` a function defined at `span` writes as its return
@@ -487,8 +486,7 @@ impl Analysis {
         }
         self.items_of(span.file)
             .find_map(|items| find(items, span, name))
-            .map(crate::doc::doc_text)
-            .unwrap_or_default()
+            .map_or_default(crate::doc::doc_text)
     }
 
     /// Names the root file can use without a path besides its own: the
@@ -588,7 +586,7 @@ impl Analysis {
         };
         let last = |n: &str| n.rsplit("::").next().unwrap_or(n).to_owned();
         let in_root = |m: &str| bare_type || m == root || m.starts_with(&format!("{root}::"));
-        let library = self.library.map(|p| p.items.as_slice()).unwrap_or_default();
+        let library = self.library.map_or_default(|p| p.items.as_slice());
         // Private modules: a root name from one is a re-export, which a
         // public module's item of the same name is not.
         let hidden: HashSet<&str> = library
@@ -704,7 +702,7 @@ impl Analysis {
         let mut names = Names::new();
         // The library's items are flat, named by their full path; a
         // module's stub carries its visibility.
-        let library = self.library.map(|p| p.items.as_slice()).unwrap_or_default();
+        let library = self.library.map_or_default(|p| p.items.as_slice());
         let hidden: HashSet<&str> = library
             .iter()
             .filter_map(|i| match i {
@@ -1005,6 +1003,6 @@ pub(crate) fn item_sig(item: &Item, method: Option<&nabic_ast::FnDef>) -> String
             crate::doc::sig::ty(&s.ty)
         ),
         Item::TypeAlias(a) => format!("pub type {}", short(&a.name)),
-        _ => shown(item).map(short).unwrap_or_default(),
+        _ => shown(item).map_or_default(short),
     }
 }

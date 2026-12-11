@@ -9,10 +9,10 @@ impl Cx<'_> {
         // `use a::inner; use inner::f;` - a path's first segment may be an
         // earlier import.
         for item in items {
-            if let Item::Use(u) = item {
-                if let Some(first) = u.tree.prefix.segments.first() {
-                    self.file_names.insert(first.name.clone());
-                }
+            if let Item::Use(u) = item
+                && let Some(first) = u.tree.prefix.segments.first()
+            {
+                self.file_names.insert(first.name.clone());
             }
         }
         for item in items {
@@ -258,7 +258,9 @@ fn pattern_reads(p: &HirPattern, read: &mut dyn FnMut(nabic_hir::StructId, u32))
         }
         HirPattern::At { sub, .. } | HirPattern::SumMember { sub, .. } => pattern_reads(sub, read),
         HirPattern::Or(ps) | HirPattern::Tuple(ps) | HirPattern::EnumVariant { args: ps, .. } => {
-            ps.iter().for_each(|p| pattern_reads(p, read));
+            for p in ps {
+                pattern_reads(p, read);
+            }
         }
         HirPattern::Slice(s) => s.items().for_each(|(_, p)| pattern_reads(p, read)),
         _ => {}

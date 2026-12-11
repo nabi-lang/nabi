@@ -103,10 +103,10 @@ fn library(p: &'static nabic_ast::Program) -> Arc<Index> {
     let mut cache = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((k, ix)) = cache.as_ref() {
-        if *k == key {
-            return ix.clone();
-        }
+    if let Some((k, ix)) = cache.as_ref()
+        && *k == key
+    {
+        return ix.clone();
     }
     let mut ix = Index::default();
     add(&mut ix, &p.items, "", false);

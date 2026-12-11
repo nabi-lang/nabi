@@ -672,8 +672,8 @@ fn list(
         }
     }
     let mut out = Vec::new();
-    for w in 0..nw {
-        let mv = roots.exact[w] && k != Site::Native && !held.has(w) && !taint.pinned.has(w);
+    for (w, &exact) in roots.exact.iter().enumerate().take(nw) {
+        let mv = exact && k != Site::Native && !held.has(w) && !taint.pinned.has(w);
         out.push((w, mv));
     }
     out
@@ -824,10 +824,10 @@ fn taint(f: &Func, roots: &Roots, word: u32, skip: (usize, usize)) -> Taint {
                             for w in roots.overlap(p, 0, word, word) {
                                 d.set(w);
                             }
-                            if t.stackish[p as usize] {
-                                if let Mem::Frame(x, _) = dst {
-                                    changed |= set_flag(&mut t.stackish[*x as usize]);
-                                }
+                            if t.stackish[p as usize]
+                                && let Mem::Frame(x, _) = dst
+                            {
+                                changed |= set_flag(&mut t.stackish[*x as usize]);
                             }
                         }
                     }
@@ -930,10 +930,9 @@ fn taint(f: &Func, roots: &Roots, word: u32, skip: (usize, usize)) -> Taint {
                 a: V::M(Mem::Frame(p, _)),
                 ..
             } = inst
+                && t.stackish[*p as usize]
             {
-                if t.stackish[*p as usize] {
-                    changed |= set_flag(&mut t.stackish[*x as usize]);
-                }
+                changed |= set_flag(&mut t.stackish[*x as usize]);
             }
         }
     }

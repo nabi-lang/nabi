@@ -158,12 +158,10 @@ pub(crate) fn finish(
                 rvalue: RValue::StaticLoad { name, .. },
                 ..
             } = s
+                && let Some(k) = nabic_hir::plugin::sig_key(name)
+                && !sigs.iter().any(|(n, _)| n == name)
             {
-                if let Some(k) = nabic_hir::plugin::sig_key(name) {
-                    if !sigs.iter().any(|(n, _)| n == name) {
-                        sigs.push((name.clone(), k));
-                    }
-                }
+                sigs.push((name.clone(), k));
             }
         }
     }

@@ -43,14 +43,12 @@ pub fn fast(bytes: &[u8]) -> u64 {
 #[must_use]
 pub fn fast_add(h: u64, bytes: &[u8]) -> u64 {
     let mut h = mum(h ^ bytes.len() as u64, MIX);
-    let mut words = bytes.chunks_exact(8);
-    for w in &mut words {
-        let mut b = [0u8; 8];
-        b.copy_from_slice(w);
-        h = mum(h ^ u64::from_le_bytes(b), MIX);
+    let (words, rest) = bytes.as_chunks::<8>();
+    for w in words {
+        h = mum(h ^ u64::from_le_bytes(*w), MIX);
     }
     let mut b = [0u8; 8];
-    b[..words.remainder().len()].copy_from_slice(words.remainder());
+    b[..rest.len()].copy_from_slice(rest);
     mum(
         mum(h ^ u64::from_le_bytes(b), MIX),
         MIX ^ 0x5851_f42d_4c95_7f2d,
@@ -85,7 +83,7 @@ const H0: [u32; 8] = [
 #[allow(clippy::many_single_char_names)]
 fn block(h: &mut [u32; 8], chunk: &[u8]) {
     let mut w = [0u32; 64];
-    for (i, word) in chunk.chunks_exact(4).enumerate() {
+    for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
         w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
     }
     for i in 16..64 {
@@ -126,21 +124,20 @@ fn block(h: &mut [u32; 8], chunk: &[u8]) {
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = H0;
-    let mut chunks = data.chunks_exact(64);
-    for c in &mut chunks {
+    let (chunks, rest) = data.as_chunks::<64>();
+    for c in chunks {
         block(&mut h, c);
     }
-    let rest = chunks.remainder();
     let mut tail = [0u8; 128];
     tail[..rest.len()].copy_from_slice(rest);
     tail[rest.len()] = 0x80;
     let n = if rest.len() < 56 { 64 } else { 128 };
     tail[n - 8..n].copy_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    for c in tail[..n].chunks_exact(64) {
+    for c in tail[..n].as_chunks::<64>().0 {
         block(&mut h, c);
     }
     let mut out = [0u8; 32];
-    for (o, v) in out.chunks_exact_mut(4).zip(h) {
+    for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
         o.copy_from_slice(&v.to_be_bytes());
     }
     out
@@ -183,13 +180,10 @@ impl FxHasher {
 impl std::hash::Hasher for FxHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        let mut words = bytes.chunks_exact(8);
-        for w in &mut words {
-            let mut b = [0u8; 8];
-            b.copy_from_slice(w);
-            self.add(u64::from_le_bytes(b));
+        let (words, rest) = bytes.as_chunks::<8>();
+        for w in words {
+            self.add(u64::from_le_bytes(*w));
         }
-        let rest = words.remainder();
         if !rest.is_empty() {
             let mut b = [0u8; 8];
             b[..rest.len()].copy_from_slice(rest);
@@ -245,7 +239,7 @@ mod tests {
             let v: Vec<u8> = (0..n).map(|i| u8::try_from(i * 7 % 251).unwrap()).collect();
             assert!(seen.insert(fast(&v)), "{n}");
             if n > 0 {
-                let mut w = v.clone();
+                let mut w = v;
                 w[n / 2] ^= 1;
                 assert!(seen.insert(fast(&w)), "{n}");
             }

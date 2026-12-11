@@ -196,8 +196,7 @@ fn preprocess(pp: &mut Pp<'_>) -> Result<String, Error> {
             let path = pp
                 .files
                 .get(t.loc.file as usize)
-                .map(|f| f.path.display().to_string())
-                .unwrap_or_default();
+                .map_or_default(|f| f.path.display().to_string());
             let _ = writeln!(out, "# {} \"{path}\"", t.loc.line);
             file = t.loc.file;
             line = t.loc.line;

@@ -269,10 +269,9 @@ fn pull_runtime<I: Image>(img: &mut I, pre: &str) -> Result<(), String> {
                 && s.name
                     .strip_prefix(pre)
                     .is_some_and(|c| c.starts_with("nabi_"))
+                && let Some(f) = img.syms().reference(id, u32::MAX, false)
             {
-                if let Some(f) = img.syms().reference(id, u32::MAX, false) {
-                    work.push(f);
-                }
+                work.push(f);
             }
         }
         if work.is_empty() {
@@ -335,13 +334,12 @@ fn imports<I: Image>(
         if s.def != Def::Undefined || !s.referenced {
             continue;
         }
-        if coff {
-            if let Some(c) = s.name.strip_prefix("__imp_") {
-                if nabi_name(c, "").is_some() {
-                    of.insert(id, (c.to_owned(), true));
-                    continue;
-                }
-            }
+        if coff
+            && let Some(c) = s.name.strip_prefix("__imp_")
+            && nabi_name(c, "").is_some()
+        {
+            of.insert(id, (c.to_owned(), true));
+            continue;
         }
         if let Some(c) = nabi_name(&s.name, pre) {
             of.insert(id, (c.to_owned(), false));

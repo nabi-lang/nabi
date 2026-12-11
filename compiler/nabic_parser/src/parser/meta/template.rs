@@ -260,11 +260,13 @@ impl Expander<'_> {
         let mut names = Vec::new();
         let mut pos = HashSet::default();
         let mut mark = |k: usize, end: usize, names: &mut Vec<(String, usize, usize)>| {
-            if let TokenKind::Ident(n) = &body[k].kind {
-                if n != "mut" && n != "in" && n != "_" {
-                    names.push((n.clone(), k, end));
-                    pos.insert(k);
-                }
+            if let TokenKind::Ident(n) = &body[k].kind
+                && n != "mut"
+                && n != "in"
+                && n != "_"
+            {
+                names.push((n.clone(), k, end));
+                pos.insert(k);
             }
         };
         for k in 0..body.len() {
@@ -489,13 +491,12 @@ impl Expander<'_> {
             _ => &[],
         };
         let mut member = String::new();
-        if b.get(j).map(|t| &t.kind) == Some(&TokenKind::Dot) {
-            if let Some(TokenKind::Ident(m)) = b.get(j + 1).map(|t| &t.kind) {
-                if members.contains(&m.as_str()) {
-                    member.clone_from(m);
-                    j += 2;
-                }
-            }
+        if b.get(j).map(|t| &t.kind) == Some(&TokenKind::Dot)
+            && let Some(TokenKind::Ident(m)) = b.get(j + 1).map(|t| &t.kind)
+            && members.contains(&m.as_str())
+        {
+            member.clone_from(m);
+            j += 2;
         }
         let dot = if member.is_empty() { "" } else { "." };
         let full = format!("{head}{dot}{member}");

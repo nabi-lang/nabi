@@ -138,10 +138,9 @@ pub fn set_runtime(m: &mut MirModule) {
             && f.facts.abi == Abi::Nabi
             && f.facts.link_name.is_none()
             && f.facts.wasm_import.is_none()
+            && let Some(s) = runtime(&f.name)
         {
-            if let Some(s) = runtime(&f.name) {
-                f.facts.summary.flags |= s.flags;
-            }
+            f.facts.summary.flags |= s.flags;
         }
     }
 }
@@ -283,8 +282,7 @@ fn keeps_of(
                 }
                 let s = index
                     .get(&c)
-                    .map(|&i| m.functions[i].facts.summary)
-                    .unwrap_or_default();
+                    .map_or_default(|&i| m.functions[i].facts.summary);
                 (s.keeps_none, s.returns)
             })
         };

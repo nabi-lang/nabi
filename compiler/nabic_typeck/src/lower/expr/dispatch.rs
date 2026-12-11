@@ -33,7 +33,7 @@ pub(crate) fn any_method_call(
                 && only.is_none_or(|k| k == base)
                 && info.methods.iter().any(|m| m == method)
             {
-                provider = Some((base.clone(), t.clone()));
+                provider = Some((base.clone(), t));
             }
             stack.extend(info.supers.iter().map(|s| TraitRef::plain(s)));
         }
@@ -111,7 +111,7 @@ pub(crate) fn any_method_call(
         );
     }
     let decl = pinfo.decls.get(method);
-    let own: Vec<String> = decl.map(own_type_params).unwrap_or_default();
+    let own: Vec<String> = decl.map_or_default(own_type_params);
     if own.is_empty() && !type_args.is_empty() {
         discard_args(ctx, args);
         return ctx.error_expr(
@@ -419,13 +419,13 @@ pub(crate) fn any_method_generics(
             default: Some(d),
             ..
         } = gp
+            && names.contains(name)
+            && !subst.contains_key(name)
         {
-            if names.contains(name) && !subst.contains_key(name) {
-                let mut all = outer.clone();
-                all.extend(subst.iter().map(|(k, v)| (k.clone(), v.clone())));
-                let t = trait_decl_ty(ctx, info, &all, d);
-                subst.insert(name.clone(), t);
-            }
+            let mut all = outer.clone();
+            all.extend(subst.iter().map(|(k, v)| (k.clone(), v.clone())));
+            let t = trait_decl_ty(ctx, info, &all, d);
+            subst.insert(name.clone(), t);
         }
     }
     if let Some(n) = own.iter().find(|n| !subst.contains_key(*n)) {

@@ -309,23 +309,23 @@ pub(crate) fn coerce(
         && (!ty_compatible(slot, &v.ty)
             || matches!(v.ty, HirTy::Closure { .. } if matches!(slot, HirTy::Fn(..))))
     {
-        if let (HirTy::Fn(_, _, want), Some((name, x))) = (slot, ctx.ref_capture(&v)) {
-            if !want.auto.is_empty() {
-                ctx.emit_error(
-                    Code::THREAD_SAFETY,
-                    format!(
-                        "`[ref {name}]` can't be used in a closure that may run on another \
+        if let (HirTy::Fn(_, _, want), Some((name, x))) = (slot, ctx.ref_capture(&v))
+            && !want.auto.is_empty()
+        {
+            ctx.emit_error(
+                Code::THREAD_SAFETY,
+                format!(
+                    "`[ref {name}]` can't be used in a closure that may run on another \
                          thread: both threads could change `{name}` at once"
-                    ),
-                );
-                if let Some(d) = ctx.env.sink.diagnostics.borrow_mut().last_mut() {
-                    // An open literal (`let count = 0;`) helps as its default.
-                    let x = infer::zonk(ctx, &x);
-                    let x = infer::literal_default(ctx, &x).unwrap_or(x);
-                    d.notes.push(ref_capture_help(&name, &x));
-                }
-                return v;
+                ),
+            );
+            if let Some(d) = ctx.env.sink.diagnostics.borrow_mut().last_mut() {
+                // An open literal (`let count = 0;`) helps as its default.
+                let x = infer::zonk(ctx, &x);
+                let x = infer::literal_default(ctx, &x).unwrap_or(x);
+                d.notes.push(ref_capture_help(&name, &x));
             }
+            return v;
         }
         let hint = fn_mismatch_hint(slot, &v.ty);
         // Underline the value, not the statement holding it.
@@ -414,6 +414,8 @@ fn capture_fix(
 
 /// A closure for a sum slot as the slot's `fn` member, to wrap; `Err`
 /// when that conversion was reported.
+// Err hands an expression back, as large as Ok.
+#[allow(clippy::result_large_err)]
 fn closure_into_member(
     ctx: &mut LowerCtx<'_>,
     slot: &HirTy,

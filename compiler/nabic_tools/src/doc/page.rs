@@ -430,18 +430,17 @@ impl<'a> Site<'a> {
         let head = nav::Package {
             name: &v.root,
             version: pkg.map_or("", |p| p.version.as_str()),
-            href: page(&v.root).map(href).unwrap_or_default(),
+            href: page(&v.root).map_or_default(href),
             here: v.path == v.root,
         };
         let deps: Vec<nav::Package<'_>> = pkg
-            .map(|p| p.deps.as_slice())
-            .unwrap_or_default()
+            .map_or_default(|p| p.deps.as_slice())
             .iter()
             .filter_map(|d| self.packages.iter().find(|p| p.root == *d))
             .map(|d| nav::Package {
                 name: &d.root,
                 version: &d.version,
-                href: page(&d.root).map(href).unwrap_or_default(),
+                href: page(&d.root).map_or_default(href),
                 here: false,
             })
             .collect();

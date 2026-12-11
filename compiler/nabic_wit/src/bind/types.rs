@@ -209,7 +209,7 @@ impl Gen<'_> {
             .enumerate()
             .map(|(i, f)| format!("a{i}: {}", f.nabi()))
             .collect();
-        let ret = ret.map(|f| format!(" -> {}", f.nabi())).unwrap_or_default();
+        let ret = ret.map_or_default(|f| format!(" -> {}", f.nabi()));
         self.externs
             .entry(m.to_vec())
             .or_default()

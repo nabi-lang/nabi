@@ -3,6 +3,7 @@
 #[allow(clippy::wildcard_imports)]
 use crate::*;
 use nabic_harness::test::{Case, Settled};
+use std::fmt::Write as _;
 
 /// `[path] [filter]`: a lone argument that isn't an existing path is the
 /// filter.
@@ -50,13 +51,14 @@ pub fn cmd_harness(mut a: Args, mode: Mode) {
             harnesses.push((exe, cases));
         }
     }
-    if mode == Mode::Test && a.doc_tests != Some(false) {
-        if let Some(lib) = lib.filter(|_| !pkg.anonymous) {
-            if lib_files.is_empty() {
-                lib_files = nabic_interface::source_files(&lib.dir.join("src"));
-            }
-            harnesses.extend(crate::doctest::build(&mut a, &lib, &lib_files));
+    if mode == Mode::Test
+        && a.doc_tests != Some(false)
+        && let Some(lib) = lib.filter(|_| !pkg.anonymous)
+    {
+        if lib_files.is_empty() {
+            lib_files = nabic_interface::source_files(&lib.dir.join("src"));
         }
+        harnesses.extend(crate::doctest::build(&mut a, &lib, &lib_files));
     }
     let out = out_dir(&a, Some(&pkg));
     write_harness_manifest(&a, mode, filter.as_deref(), &out, &harnesses);
@@ -116,11 +118,11 @@ fn write_covmap(exe: &Path, lines: &[(String, u32)]) {
             files.push(file);
             files.len() - 1
         });
-        body.push_str(&format!("line {i} {line}\n"));
+        let _ = writeln!(body, "line {i} {line}");
     }
     let mut m = String::from("nabicov 1\n");
     for f in &files {
-        m.push_str(&format!("file {f}\n"));
+        let _ = writeln!(m, "file {f}");
     }
     m.push_str(&body);
     if let Err(e) = std::fs::write(&path, m) {
@@ -165,19 +167,21 @@ pub fn write_harness_manifest(
     });
     // The filter is raw to end of line, so it may hold spaces.
     if let Some(f) = filter {
-        m.push_str(&format!("filter {f}\n"));
+        let _ = writeln!(m, "filter {f}");
     }
     // Absolute, as the executables; an older runner skips the line.
     let out = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
-    m.push_str(&format!("outdir {}\n", out.display()));
+    let _ = writeln!(m, "outdir {}", out.display());
     // One line per word: a word may hold spaces.
     match runner(a.spec()) {
         Ok(words) => {
             for w in words {
-                m.push_str(&format!("runner {}\n", w.to_string_lossy()));
+                let _ = writeln!(m, "runner {}", w.to_string_lossy());
             }
         }
-        Err(e) => m.push_str(&format!("norunner {}\n", e.replace('\n', " "))),
+        Err(e) => {
+            let _ = writeln!(m, "norunner {}", e.replace('\n', " "));
+        }
     }
     for (exe, cases) in harnesses {
         // Absolute, so the runner finds it from any working directory;
@@ -186,32 +190,32 @@ pub fn write_harness_manifest(
             m.push_str("exe\n");
         } else {
             let exe = std::path::absolute(exe).unwrap_or_else(|_| exe.clone());
-            m.push_str(&format!("exe {}\n", exe.display()));
+            let _ = writeln!(m, "exe {}", exe.display());
             let map = covmap(&exe);
             if a.coverage && map.is_file() {
-                m.push_str(&format!("covmap {}\n", map.display()));
+                let _ = writeln!(m, "covmap {}", map.display());
             }
         }
         for c in cases {
-            m.push_str(&format!("case {}\n", c.name));
+            let _ = writeln!(m, "case {}", c.name);
             // One line each: `\` and newlines escaped.
             let one_line = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n");
             if let Some(call) = &c.call {
-                m.push_str(&format!("call {call}\n"));
+                let _ = writeln!(m, "call {call}");
             }
             if let Some(why) = &c.ignore {
-                m.push_str(&format!("ignore {}\n", one_line(why)));
+                let _ = writeln!(m, "ignore {}", one_line(why));
             }
             if let Some(text) = &c.panics {
-                m.push_str(&format!("panic {}\n", one_line(text)));
+                let _ = writeln!(m, "panic {}", one_line(text));
             }
             match &c.outcome {
                 Some(Settled::Passed) => m.push_str("outcome ok\n"),
                 Some(Settled::Failed(why)) => {
-                    m.push_str(&format!("outcome failed {}\n", one_line(why)));
+                    let _ = writeln!(m, "outcome failed {}", one_line(why));
                 }
                 Some(Settled::Ignored(why)) => {
-                    m.push_str(&format!("outcome ignored {}\n", one_line(why)));
+                    let _ = writeln!(m, "outcome ignored {}", one_line(why));
                 }
                 None => {}
             }

@@ -78,10 +78,10 @@ pub(crate) fn decide(facts: &[Fact], q: &Fact) -> Option<bool> {
         same.iter()
             .flat_map(|k| [(&k.a, k.op, &k.b), (&k.b, swap(k.op), &k.a)])
     };
-    if let Some(v) = rels().find_map(|(a, op, b)| (*a == q.a && *b == q.b).then_some(op)) {
-        if let Some(v) = implies(v, q.op) {
-            return Some(v);
-        }
+    if let Some(v) = rels().find_map(|(a, op, b)| (*a == q.a && *b == q.b).then_some(op))
+        && let Some(v) = implies(v, q.op)
+    {
+        return Some(v);
     }
     let up = |op| matches!(op, PrimOp::Lt | PrimOp::Le);
     let down = |op| matches!(op, PrimOp::Gt | PrimOp::Ge);
@@ -204,10 +204,11 @@ pub(crate) fn entry_facts(
                 if !v.is_empty() {
                     v.retain(|x| !x.mentions(l));
                 }
-                if let Statement::Assign { target, rvalue } = s {
-                    if !pinned.contains(target) && !rv_reads(rvalue, *target) {
-                        v.extend(step_of(&f.locals, pinned, pw, *target, rvalue));
-                    }
+                if let Statement::Assign { target, rvalue } = s
+                    && !pinned.contains(target)
+                    && !rv_reads(rvalue, *target)
+                {
+                    v.extend(step_of(&f.locals, pinned, pw, *target, rvalue));
                 }
             }
             v
@@ -339,10 +340,10 @@ pub(crate) fn named(f: &MirFunction, b: usize, x: &Fact) -> Vec<Fact> {
             target,
             rvalue: RValue::Use(Operand::Const(v)),
         } = s
+            && !later.contains(target)
+            && f.locals[target.0 as usize].ty == MirTy::Prim(x.ty)
         {
-            if !later.contains(target) && f.locals[target.0 as usize].ty == MirTy::Prim(x.ty) {
-                held.push((*target, v));
-            }
+            held.push((*target, v));
         }
         later.insert(l);
     }

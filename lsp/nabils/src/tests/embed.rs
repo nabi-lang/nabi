@@ -24,11 +24,10 @@ fn open(uri: &str, text: &str) -> Json {
 fn published(msgs: &[String], uri: &str) -> Option<Json> {
     msgs.iter()
         .map(|m| Json::parse(m).unwrap())
-        .filter(|m| {
+        .rfind(|m| {
             m.get("method").as_str() == Some("textDocument/publishDiagnostics")
                 && m.get("params").get("uri").as_str() == Some(uri)
         })
-        .last()
         .map(|m| m.get("params").get("diagnostics").clone())
 }
 

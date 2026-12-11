@@ -346,10 +346,11 @@ pub(crate) fn lower_yield(
         }
         None => unit_value(span),
     };
-    if coro.item == HirTy::Unknown && v.ty != HirTy::Unknown {
-        if let Some(c) = &mut ctx.coro {
-            c.item = v.ty.clone();
-        }
+    if coro.item == HirTy::Unknown
+        && v.ty != HirTy::Unknown
+        && let Some(c) = &mut ctx.coro
+    {
+        c.item = v.ty.clone();
     }
     let coro = ctx.coro.clone().expect("in a coroutine");
     if coro.probe {

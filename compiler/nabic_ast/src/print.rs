@@ -32,8 +32,12 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
         (items, stmts)
     } else {
         let (mut items, mut stmts) = (items.to_vec(), stmts.to_vec());
-        items.iter_mut().for_each(|i| back.item(i));
-        stmts.iter_mut().for_each(|s| back.stmt(s));
+        for i in &mut items {
+            back.item(i);
+        }
+        for s in &mut stmts {
+            back.stmt(s);
+        }
         renamed = (items, stmts);
         (renamed.0.as_slice(), renamed.1.as_slice())
     };
@@ -708,12 +712,12 @@ impl Printer {
             TyKind::QPath(q) => self.qpath(q),
             TyKind::Sum(members) => {
                 // `T?` is `#nest<T> | none`.
-                if let [inner, none] = members.as_slice() {
-                    if let (Some(x), TyKind::None) = (inner.nest_inner(), &none.kind) {
-                        self.ty_tight(x);
-                        self.s("?");
-                        return;
-                    }
+                if let [inner, none] = members.as_slice()
+                    && let (Some(x), TyKind::None) = (inner.nest_inner(), &none.kind)
+                {
+                    self.ty_tight(x);
+                    self.s("?");
+                    return;
                 }
                 self.list(members, " | ", Self::ty);
             }
@@ -991,11 +995,11 @@ impl Printer {
                 self.s(";");
             }
             StmtKind::Item(Item::Fn(f)) if crate::nested_marker_of(f).is_some() => {
-                if let Some((lifted, false)) = crate::nested_marker_of(f) {
-                    if let Some(mut def) = self.lifted.get(lifted).cloned() {
-                        def.name.clone_from(&f.name);
-                        self.fn_def(&def);
-                    }
+                if let Some((lifted, false)) = crate::nested_marker_of(f)
+                    && let Some(mut def) = self.lifted.get(lifted).cloned()
+                {
+                    def.name.clone_from(&f.name);
+                    self.fn_def(&def);
                 }
             }
             // A block's `use` copied into a lifted fn's body.
@@ -1135,15 +1139,13 @@ impl Printer {
             is_async: false,
             is_generator: false,
         } = &c.kind
-        {
-            if let (true, true, ExprKind::Block(b)) =
+            && let (true, true, ExprKind::Block(b)) =
                 (captures.is_empty(), params.is_empty(), &body.kind)
-            {
-                let outer = std::mem::replace(&mut self.ret_label, label);
-                self.block(b);
-                self.ret_label = outer;
-                return;
-            }
+        {
+            let outer = std::mem::replace(&mut self.ret_label, label);
+            self.block(b);
+            self.ret_label = outer;
+            return;
         }
         self.closure_label = label;
         self.expr(c);

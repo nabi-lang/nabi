@@ -379,18 +379,18 @@ impl Parser<'_> {
             TokenKind::Minus => self.tokens.get(self.pos + 1).map(|t| &t.kind),
             k => Some(k),
         };
-        if let Some(TokenKind::IntLit(t) | TokenKind::FloatLit(t)) = num {
-            if let Some(sfx) = literal::user_suffix(t) {
-                self.error(
-                    Code::PATTERN_TYPE,
-                    span,
-                    format!(
-                        "a `{sfx}` suffix literal is a `#[literal]` handler call and can't be a \
+        if let Some(TokenKind::IntLit(t) | TokenKind::FloatLit(t)) = num
+            && let Some(sfx) = literal::user_suffix(t)
+        {
+            self.error(
+                Code::PATTERN_TYPE,
+                span,
+                format!(
+                    "a `{sfx}` suffix literal is a `#[literal]` handler call and can't be a \
                          pattern"
-                    ),
-                );
-                return None;
-            }
+                ),
+            );
+            return None;
         }
         // Negative numeric literal: `-NUM`.
         if matches!(self.peek(), TokenKind::Minus) {

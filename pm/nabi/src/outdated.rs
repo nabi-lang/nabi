@@ -4,6 +4,7 @@
 use crate::semver::{Req, Version};
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use std::fmt::Write as _;
 
 /// One locked registry package and the versions it could have.
 struct Row {
@@ -62,11 +63,7 @@ pub(crate) fn cmd_outdated(g: &Global, args: &[String]) -> Result<i32, String> {
             None => Vec::new(),
         };
         if registry::same_index(&p.url, registry::DEFAULT) {
-            for b in bundle
-                .as_ref()
-                .map(|b| b.entries(&p.name))
-                .unwrap_or_default()
-            {
+            for b in bundle.as_ref().map_or_default(|b| b.entries(&p.name)) {
                 if !entries.iter().any(|e| e.version == b.version) {
                     entries.push(b);
                 }
@@ -185,7 +182,7 @@ pub(crate) fn cmd_outdated(g: &Global, args: &[String]) -> Result<i32, String> {
             if c + 1 == row.len() {
                 line.push_str(cell);
             } else {
-                line.push_str(&format!("{cell:<w$}  ", w = widths[c]));
+                let _ = write!(line, "{cell:<w$}  ", w = widths[c]);
             }
         }
         println!("{line}");

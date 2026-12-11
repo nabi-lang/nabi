@@ -256,10 +256,11 @@ impl SymbolTable {
     /// `exports`.
     pub fn bind_dylibs(&mut self, exports: impl Fn(&str) -> Option<u32>) {
         for s in &mut self.syms {
-            if s.referenced && s.def == Def::Undefined {
-                if let Some(lib) = exports(&s.name) {
-                    s.def = Def::Dylib { lib };
-                }
+            if s.referenced
+                && s.def == Def::Undefined
+                && let Some(lib) = exports(&s.name)
+            {
+                s.def = Def::Dylib { lib };
             }
         }
     }

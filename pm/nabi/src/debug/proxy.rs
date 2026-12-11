@@ -137,7 +137,10 @@ pub(crate) fn serve(backend: &Backend) -> i32 {
     let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("nabi debug: cannot start {:?}: {e}", cmd.get_program());
+            eprintln!(
+                "nabi debug: cannot start {}: {e}",
+                cmd.get_program().display()
+            );
             return 1;
         }
     };

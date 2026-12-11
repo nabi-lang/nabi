@@ -723,19 +723,19 @@ pub(crate) fn lower_assign(
                 _ => None,
             };
             // `s.arr[i] = v` on a field chain of a local: in place.
-            if let (None, HirTy::Array(elem_ty, _)) = (&elem, &arr_h.ty) {
-                if let Some((array_local, path)) = local_field_path(ctx, &arr_h) {
-                    let elem_ty = (**elem_ty).clone();
-                    let v = lower_expected(ctx, value, elem_ty.clone());
-                    let value = coerce(ctx, &elem_ty, v, &|| "the array element".to_owned());
-                    return Some(HirStmt::ArrayAssign {
-                        array_local,
-                        path,
-                        index: idx_h,
-                        value,
-                        elem_ty,
-                    });
-                }
+            if let (None, HirTy::Array(elem_ty, _)) = (&elem, &arr_h.ty)
+                && let Some((array_local, path)) = local_field_path(ctx, &arr_h)
+            {
+                let elem_ty = (**elem_ty).clone();
+                let v = lower_expected(ctx, value, elem_ty.clone());
+                let value = coerce(ctx, &elem_ty, v, &|| "the array element".to_owned());
+                return Some(HirStmt::ArrayAssign {
+                    array_local,
+                    path,
+                    index: idx_h,
+                    value,
+                    elem_ty,
+                });
             }
             // `xs[j][i] = v` on a value array that isn't a local: copy the array,
             // store into the copy, write it back.
@@ -845,19 +845,19 @@ pub(crate) fn lower_assign(
                 );
                 return None;
             }
-            if let (HirExprKind::Local(l), ExprKind::Path(p)) = (&root_h.kind, &cur.kind) {
-                if ctx.value_captured.contains(l) {
-                    let name = p.segments.last().map_or("", |s| s.name.as_str());
-                    ctx.emit_error_help(
-                        Code::INVALID_ASSIGNMENT,
-                        target.span,
-                        format!(
-                            "cannot assign to a field of `{name}`: it is value-captured, so the \
+            if let (HirExprKind::Local(l), ExprKind::Path(p)) = (&root_h.kind, &cur.kind)
+                && ctx.value_captured.contains(l)
+            {
+                let name = p.segments.last().map_or("", |s| s.name.as_str());
+                ctx.emit_error_help(
+                    Code::INVALID_ASSIGNMENT,
+                    target.span,
+                    format!(
+                        "cannot assign to a field of `{name}`: it is value-captured, so the \
                              write would change the closure's copy, not the outer `{name}`"
-                        ),
-                        format!("add `[ref {name}]` to the closure's capture list"),
-                    );
-                }
+                    ),
+                    format!("add `[ref {name}]` to the closure's capture list"),
+                );
             }
             let root_place = root_h.clone();
             let mut steps: Vec<Step> = Vec::new();
@@ -866,17 +866,17 @@ pub(crate) fn lower_assign(
             // must be the last step of the target.
             let mut union_value: Option<HirExpr> = None;
             for (ci, name) in chain.iter().enumerate() {
-                if let HirTy::Tuple(parts) = &step_ty {
-                    if let Some(i) = name.parse::<usize>().ok().filter(|i| *i < parts.len()) {
-                        let next = parts[i].clone();
-                        steps.push(Step {
-                            ty: step_ty.clone(),
-                            struct_id: None,
-                            field_index: u32::try_from(i).expect("tuple field overflow"),
-                        });
-                        step_ty = next;
-                        continue;
-                    }
+                if let HirTy::Tuple(parts) = &step_ty
+                    && let Some(i) = name.parse::<usize>().ok().filter(|i| *i < parts.len())
+                {
+                    let next = parts[i].clone();
+                    steps.push(Step {
+                        ty: step_ty.clone(),
+                        struct_id: None,
+                        field_index: u32::try_from(i).expect("tuple field overflow"),
+                    });
+                    step_ty = next;
+                    continue;
                 }
                 let HirTy::Struct(sid) = step_ty.clone() else {
                     ctx.emit_error(

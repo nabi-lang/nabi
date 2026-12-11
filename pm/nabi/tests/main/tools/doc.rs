@@ -679,13 +679,11 @@ fn doc_sandbox_builds_nothing() {
     exit(&app, &["doc", "--sandbox", "--format", "json"], 0);
     exit(&app, &["doc", "--sandbox"], 0);
     assert!(!app.join("target/debug/c").exists());
-    let built = fs::read_dir(app.join("target/debug"))
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.contains("plug"))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let built = fs::read_dir(app.join("target/debug")).map_or_default(|d| {
+        d.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("plug"))
+            .collect::<Vec<_>>()
+    });
     assert!(built.is_empty(), "{built:?}");
 }

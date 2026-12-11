@@ -163,7 +163,8 @@ impl V {
         sig.params[i].by_ref = true;
         sig.name.clone_from(&self.fn_name);
         let s = nabic_ast::print::print_fn_sig(&sig);
-        s.strip_suffix(" -> ()").map_or(s.clone(), str::to_owned)
+        s.strip_suffix(" -> ()")
+            .map_or_else(|| s.clone(), str::to_owned)
     }
 }
 
@@ -355,11 +356,11 @@ impl AstVisitor for V {
     fn expr(&mut self, e: &Expr) {
         match &e.kind {
             ExprKind::Field(..) | ExprKind::TupleField(..) => {
-                if let Some((n, root, fields)) = field_path(e) {
-                    if self.field_roots.insert(key(root)) {
-                        let n = n.to_owned();
-                        self.read(&n, root, fields);
-                    }
+                if let Some((n, root, fields)) = field_path(e)
+                    && self.field_roots.insert(key(root))
+                {
+                    let n = n.to_owned();
+                    self.read(&n, root, fields);
                 }
             }
             ExprKind::Path(p) if p.segments.len() == 1 => {

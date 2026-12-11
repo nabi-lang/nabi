@@ -404,7 +404,7 @@ pub fn parse_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<Options, Stri
             }),
         }
     }
-    if o.stack_size % 16 != 0 {
+    if !o.stack_size.is_multiple_of(16) {
         return Err("stack size must be 16-byte aligned".to_owned());
     }
     Ok(o)
@@ -992,11 +992,11 @@ pub fn link(o: &Options) -> Result<String, String> {
         .chain(o.entry.as_ref())
         .collect();
     for n in wanted {
-        if let Some(id) = l.syms.find(n) {
-            if let Def::Lazy { archive, member } = l.syms.get(id).def {
-                l.syms.get_mut(id).def = Def::Undefined;
-                l.load_member((archive, member))?;
-            }
+        if let Some(id) = l.syms.find(n)
+            && let Def::Lazy { archive, member } = l.syms.get(id).def
+        {
+            l.syms.get_mut(id).def = Def::Undefined;
+            l.load_member((archive, member))?;
         }
     }
     if !l.errors.is_empty() {
@@ -1023,41 +1023,41 @@ pub fn link(o: &Options) -> Result<String, String> {
             .iter()
             .chain(&o.exports_if_defined)
             .any(|e| e == "__wasm_call_ctors");
-    if !ctors_used && o.entry.as_deref() != Some("__wasm_call_ctors") {
-        if let Some(id) = l.syms.find("__wasm_call_dtors") {
-            if let Def::Lazy { archive, member } = l.syms.get(id).def {
-                l.syms.get_mut(id).def = Def::Undefined;
-                l.load_member((archive, member))?;
+    if !ctors_used
+        && o.entry.as_deref() != Some("__wasm_call_ctors")
+        && let Some(id) = l.syms.find("__wasm_call_dtors")
+    {
+        if let Def::Lazy { archive, member } = l.syms.get(id).def {
+            l.syms.get_mut(id).def = Def::Undefined;
+            l.load_member((archive, member))?;
+        }
+        if l.defined(id) {
+            if l.ext(id).kind != Some(SYM_FUNCTION) {
+                return Err("__wasm_call_dtors must be a function".to_owned());
             }
-            if l.defined(id) {
-                if l.ext(id).kind != Some(SYM_FUNCTION) {
-                    return Err("__wasm_call_dtors must be a function".to_owned());
-                }
-                l.synth.call_dtors = Some(id);
-            }
+            l.synth.call_dtors = Some(id);
         }
     }
     for n in OPTIONAL {
-        if let Some(id) = l.syms.find(n) {
-            if !l.defined(id) {
-                optional_data(&mut l, id, n);
-            }
+        if let Some(id) = l.syms.find(n)
+            && !l.defined(id)
+        {
+            optional_data(&mut l, id, n);
         }
     }
-    if !o.shared_memory {
-        if let Some(id) = l.syms.find("__tls_base") {
-            if !l.defined(id) {
-                let g = l.synth_global("__tls_base", false, HIDDEN);
-                l.synth.tls_base = Some(g);
-            }
-        }
+    if !o.shared_memory
+        && let Some(id) = l.syms.find("__tls_base")
+        && !l.defined(id)
+    {
+        let g = l.synth_global("__tls_base", false, HIDDEN);
+        l.synth.tls_base = Some(g);
     }
     variants(&mut l).map_err(|e| warned(&l, e))?;
     for n in o.exports.iter().chain(&o.exports_if_defined) {
-        if let Some(id) = l.syms.find(n) {
-            if l.defined(id) {
-                l.ext_mut(id).force_export = true;
-            }
+        if let Some(id) = l.syms.find(n)
+            && l.defined(id)
+        {
+            l.ext_mut(id).force_export = true;
         }
     }
     weak_undefined(&mut l);
@@ -1150,10 +1150,10 @@ fn fold_code(l: &mut Link, roots: &[Target]) {
         if let Chunk::Func {
             name, body: None, ..
         } = &l.chunks[a]
+            && l.atoms[a].file != u32::MAX
+            && crate::icf::fn_value_thunk(name)
         {
-            if l.atoms[a].file != u32::MAX && crate::icf::fn_value_thunk(name) {
-                *t = false;
-            }
+            *t = false;
         }
     }
     for t in roots.iter().chain(l.atoms.iter().flat_map(|a| &a.keep)) {
@@ -1162,10 +1162,10 @@ fn fold_code(l: &mut Link, roots: &[Target]) {
         }
     }
     for id in 0..l.syms.syms.len() as SymId {
-        if let Def::Defined { atom, .. } = l.syms.get(id).def {
-            if l.exported(id) || l.ext(id).pinned {
-                taken[atom as usize] = true;
-            }
+        if let Def::Defined { atom, .. } = l.syms.get(id).def
+            && (l.exported(id) || l.ext(id).pinned)
+        {
+            taken[atom as usize] = true;
         }
     }
     let cands: Vec<AtomId> = (1..l.atoms.len() as AtomId)
@@ -1214,11 +1214,11 @@ fn fold_code(l: &mut Link, roots: &[Target]) {
     crate::icf::apply(&mut l.atoms, &folds);
     let to: HashMap<AtomId, AtomId> = folds.into_iter().collect();
     for id in 0..l.syms.syms.len() as SymId {
-        if let Def::Defined { atom, off } = l.syms.get(id).def {
-            if let Some(&k) = to.get(&atom) {
-                l.syms.get_mut(id).def = Def::Defined { atom: k, off };
-                l.moved.insert(id);
-            }
+        if let Def::Defined { atom, off } = l.syms.get(id).def
+            && let Some(&k) = to.get(&atom)
+        {
+            l.syms.get_mut(id).def = Def::Defined { atom: k, off };
+            l.moved.insert(id);
         }
     }
 }
@@ -1347,10 +1347,11 @@ fn weak_undefined(l: &mut Link) {
     // A stub's address is never taken: it is the null pointer.
     for a in &mut l.atoms {
         for r in &mut a.relocs {
-            if let Target::Sym(id) = r.target {
-                if is_table_index(r.kind) && l.ext.get(id as usize).is_some_and(|x| x.stub) {
-                    r.target = Target::Atom(DEAD);
-                }
+            if let Target::Sym(id) = r.target
+                && is_table_index(r.kind)
+                && l.ext.get(id as usize).is_some_and(|x| x.stub)
+            {
+                r.target = Target::Atom(DEAD);
             }
         }
     }
@@ -1388,10 +1389,10 @@ fn roots(l: &mut Link, entry: Option<SymId>) -> Vec<Target> {
             }
         }
         for &a in &f.segs {
-            if let Chunk::Data { flags, .. } = &l.chunks[a as usize] {
-                if flags & SEG_RETAIN != 0 {
-                    deps.push(Target::Atom(a));
-                }
+            if let Chunk::Data { flags, .. } = &l.chunks[a as usize]
+                && flags & SEG_RETAIN != 0
+            {
+                deps.push(Target::Atom(a));
             }
         }
         if deps.is_empty() {

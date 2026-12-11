@@ -42,7 +42,9 @@ pub fn cmd_check(mut a: Args, codegen: bool) {
             codegen.then_some(&a.opts),
         );
         reused(&a, &result);
-        diags.iter().for_each(|d| result.report(d));
+        for d in &diags {
+            result.report(d);
+        }
         let e = diags.iter().filter(|d| d.is_error()).count();
         errors += e;
         warnings += diags.len() - e;

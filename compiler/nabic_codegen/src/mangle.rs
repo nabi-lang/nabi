@@ -12,6 +12,7 @@
 use nabic_core::hash::{hex, sha256};
 use nabic_ir_common::Linkage;
 use nabic_mir::{Link, MirFunction};
+use std::fmt::Write as _;
 
 /// What symbol naming needs to know about the whole program.
 #[derive(Default)]
@@ -104,8 +105,7 @@ pub fn mangled(f: &MirFunction, pkgs: &Pkgs) -> String {
         .facts
         .mono_args
         .as_ref()
-        .map(|a| hex(&sha256(a.as_bytes()))[..16].to_owned())
-        .unwrap_or_default();
+        .map_or_default(|a| hex(&sha256(a.as_bytes()))[..16].to_owned());
     item(pkgs.link.hash_of(path), path, &hash)
 }
 
@@ -181,10 +181,12 @@ impl Demangled {
             }
         };
         let n = self.name.as_str();
-        if let Some((h, m)) = n.strip_prefix("__impl").and_then(|r| r.split_once('_')) {
-            if !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()) && !m.is_empty() {
-                return join(&path, &format!("{{impl}}::{m}"));
-            }
+        if let Some((h, m)) = n.strip_prefix("__impl").and_then(|r| r.split_once('_'))
+            && !h.is_empty()
+            && h.bytes().all(|b| b.is_ascii_hexdigit())
+            && !m.is_empty()
+        {
+            return join(&path, &format!("{{impl}}::{m}"));
         }
         // A type name starts with a capital: `a__b` is a function's name.
         let method = n.split_once('.').or_else(|| {
@@ -268,7 +270,9 @@ fn escape(ident: &str) -> String {
         match ch {
             'a'..='z' | 'A'..='Z' | '0'..='9' => out.push(ch),
             '_' => out.push_str("_0"),
-            _ => out.push_str(&format!("_1{:x}_", u32::from(ch))),
+            _ => {
+                let _ = write!(out, "_1{:x}_", u32::from(ch));
+            }
         }
     }
     out

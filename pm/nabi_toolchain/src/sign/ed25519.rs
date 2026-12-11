@@ -345,9 +345,9 @@ pub fn sign(seed: &[u8; 32], msg: &[u8]) -> ([u8; 32], [u8; 64]) {
     let mut d = [0u8; 32];
     let h = sha512(&[seed]);
     d.copy_from_slice(&h[..32]);
-    d[0] &= 248;
-    d[31] &= 127;
-    d[31] |= 64;
+    d[0] &= 0xf8;
+    d[31] &= 0x7f;
+    d[31] |= 0x40;
     let pk = encode(&scalarbase(&d));
     let r = reduce(&sha512(&[&h[32..], msg]));
     let big_r = encode(&scalarbase(&r));

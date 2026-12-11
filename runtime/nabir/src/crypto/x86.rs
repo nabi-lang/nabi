@@ -9,15 +9,14 @@ use core::arch::x86_64::*;
 /// bit 29) with the SSSE3 and SSE4.1 shuffles and blends the code uses
 /// (leaf 1 ECX bits 9 and 19).
 pub(crate) fn detect() -> u32 {
-    // SAFETY: CPUID exists on every x86_64 CPU.
-    let (max, l1) = unsafe { (__cpuid(0).eax, __cpuid(1)) };
+    let (max, l1) = (__cpuid(0).eax, __cpuid(1));
     let mut v = 0;
     if l1.ecx & (1 << 25) != 0 {
         v |= HW_AES;
     }
     let ssse3_sse41 = l1.ecx & (1 << 9) != 0 && l1.ecx & (1 << 19) != 0;
-    // SAFETY: leaf 7 exists when the maximum leaf is at least 7.
-    if max >= 7 && ssse3_sse41 && unsafe { __cpuid_count(7, 0) }.ebx & (1 << 29) != 0 {
+    // Leaf 7 exists when the maximum leaf is at least 7.
+    if max >= 7 && ssse3_sse41 && __cpuid_count(7, 0).ebx & (1 << 29) != 0 {
         v |= HW_SHA256;
     }
     v

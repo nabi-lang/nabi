@@ -505,25 +505,25 @@ pub fn run_manifest_to(
             break;
         }
     }
-    if let Some(c) = cover {
-        if let Err(e) = c.finish(&report, counted, text_out) {
-            let _ = writeln!(
-                text_out,
-                "nabi: {} cannot write the coverage report: {e}",
-                term::label(Stream::Stderr, Role::Error)
-            );
-            return 1;
-        }
+    if let Some(c) = cover
+        && let Err(e) = c.finish(&report, counted, text_out)
+    {
+        let _ = writeln!(
+            text_out,
+            "nabi: {} cannot write the coverage report: {e}",
+            term::label(Stream::Stderr, Role::Error)
+        );
+        return 1;
     }
-    if let Some(xml) = xml {
-        if let Err(e) = junit::write(xml, &suites) {
-            let _ = writeln!(
-                text_out,
-                "nabi: {} cannot write the JUnit report: {e}",
-                term::label(Stream::Stderr, Role::Error)
-            );
-            return 1;
-        }
+    if let Some(xml) = xml
+        && let Err(e) = junit::write(xml, &suites)
+    {
+        let _ = writeln!(
+            text_out,
+            "nabi: {} cannot write the JUnit report: {e}",
+            term::label(Stream::Stderr, Role::Error)
+        );
+        return 1;
     }
     if let (Some(name), Some(dir)) = (&o.save_baseline, out_dir.as_deref()) {
         let path = baseline::path(dir, name);

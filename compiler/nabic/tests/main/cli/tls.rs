@@ -6,14 +6,15 @@ use crate::cli::*;
 /// OpenSSL 3 for the TLS interop test (`NABI_OPENSSL`, `openssl` on
 /// `PATH`, Homebrew's) and its minor version.
 pub(crate) fn openssl3() -> Option<(PathBuf, u32)> {
-    let mut cands: Vec<PathBuf> = std::env::var_os("NABI_OPENSSL")
+    let mut cands = std::env::var_os("NABI_OPENSSL")
         .map(PathBuf::from)
         .into_iter()
-        .collect();
-    cands.push("openssl".into());
-    cands.push("/opt/homebrew/opt/openssl@3/bin/openssl".into());
-    cands.push("/usr/local/opt/openssl@3/bin/openssl".into());
-    cands.into_iter().find_map(|p| {
+        .chain([
+            "openssl".into(),
+            "/opt/homebrew/opt/openssl@3/bin/openssl".into(),
+            "/usr/local/opt/openssl@3/bin/openssl".into(),
+        ]);
+    cands.find_map(|p| {
         let out = Command::new(&p).arg("version").output().ok()?;
         let v = text(&out.stdout);
         let minor = v
@@ -185,8 +186,8 @@ pub(crate) fn downgrade_proxy(port: u16) -> u16 {
         c.read_exact(&mut rec[5..]).unwrap();
         for (ty, body) in hello_extensions(&rec) {
             if ty == 0x002b {
-                for v in rec[body.start + 1..body.end].chunks_exact_mut(2) {
-                    if v == [3, 4] {
+                for v in rec[body.start + 1..body.end].as_chunks_mut::<2>().0 {
+                    if *v == [3, 4] {
                         v[1] = 2;
                     }
                 }

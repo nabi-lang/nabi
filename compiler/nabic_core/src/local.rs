@@ -29,10 +29,10 @@ pub fn leaf(name: &str) -> Cow<'_, str> {
 #[must_use]
 pub fn outer(name: &str) -> &str {
     let mut rest = name;
-    if let Some((head, last)) = rest.rsplit_once('/') {
-        if last.bytes().all(|b| b.is_ascii_digit()) {
-            rest = head;
-        }
+    if let Some((head, last)) = rest.rsplit_once('/')
+        && last.bytes().all(|b| b.is_ascii_digit())
+    {
+        rest = head;
     }
     rest.rsplit_once('/').map_or("", |(o, _)| o)
 }

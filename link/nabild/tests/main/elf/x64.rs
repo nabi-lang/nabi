@@ -429,7 +429,7 @@ fn dead_unit_ranges_do_not_wrap() {
     assert_eq!(base, 0, "unit base");
     assert_eq!(u64_at(info, 27), u64::MAX, "subprogram low_pc");
     let mut n = 0;
-    for e in section(&b, ".debug_ranges").chunks_exact(16) {
+    for e in section(&b, ".debug_ranges").as_chunks::<16>().0 {
         let (lo, hi) = (u64_at(e, 0), u64_at(e, 8));
         if lo == 0 && hi == 0 {
             break;

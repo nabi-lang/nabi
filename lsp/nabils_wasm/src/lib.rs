@@ -136,7 +136,7 @@ pub extern "C" fn nabils_exit_code() -> i32 {
 
 /// `f` on the server; its messages become the answer.
 fn with(f: impl FnOnce(&mut Embedded) -> Vec<String>) -> usize {
-    let msgs = SERVER.with(|s| s.borrow_mut().as_mut().map(f).unwrap_or_default());
+    let msgs = SERVER.with(|s| s.borrow_mut().as_mut().map_or_default(f));
     let json = format!("[{}]", msgs.join(","));
     OUTPUT.with(|o| {
         let mut o = o.borrow_mut();

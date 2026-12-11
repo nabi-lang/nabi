@@ -373,9 +373,7 @@ pub fn front_end_flags(cmd: &str) -> Vec<String> {
     if let Some(f) = FLAG_SOURCE.get() {
         return f(cmd);
     }
-    std::env::var(FRONT_FLAGS_VAR)
-        .map(|v| v.lines().map(str::to_owned).collect())
-        .unwrap_or_default()
+    std::env::var(FRONT_FLAGS_VAR).map_or_default(|v| v.lines().map(str::to_owned).collect())
 }
 
 /// "; did you mean `x`?" for `name` among `cands` (synonyms first), or
@@ -387,8 +385,7 @@ pub fn did_you_mean<'a>(
     syn: &[(&str, &[&str])],
 ) -> String {
     crate::suggest::suggest_or_synonym(name, cands, syn)
-        .map(|s| format!("; did you mean `{s}`?"))
-        .unwrap_or_default()
+        .map_or_default(|s| format!("; did you mean `{s}`?"))
 }
 
 /// nabic's commands, in `NABIC_USAGE` order.

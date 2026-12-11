@@ -51,13 +51,11 @@ pub fn resolve_entry(
             // escaping error is printed and exits 1.
             if let Some(Item::Fn(f)) = items.iter_mut().find_map(|(m, i)| {
                 (m.is_empty() && matches!(i, Item::Fn(f) if f.name == "main")).then_some(i)
-            }) {
-                if f.ret_ty.is_none()
-                    && matches!(f.throws, ThrowsKind::None)
-                    && f.body.as_ref().is_some_and(|b| may_throw(b))
-                {
-                    f.throws = ThrowsKind::Typed(vec![nabic_ast::untyped_throws_ty(f.span)]);
-                }
+            }) && f.ret_ty.is_none()
+                && matches!(f.throws, ThrowsKind::None)
+                && f.body.as_ref().is_some_and(|b| may_throw(b))
+            {
+                f.throws = ThrowsKind::Typed(vec![nabic_ast::untyped_throws_ty(f.span)]);
             }
             false
         }

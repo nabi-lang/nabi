@@ -116,11 +116,11 @@ impl<'a> Steps<'a> {
         let Some((key, check)) = self.key(step, f, flag, facts) else {
             return go(f);
         };
-        if let Some((c, out, g)) = self.memo.get(key, shared).and_then(|v| self.read(&v)) {
-            if c == check {
-                *f = g;
-                return out;
-            }
+        if let Some((c, out, g)) = self.memo.get(key, shared).and_then(|v| self.read(&v))
+            && c == check
+        {
+            *f = g;
+            return out;
         }
         let out = go(f);
         if let Some(v) = self.entry(check, out, f) {

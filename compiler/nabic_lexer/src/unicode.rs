@@ -101,7 +101,7 @@ fn decompose_into(c: char, compat: bool, out: &mut Vec<char>) {
         let push = |out: &mut Vec<char>, v: u32| out.extend(char::from_u32(v));
         push(out, L_BASE + s / N_COUNT);
         push(out, V_BASE + (s % N_COUNT) / T_COUNT);
-        if s % T_COUNT != 0 {
+        if !s.is_multiple_of(T_COUNT) {
             push(out, T_BASE + s % T_COUNT);
         }
         return;
@@ -125,7 +125,7 @@ fn compose_pair(a: char, b: char) -> Option<char> {
         return char::from_u32(s);
     }
     if (S_BASE..S_BASE + S_COUNT).contains(&a32)
-        && (a32 - S_BASE) % T_COUNT == 0
+        && (a32 - S_BASE).is_multiple_of(T_COUNT)
         && (T_BASE + 1..T_BASE + T_COUNT).contains(&b32)
     {
         return char::from_u32(a32 + (b32 - T_BASE));
@@ -164,13 +164,12 @@ fn normalize(s: &str, compat: bool) -> String {
     let mut last: u16 = 256;
     for c in d {
         let k = u16::from(ccc(c));
-        if let Some(si) = starter {
-            if last == 0 || last < k {
-                if let Some(comp) = compose_pair(out[si], c) {
-                    out[si] = comp;
-                    continue;
-                }
-            }
+        if let Some(si) = starter
+            && (last == 0 || last < k)
+            && let Some(comp) = compose_pair(out[si], c)
+        {
+            out[si] = comp;
+            continue;
         }
         if k == 0 {
             starter = Some(out.len());

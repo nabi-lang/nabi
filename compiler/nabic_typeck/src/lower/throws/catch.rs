@@ -395,22 +395,21 @@ pub(crate) fn dispatch_one(
             // the variant whole and rebind it as the arm's sum type.
             if let (AstPatternKind::TypeCheck { binder, ty }, Some(HirTy::Sum(vs))) =
                 (&a.pat.kind, f)
+                && vs.contains(ety)
             {
-                if vs.contains(ety) {
-                    pat.kind = AstPatternKind::Wildcard;
-                    if let Some(name) = binder {
-                        body.stmts.insert(
-                            0,
-                            Stmt {
-                                kind: StmtKind::Let {
-                                    name: name.clone(),
-                                    ty: Some(ty.clone()),
-                                    init: path_expr(err_name, span),
-                                },
-                                span,
+                pat.kind = AstPatternKind::Wildcard;
+                if let Some(name) = binder {
+                    body.stmts.insert(
+                        0,
+                        Stmt {
+                            kind: StmtKind::Let {
+                                name: name.clone(),
+                                ty: Some(ty.clone()),
+                                init: path_expr(err_name, span),
                             },
-                        );
-                    }
+                            span,
+                        },
+                    );
                 }
             }
             AstMatchArm {

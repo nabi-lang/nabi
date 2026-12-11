@@ -391,8 +391,7 @@ fn graph_of(home: &Path, ctx: &Context, opts: &Options, old: Lock) -> Result<Gra
             let aliases = r
                 .codes
                 .get(&manifest::key(&n.name))
-                .map(|c| c[1..].to_vec())
-                .unwrap_or_default();
+                .map_or_default(|c| c[1..].to_vec());
             Some(Resolved {
                 aliases,
                 deps: uses_of(&manifest::key(&n.name)),
@@ -814,15 +813,15 @@ impl<'a> Resolver<'a> {
                 None => match manifest::find(&dir) {
                     Some(m) => {
                         let m = manifest::load(&m)?;
-                        if let (Some(req), Some(have)) = (&dep.version, &m.version) {
-                            if !Req::parse(req)?.matches(&Version::parse(have)?) {
-                                return Err(format!(
-                                    "dependency `{}` ({id}) is version {have}, which its \
+                        if let (Some(req), Some(have)) = (&dep.version, &m.version)
+                            && !Req::parse(req)?.matches(&Version::parse(have)?)
+                        {
+                            return Err(format!(
+                                "dependency `{}` ({id}) is version {have}, which its \
                                      `version: \"{req}\"` does not accept; change the \
                                      requirement to one {have} meets, e.g. `version: \"^{have}\"`",
-                                    dep.name
-                                ));
-                            }
+                                dep.name
+                            ));
                         }
                         version = m.version;
                         (m.deps, m.native, m.features, m.links)
@@ -990,13 +989,13 @@ impl<'a> Resolver<'a> {
             }
         };
         let (dir, tree) = self.cache.checkout(url, &commit)?;
-        if let Some(l) = &pinned {
-            if l.tree != tree {
-                return Err(format!(
-                    "`{}`: commit {} has tree {tree}, but nabi.lock says {}",
-                    dep.name, l.commit, l.tree
-                ));
-            }
+        if let Some(l) = &pinned
+            && l.tree != tree
+        {
+            return Err(format!(
+                "`{}`: commit {} has tree {tree}, but nabi.lock says {}",
+                dep.name, l.commit, l.tree
+            ));
         }
         if !self
             .new
@@ -1105,10 +1104,10 @@ impl<'a> Resolver<'a> {
                 .find(|e| e.version == p.version)
                 .cloned()
                 .ok_or_else(|| format!("package `{}` {}: not in the index", p.name, p.version))?;
-            if !self.opts.quiet {
-                if let Some(note) = self.newer_elsewhere(&p) {
-                    nabic_core::term::note(&format!("{note}; using {}", p.version));
-                }
+            if !self.opts.quiet
+                && let Some(note) = self.newer_elsewhere(&p)
+            {
+                nabic_core::term::note(&format!("{note}; using {}", p.version));
             }
             let (dir, id, Some((next, natives, features, links))) =
                 self.place_registry(&p.name, &e, &p.url)?
@@ -1212,10 +1211,10 @@ impl<'a> Resolver<'a> {
                 v.root.display()
             );
         }
-        if let Ok(r) = Req::parse(req) {
-            if let (_, Some(s)) = registry::best_here(&all, &r) {
-                e = format!("{e}\nhelp: {s}");
-            }
+        if let Ok(r) = Req::parse(req)
+            && let (_, Some(s)) = registry::best_here(&all, &r)
+        {
+            e = format!("{e}\nhelp: {s}");
         }
         e
     }
@@ -1397,14 +1396,14 @@ impl<'a> Resolver<'a> {
             .find(name)
             .filter(|l| !updating && l.url == url && l.version == Some(e.version.to_string()))
             .cloned();
-        if let Some(l) = &pinned {
-            if l.commit != e.rev {
-                return Err(format!(
-                    "the index {url} now says {name} {} is commit {}, but nabi.lock says {} \
+        if let Some(l) = &pinned
+            && l.commit != e.rev
+        {
+            return Err(format!(
+                "the index {url} now says {name} {} is commit {}, but nabi.lock says {} \
                      (run `nabi update {name}` to accept it)",
-                    e.version, e.rev, l.commit
-                ));
-            }
+                e.version, e.rev, l.commit
+            ));
         }
         let dir = self.source_dir(name, e, url)?;
         check_index_features(&dir, name, e)?;
@@ -1466,10 +1465,10 @@ impl<'a> Resolver<'a> {
         if let Some(v) = &self.vendor {
             return v.registry_dir(url, name, &e.version.to_string());
         }
-        if registry::same_index(url, registry::DEFAULT) {
-            if let Some(dir) = self.bundle.as_ref().and_then(|b| b.src(e)) {
-                return Ok(dir);
-            }
+        if registry::same_index(url, registry::DEFAULT)
+            && let Some(dir) = self.bundle.as_ref().and_then(|b| b.src(e))
+        {
+            return Ok(dir);
         }
         if !self.cache.has_commit(&e.url, &e.rev) {
             if let Some(sum) = &e.archive {
@@ -1686,14 +1685,14 @@ impl<'a> Resolver<'a> {
             (None, None) => return Err(native::no_match(&self.index, &all, name, req, url)),
         };
         let sum = e.checksum();
-        if let Some((l, _)) = &pinned {
-            if l.sha256 != sum {
-                return Err(format!(
-                    "the index {url} changed native package `{name}` {} (entry sha256 {sum}, \
+        if let Some((l, _)) = &pinned
+            && l.sha256 != sum
+        {
+            return Err(format!(
+                "the index {url} changed native package `{name}` {} (entry sha256 {sum}, \
                      nabi.lock says {}; run `nabi update {name}` to accept it)",
-                    e.version, l.sha256
-                ));
-            }
+                e.version, l.sha256
+            ));
         }
         if self.new.find_native(name).is_none() {
             self.new.natives.push(LockedNative {

@@ -570,7 +570,7 @@ impl<T: Copy> Grow<T> {
         self.len += xs.len();
     }
 
-    fn as_mut_slice(&mut self) -> &mut [T] {
+    const fn as_mut_slice(&mut self) -> &mut [T] {
         if self.len == 0 {
             return &mut [];
         }

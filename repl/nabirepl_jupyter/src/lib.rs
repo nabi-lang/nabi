@@ -750,7 +750,7 @@ fn redirect(fd: i32) -> io::Result<std::fs::File> {
     let which = if fd == 1 { -11i32 } else { -12i32 } as u32;
     let (mut r, mut w): (Handle, Handle) = (std::ptr::null_mut(), std::ptr::null_mut());
     // SAFETY: out parameters; default security and size.
-    if unsafe { CreatePipe(&mut r, &mut w, std::ptr::null_mut(), 0) } == 0 {
+    if unsafe { CreatePipe(&raw mut r, &raw mut w, std::ptr::null_mut(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `r` is ours alone; `w` becomes the std handle for good.

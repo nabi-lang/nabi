@@ -109,7 +109,7 @@ impl Drop for Pass {
 /// The passes the calling thread is in: `hir > bodies`; empty outside.
 #[must_use]
 pub fn current_passes() -> String {
-    PASSES.with(|p| p.try_borrow().map(|v| v.join(" > ")).unwrap_or_default())
+    PASSES.with(|p| p.try_borrow().map_or_default(|v| v.join(" > ")))
 }
 
 /// What an internal error prints after the panic message: what to do,
@@ -232,10 +232,10 @@ pub fn user_home() -> Option<PathBuf> {
 /// `fs::canonicalize` without Windows' `\\?\` / `\\?\UNC\` prefixes.
 pub fn real_path(p: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     let real = std::fs::canonicalize(p)?;
-    if cfg!(windows) {
-        if let Some(plain) = real.to_str().and_then(unverbatim) {
-            return Ok(PathBuf::from(plain));
-        }
+    if cfg!(windows)
+        && let Some(plain) = real.to_str().and_then(unverbatim)
+    {
+        return Ok(PathBuf::from(plain));
     }
     Ok(real)
 }

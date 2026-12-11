@@ -52,7 +52,7 @@ fn urls(text: &str) -> Vec<(usize, usize, String)> {
 /// package's root file (or a file outside any package), else in the
 /// folder named after the file.
 fn sub_dir(path: &Path) -> PathBuf {
-    let beside = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let beside = path.parent().map_or_default(Path::to_path_buf);
     let Ok(pkg) = nabic_interface::discover(path) else {
         return beside;
     };
@@ -60,8 +60,7 @@ fn sub_dir(path: &Path) -> PathBuf {
         let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
         abs(a) == abs(path)
             || std::fs::canonicalize(a)
-                .ok()
-                .is_some_and(|c| std::fs::canonicalize(path).is_ok_and(|p| p == c))
+                .is_ok_and(|c| std::fs::canonicalize(path).is_ok_and(|p| p == c))
     };
     if pkg.anonymous || same(&pkg.root) || pkg.library.as_deref().is_some_and(same) {
         beside

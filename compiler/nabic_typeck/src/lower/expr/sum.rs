@@ -468,7 +468,7 @@ pub(crate) fn sum_no_method(
     let place = place_text(ctx, recv).filter(|p| !p.starts_with('#'));
     let what = place
         .as_deref()
-        .map_or("this value".to_owned(), |p| format!("`{p}`"));
+        .map_or_else(|| "this value".to_owned(), |p| format!("`{p}`"));
     let an = |t: &str| {
         if t.starts_with(['a', 'e', 'i', 'o', 'u']) {
             "an"

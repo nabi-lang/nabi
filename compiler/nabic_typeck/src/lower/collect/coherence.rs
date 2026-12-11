@@ -62,12 +62,11 @@ pub(crate) fn check_impl_rules(
                     w = leaf_name(&impl_def_display(&i.self_ty))
                         .split(['<', '(', ' '])
                         .next()
-                        .map(|w| {
+                        .map_or_default(|w| {
                             let mut c = w.chars();
                             c.next()
                                 .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
                         })
-                        .unwrap_or_default()
                 )),
             );
             continue;
@@ -169,16 +168,12 @@ pub(crate) fn check_impl_returns(
         ctx.env.sink.diagnostics.borrow_mut().truncate(n);
         t
     };
-    let args: Vec<HirTy> = tp
-        .segments
-        .last()
-        .map(|s| {
-            s.generics
-                .iter()
-                .map(|g| quiet(&|| ctx.resolve_ast_ty(g)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let args: Vec<HirTy> = tp.segments.last().map_or_default(|s| {
+        s.generics
+            .iter()
+            .map(|g| quiet(&|| ctx.resolve_ast_ty(g)))
+            .collect()
+    });
     if args.len() != info.params.len() {
         return;
     }
@@ -452,10 +447,7 @@ pub(crate) fn check_generic_supers(
             ),
         );
     }
-    for (name, ty, bound) in td
-        .map(|td| assoc_bound_goals(ctx, td, i))
-        .unwrap_or_default()
-    {
+    for (name, ty, bound) in td.map_or_default(|td| assoc_bound_goals(ctx, td, i)) {
         let Some(t) = canon_ast_ty(ctx, module, &vars, ty) else {
             continue;
         };
@@ -510,21 +502,22 @@ pub(crate) fn entails(
     {
         return true;
     }
-    if let CanonTy::Named(n, args) = subject {
-        if args.is_empty() && n.starts_with("#r.") {
-            let mut stack: Vec<String> = assume.get(n).cloned().unwrap_or_default();
-            let mut seen: Vec<String> = Vec::new();
-            while let Some(h) = stack.pop() {
-                if h == key {
-                    return true;
-                }
-                if let (false, Some(info)) = (seen.contains(&h), ctx.env.trait_info.get(&h)) {
-                    stack.extend(info.supers.iter().cloned());
-                }
-                seen.push(h);
+    if let CanonTy::Named(n, args) = subject
+        && args.is_empty()
+        && n.starts_with("#r.")
+    {
+        let mut stack: Vec<String> = assume.get(n).cloned().unwrap_or_default();
+        let mut seen: Vec<String> = Vec::new();
+        while let Some(h) = stack.pop() {
+            if h == key {
+                return true;
             }
-            return false;
+            if let (false, Some(info)) = (seen.contains(&h), ctx.env.trait_info.get(&h)) {
+                stack.extend(info.supers.iter().cloned());
+            }
+            seen.push(h);
         }
+        return false;
     }
     if matches!(subject, CanonTy::Sum(_)) {
         return true;
@@ -626,10 +619,10 @@ pub(crate) fn local_type_first(
         if param {
             return false;
         }
-        if let Some(full) = env.names.canon(&segs, module, &[], i.span) {
-            if package_of(&module_of(&full)) == pkg {
-                return true;
-            }
+        if let Some(full) = env.names.canon(&segs, module, &[], i.span)
+            && package_of(&module_of(&full)) == pkg
+        {
+            return true;
         }
     }
     false
@@ -976,10 +969,10 @@ pub(crate) fn symbolic_overlap(ctx: &LowerCtx<'_>, a: &Impl, b: &Impl) -> Option
     let mut u = Unifier::default();
     for (gi, tag) in [(a, "#a."), (b, "#b.")] {
         for gp in &gi.generics.params {
-            if let nabic_ast::GenericParam::Const { name, ty } = gp {
-                if is_unsigned(ty) {
-                    u.nonneg.insert(format!("{tag}{name}"));
-                }
+            if let nabic_ast::GenericParam::Const { name, ty } = gp
+                && is_unsigned(ty)
+            {
+                u.nonneg.insert(format!("{tag}{name}"));
             }
         }
     }
@@ -1093,11 +1086,11 @@ pub(crate) fn canon_head(t: &CanonTy) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CanonTy {
     Var(String),
-    Named(String, Vec<CanonTy>),
-    Tuple(Vec<CanonTy>),
+    Named(String, Vec<Self>),
+    Tuple(Vec<Self>),
     /// Element and length (a `Const` or a const parameter).
-    Array(Box<CanonTy>, Box<CanonTy>),
-    Sum(Vec<CanonTy>),
+    Array(Box<Self>, Box<Self>),
+    Sum(Vec<Self>),
     /// A const argument that isn't a lone parameter.
     Const(Lin),
 }
@@ -1116,10 +1109,10 @@ pub(crate) fn canon_ast_ty(
     Some(match &t.kind {
         AstTyKind::Path(p) => {
             let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
-            if let ([one], true) = (segs.as_slice(), p.segments[0].generics.is_empty()) {
-                if let Some(v) = vars.get(*one) {
-                    return Some(CanonTy::Var(v.clone()));
-                }
+            if let ([one], true) = (segs.as_slice(), p.segments[0].generics.is_empty())
+                && let Some(v) = vars.get(*one)
+            {
+                return Some(CanonTy::Var(v.clone()));
             }
             let names = &ctx.env.names;
             if let Some(full) = names.plain_alias(t, module, ctx.here()) {

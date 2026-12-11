@@ -118,7 +118,7 @@ fn whole_union_is_each_whole() {
         let s = random_state(seed, 16);
         let mut g = Lcg(seed + 3000);
         let starts: Vec<Place> = (0..8).map(|_| g.place(6)).collect();
-        let keep = |p: &Place| p.0.0 % 2 == 0 || p.1.is_empty();
+        let keep = |p: &Place| p.0.0.is_multiple_of(2) || p.1.is_empty();
         let mut ends = SameEnds::new(&s);
         let mut want: BTreeSet<Place> = BTreeSet::new();
         for q in &starts {

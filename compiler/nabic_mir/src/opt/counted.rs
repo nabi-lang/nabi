@@ -147,18 +147,17 @@ fn counted(
     }
     let hb = &mut f.blocks[idx[&h]];
     hb.stmts[t.at] = t.stmt;
-    if t.swap {
-        if let Terminator::If {
+    if t.swap
+        && let Terminator::If {
             then_bb,
             then_args,
             else_bb,
             else_args,
             ..
         } = &mut hb.terminator
-        {
-            std::mem::swap(then_bb, else_bb);
-            std::mem::swap(then_args, else_args);
-        }
+    {
+        std::mem::swap(then_bb, else_bb);
+        std::mem::swap(then_args, else_args);
     }
     let made = if one {
         f.blocks[sb].stmts[st.at] = st.stmt;
@@ -240,10 +239,11 @@ fn finish(
                             ..
                         },
                 } = s
+                    && *target == ctr
+                    && *x == ctr
+                    && *op == PrimOp::Add
                 {
-                    if *target == ctr && *x == ctr && *op == PrimOp::Add {
-                        *op = PrimOp::WrappingAdd;
-                    }
+                    *op = PrimOp::WrappingAdd;
                 }
             }
         }

@@ -83,7 +83,7 @@ const PARK_LINEAR: usize = 1 << 16;
 ///
 /// # Safety
 /// `buf` is a live `GcBuf<u32>` of at least `n` elements.
-unsafe fn limbs<'a>(buf: *mut u8, n: usize) -> &'a mut [u32] {
+const unsafe fn limbs<'a>(buf: *mut u8, n: usize) -> &'a mut [u32] {
     // SAFETY: caller contract; elements start after the header.
     unsafe { slice::from_raw_parts_mut(buf.add(HEADER_SIZE).cast::<u32>(), n) }
 }
@@ -150,7 +150,7 @@ fn shl1_in(r: &mut [L]) {
         *x = (v << 1) | top;
         top = v >> (LB - 1);
     }
-    debug_assert!(top == 0);
+    debug_assert_eq!(top, 0);
 }
 
 /// `r >>= 1`, arithmetic (two's complement).
@@ -302,7 +302,7 @@ mod tests {
                 *seed ^= *seed << 25;
                 *seed ^= *seed >> 27;
                 let v = seed.wrapping_mul(0x2545_F491_4F6C_DD1D);
-                if v % 7 == 0 { L::MAX } else { v as L }
+                if v.is_multiple_of(7) { L::MAX } else { v as L }
             })
             .collect()
     }
@@ -618,8 +618,8 @@ mod tests {
                 let mut want = gcd_ref(a.clone(), b.clone());
                 let (a, b) = if gcd_ref_less(&a, &b) { (b, a) } else { (a, b) };
                 let w = a.len();
-                let mut x = a.clone();
-                let mut y = b.clone();
+                let mut x = a;
+                let mut y = b;
                 y.resize(w, 0);
                 let mut t = vec![0; 3 * w + 1];
                 let (gv, gn) = gcd_lehmer(&mut x, &mut y, &mut t);

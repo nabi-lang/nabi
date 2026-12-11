@@ -542,12 +542,11 @@ impl Parser<'_, '_> {
         // innermost function.
         let mut ccs: Vec<Option<CallConv>> = vec![None; chunks.len()];
         for (i, c) in chunks.iter().enumerate() {
-            if let Chunk::Pointer { cc: Some(cc), .. } = c {
-                if let Some(j) =
+            if let Chunk::Pointer { cc: Some(cc), .. } = c
+                && let Some(j) =
                     (i + 1..chunks.len()).find(|&j| matches!(chunks[j], Chunk::Func { .. }))
-                {
-                    ccs[j] = Some(*cc);
-                }
+            {
+                ccs[j] = Some(*cc);
             }
         }
         if let Some(cc) = attrs.cc.or(specs.attrs.cc) {
@@ -570,10 +569,11 @@ impl Parser<'_, '_> {
         let outer = chunks
             .iter()
             .position(|c| matches!(c, Chunk::Pointer { .. } | Chunk::Block { .. }));
-        if self.objc.on && outer.is_none() {
-            if let Some(n) = specs.null {
-                self.objc.null.insert(q.ty, n);
-            }
+        if self.objc.on
+            && outer.is_none()
+            && let Some(n) = specs.null
+        {
+            self.objc.null.insert(q.ty, n);
         }
         for (i, c) in chunks.iter().enumerate().rev() {
             q = match c {

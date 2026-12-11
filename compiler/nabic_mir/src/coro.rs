@@ -84,8 +84,7 @@ pub fn transform(
     let kept = |l: &LocalId| !skipped.contains(l);
     let live_at = |b: BlockId| -> Vec<LocalId> {
         live.get(&b)
-            .map(|s| s.iter().copied().filter(kept).collect())
-            .unwrap_or_default()
+            .map_or_default(|s| s.iter().copied().filter(kept).collect())
     };
     let mut frame_set: std::collections::BTreeSet<LocalId> =
         f.params[..n_init].iter().copied().filter(kept).collect();
@@ -361,10 +360,10 @@ fn live_in(f: &MirFunction) -> HashMap<BlockId, BTreeSet<LocalId>> {
     for b in &f.blocks {
         let (mut used, mut defd) = (BTreeSet::new(), BTreeSet::new());
         let use_op = |op: &Operand, defd: &BTreeSet<LocalId>, used: &mut BTreeSet<LocalId>| {
-            if let Operand::Copy(l) = op {
-                if !defd.contains(l) {
-                    used.insert(*l);
-                }
+            if let Operand::Copy(l) = op
+                && !defd.contains(l)
+            {
+                used.insert(*l);
             }
         };
         for s in &b.stmts {

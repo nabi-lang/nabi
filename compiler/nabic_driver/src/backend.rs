@@ -667,13 +667,13 @@ pub fn link_shared(
     // Executables linked against it ask for the soname: a link of that
     // name beside it serves them.
     #[cfg(unix)]
-    if let (Some(so), Some(dir)) = (&soname, out.parent()) {
-        if *so != file {
-            let at = dir.join(so);
-            let _ = std::fs::remove_file(&at);
-            std::os::unix::fs::symlink(&*file, &at)
-                .map_err(|e| err(Code::IO, format!("cannot create {}: {e}", at.display())))?;
-        }
+    if let (Some(so), Some(dir)) = (&soname, out.parent())
+        && *so != file
+    {
+        let at = dir.join(so);
+        let _ = std::fs::remove_file(&at);
+        std::os::unix::fs::symlink(&*file, &at)
+            .map_err(|e| err(Code::IO, format!("cannot create {}: {e}", at.display())))?;
     }
     Ok(())
 }

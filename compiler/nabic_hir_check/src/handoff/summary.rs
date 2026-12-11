@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::handoff::*;
+use std::fmt::Write as _;
 
 /// A parameter (`RET_ROOT`: the return value) and a path into it.
 pub(crate) type Root = (u32, Vec<u32>);
@@ -243,15 +244,16 @@ impl Summary {
         };
         let mut out = String::new();
         for (r, w) in &self.gives {
-            out.push_str(&format!(
-                "g\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            let _ = writeln!(
+                out,
+                "g\t{}\t{}\t{}\t{}\t{}\t{}",
                 root(r),
                 w.what.tag(),
                 w.line,
                 w.func,
                 w.file,
                 u8::from(w.lib)
-            ));
+            );
         }
         for e in &self.edges {
             let (k, a, b) = match e {
@@ -259,19 +261,19 @@ impl Summary {
                 SEdge::Into(a, b) => ("i", a, b),
                 SEdge::Taken(a, b) => ("k", a, b),
             };
-            out.push_str(&format!("{k}\t{}\t{}\n", root(a), root(b)));
+            let _ = writeln!(out, "{k}\t{}\t{}", root(a), root(b));
         }
         for (g, r) in &self.ties {
-            out.push_str(&format!("t\t{}\t{}\n", root(g), root(r)));
+            let _ = writeln!(out, "t\t{}\t{}", root(g), root(r));
         }
         for r in &self.dups {
-            out.push_str(&format!("d\t{}\n", root(r)));
+            let _ = writeln!(out, "d\t{}", root(r));
         }
         if self.sends {
             out.push_str("h\n");
         }
         for i in &self.keeps {
-            out.push_str(&format!("p\t{i}\n"));
+            let _ = writeln!(out, "p\t{i}");
         }
         for (k, set) in [
             ("u", &self.uses),
@@ -279,7 +281,7 @@ impl Summary {
             ("n", &self.renews),
         ] {
             for r in set {
-                out.push_str(&format!("{k}\t{}\n", root(r)));
+                let _ = writeln!(out, "{k}\t{}", root(r));
             }
         }
         for (t, rs) in &self.exits {
@@ -289,10 +291,10 @@ impl Summary {
                 t.to_string()
             };
             if rs.is_empty() {
-                out.push_str(&format!("x\t{t}\n"));
+                let _ = writeln!(out, "x\t{t}");
             }
             for r in rs {
-                out.push_str(&format!("x\t{t}\t{}\n", root(r)));
+                let _ = writeln!(out, "x\t{t}\t{}", root(r));
             }
         }
         out
@@ -522,7 +524,9 @@ pub(crate) fn value_exits<'e>(e: &'e HirExpr, out: &mut Vec<&'e HirExpr>) {
         HirExprKind::Loop { label, body, .. } => {
             let mut v = Vec::new();
             breaks_to(body, label.as_deref(), true, false, &mut v);
-            v.into_iter().for_each(|x| value_exits(x, out));
+            for x in v {
+                value_exits(x, out);
+            }
         }
         _ => out.push(e),
     }
@@ -532,7 +536,9 @@ pub(crate) fn block_exits<'e>(b: &'e HirBlock, out: &mut Vec<&'e HirExpr>) {
     if let Some(l) = b.label.as_deref() {
         let mut v = Vec::new();
         breaks_to(b, Some(l), false, false, &mut v);
-        v.into_iter().for_each(|x| value_exits(x, out));
+        for x in v {
+            value_exits(x, out);
+        }
     }
     if let Some(t) = &b.trailing {
         value_exits(t, out);
@@ -688,7 +694,9 @@ impl Walk<'_, '_> {
         let held: Vec<HirTy> = match t {
             HirTy::GcBuf(e) | HirTy::Array(e, _) => vec![(**e).clone()],
             HirTy::Sum(ts) => {
-                ts.iter().for_each(|m| self.elem_tys(m, out));
+                for m in ts {
+                    self.elem_tys(m, out);
+                }
                 return;
             }
             _ => self
@@ -917,12 +925,12 @@ impl Walk<'_, '_> {
         for (r, start) in &roots {
             let same = ends.reach(start);
             for (sub, q) in &same {
-                if let Some(r2) = root_of(q.0) {
-                    if (r2, &q.1) != (*r, sub) {
-                        let (a, b) = ((*r, sub.clone()), (r2, q.1.clone()));
-                        s.edges
-                            .insert(SEdge::Same(a.clone().min(b.clone()), a.max(b)));
-                    }
+                if let Some(r2) = root_of(q.0)
+                    && (r2, &q.1) != (*r, sub)
+                {
+                    let (a, b) = ((*r, sub.clone()), (r2, q.1.clone()));
+                    s.edges
+                        .insert(SEdge::Same(a.clone().min(b.clone()), a.max(b)));
                 }
             }
             let mut gone = BTreeMap::new();

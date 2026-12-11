@@ -1478,7 +1478,7 @@ impl<W: Write> Server<W> {
                 .iter()
                 .filter(|d| a.diag_path(d).is_none_or(|p| p == key))
                 .map(|d| {
-                    let span = d.primary.as_ref().map(|l| l.span).unwrap_or_default();
+                    let span = d.primary.as_ref().map_or_default(|l| l.span);
                     let j = diag_json(d, uri, a.file(span).map_or("", |(_, t)| t.as_str()));
                     (j, d.clone())
                 })
@@ -1560,10 +1560,10 @@ impl<W: Write> Server<W> {
         let text = doc.text.as_str();
         let key = uri_path(uri).display().to_string();
         let off = offset(text, line, col);
-        if let Some((name, _)) = ident_at(text, off) {
-            if nabic_lexer::token::keyword_kind(name).is_some() {
-                return Err(format!("`{name}` is a keyword"));
-            }
+        if let Some((name, _)) = ident_at(text, off)
+            && nabic_lexer::token::keyword_kind(name).is_some()
+        {
+            return Err(format!("`{name}` is a keyword"));
         }
         match self.uses(uri, off)? {
             Some(Uses {
@@ -1760,7 +1760,10 @@ fn view<'a>(a: &'a Analysis, key: &str, text: &'a str, off: usize) -> Option<(&'
     };
     let d = Delta::new(old, text);
     let (from, to) = ident_at(text, off).map_or((off, off), |(n, s)| (s, s + n.len()));
-    let at = d.to_old(from).and(d.to_old(to)).and(d.to_old(off))?;
+    let at = d
+        .to_old(from)
+        .and_then(|_| d.to_old(to))
+        .and_then(|_| d.to_old(off))?;
     Some((old, at))
 }
 

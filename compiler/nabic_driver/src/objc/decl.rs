@@ -149,10 +149,10 @@ pub(crate) fn raw_pointer(t: &Ty) -> bool {
 pub(crate) fn family(sel: &str) -> &'static str {
     let s = sel.trim_start_matches('_');
     for f in ["alloc", "copy", "mutableCopy", "new", "init"] {
-        if let Some(rest) = s.strip_prefix(f) {
-            if !rest.starts_with(|c: char| c.is_ascii_lowercase()) {
-                return f;
-            }
+        if let Some(rest) = s.strip_prefix(f)
+            && !rest.starts_with(|c: char| c.is_ascii_lowercase())
+        {
+            return f;
         }
     }
     ""

@@ -13,11 +13,11 @@ impl FnLower<'_, '_> {
         let mut parent: HashMap<u32, u32> = HashMap::default();
         let mut out: Vec<(u32, u32, u32)> = Vec::new();
         for s in f.blocks.iter().flat_map(|b| &b.stmts) {
-            if let Statement::Loc(sp, sc) = s {
-                if let std::collections::hash_map::Entry::Vacant(e) = parent.entry(sc.id) {
-                    e.insert(sc.parent);
-                    out.push((sc.id, sp.file, 0));
-                }
+            if let Statement::Loc(sp, sc) = s
+                && let std::collections::hash_map::Entry::Vacant(e) = parent.entry(sc.id)
+            {
+                e.insert(sc.parent);
+                out.push((sc.id, sp.file, 0));
             }
         }
         let sites: HashMap<u32, &nabic_mir::Inlined> =

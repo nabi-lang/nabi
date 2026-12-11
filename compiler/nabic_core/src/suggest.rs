@@ -9,7 +9,7 @@ where
     I: IntoIterator<Item = &'a str>,
 {
     let len = name.chars().count();
-    let limit = if len < 3 { 0 } else { (len + 2) / 3 };
+    let limit = if len < 3 { 0 } else { len.div_ceil(3) };
     let mut best: Option<(usize, &str)> = None;
     for c in candidates {
         if c == name || c.is_empty() || c.starts_with("__") || c.contains(['#', '/']) {

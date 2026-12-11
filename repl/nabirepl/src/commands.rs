@@ -43,11 +43,13 @@ impl Repl {
                 let root = arg.split("::").next().unwrap_or(arg);
                 let have = self.externs.iter().any(|(n, _)| n == root)
                     || self.packages.names.iter().any(|n| n == root);
-                if is_path(arg) && !have && !self.defines(root) {
-                    if let Some(e) = Self::not_in_session(root) {
-                        eprintln!("error: {e}");
-                        return true;
-                    }
+                if is_path(arg)
+                    && !have
+                    && !self.defines(root)
+                    && let Some(e) = Self::not_in_session(root)
+                {
+                    eprintln!("error: {e}");
+                    return true;
                 }
                 // A package: its own doc.
                 let package = self
@@ -240,12 +242,13 @@ impl Repl {
         }
         // The dependencies, then the session's own packages.
         let built = |f: &PathBuf| self.built_packages.iter().any(|(_, b)| b == f);
-        let mut rows = Vec::new();
-        if self.externs.iter().any(|(_, f)| !built(f)) {
-            if let Some((direct, ..)) = Self::deps() {
-                rows = direct;
-            }
-        }
+        let mut rows = if self.externs.iter().any(|(_, f)| !built(f))
+            && let Some((direct, ..)) = Self::deps()
+        {
+            direct
+        } else {
+            Vec::new()
+        };
         let shown = self.packages.shown();
         if !shown.is_empty() {
             rows.push(shown);
@@ -259,11 +262,11 @@ impl Repl {
     /// The text of a run that failed opens again.
     pub(crate) fn edit(&mut self) -> bool {
         let file = self.tmp.path().join("edit.nabi");
-        if !file.exists() {
-            if let Err(e) = std::fs::write(&file, "") {
-                eprintln!("error: cannot write {}: {e}", file.display());
-                return true;
-            }
+        if !file.exists()
+            && let Err(e) = std::fs::write(&file, "")
+        {
+            eprintln!("error: cannot write {}: {e}", file.display());
+            return true;
         }
         let editor = ["VISUAL", "EDITOR"]
             .iter()

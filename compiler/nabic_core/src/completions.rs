@@ -844,7 +844,10 @@ environment: X
         assert_eq!(flags_in("x `--not` --yes"), ["--yes"]);
         assert_eq!(value_flags("-A|-W|-D <lint|group>  x"), ["-A", "-W", "-D"]);
         assert_eq!(value_flags("--color=auto|always  x"), ["--color"]);
-        assert!(value_flags("-q, --quiet     less").is_empty());
+        assert_eq!(
+            value_flags("-q, --quiet     less"),
+            [] as [std::string::String; 0]
+        );
     }
 
     #[test]

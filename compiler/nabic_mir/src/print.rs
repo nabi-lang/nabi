@@ -40,8 +40,8 @@ fn print_function(out: &mut String, f: &MirFunction) {
     let _ = writeln!(out, ") -> {} {{", ty_str(&f.ret_ty));
 
     for l in &f.locals {
-        if !f.params.iter().any(|p| *p == l.id) {
-            let _ = writeln!(out, "    let _{}: {};", l.id.0, ty_str(&l.ty),);
+        if !f.params.contains(&l.id) {
+            let _ = writeln!(out, "    let _{}: {};", l.id.0, ty_str(&l.ty));
         }
     }
     if !f.locals.is_empty() {

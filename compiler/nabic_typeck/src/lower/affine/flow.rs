@@ -19,12 +19,13 @@ impl<'a> Walk<'_, 'a, '_> {
         for s in &b.stmts {
             st = self.stmt(s, st);
         }
-        let mut val = Val::Plain;
-        if let Some(t) = &b.trailing {
+        let mut val = if let Some(t) = &b.trailing {
             let (s, v) = self.expr(t, st, mode);
             st = s;
-            val = v;
-        }
+            v
+        } else {
+            Val::Plain
+        };
         let depth = self.scopes.len() - 1;
         if st.is_some() {
             let at = b.trailing.as_ref().map_or(self.last, |t| t.span);
@@ -72,10 +73,9 @@ impl<'a> Walk<'_, 'a, '_> {
                     value: v,
                     ..
                 } = &value.kind
+                    && matches!(target.kind, HirExprKind::Local(l) if l == *local)
                 {
-                    if matches!(target.kind, HirExprKind::Local(l) if l == *local) {
-                        return self.field_write(*local, *field_index, v, st);
-                    }
+                    return self.field_write(*local, *field_index, v, st);
                 }
                 let mut st = st;
                 if let Some(&r) = self.root_of.get(local) {
@@ -113,23 +113,24 @@ impl<'a> Walk<'_, 'a, '_> {
                     return st;
                 }
                 let (st, v) = self.expr(e, st, Mode::Use);
-                if v == Val::Owned && e.ty != HirTy::Never {
-                    if let Some((Kind::Close, _)) = self.c.shape(&e.ty) {
-                        let ty = self.c.ty_name(&e.ty);
-                        let aty = article(&ty);
-                        self.error(
-                            Code::UNCLOSED_RESOURCE,
-                            e.span,
-                            format!("the `{ty}` made here is never closed"),
-                            |d| {
-                                d.with_note(format!(
-                                    "help: closing {aty} can fail, so it is not closed for \
+                if v == Val::Owned
+                    && e.ty != HirTy::Never
+                    && let Some((Kind::Close, _)) = self.c.shape(&e.ty)
+                {
+                    let ty = self.c.ty_name(&e.ty);
+                    let aty = article(&ty);
+                    self.error(
+                        Code::UNCLOSED_RESOURCE,
+                        e.span,
+                        format!("the `{ty}` made here is never closed"),
+                        |d| {
+                            d.with_note(format!(
+                                "help: closing {aty} can fail, so it is not closed for \
                                      you: bind it and close it (`let x = ..; try x.close();`), or \
                                      use `using`"
-                                ))
-                            },
-                        );
-                    }
+                            ))
+                        },
+                    );
                 }
                 st
             }
@@ -144,10 +145,10 @@ impl<'a> Walk<'_, 'a, '_> {
                     }
                     None => st,
                 };
-                if let Some(v) = v {
-                    if !v.span.is_dummy() {
-                        self.last = v.span;
-                    }
+                if let Some(v) = v
+                    && !v.span.is_dummy()
+                {
+                    self.last = v.span;
                 }
                 // An error leaving releases what is still open: its own
                 // error is the one reported.
@@ -306,18 +307,17 @@ impl<'a> Walk<'_, 'a, '_> {
         // A capture read out of a closure's or coroutine's environment.
         if let (Some(env), HirExprKind::TupleField { target, index, .. }) =
             (self.env_local, &value.kind)
+            && matches!(target.kind, HirExprKind::Local(l) if l == env)
         {
-            if matches!(target.kind, HirExprKind::Local(l) if l == env) {
-                if affine {
-                    let mut st = st;
-                    let k = SLOT + index;
-                    let owned = self.owned_params.contains(&k);
-                    self.bind(local, &ty, owned, Some(k), value.span, &mut st);
-                    self.bound.insert(local, owned);
-                    return st;
-                }
+            if affine {
+                let mut st = st;
+                let k = SLOT + index;
+                let owned = self.owned_params.contains(&k);
+                self.bind(local, &ty, owned, Some(k), value.span, &mut st);
+                self.bound.insert(local, owned);
                 return st;
             }
+            return st;
         }
         // A temporary the lowering binds to a place (a `for` loop's
         // iterator, an f-string hole), and the parts a `using` pattern
@@ -390,13 +390,12 @@ impl<'a> Walk<'_, 'a, '_> {
             return self.expr(value, st, Mode::Use).0;
         }
         // `h.f.x = v`: `h.f` updated in place.
-        if let HirExprKind::WithField { target, .. } = &value.kind {
-            if self
+        if let HirExprKind::WithField { target, .. } = &value.kind
+            && self
                 .place(target)
                 .is_some_and(|(r, p)| self.root_of.get(&local) == Some(&r) && p == [field])
-            {
-                return self.expr(value, st, Mode::Use).0;
-            }
+        {
+            return self.expr(value, st, Mode::Use).0;
         }
         let affine = self.c.shape(&value.ty).is_some();
         let mode = if affine { Mode::Move } else { Mode::Use };
@@ -554,10 +553,10 @@ impl<'a> Walk<'_, 'a, '_> {
             HirExprKind::FieldRead { target, .. } | HirExprKind::TupleField { target, .. } => {
                 // A part of a value that is not a followed place: a call's
                 // result, a `ref` call's parts.
-                if let HirExprKind::TupleField { index, .. } = &e.kind {
-                    if let Some(v) = self.ref_part(target, *index, st.clone()) {
-                        return v;
-                    }
+                if let HirExprKind::TupleField { index, .. } = &e.kind
+                    && let Some(v) = self.ref_part(target, *index, st.clone())
+                {
+                    return v;
                 }
                 let (st, v) = self.expr(target, st, mode);
                 let v = match (affine, v) {
@@ -772,7 +771,7 @@ impl<'a> Walk<'_, 'a, '_> {
         let HirExprKind::Tuple { fields } = &env.kind else {
             return self.expr(env, st, Mode::Use).0;
         };
-        let keeps = self.c.summary(body).map(|s| s.keeps).unwrap_or_default();
+        let keeps = self.c.summary(body).map_or_default(|s| s.keeps);
         for (k, x) in fields.iter().enumerate() {
             let k = u32::try_from(k).unwrap_or(u32::MAX);
             let affine = self.c.shape(&x.ty).is_some();
@@ -868,11 +867,9 @@ impl<'a> Walk<'_, 'a, '_> {
                 }
                 continue;
             }
-            if closer {
-                if let Some((r, path)) = self.place(a) {
-                    self.move_at(r, &path, a, &mut st, true);
-                    continue;
-                }
+            if closer && let Some((r, path)) = self.place(a) {
+                self.move_at(r, &path, a, &mut st, true);
+                continue;
             }
             st = self.expr(a, st, Mode::Move).0;
         }

@@ -74,7 +74,7 @@ pub(crate) fn pty() -> (std::fs::File, std::fs::File) {
     unsafe {
         let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         assert!(m >= 0 && libc::grantpt(m) == 0 && libc::unlockpt(m) == 0);
-        assert!(libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC) == 0);
+        assert_eq!(libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC), 0);
         let name = std::ffi::CStr::from_ptr(libc::ptsname(m)).to_owned();
         let master = <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(m);
         let slave = std::fs::OpenOptions::new()

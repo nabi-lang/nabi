@@ -15,6 +15,7 @@ use crate::{BuildOptions, CompiledModule, incr};
 use nabic_codegen::units::{self, Plan, PlanOptions};
 use nabic_diagnostic::{Code, NabiDiagnostic, SourceMap};
 use nabic_ir_common::Summary;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// What units a build compiled, and how many it reused.
@@ -192,7 +193,7 @@ fn salt(opts: &BuildOptions, t: &nabic_mir::TargetSpec) -> String {
     );
     if opts.debug {
         let cwd = std::env::current_dir().unwrap_or_default();
-        s.push_str(&format!("{}\n{:?}\n", cwd.display(), opts.remap));
+        let _ = write!(s, "{}\n{:?}\n", cwd.display(), opts.remap);
     }
     s
 }

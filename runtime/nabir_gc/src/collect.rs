@@ -340,7 +340,7 @@ pub(crate) fn survives(obj: *mut u8) -> bool {
     let flags = unsafe { &(*header(obj)).gc_flags };
     let large = flags.load(Ordering::Relaxed) & FLAG_LARGE != 0;
     flags
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |f| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |f| {
             if f & FLAG_MARK == 0 {
                 return None;
             }

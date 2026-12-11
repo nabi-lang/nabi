@@ -428,18 +428,18 @@ impl FnLower<'_, '_> {
         if !self.c.load_barrier || !self.c.t.has_gc_ref(ty) {
             return;
         }
-        let mut slots = Vec::new();
-        if let MirTy::Union(vs, _, _) = ty {
+        let slots = if let MirTy::Union(vs, _, _) = ty {
             // A payload loaded away from its tag: the words that hold a
             // reference in some variant and nothing else in any other.
-            slots = self
-                .union_refs(vs)
+            self.union_refs(vs)
                 .into_iter()
                 .map(|o| GcSlot::Word(o, STRONG_REF))
-                .collect();
+                .collect()
         } else {
+            let mut slots = Vec::new();
             self.c.t.gc_offsets(ty, 0, &mut slots);
-        }
+            slots
+        };
         if !slots.iter().any(movable) {
             return;
         }
@@ -592,7 +592,10 @@ impl FnLower<'_, '_> {
             Card::At(off) => off >> CARD_SHIFT == (off + len.max(1) - 1) >> CARD_SHIFT,
             // Elements of a power-of-two size at a multiple of it.
             Card::Elem(size) => {
-                size.is_power_of_two() && size <= card && HEADER_SIZE % size == 0 && len <= size
+                size.is_power_of_two()
+                    && size <= card
+                    && HEADER_SIZE.is_multiple_of(size)
+                    && len <= size
             }
         }
     }

@@ -924,26 +924,27 @@ impl Parser<'_> {
                     }
                     self.expect(&TokenKind::RBracket, "`]`")?;
                     // A lone slice `a[start? : end? (: step?)?]`.
-                    if indices.len() == 1 && default.is_none() {
-                        if let ExprKind::AxisSlice { .. } = indices[0].kind {
-                            let Some(Expr {
-                                kind: ExprKind::AxisSlice { start, end, step },
-                                ..
-                            }) = indices.pop()
-                            else {
-                                unreachable!()
-                            };
-                            expr = Expr {
-                                span: expr.span,
-                                kind: ExprKind::Slice {
-                                    target: Box::new(expr),
-                                    start,
-                                    end,
-                                    step,
-                                },
-                            };
-                            continue;
-                        }
+                    if indices.len() == 1
+                        && default.is_none()
+                        && let ExprKind::AxisSlice { .. } = indices[0].kind
+                    {
+                        let Some(Expr {
+                            kind: ExprKind::AxisSlice { start, end, step },
+                            ..
+                        }) = indices.pop()
+                        else {
+                            unreachable!()
+                        };
+                        expr = Expr {
+                            span: expr.span,
+                            kind: ExprKind::Slice {
+                                target: Box::new(expr),
+                                start,
+                                end,
+                                step,
+                            },
+                        };
+                        continue;
                     }
                     // `m[i, j]` is `m[(i, j)]` (`Index<(I, J)>`).
                     let span = expr.span;
@@ -1522,7 +1523,9 @@ fn quiet_unused(pat: &mut Pattern, used: &nabic_core::HashSet<&str>) {
         | PatternKind::Slice(ps)
         | PatternKind::Or(ps)
         | PatternKind::EnumVariant { args: ps, .. } => {
-            ps.iter_mut().for_each(|p| quiet_unused(p, used));
+            for p in ps {
+                quiet_unused(p, used);
+            }
         }
         PatternKind::Struct { fields, .. } => {
             for f in fields {

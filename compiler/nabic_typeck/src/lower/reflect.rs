@@ -11,6 +11,7 @@ use crate::lower::expr::{any_dispatcher, discard_args, enum_base_name, hir_local
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
 use nabic_diagnostic::Code;
+use std::fmt::Write as _;
 
 /// The trait key of `Reflect`.
 pub(crate) const REFLECT: &str = "core::reflect::Reflect";
@@ -141,6 +142,8 @@ pub(crate) fn static_call(
 }
 
 /// `recv.type_name_of_val()` / `recv.size_of_val()`; `None` for any other call.
+// Err hands an expression back, as large as Ok.
+#[allow(clippy::result_large_err)]
 pub(crate) fn method_call(
     ctx: &mut LowerCtx<'_>,
     recv: HirExpr,
@@ -687,12 +690,13 @@ fn field_table(ctx: &LowerCtx<'_>, ty: &HirTy) -> String {
     let mut out = String::new();
     for f in &def.fields {
         let is_pub = vis.and_then(|v| v.get(&f.name)) == Some(&Visibility::Pub);
-        out.push_str(&format!(
-            "{}\t{}\t{}\n",
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}",
             f.name,
             u8::from(is_pub),
             type_name(ctx, &f.ty)
-        ));
+        );
     }
     out
 }

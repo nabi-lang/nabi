@@ -99,8 +99,7 @@ impl Repl {
         let env: Vec<String> = nabic_core::handoff_var("NABI_ENV")
             .and_then(|e| e.into_string().ok())
             .filter(|e| !e.is_empty())
-            .map(|e| vec!["--env".to_owned(), e])
-            .unwrap_or_default();
+            .map_or_default(|e| vec!["--env".to_owned(), e]);
         let in_env = !env.is_empty();
         let run = move |cmd: &str, extra: &[&str]| {
             Command::new(&nabi)

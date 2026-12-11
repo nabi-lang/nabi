@@ -13,6 +13,7 @@ use crate::baseline::{self, Baseline, Change, Stats};
 use crate::{command, count, ms, re_match, record};
 use nabic_core::term::{self, Role, Stream};
 use nabic_diagnostic::Json;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
@@ -125,8 +126,7 @@ pub fn run_compare(
         } else {
             c.status()
         };
-        let mut change = None;
-        if let (Some(cmp), Some((raw, stats)), Ok(true)) = (
+        let change = if let (Some(cmp), Some((raw, stats)), Ok(true)) = (
             cmp.as_deref_mut(),
             line.as_ref(),
             status.as_ref().map(ExitStatus::success),
@@ -149,8 +149,10 @@ pub fn run_compare(
                     let _ = writeln!(out, "{}", human(name, width, stats, ch));
                 }
             }
-            change = ch;
-        }
+            ch
+        } else {
+            None
+        };
         let result = match status {
             Ok(s) if s.success() => "ok",
             Ok(s) if s.code() == Some(MEASURED_NOTHING) => {
@@ -290,17 +292,17 @@ fn human(name: &str, width: usize, stats: &[(&str, f64)], change: Option<Change>
     let (bytes, items) = (stat(stats, "bytes"), stat(stats, "items"));
     if bytes > 0.0 {
         let per_s = bytes / (median / 1e9);
-        line.push_str(&format!("   {:.0} MiB/s", per_s / 1_048_576.0));
+        let _ = write!(line, "   {:.0} MiB/s", per_s / 1_048_576.0);
     } else if items > 0.0 {
         let per_s = items / (median / 1e9);
-        line.push_str(&format!("   {:.1} Melem/s", per_s / 1e6));
+        let _ = write!(line, "   {:.1} Melem/s", per_s / 1e6);
     }
     let (outliers, gc) = (stat(stats, "outliers"), stat(stats, "gc"));
     if outliers > 0.0 || gc > 0.0 {
-        line.push_str(&format!("   [{outliers} outliers, {gc} gc]"));
+        let _ = write!(line, "   [{outliers} outliers, {gc} gc]");
     }
     if let Some(ch) = change {
-        line.push_str(&format!("   {}", ch.shown()));
+        let _ = write!(line, "   {}", ch.shown());
     }
     line
 }

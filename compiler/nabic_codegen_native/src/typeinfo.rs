@@ -13,6 +13,7 @@ use nabic_mir::typedesc_abi::{self as abi, Word};
 use nabic_mir::{
     BasicBlock, Link, LocalDecl, MirModule, MirTy, Operand, RValue, Statement, Terminator,
 };
+use std::fmt::Write as _;
 
 /// The generated function `nabi.register_types` calls.
 pub const REGISTER: &str = "nabi.register_typeinfo";
@@ -63,7 +64,11 @@ impl Out {
 
     fn define(self, ctx: &mut Ctx<'_>, sym: SymId, words: &[Word]) {
         debug_assert!(
-            words.is_empty() || self.bytes.len() % abi::size_of(words, self.pw) as usize == 0,
+            words.is_empty()
+                || self
+                    .bytes
+                    .len()
+                    .is_multiple_of(abi::size_of(words, self.pw) as usize),
             "descriptor layout"
         );
         let sect = if self.relocs.is_empty() {
@@ -303,16 +308,16 @@ impl Emit<'_> {
         let (size, align) = t.size_align(&d.ty);
         let mut text = format!("{size} {align}");
         for (f, o) in d.fields.iter().zip(offsets) {
-            text.push_str(&format!(" {}@{o}:{}", f.name, self.keys[f.ty as usize]));
+            let _ = write!(text, " {}@{o}:{}", f.name, self.keys[f.ty as usize]);
         }
         for v in &d.variants {
-            text.push_str(&format!(" {}={}", v.name, v.tag));
+            let _ = write!(text, " {}={}", v.name, v.tag);
             for f in &v.fields {
-                text.push_str(&format!(" {}:{}", f.name, self.keys[f.ty as usize]));
+                let _ = write!(text, " {}:{}", f.name, self.keys[f.ty as usize]);
             }
         }
         for w in t.root_offsets(&d.ty) {
-            text.push_str(&format!(" r{w}"));
+            let _ = write!(text, " r{w}");
         }
         key_hash(&text)
     }

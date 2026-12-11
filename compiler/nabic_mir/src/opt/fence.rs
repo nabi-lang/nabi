@@ -99,10 +99,9 @@ fn retarget(m: &mut MirModule, map: &HashMap<FunctionId, FunctionId>) {
                     rvalue: RValue::Call { callee, .. } | RValue::FnAddr { callee, .. },
                     ..
                 } = s
+                    && let Some(to) = map.get(callee)
                 {
-                    if let Some(to) = map.get(callee) {
-                        *callee = *to;
-                    }
+                    *callee = *to;
                 }
             }
         }

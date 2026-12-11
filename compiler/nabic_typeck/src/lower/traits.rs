@@ -116,10 +116,11 @@ impl<'a> LowerCtx<'a> {
         // A `true` that assumed an enclosing type holds only inside it.
         let assumed = seen.low < at;
         seen.low = seen.low.min(low);
-        if memo && (!ok || !assumed) {
-            if let Some(t) = self.env.auto_memo.borrow_mut().as_mut() {
-                t.entry(key.to_owned()).or_default().insert(ty.clone(), ok);
-            }
+        if memo
+            && (!ok || !assumed)
+            && let Some(t) = self.env.auto_memo.borrow_mut().as_mut()
+        {
+            t.entry(key.to_owned()).or_default().insert(ty.clone(), ok);
         }
         ok
     }
@@ -265,8 +266,7 @@ impl<'a> LowerCtx<'a> {
                         .generic_args
                         .iter()
                         .find(|t| lacks(t))
-                        .map(|t| step("an element".to_owned(), t))
-                        .unwrap_or_default();
+                        .map_or_default(|t| step("an element".to_owned(), t));
                 }
                 if base.starts_with("core::collections::slice::") {
                     return format!(
@@ -289,37 +289,35 @@ impl<'a> LowerCtx<'a> {
                 if self.env.opts_out(base, key) {
                     return String::new();
                 }
-                if base == "core::sync::RwLock" {
-                    if let Some(arg) = def.generic_args.first() {
-                        let t = self.ty_name(arg);
-                        // A collection of `Sync` elements freezes: readers
-                        // share it, a writer swaps in a new one.
-                        let frozen = match arg {
-                            HirTy::Struct(c) => {
-                                let cd = self.struct_def(*c);
-                                let cb = cd.name.split("__").next().unwrap_or(&cd.name);
-                                [
-                                    "core::collections::list::List",
-                                    "core::collections::dict::Dict",
-                                    "core::collections::set::Set",
-                                ]
-                                .contains(&cb)
-                                    && cd.generic_args.iter().all(|e| !lacks(e))
-                            }
-                            _ => false,
-                        };
-                        let swap = if frozen {
-                            format!(
-                                ", or keep a frozen one and replace it whole: `RwLock<Frozen{t}>`"
-                            )
-                        } else {
-                            String::new()
-                        };
-                        return format!(
-                            ": its readers could change the `{t}` inside at once; use \
+                if base == "core::sync::RwLock"
+                    && let Some(arg) = def.generic_args.first()
+                {
+                    let t = self.ty_name(arg);
+                    // A collection of `Sync` elements freezes: readers
+                    // share it, a writer swaps in a new one.
+                    let frozen = match arg {
+                        HirTy::Struct(c) => {
+                            let cd = self.struct_def(*c);
+                            let cb = cd.name.split("__").next().unwrap_or(&cd.name);
+                            [
+                                "core::collections::list::List",
+                                "core::collections::dict::Dict",
+                                "core::collections::set::Set",
+                            ]
+                            .contains(&cb)
+                                && cd.generic_args.iter().all(|e| !lacks(e))
+                        }
+                        _ => false,
+                    };
+                    let swap = if frozen {
+                        format!(", or keep a frozen one and replace it whole: `RwLock<Frozen{t}>`")
+                    } else {
+                        String::new()
+                    };
+                    return format!(
+                        ": its readers could change the `{t}` inside at once; use \
                              `Mutex<{t}>` and `.lock()` in place of `.read()` / `.write()`{swap}"
-                        );
-                    }
+                    );
                 }
                 // A conditional impl (`impl<T: Send> Send for AsyncFuture<T>`)
                 // decides, not the fields: the argument its bound fails on.
@@ -491,10 +489,10 @@ impl<'a> LowerCtx<'a> {
     /// covering generic one (`generic_impls`)? All impl questions go
     /// through here, `concrete_impls` and `generic_impls`.
     pub(crate) fn has_impl(&self, ty: &HirTy, want: &TraitRef, depth: u32) -> bool {
-        if let HirTy::Param(p) = ty {
-            if bounds::has(self, *p, want) {
-                return true;
-            }
+        if let HirTy::Param(p) = ty
+            && bounds::has(self, *p, want)
+        {
+            return true;
         }
         if bounds::assumed(self.env, ty, want) {
             return true;
@@ -640,13 +638,13 @@ impl<'a> LowerCtx<'a> {
             }
         }
         for gp in &gi.generics.params {
-            if let nabic_ast::GenericParam::Const { name, ty: cty } = gp {
-                if let (Some((v, _)), HirTy::Prim(p)) = (
+            if let nabic_ast::GenericParam::Const { name, ty: cty } = gp
+                && let (Some((v, _)), HirTy::Prim(p)) = (
                     subst.get(name).and_then(HirTy::as_const),
                     crate::ty::resolve_ty(cty),
-                ) {
-                    subst.insert(name.clone(), HirTy::Const(v, Some(p)));
-                }
+                )
+            {
+                subst.insert(name.clone(), HirTy::Const(v, Some(p)));
             }
         }
         let open = |t: &Ty| {
@@ -669,18 +667,18 @@ impl<'a> LowerCtx<'a> {
         // Omitted trait arguments take the parameter's default, `Self` the
         // impl's target (`impl<T> Add for W<T>` is `Add<W<T>>`).
         let defaults = self.env.trait_of(&gi.trait_key).map(|t| &t.generics);
-        if let Some(g) = defaults.filter(|g| g.params.len() > args.len()) {
-            if !open(&gi.self_ty) {
-                rcx.self_ty = Some(rcx.resolve_ast_ty(&gi.self_ty));
-                for gp in g.params.iter().skip(args.len()) {
-                    let nabic_ast::GenericParam::Type {
-                        default: Some(d), ..
-                    } = gp
-                    else {
-                        break;
-                    };
-                    args.push(rcx.resolve_ast_ty(d));
-                }
+        if let Some(g) = defaults.filter(|g| g.params.len() > args.len())
+            && !open(&gi.self_ty)
+        {
+            rcx.self_ty = Some(rcx.resolve_ast_ty(&gi.self_ty));
+            for gp in g.params.iter().skip(args.len()) {
+                let nabic_ast::GenericParam::Type {
+                    default: Some(d), ..
+                } = gp
+                else {
+                    break;
+                };
+                args.push(rcx.resolve_ast_ty(d));
             }
         }
         TraitRef::new(gi.trait_key.clone(), args, binds)
@@ -719,6 +717,8 @@ impl<'a> LowerCtx<'a> {
 
     /// `generic_impl_subst` with a reason: `Err(Some((T, B)))` when the
     /// target matches but `T: B` fails, `Err(None)` when it doesn't match.
+    // Err is the failed bound, read once by the caller.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn generic_impl_match(
         &self,
         gi: &Impl,
@@ -798,10 +798,10 @@ impl<'a> LowerCtx<'a> {
         }
         let mut goals: Vec<(HirTy, &Vec<Ty>)> = Vec::new();
         for gp in &gi.generics.params {
-            if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp {
-                if let Some(t) = subst.get(name) {
-                    goals.push((t.clone(), bounds));
-                }
+            if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp
+                && let Some(t) = subst.get(name)
+            {
+                goals.push((t.clone(), bounds));
             }
         }
         for w in &gi.where_clause {

@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::manifest::*;
+use std::fmt::Write as _;
 
 /// `text` with `field` (`deps` / `dev_deps`) entry `key` set to the
 /// NABION text `value`; the rest of the text (comments too) as it was.
@@ -153,11 +154,11 @@ pub fn set_script_block(src: &str, text: Option<&str>) -> String {
     let lines = text.map_or_else(String::new, |t| {
         let mut out = "//! ```nabion\n".to_owned();
         for l in t.lines() {
-            out += &if l.is_empty() {
-                "//!\n".to_owned()
+            if l.is_empty() {
+                out += "//!\n";
             } else {
-                format!("//! {l}\n")
-            };
+                let _ = writeln!(out, "//! {l}");
+            }
         }
         out + "//! ```\n"
     });

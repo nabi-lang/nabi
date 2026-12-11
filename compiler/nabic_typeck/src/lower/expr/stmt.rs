@@ -248,10 +248,10 @@ impl AstVisitor for Free {
         }
     }
     fn ty(&mut self, t: &Ty) {
-        if let nabic_ast::TyKind::Path(p) = &t.kind {
-            if let [seg] = p.segments.as_slice() {
-                self.types.push((seg.name.clone(), t.span));
-            }
+        if let nabic_ast::TyKind::Path(p) = &t.kind
+            && let [seg] = p.segments.as_slice()
+        {
+            self.types.push((seg.name.clone(), t.span));
         }
     }
     fn bind(&mut self, name: &str) {
@@ -329,7 +329,7 @@ pub(crate) fn check_local_item(ctx: &LowerCtx<'_>, item: &Item) {
         {
             continue;
         }
-        let leaf = item.name().map(nabic_core::local::leaf).unwrap_or_default();
+        let leaf = item.name().map_or_default(nabic_core::local::leaf);
         let keyword = match item {
             Item::Struct(_) => "struct",
             Item::Enum(_) => "enum",
@@ -1025,10 +1025,10 @@ pub(crate) fn guard_flow(ctx: &mut LowerCtx<'_>, expr: &Expr, e: &HirExpr) {
         .contains(&(std::ptr::from_ref(expr) as usize));
     match &expr.kind {
         ExprKind::Path(p) => {
-            if let (true, [seg]) = (sink, p.segments.as_slice()) {
-                if let Some(l) = ctx.lookup(&seg.name) {
-                    ctx.guard_lets.retain(|x| x.0 != l);
-                }
+            if let (true, [seg]) = (sink, p.segments.as_slice())
+                && let Some(l) = ctx.lookup(&seg.name)
+            {
+                ctx.guard_lets.retain(|x| x.0 != l);
             }
         }
         // Reads of a place, and forms whose value comes from inner ones.

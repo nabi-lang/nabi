@@ -17,7 +17,7 @@ pub enum GcSlot {
     Word(u32, u32),
     /// A sum (`SUM_PAYLOAD`) whose `u32` tag is at the offset: the
     /// slots of each data variant that has any, by stored tag.
-    Sum(u32, Vec<(u32, Vec<GcSlot>)>),
+    Sum(u32, Vec<(u32, Vec<Self>)>),
 }
 
 /// The target (its spec) and what layout needs of the program.
@@ -86,7 +86,7 @@ impl Target {
         id: Option<nabic_hir::StructId>,
         ps: &[MirTy],
     ) -> (Vec<u32>, u32, u32) {
-        let repr = id.map(|id| self.repr(id)).unwrap_or_default();
+        let repr = id.map_or_default(|id| self.repr(id));
         let mut offsets = Vec::with_capacity(ps.len());
         let (mut size, mut align) = (0u32, 1);
         for t in ps {
@@ -129,7 +129,7 @@ impl Target {
 
     /// The size and alignment `fields_layout` gives, without the offsets.
     fn agg_size_align(&self, id: Option<nabic_hir::StructId>, ps: &[MirTy]) -> (u32, u32) {
-        let repr = id.map(|id| self.repr(id)).unwrap_or_default();
+        let repr = id.map_or_default(|id| self.repr(id));
         let (mut size, mut align) = (0u32, 1);
         for t in ps {
             let (s, a) = self.size_align(t);

@@ -2,6 +2,7 @@
 //! kernel and the doc search index all read and write through it.
 
 use std::fmt;
+use std::fmt::Write as _;
 
 /// A JSON string literal.
 #[must_use]
@@ -15,7 +16,9 @@ fn json_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }

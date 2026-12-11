@@ -7,9 +7,9 @@ use nabic_target::TargetSpec;
 #[derive(Debug, PartialEq, Eq)]
 enum Pred {
     Key(String, String),
-    All(Vec<Pred>),
-    Any(Vec<Pred>),
-    Not(Box<Pred>),
+    All(Vec<Self>),
+    Any(Vec<Self>),
+    Not(Box<Self>),
 }
 
 /// The target keys a predicate may test.

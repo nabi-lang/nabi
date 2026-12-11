@@ -8,6 +8,7 @@ use nabic_ast::{AttrArg, AttrBody, Attribute, Item, Literal, ThrowsKind};
 use nabic_diagnostic::{Code, NabiDiagnostic};
 use nabic_lexer::{Lexer, TokenKind};
 use nabic_parser::{ExtOps, parse_program_ext};
+use std::fmt::Write as _;
 
 /// Whether `attrs` carries `#[test]`.
 pub fn is_test(attrs: &[nabic_ast::Attribute]) -> bool {
@@ -102,17 +103,17 @@ pub fn install(
         } else {
             f.params.is_empty()
         };
-        if bench {
-            if let Some(a) = find(&f.attrs, "should_panic").or_else(|| find(&f.attrs, "ignore")) {
-                diags.push(NabiDiagnostic::error(
-                    Code::MISPLACED_ATTRIBUTE,
-                    a.span,
-                    format!(
-                        "`#[{}]` goes with `#[test]`, not `#[bench]`; remove it from `{}`",
-                        a.path[0], f.name
-                    ),
-                ));
-            }
+        if bench
+            && let Some(a) = find(&f.attrs, "should_panic").or_else(|| find(&f.attrs, "ignore"))
+        {
+            diags.push(NabiDiagnostic::error(
+                Code::MISPLACED_ATTRIBUTE,
+                a.span,
+                format!(
+                    "`#[{}]` goes with `#[test]`, not `#[bench]`; remove it from `{}`",
+                    a.path[0], f.name
+                ),
+            ));
         }
         if !params_ok || !f.generics.params.is_empty() {
             let want = if bench {
@@ -177,9 +178,7 @@ fn test_main(tests: &[(String, bool)]) -> String {
     for (name, throws) in tests {
         let call = if *throws { "try " } else { "" };
         let f = path_src(name);
-        src.push_str(&format!(
-            "    if name == \"{name}\" {{ {call}{f}(); return; }}\n"
-        ));
+        let _ = writeln!(src, "    if name == \"{name}\" {{ {call}{f}(); return; }}");
     }
     src.push_str("    panic(\"nabic test: unknown test name\");\n}\n");
     src
@@ -209,9 +208,7 @@ fn bench_main(benches: &[(String, bool)]) -> String {
         let call = if *throws { "try! " } else { "" };
         let kw = if k == 0 { "if" } else { "else if" };
         let f = path_src(name);
-        src.push_str(&format!(
-            "    {kw} name == \"{name}\" {{ {call}{f}(b); }}\n"
-        ));
+        let _ = writeln!(src, "    {kw} name == \"{name}\" {{ {call}{f}(b); }}");
     }
     if !benches.is_empty() {
         src.push_str("    else ");

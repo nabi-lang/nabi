@@ -131,7 +131,7 @@ pub fn submit(fd: i32, len: usize, src: Option<&[u8]>) -> *mut Op {
         (*op).disk = win::GetFileType(hd) == win::FILE_TYPE_DISK;
         if (*op).disk {
             let mut pos = 0i64;
-            if win::SetFilePointerEx(hd, 0, &mut pos, win::FILE_CURRENT) == 0 {
+            if win::SetFilePointerEx(hd, 0, &raw mut pos, win::FILE_CURRENT) == 0 {
                 free_op(op);
                 return ptr::null_mut();
             }

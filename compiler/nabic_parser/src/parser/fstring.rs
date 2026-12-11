@@ -62,11 +62,12 @@ impl Parser<'_> {
             return None;
         }
         let expr = self.with_struct_expr(true, Self::parse_expr);
-        let mut echo = None;
-        if let TokenKind::FStrText(t) = self.peek().clone() {
+        let echo = if let TokenKind::FStrText(t) = self.peek().clone() {
             self.bump();
-            echo = Some(t);
-        }
+            Some(t)
+        } else {
+            None
+        };
         let mut spec = Vec::new();
         if expr.is_some() && self.eat(&TokenKind::HoleSpec) {
             loop {

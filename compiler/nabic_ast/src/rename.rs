@@ -191,7 +191,9 @@ impl Renames {
                         TraitItem::AssocType {
                             bounds, default, ..
                         } => {
-                            bounds.iter_mut().for_each(|b| self.ty_(b));
+                            for b in bounds.iter_mut() {
+                                self.ty_(b);
+                            }
                             if let Some(d) = default {
                                 self.ty_(d);
                             }
@@ -258,7 +260,9 @@ impl Renames {
                     default,
                 } => {
                     self.ty(name);
-                    bounds.iter_mut().for_each(|b| self.ty_(b));
+                    for b in bounds.iter_mut() {
+                        self.ty_(b);
+                    }
                     if let Some(d) = default {
                         self.ty_(d);
                     }
@@ -302,7 +306,9 @@ impl Renames {
             self.ty_(t);
         }
         if let crate::ThrowsKind::Typed(ts) = &mut f.throws {
-            ts.iter_mut().for_each(|t| self.ty_(t));
+            for t in ts.iter_mut() {
+                self.ty_(t);
+            }
         }
         if let Some(b) = f.body.as_mut().filter(|_| !self.headers_only) {
             self.block(b);
@@ -352,7 +358,9 @@ impl Renames {
                 ty,
                 init,
             } => {
-                names.iter_mut().for_each(|n| self.value(n));
+                for n in names.iter_mut() {
+                    self.value(n);
+                }
                 if let Some((_, Some(r))) = rest {
                     self.value(r);
                 }
@@ -369,7 +377,9 @@ impl Renames {
                 ..
             } => {
                 self.ty_path(path);
-                fields.iter_mut().for_each(|(_, b)| self.value(b));
+                for (_, b) in fields.iter_mut() {
+                    self.value(b);
+                }
                 if let Some(t) = ty {
                     self.ty_(t);
                 }
@@ -463,7 +473,9 @@ impl Renames {
             ExprKind::Path(p) => self.value_path(p),
             ExprKind::QPath(q) => self.qpath(q),
             ExprKind::Tuple(xs) | ExprKind::List(xs) | ExprKind::Set(xs) => {
-                xs.iter_mut().for_each(|x| self.expr(x));
+                for x in xs.iter_mut() {
+                    self.expr(x);
+                }
             }
             ExprKind::ArrayRepeat { value, len, .. } => {
                 self.expr(value);
@@ -567,7 +579,9 @@ impl Renames {
                 ..
             } => {
                 self.expr(receiver);
-                type_args.iter_mut().for_each(|t| self.ty_(t));
+                for t in type_args.iter_mut() {
+                    self.ty_(t);
+                }
                 self.args(args);
                 if let Some(c) = trailing_closure {
                     self.expr(c);
@@ -617,7 +631,9 @@ impl Renames {
                         AccessTail::Method {
                             type_args, args, ..
                         } => {
-                            type_args.iter_mut().for_each(|t| self.ty_(t));
+                            for t in type_args.iter_mut() {
+                                self.ty_(t);
+                            }
                             self.args(args);
                         }
                         AccessTail::Index(i) => self.expr(i),
@@ -656,7 +672,9 @@ impl Renames {
                 spread,
             } => {
                 self.ty_path(path);
-                fields.iter_mut().for_each(|(_, x)| self.expr(x));
+                for (_, x) in fields.iter_mut() {
+                    self.expr(x);
+                }
                 if let Some(s) = spread {
                     self.expr(s);
                 }
@@ -692,7 +710,9 @@ impl Renames {
                 self.ty_(ty);
             }
             PatternKind::Tuple(ps) | PatternKind::Slice(ps) | PatternKind::Or(ps) => {
-                ps.iter_mut().for_each(|x| self.pat(x));
+                for x in ps.iter_mut() {
+                    self.pat(x);
+                }
             }
             PatternKind::Rest(n) => {
                 if let Some(n) = n {
@@ -719,7 +739,9 @@ impl Renames {
             }
             PatternKind::EnumVariant { path, args } => {
                 self.ty_path(path);
-                args.iter_mut().for_each(|x| self.pat(x));
+                for x in args.iter_mut() {
+                    self.pat(x);
+                }
             }
         }
     }
@@ -730,7 +752,9 @@ impl Renames {
             TyKind::QPath(q) => self.qpath(q),
             TyKind::Sum(ts) | TyKind::Tuple(ts) => ts.iter_mut().for_each(|x| self.ty_(x)),
             TyKind::Fn(args, ret, bounds) => {
-                args.iter_mut().for_each(|x| self.ty_(x));
+                for x in args.iter_mut() {
+                    self.ty_(x);
+                }
                 self.ty_(ret);
                 bounds.auto.iter_mut().for_each(|p| self.ty_path(p));
             }

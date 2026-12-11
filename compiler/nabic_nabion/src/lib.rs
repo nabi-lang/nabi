@@ -220,7 +220,7 @@ pub(crate) fn lex(text: &str) -> Result<Vec<Token>, Error> {
     let (tokens, diags) = Lexer::new(text, "<nabion>").lex_all();
     match diags.iter().find(|d| d.is_error()) {
         Some(d) => Err(Error::new(
-            d.primary.as_ref().map(|l| l.span).unwrap_or_default(),
+            d.primary.as_ref().map_or_default(|l| l.span),
             d.message.clone(),
         )),
         None => Ok(tokens),
@@ -234,7 +234,7 @@ pub fn parse(text: &str) -> Result<Value, Error> {
 }
 
 pub(crate) fn parse_tokens(tokens: &[Token]) -> Result<Value, Error> {
-    let eof = tokens.last().map(|t| t.span).unwrap_or_default();
+    let eof = tokens.last().map_or_default(|t| t.span);
     if tokens.iter().all(|t| matches!(t.kind, TokenKind::Eof)) {
         return Err(Error::new(
             eof,
@@ -243,7 +243,7 @@ pub(crate) fn parse_tokens(tokens: &[Token]) -> Result<Value, Error> {
     }
     let (expr, diags) = nabic_parser::parse_expr_file(tokens, "<nabion>");
     if let Some(d) = diags.iter().find(|d| d.is_error()) {
-        let span = d.primary.as_ref().map(|l| l.span).unwrap_or_default();
+        let span = d.primary.as_ref().map_or_default(|l| l.span);
         let message = if d.message.starts_with("expected the end of the file") {
             "expected the end of the file: a NABION file holds one value".to_owned()
         } else {

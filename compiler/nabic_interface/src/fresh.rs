@@ -11,6 +11,7 @@
 use crate::package::source_files;
 use nabic_core::file_stamp;
 use nabic_core::hash::{FNV_OFFSET, fnv_add};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// A build's fingerprint and where it is kept.
@@ -180,7 +181,7 @@ impl Fingerprint {
                 self.clear();
                 return;
             };
-            record += &format!("{hash} {}\n", p.display());
+            let _ = writeln!(record, "{hash} {}", p.display());
         }
         let _ = std::fs::write(&self.file, record + warnings);
     }
@@ -286,7 +287,8 @@ mod tests {
         std::fs::write(&src, "fn main() {}").unwrap();
         // `target/` is not an input.
         std::fs::write(dir.join("target/skip.nabi"), "x").unwrap();
-        let fp = |w: &str| Fingerprint::new(&out, vec![], &[w.into()], &[dir.clone()], &[]);
+        let fp =
+            |w: &str| Fingerprint::new(&out, vec![], &[w.into()], std::slice::from_ref(&dir), &[]);
         assert!(fp("a").fresh().is_none());
         std::fs::write(&out, "exe").unwrap();
         fp("a").save(&[], "warning: w\n");

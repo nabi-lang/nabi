@@ -268,7 +268,7 @@ impl<'a> Record<'a> {
             .fields
             .iter()
             .find(|f| f.name == name)
-            .map_or(self.d.span(), |f| f.span);
+            .map_or_else(|| self.d.span(), |f| f.span);
         self.d.error_at(span, msg)
     }
 

@@ -988,11 +988,11 @@ pub(crate) fn lower_try(
     ctx.try_depth += 1;
     let body = lower_expected(ctx, operand, inner_expected);
     ctx.try_depth -= 1;
-    if kind == TryKind::Force {
-        if let Some(p) = optional(ctx, &body) {
-            pop_catch(ctx);
-            return p;
-        }
+    if kind == TryKind::Force
+        && let Some(p) = optional(ctx, &body)
+    {
+        pop_catch(ctx);
+        return p;
     }
     warn_if_idle(ctx, &body);
     let frame = pop_catch(ctx);

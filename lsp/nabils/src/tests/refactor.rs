@@ -126,12 +126,15 @@ let a = exists(\"a\");
 println(f\"{a} {args().len()} {args_os().len()}\");
 "
     );
-    assert!(errors("lsp-organize-after", &new).is_empty());
+    assert_eq!(
+        errors("lsp-organize-after", &new),
+        [] as [nabic_diagnostic::Json; 0]
+    );
     // Nothing left to do: no action.
     let again = std_session("lsp-organize-again", &new, |uri| {
         vec![ask(1, uri, (0, 0), (0, 0), &["source"])]
     });
-    assert!(actions(&again, 1).is_empty());
+    assert_eq!(actions(&again, 1), [] as [nabic_diagnostic::Json; 0]);
 }
 
 #[test]

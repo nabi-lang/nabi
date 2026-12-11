@@ -76,12 +76,18 @@ mod tests {
             missing_roots(["use a::b as table;\nfn f() { table::x(); }"]),
             ["a"]
         );
-        assert!(missing_roots(["// json::parse\nlet s = \"toml::x\";"]).is_empty());
+        assert_eq!(
+            missing_roots(["// json::parse\nlet s = \"toml::x\";"]),
+            [] as [std::string::String; 0]
+        );
         assert_eq!(
             missing_roots(["use json;\nuse regex as re;\nuse std;"]),
             ["json", "regex"]
         );
         // Declared in one file, used in another.
-        assert!(missing_roots(["mod util;", "fn f() { util::x(); }"]).is_empty());
+        assert_eq!(
+            missing_roots(["mod util;", "fn f() { util::x(); }"]),
+            [] as [std::string::String; 0]
+        );
     }
 }

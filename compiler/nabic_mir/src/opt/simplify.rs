@@ -225,8 +225,7 @@ fn once(f: &mut MirFunction, sh: &Shape<'_>) -> bool {
                 *changed = true;
             }
         };
-        for si in 0..n {
-            let s = &mut f.blocks[bi].stmts[si];
+        for (si, s) in f.blocks[bi].stmts.iter_mut().enumerate() {
             crate::opt::stmt_ops_mut(s, &mut |o| sub(o, si, &mut changed));
         }
         let t = &mut f.blocks[bi].terminator;

@@ -154,22 +154,26 @@ impl Pp<'_> {
             let b = body[i];
             let before_paste = body.get(i + 1).is_some_and(|n| self.is(*n, "##"));
             // `#param`.
-            if args.is_some() && self.is(b, "#") {
-                if let Some(p) = body.get(i + 1).and_then(|n| Self::param(m, *n)) {
-                    let s = self.stringize(&args.expect("arguments")[p]);
-                    let mut st = tok(Kind::Str, self.names.intern(&s), b.loc);
-                    st.flags = b.flags & SPACE;
-                    self.push(&mut out, vec![st], &mut paste, b)?;
-                    i += 2;
-                    continue;
-                }
+            if args.is_some()
+                && self.is(b, "#")
+                && let Some(p) = body.get(i + 1).and_then(|n| Self::param(m, *n))
+            {
+                let s = self.stringize(&args.expect("arguments")[p]);
+                let mut st = tok(Kind::Str, self.names.intern(&s), b.loc);
+                st.flags = b.flags & SPACE;
+                self.push(&mut out, vec![st], &mut paste, b)?;
+                i += 2;
+                continue;
             }
             if self.is(b, "##") && i > 0 && i + 1 < body.len() {
                 paste = true;
                 i += 1;
                 continue;
             }
-            if b.sym == kw::VA_OPT && m.variadic && args.is_some() {
+            if b.sym == kw::VA_OPT
+                && m.variadic
+                && let Some(given) = args
+            {
                 // `__VA_OPT__(content)`.
                 let mut j = i + 1;
                 let mut depth = 0;
@@ -185,7 +189,7 @@ impl Pp<'_> {
                     }
                     j += 1;
                 }
-                let va = args.expect("arguments").len() - 1;
+                let va = given.len() - 1;
                 let present = !self.expanded(va, args, expanded)?.is_empty();
                 let content = if present && start <= j {
                     self.subst_range(m, &body[start..j], args, expanded)?

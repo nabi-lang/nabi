@@ -342,10 +342,10 @@ impl<'t> Pp<'t> {
         loop {
             let mut t = self.raw()?;
             if t.kind == Kind::Ident && !t.has(NOEXP) {
-                if self.in_if {
-                    if let Some(v) = self.if_operator(t)? {
-                        return Ok(v);
-                    }
+                if self.in_if
+                    && let Some(v) = self.if_operator(t)?
+                {
+                    return Ok(v);
                 }
                 if let Some(m) = self.macros.get(&t.sym).cloned() {
                     if self.disabled.contains(&t.sym) {

@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(affected(&out, &[1]), [1, 2]);
         assert_eq!(affected(&out, &[2]), [2]);
         assert_eq!(reach(&out, 2), [0, 1]);
-        assert!(reach(&out, 0).is_empty());
+        assert_eq!(reach(&out, 0), [] as [usize; 0]);
         w(
             "a/nabi.nabion",
             "Package { name: \"a\", deps: { \"b\": Dep::path(\"../b\") } }\n",

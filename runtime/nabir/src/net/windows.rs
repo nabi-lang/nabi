@@ -113,7 +113,7 @@ struct AddrInfoExW {
     blob: *mut c_void,
     bloblen: usize,
     provider: *mut c_void,
-    next: *mut AddrInfoExW,
+    next: *mut Self,
 }
 
 #[repr(C)]
@@ -336,7 +336,7 @@ fn prepare(s: SOCKET) -> i32 {
     let mut on = 1u32;
     // SAFETY: plain calls on a socket we own.
     unsafe {
-        if ioctlsocket(s, FIONBIO, &mut on) != 0 {
+        if ioctlsocket(s, FIONBIO, &raw mut on) != 0 {
             return wsa_fail();
         }
         win::SetHandleInformation(s as HANDLE, win::HANDLE_FLAG_INHERIT, 0);
@@ -400,7 +400,7 @@ fn ok(r: i32) -> i32 {
 pub extern "C" fn nabi_net_bind(fd: i32, addr: *mut u8) -> i32 {
     let (ss, len) = read_addr(addr);
     // SAFETY: a valid sockaddr.
-    ok(unsafe { bind(sock(fd), &ss, len) })
+    ok(unsafe { bind(sock(fd), &raw const ss, len) })
 }
 
 #[unsafe(no_mangle)]
@@ -415,7 +415,7 @@ pub extern "C" fn nabi_net_listen(fd: i32, backlog: i32) -> i32 {
 pub extern "C" fn nabi_net_connect(fd: i32, addr: *mut u8) -> i32 {
     let (ss, len) = read_addr(addr);
     // SAFETY: a valid sockaddr.
-    if unsafe { connect(sock(fd), &ss, len) } == 0 {
+    if unsafe { connect(sock(fd), &raw const ss, len) } == 0 {
         return 0;
     }
     match wsa_fail() {
@@ -430,7 +430,15 @@ pub extern "C" fn nabi_net_sock_error(fd: i32) -> i32 {
     let mut e = 0i32;
     let mut n = 4;
     // SAFETY: valid out-pointers.
-    let r = unsafe { getsockopt(sock(fd), SOL_SOCKET, SO_ERROR, (&raw mut e).cast(), &mut n) };
+    let r = unsafe {
+        getsockopt(
+            sock(fd),
+            SOL_SOCKET,
+            SO_ERROR,
+            (&raw mut e).cast(),
+            &raw mut n,
+        )
+    };
     if r != 0 { wsa_fail() } else { -e }
 }
 
@@ -442,9 +450,9 @@ pub extern "C" fn nabi_net_accept(fd: i32, out: *mut u8) -> i32 {
     let mut ss: SockaddrStorage = unsafe { zeroed() };
     let mut len = size_of::<SockaddrStorage>() as i32;
     // SAFETY: valid out-pointers.
-    let c = adopt(unsafe { accept(sock(fd), &mut ss, &mut len) });
+    let c = adopt(unsafe { accept(sock(fd), &raw mut ss, &raw mut len) });
     if c >= 0 {
-        write_addr(out, &ss);
+        write_addr(out, &raw const ss);
     }
     c
 }
@@ -458,15 +466,15 @@ pub extern "C" fn nabi_net_addr(fd: i32, out: *mut u8, peer: i32) -> i32 {
     // SAFETY: valid out-pointers.
     let r = unsafe {
         if peer == 0 {
-            getsockname(sock(fd), &mut ss, &mut len)
+            getsockname(sock(fd), &raw mut ss, &raw mut len)
         } else {
-            getpeername(sock(fd), &mut ss, &mut len)
+            getpeername(sock(fd), &raw mut ss, &raw mut len)
         }
     };
     if r != 0 {
         return wsa_fail();
     }
-    write_addr(out, &ss);
+    write_addr(out, &raw const ss);
     0
 }
 
@@ -543,7 +551,7 @@ pub unsafe extern "C" fn nabi_net_send_to(
             region(buf, off),
             len.min(i32::MAX as usize) as i32,
             0,
-            &ss,
+            &raw const ss,
             sl,
         )
     })
@@ -605,8 +613,8 @@ unsafe fn recv_from(
             region(buf, off),
             len.min(i32::MAX as usize) as i32,
             flags,
-            &mut ss,
-            &mut sl,
+            &raw mut ss,
+            &raw mut sl,
         )
     });
     // Windows reports a datagram larger than the buffer as WSAEMSGSIZE
@@ -618,7 +626,7 @@ unsafe fn recv_from(
     };
     // A stream socket leaves the sender unset.
     if n >= 0 && sl > 0 && u16::from_ne_bytes([ss.0[0], ss.0[1]]) != 0 {
-        write_addr(out, &ss);
+        write_addr(out, &raw const ss);
     }
     n
 }
@@ -674,8 +682,8 @@ pub unsafe extern "C" fn nabi_net_recv_vec(
             sock(fd),
             table.as_mut_ptr(),
             count,
-            &mut got,
-            &mut flags,
+            &raw mut got,
+            &raw mut flags,
             ptr::null_mut(),
             ptr::null_mut(),
         )
@@ -710,7 +718,7 @@ pub unsafe extern "C" fn nabi_net_send_vec(
             sock(fd),
             table.as_mut_ptr(),
             count,
-            &mut sent,
+            &raw mut sent,
             0,
             ptr::null_mut(),
             ptr::null_mut(),
@@ -736,7 +744,7 @@ fn is_v6(fd: i32) -> bool {
     let mut ss: SockaddrStorage = unsafe { zeroed() };
     let mut len = size_of::<SockaddrStorage>() as i32;
     // SAFETY: valid out-pointers.
-    let r = unsafe { getsockname(sock(fd), &mut ss, &mut len) };
+    let r = unsafe { getsockname(sock(fd), &raw mut ss, &raw mut len) };
     r == 0 && i32::from(u16::from_ne_bytes([ss.0[0], ss.0[1]])) == AF_INET6
 }
 
@@ -769,7 +777,7 @@ fn getopt(fd: i32, level: i32, name: i32) -> Result<i32, i32> {
     let mut v = 0i32;
     let mut n = 4;
     // SAFETY: valid out-pointers.
-    let r = unsafe { getsockopt(sock(fd), level, name, (&raw mut v).cast(), &mut n) };
+    let r = unsafe { getsockopt(sock(fd), level, name, (&raw mut v).cast(), &raw mut n) };
     if r != 0 { Err(wsa_fail()) } else { Ok(v) }
 }
 
@@ -872,8 +880,15 @@ pub extern "C" fn nabi_net_getopt(fd: i32, opt: i32, out: *mut u8) -> i32 {
             let mut l = Linger { onoff: 0, secs: 0 };
             let mut n = size_of::<Linger>() as i32;
             // SAFETY: valid out-pointers.
-            let r =
-                unsafe { getsockopt(sock(fd), SOL_SOCKET, SO_LINGER, (&raw mut l).cast(), &mut n) };
+            let r = unsafe {
+                getsockopt(
+                    sock(fd),
+                    SOL_SOCKET,
+                    SO_LINGER,
+                    (&raw mut l).cast(),
+                    &raw mut n,
+                )
+            };
             if r != 0 {
                 Err(wsa_fail())
             } else if l.onoff == 0 {
@@ -1047,12 +1062,12 @@ pub extern "C" fn nabi_net_resolve(
             ptr::null(),
             0,
             ptr::null_mut(),
-            &hints,
-            &mut res,
+            &raw const hints,
+            &raw mut res,
             ptr::null_mut(),
-            &mut ov,
+            &raw mut ov,
             ptr::null_mut(),
-            &mut handle,
+            &raw mut handle,
         )
     };
     if r == win::ERROR_IO_PENDING {
@@ -1064,12 +1079,12 @@ pub extern "C" fn nabi_net_resolve(
         {
             // Cancelled before the handle was there to cancel.
             // SAFETY: the handle of the lookup still running.
-            unsafe { GetAddrInfoExCancel(&mut handle) };
+            unsafe { GetAddrInfoExCancel(&raw mut handle) };
         }
         // SAFETY: the event signals once the lookup ended.
         native(|| unsafe { win::WaitForSingleObject(ov.hEvent, win::INFINITE) });
         // SAFETY: the ended lookup's OVERLAPPED.
-        r = unsafe { GetAddrInfoExOverlappedResult(&mut ov) };
+        r = unsafe { GetAddrInfoExOverlappedResult(&raw mut ov) };
         // A canceller still holding the handle finishes first.
         while state
             .compare_exchange(RUNNING, DONE, Ordering::SeqCst, Ordering::SeqCst)
@@ -1134,7 +1149,7 @@ pub extern "C" fn nabi_net_resolve_cancel(ctl: *mut u8) {
                     // before its handle goes.
                     unsafe {
                         let mut h = *word(ctl, 1) as HANDLE;
-                        GetAddrInfoExCancel(&mut h);
+                        GetAddrInfoExCancel(&raw mut h);
                     }
                     state.store(CANCELLED, Ordering::SeqCst);
                     return;
@@ -1344,9 +1359,9 @@ pub unsafe extern "C" fn nabi_net_unix_path(
         let mut ss: SockaddrStorage = zeroed();
         let mut n = size_of::<SockaddrStorage>() as i32;
         let r = if peer != 0 {
-            getpeername(sock(fd), &mut ss, &mut n)
+            getpeername(sock(fd), &raw mut ss, &raw mut n)
         } else {
-            getsockname(sock(fd), &mut ss, &mut n)
+            getsockname(sock(fd), &raw mut ss, &raw mut n)
         };
         if r != 0 {
             let e = wsa_fail();
@@ -1358,7 +1373,7 @@ pub unsafe extern "C" fn nabi_net_unix_path(
         }
         let sa = (&raw const ss).cast::<SockaddrUn>();
         let room = (n as usize).saturating_sub(2).min(108);
-        let path = &(*sa).path[..room];
+        let path = &(&(*sa).path)[..room];
         let k = path.iter().position(|c| *c == 0).unwrap_or(room).min(len);
         ptr::copy_nonoverlapping(path.as_ptr(), region(buf, off), k);
         k as isize
@@ -1370,7 +1385,7 @@ pub fn dup_socket(s: SOCKET) -> i32 {
     // SAFETY: zeroed info is a valid out-buffer.
     let mut info: ProtocolInfo = unsafe { zeroed() };
     // SAFETY: valid out-pointer; duplicates into this process.
-    if unsafe { WSADuplicateSocketW(s, win::GetCurrentProcessId(), &mut info) } != 0 {
+    if unsafe { WSADuplicateSocketW(s, win::GetCurrentProcessId(), &raw mut info) } != 0 {
         return wsa_fail();
     }
     // SAFETY: `info` describes the socket; -1 = take it from `info`.
@@ -1379,7 +1394,7 @@ pub fn dup_socket(s: SOCKET) -> i32 {
             -1,
             -1,
             -1,
-            &mut info,
+            &raw mut info,
             0,
             WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
         )
@@ -1438,7 +1453,7 @@ struct Op {
 
 /// A watched socket.
 struct Rec {
-    next: *mut Rec,
+    next: *mut Self,
     fd: i32,
     /// `SIO_BASE_HANDLE` of the socket: what AFD polls.
     base: SOCKET,
@@ -1504,7 +1519,7 @@ pub extern "C" fn nabi_io_poller() -> i32 {
         let oa = win::OBJECT_ATTRIBUTES {
             Length: size_of::<win::OBJECT_ATTRIBUTES>() as u32,
             RootDirectory: 0,
-            ObjectName: &us,
+            ObjectName: &raw const us,
             Attributes: 0,
             SecurityDescriptor: ptr::null_mut(),
             SecurityQualityOfService: ptr::null_mut(),
@@ -1515,10 +1530,10 @@ pub extern "C" fn nabi_io_poller() -> i32 {
             let mut iosb: win::IO_STATUS_BLOCK = zeroed();
             let port = win::CreateIoCompletionPort(win::INVALID_HANDLE_VALUE, 0, 0, 1);
             let s = win::NtCreateFile(
-                &mut afd,
+                &raw mut afd,
                 win::SYNCHRONIZE,
-                &oa,
-                &mut iosb,
+                &raw const oa,
+                &raw mut iosb,
                 ptr::null(),
                 0,
                 win::FILE_SHARE_READ | win::FILE_SHARE_WRITE,
@@ -1626,7 +1641,7 @@ pub extern "C" fn nabi_io_watch(fd: i32, _interest: u32) -> i32 {
                 0,
                 (&raw mut base).cast(),
                 size_of::<SOCKET>() as u32,
-                &mut got,
+                &raw mut got,
                 ptr::null_mut(),
                 ptr::null_mut(),
             );
@@ -1672,8 +1687,9 @@ pub fn quiesce() {
     // A cancelled request completes promptly: drain until the port stays
     // empty for a while.
     // SAFETY: valid buffer and out-pointer.
-    while unsafe { win::GetQueuedCompletionStatusEx(port, evs.as_mut_ptr(), 64, &mut got, 50, 0) }
-        != 0
+    while unsafe {
+        win::GetQueuedCompletionStatusEx(port, evs.as_mut_ptr(), 64, &raw mut got, 50, 0)
+    } != 0
         && got > 0
     {}
 }
@@ -1760,7 +1776,7 @@ pub extern "C" fn nabi_io_poll(out: *mut u8, max: usize) -> i32 {
             port,
             evs.as_mut_ptr(),
             N as u32,
-            &mut got,
+            &raw mut got,
             win::INFINITE,
             0,
         )

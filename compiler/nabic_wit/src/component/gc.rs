@@ -91,7 +91,7 @@ pub fn run(adapter: &[u8], keep: &BTreeSet<String>) -> Res<Vec<u8>> {
     for (id, body) in &m.sections {
         let mut b = Vec::new();
         match id {
-            0 => continue,
+            0 => {}
             2 => {
                 let mut s = Reader::new(body);
                 let mut kept = 0;
@@ -355,10 +355,7 @@ fn walk_expr(s: &mut Reader<'_>, out: &mut Vec<u8>, f: &mut dyn FnMut(u32) -> u3
                 s.bytes(n)?;
             }
             0x28..=0x3e => memarg(s)?,
-            0x41 => {
-                s.s64()?;
-            }
-            0x42 => {
+            0x41 | 0x42 => {
                 s.s64()?;
             }
             0x43 => {

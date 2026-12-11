@@ -30,7 +30,7 @@ pub(crate) fn apple_neon(s: &str) -> String {
             .iter()
             .take_while(|c| c.is_ascii_alphanumeric())
             .count();
-        arr.get_or_insert(&ops[i..i + n]);
+        arr.get_or_insert_with(|| &ops[i..i + n]);
         i += n;
     }
     // A scalar from a lane (`mov s0, v1[2]`) names no arrangement.
@@ -83,7 +83,7 @@ pub(crate) fn mem(rn: u32, off: i64) -> String {
 
 /// The value of logical immediate `N:immr:imms` in `x` / `w`.
 pub(crate) const fn decode_bitmask(n: u32, immr: u32, imms: u32, x: bool) -> u64 {
-    let len = 31 - ((n << 6) | (!imms & 0x3f)).leading_zeros();
+    let len = ((n << 6) | (!imms & 0x3f)).ilog2();
     let size = 1u32 << len;
     let s = imms & (size - 1);
     let r = immr & (size - 1);
@@ -534,7 +534,7 @@ pub(crate) fn text(w: u32, f: F, at: i64, l: &Listing<'_>) -> String {
         }
         F::NeonShift => {
             let ih = bits(w, 16, 7);
-            let lane: u32 = 1 << (31 - (ih >> 3).leading_zeros());
+            let lane: u32 = 1 << (ih >> 3).ilog2();
             let t = |l: u32| match l {
                 1 => "16b",
                 2 => "8h",

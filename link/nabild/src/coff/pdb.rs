@@ -103,11 +103,10 @@ pub struct Public {
 /// The PDB names' hash (`lhashPbCb`).
 fn hash_v1(s: &[u8]) -> u32 {
     let mut r = 0u32;
-    let mut c = s.chunks_exact(4);
-    for w in &mut c {
-        r ^= u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+    let (words, mut rest) = s.as_chunks::<4>();
+    for w in words {
+        r ^= u32::from_le_bytes(*w);
     }
-    let mut rest = c.remainder();
     if rest.len() >= 2 {
         r ^= u32::from(u16::from_le_bytes([rest[0], rest[1]]));
         rest = &rest[2..];

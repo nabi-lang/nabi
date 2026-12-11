@@ -173,14 +173,14 @@ pub(crate) fn implementations(
             Item::Trait(tr) => {
                 traits.push(tr.name.clone());
                 for i in &tr.items {
-                    if let TraitItem::Method(f) = i {
-                        if f.name == name {
-                            let at = name_range(t, f.span.start as usize, name);
-                            methods.push((
-                                tr.name.clone(),
-                                *p == key && at.is_some_and(|r| r.0 == start),
-                            ));
-                        }
+                    if let TraitItem::Method(f) = i
+                        && f.name == name
+                    {
+                        let at = name_range(t, f.span.start as usize, name);
+                        methods.push((
+                            tr.name.clone(),
+                            *p == key && at.is_some_and(|r| r.0 == start),
+                        ));
                     }
                 }
             }
@@ -215,12 +215,11 @@ pub(crate) fn implementations(
                     return;
                 }
                 for m in &i.items {
-                    if let ImplItem::Method(f) = m {
-                        if f.name == name {
-                            if let Some((s, e)) = name_range(t, f.span.start as usize, name) {
-                                out.push(((*p).to_owned(), s, e));
-                            }
-                        }
+                    if let ImplItem::Method(f) = m
+                        && f.name == name
+                        && let Some((s, e)) = name_range(t, f.span.start as usize, name)
+                    {
+                        out.push(((*p).to_owned(), s, e));
                     }
                 }
                 return;
@@ -247,10 +246,10 @@ pub(crate) fn implementations(
 fn each_item<'a>(list: &'a [Item], f: &mut impl FnMut(&'a Item)) {
     for item in list {
         f(item);
-        if let Item::Mod(m) = item {
-            if let Some(inner) = &m.items {
-                each_item(inner, f);
-            }
+        if let Item::Mod(m) = item
+            && let Some(inner) = &m.items
+        {
+            each_item(inner, f);
         }
     }
 }

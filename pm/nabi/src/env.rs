@@ -10,15 +10,13 @@ use std::process::Command;
 
 /// The environments' names, sorted.
 pub fn names() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(home().join("envs"))
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.path().is_dir())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| !n.starts_with('.'))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<String> = std::fs::read_dir(home().join("envs")).map_or_default(|rd| {
+        rd.flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| !n.starts_with('.'))
+            .collect()
+    });
     names.sort();
     names
 }
@@ -216,13 +214,13 @@ fn import(g: &Global, name: &str, from: &Path) -> Result<(), String> {
     let m = manifest::parse(&text, &file)?;
     for (section, deps) in [("deps", &m.deps), ("dev_deps", &m.dev_deps)] {
         for d in deps {
-            if let Source::Path(p) = &d.source {
-                if Path::new(p).is_relative() {
-                    let abs = nabic_core::real_path(src_dir.join(p))
-                        .map_err(|e| format!("dependency `{}`: {p}: {e}", d.name))?;
-                    let s = Source::Path(abs.display().to_string());
-                    text = manifest::set_dep(&text, &file, section, &d.name, &s.to_nabi())?;
-                }
+            if let Source::Path(p) = &d.source
+                && Path::new(p).is_relative()
+            {
+                let abs = nabic_core::real_path(src_dir.join(p))
+                    .map_err(|e| format!("dependency `{}`: {p}: {e}", d.name))?;
+                let s = Source::Path(abs.display().to_string());
+                text = manifest::set_dep(&text, &file, section, &d.name, &s.to_nabi())?;
             }
         }
     }

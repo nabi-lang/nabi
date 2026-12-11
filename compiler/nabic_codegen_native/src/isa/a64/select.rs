@@ -46,7 +46,7 @@ impl Em<'_> {
             Inst::Label(l) => {
                 self.flush(None);
                 if self.heads.get(*l as usize) == Some(&true) {
-                    while (self.start as usize / 4 + self.pos()) % 4 != 0 {
+                    while !(self.start as usize / 4 + self.pos()).is_multiple_of(4) {
                         self.a.push(enc::nop());
                     }
                 }
@@ -357,10 +357,10 @@ impl Em<'_> {
                 // the only reader, nothing else is left to do.
                 if matches!(next, Some(Inst::Br { c: V::M(m), .. }) if m == dst) {
                     self.flags = Some(cond);
-                    if let Mem::Frame(s, o) = dst {
-                        if self.waits.get(&(*s, *o)) == Some(&(1, 1)) {
-                            return;
-                        }
+                    if let Mem::Frame(s, o) = dst
+                        && self.waits.get(&(*s, *o)) == Some(&(1, 1))
+                    {
+                        return;
                     }
                 }
                 let rd = self.dst_x(*dst).unwrap_or_else(|| self.pick(&POOL, &[]));

@@ -398,11 +398,7 @@ impl Walk<'_> {
         for s in &b.stmts {
             self.stmt(st, s);
         }
-        let out = b
-            .trailing
-            .as_ref()
-            .map(|t| self.expr(st, t))
-            .unwrap_or_default();
+        let out = b.trailing.as_ref().map_or_default(|t| self.expr(st, t));
         if labeled {
             let (_, brk, _) = self.loops.pop().expect("block pushed");
             *st = join(st.take(), brk);
@@ -422,10 +418,10 @@ impl Walk<'_> {
         if ty.as_ref().is_some_and(|t| self.holds_view(t)) && !o.is_empty() {
             s.owners.insert(local, o);
         }
-        if ty.as_ref().is_some_and(|t| self.is_list(t)) {
-            if let Some(r) = Self::list_root(s, init).filter(|r| *r != local) {
-                s.alias.insert(local, r);
-            }
+        if ty.as_ref().is_some_and(|t| self.is_list(t))
+            && let Some(r) = Self::list_root(s, init).filter(|r| *r != local)
+        {
+            s.alias.insert(local, r);
         }
     }
 

@@ -434,9 +434,8 @@ mod tests {
     }
 
     /// A hot build calls its own function through a slot too.
-    // COFF: the module's own `X` is left undefined there.
     #[test]
-    #[cfg_attr(windows, ignore)]
+    #[cfg_attr(windows, ignore = "COFF: the module's own `X` is left undefined there")]
     fn a_hot_plugin_calls_itself_through_a_slot() {
         reach(true);
     }
@@ -490,7 +489,11 @@ mod tests {
             assert_eq!(names, [(&b"_Yh_counter"[..], sym::DATA), callee]);
             let exports: &[Export] = std::slice::from_raw_parts(m.exports.ptr, m.exports.len);
             *imports[0].slot = (&raw const COUNTER) as usize;
-            *imports[1].slot = if hot { exports[2].addr } else { inc as usize };
+            *imports[1].slot = if hot {
+                exports[2].addr
+            } else {
+                inc as *const () as usize
+            };
             let call: extern "C" fn(i64) -> i64 = std::mem::transmute(exports[0].addr);
             let load: extern "C" fn() -> i64 = std::mem::transmute(exports[1].addr);
             assert_eq!(call(6), 7);

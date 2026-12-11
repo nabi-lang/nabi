@@ -200,7 +200,7 @@ impl Sc {
 
     /// Random bits of a value: floats normal and finite, so no x87 move
     /// changes them.
-    fn bits(self, rng: &mut Rng) -> u64 {
+    const fn bits(self, rng: &mut Rng) -> u64 {
         let r = rng.next();
         match self {
             Self::I(64, _) => r,
@@ -396,7 +396,7 @@ impl Gen {
         })
     }
 
-    fn vector(&mut self) -> Ty {
+    const fn vector(&mut self) -> Ty {
         let (e, n) = *self.rng.pick(&[
             (Sc::F32, 4),
             (Sc::F32, 2),
@@ -925,7 +925,7 @@ fn c_leaf(var: &str, l: &Leaf) -> String {
 fn c_set(var: &str, v: &Val, out: &mut String) {
     let _ = writeln!(out, "    zero(&{var}, sizeof {var});");
     for l in &v.0 {
-        let lane = l.lane.map(|k| format!("[{k}]")).unwrap_or_default();
+        let lane = l.lane.map_or_default(|k| format!("[{k}]"));
         let _ = writeln!(out, "    {var}{}{lane} = {};", l.path, l.sc.c_lit(l.bits));
     }
 }
@@ -1010,10 +1010,10 @@ fn program(g: &mut Gen, cases: &[Case]) -> (String, String) {
     let mut vecs: Vec<(Sc, u32)> = Vec::new();
     for case in cases {
         for t in case.params.iter().chain(&case.ret) {
-            if let Ty::Vec(e, k) = t {
-                if !vecs.contains(&(*e, *k)) {
-                    vecs.push((*e, *k));
-                }
+            if let Ty::Vec(e, k) = t
+                && !vecs.contains(&(*e, *k))
+            {
+                vecs.push((*e, *k));
             }
         }
     }
@@ -1080,7 +1080,10 @@ fn program(g: &mut Gen, cases: &[Case]) -> (String, String) {
         let want = args.iter().fold(FNV, |h, v| v.sum(h));
         let want = extra.iter().fold(want, |h, l| mix(h, l.bits));
         let sys = if case.system { "SYS " } else { "" };
-        let c_ret = case.ret.as_ref().map_or("void".to_owned(), |t| names.c(t));
+        let c_ret = case
+            .ret
+            .as_ref()
+            .map_or_else(|| "void".to_owned(), |t| names.c(t));
         let n_ret = case
             .ret
             .as_ref()

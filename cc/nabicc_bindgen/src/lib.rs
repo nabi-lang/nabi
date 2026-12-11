@@ -1073,11 +1073,11 @@ impl Gen<'_> {
             let ft = f.ty.ty;
             // A field of an unnamed struct, union or enum type names it.
             let peeled = self.peel(ft);
-            if let Some(tag) = self.tag_of(peeled) {
-                if self.tag_name(tag).is_none() {
-                    self.anon
-                        .insert(tag, format!("{name}_{}", field.trim_start_matches('_')));
-                }
+            if let Some(tag) = self.tag_of(peeled)
+                && self.tag_name(tag).is_none()
+            {
+                self.anon
+                    .insert(tag, format!("{name}_{}", field.trim_start_matches('_')));
             }
             let ty = self
                 .ty(ft)

@@ -359,7 +359,7 @@ pub(crate) fn text(w: u32, f: F, at: i64, l: &Listing<'_>) -> String {
             let esize = if bits(w, 7, 1) == 1 {
                 64
             } else {
-                1 << (31 - imm6.leading_zeros())
+                1 << imm6.ilog2()
             };
             let (mn, n) = if bits(w, 8, 4) == 5 {
                 ("vshl.i", imm6 % esize)

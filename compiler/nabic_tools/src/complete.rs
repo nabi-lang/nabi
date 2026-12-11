@@ -182,7 +182,7 @@ pub fn complete_with(
             }
         }
         let a = checked(good, &mut fresh, &compile, &blank);
-        let scope = a.map(Analysis::scope_items).unwrap_or_default();
+        let scope = a.map_or_default(Analysis::scope_items);
         for (name, path) in scope.into_iter().filter(|(n, _)| n.starts_with(partial)) {
             let item = a.and_then(|a| a.item_by_path(&path));
             let kind = item
@@ -201,11 +201,12 @@ pub fn complete_with(
             let t = before.trim_start();
             t.starts_with("use ") || t.starts_with("pub use ")
         };
-        if let (Some(a), Some(open)) = (a, open) {
-            if partial.chars().count() >= IMPORT_PREFIX && !in_use {
-                for c in imports(a, key, partial, open) {
-                    push(c);
-                }
+        if let (Some(a), Some(open)) = (a, open)
+            && partial.chars().count() >= IMPORT_PREFIX
+            && !in_use
+        {
+            for c in imports(a, key, partial, open) {
+                push(c);
             }
         }
     }
@@ -537,12 +538,12 @@ fn list_members(a: &Analysis, ty: &HirTy, push: &mut impl FnMut(Candidate)) {
     }
     // No source (a prebuilt dependency's type): its HIR.
     let hidden = a.hidden_spans();
-    if let HirTy::Struct(id) = ty {
-        if let Some(s) = hir.structs.iter().find(|s| s.id == *id) {
-            for f in &s.fields {
-                let detail = ty_name(hir, &f.ty);
-                push(Candidate::new(&f.name, FIELD, detail, Origin::Item));
-            }
+    if let HirTy::Struct(id) = ty
+        && let Some(s) = hir.structs.iter().find(|s| s.id == *id)
+    {
+        for f in &s.fields {
+            let detail = ty_name(hir, &f.ty);
+            push(Candidate::new(&f.name, FIELD, detail, Origin::Item));
         }
     }
     for f in &hir.functions {
@@ -666,19 +667,18 @@ fn path_completions(
         c.params(Some(hir_params(a, f, false)))
     };
     for f in hir.functions.iter().filter(|f| shown(&f.name, f.span)) {
-        if let Some((key, method)) = f.name.split_once("__") {
-            if keys
+        if let Some((key, method)) = f.name.split_once("__")
+            && keys
                 .iter()
                 .any(|k| k == key || Some(k.as_str()) == key.rsplit("::").next())
-            {
-                push(assoc(short_name(method), f));
-            }
+        {
+            push(assoc(short_name(method), f));
         }
         // A dependency's method: `<module>::<Type>.<method>`.
-        if let Some((ty, _)) = f.name.rsplit("::").next().and_then(|l| l.split_once('.')) {
-            if ty == last {
-                push(assoc(short_name(&f.name), f));
-            }
+        if let Some((ty, _)) = f.name.rsplit("::").next().and_then(|l| l.split_once('.'))
+            && ty == last
+        {
+            push(assoc(short_name(&f.name), f));
         }
     }
 }

@@ -433,9 +433,18 @@ fn rethrows_desugars_to_error_generics() {
 #[test]
 fn untyped_throws_parses() {
     // `throws` alone = `throws (any Error)`; HIR resolves the marker.
-    assert!(diags_of("fn f() throws -> i32 { 1 }").is_empty());
-    assert!(diags_of("fn g(h: fn() throws -> i32) -> i32 { 1 }").is_empty());
-    assert!(diags_of("fn g(h: fn() throws (E) -> i32) -> i32 { 1 }").is_empty());
+    assert_eq!(
+        diags_of("fn f() throws -> i32 { 1 }"),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        diags_of("fn g(h: fn() throws -> i32) -> i32 { 1 }"),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        diags_of("fn g(h: fn() throws (E) -> i32) -> i32 { 1 }"),
+        [] as [std::string::String; 0]
+    );
 }
 
 /// All lexer + parser diagnostics for `src` (arith precedence table).
@@ -662,6 +671,8 @@ fn open_ranges() {
 }
 
 #[test]
+// Nabi source: its f-string holes are Nabi's, not Rust's.
+#[allow(clippy::literal_string_with_formatting_args)]
 fn unsafe_raw_strings_and_unsupported_forms() {
     let p = parse(
         r##"unsafe fn f() { let s = r#"a"b"#; unsafe { g(); } } extern "C" { unsafe fn h(); }"##,
@@ -677,8 +688,14 @@ fn unsafe_raw_strings_and_unsupported_forms() {
         "modifiers go in the order `unsafe async yield`",
     );
     // Specs are read by HIR (by the hole's type); `e` and `${..}` parse.
-    assert!(diags_of(r#"fn f() { let s = f"x = {x :e} {y:.${p}}"; }"#).is_empty());
-    assert!(diags_of("fn f() { using x = g(), y = h(x) { x } }").is_empty());
+    assert_eq!(
+        diags_of(r#"fn f() { let s = f"x = {x :e} {y:.${p}}"; }"#),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        diags_of("fn f() { using x = g(), y = h(x) { x } }"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

@@ -104,7 +104,7 @@ pub fn componentize(
         .transpose()?;
     let gc_mod = gc_bytes.as_deref().map(Module::parse).transpose()?;
 
-    let root_exports = program.map(|w| w.root_exports).unwrap_or_default();
+    let root_exports = program.map_or_default(|w| w.root_exports);
     let mut e = Enc::new(&m, &groups, unit, exported, root_exports);
     e.root_own = own;
     e.main_exports = main.exports.iter().map(|x| x.name.clone()).collect();
@@ -777,10 +777,10 @@ impl<'a> Enc<'a> {
             let find = |f: &str| groups.func(m, g, f).cloned();
             return self.export_builtin(name, &find, Some(g));
         }
-        if module == ROOT {
-            if let Some(op) = intrinsic(name) {
-                return op;
-            }
+        if module == ROOT
+            && let Some(op) = intrinsic(name)
+        {
+            return op;
         }
         let g = self
             .g

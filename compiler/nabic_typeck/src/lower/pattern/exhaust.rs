@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::lower::pattern::*;
+use std::fmt::Write as _;
 
 /// Enum variants / sum variants fully covered by `p`.
 pub(crate) fn covered_variants(p: &HirPattern, out: &mut Vec<u32>) {
@@ -98,8 +99,8 @@ pub(crate) fn int_point(v: &ConstVal) -> Option<i128> {
 #[derive(Clone, Debug)]
 pub(crate) enum Pat {
     Wild,
-    C(Ctor, Vec<Pat>),
-    Or(Vec<Pat>),
+    C(Ctor, Vec<Self>),
+    Or(Vec<Self>),
 }
 
 pub(crate) fn simplify(ctx: &LowerCtx<'_>, p: &HirPattern) -> Pat {
@@ -728,7 +729,7 @@ pub(crate) fn add_arms_fix(ctx: &LowerCtx<'_>, arms: &[String]) {
     }
     let mut body = String::new();
     for a in arms {
-        body.push_str(&format!("    {a} => panic(\"todo\"),\n{indent}"));
+        let _ = write!(body, "    {a} => panic(\"todo\"),\n{indent}");
     }
     let title = if arms == ["_"] {
         "add a `_` arm"

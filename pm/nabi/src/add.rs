@@ -70,14 +70,13 @@ pub fn parse_deps(args: &[String], cmd: &str) -> Result<(Vec<Dep>, bool), String
             .map(|_| "--path <dir>")
             .or_else(|| git.as_ref().map(|_| "--git <url>")),
         names.as_slice(),
-    ) {
-        if !rest.is_empty() {
-            return Err(format!(
-                "`{flag}` is one package's source, and {} packages are named: give it one, \
+    ) && !rest.is_empty()
+    {
+        return Err(format!(
+            "`{flag}` is one package's source, and {} packages are named: give it one, \
                  as `nabi {cmd} {first} {flag}`, and the others in a command of their own",
-                names.len(),
-            ));
-        }
+            names.len(),
+        ));
     }
     // `nabi install --path / --git` may leave the name to the package.
     if names.is_empty() {

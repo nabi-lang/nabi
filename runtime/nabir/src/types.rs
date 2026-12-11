@@ -21,7 +21,7 @@ struct Reg {
     keys: *const TagKey,
     tags: *const u32,
     nt: usize,
-    next: *mut Reg,
+    next: *mut Self,
 }
 
 /// Open-addressed tables over every registration.
@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(tags[0], 77);
         assert_ne!(tags[1], NO_TAG);
         assert_eq!(nabi_types_by_tag(77), ptr::from_ref(a));
-        assert_eq!(nabi_types_by_tag(77 | ANY_BOXED), ptr::from_ref(a));
+        assert_eq!(nabi_types_by_tag(tags[0] | ANY_BOXED), ptr::from_ref(a));
         assert_eq!(nabi_types_by_tag(tags[1]), ptr::from_ref(b));
         // SAFETY: a live string.
         assert_eq!(

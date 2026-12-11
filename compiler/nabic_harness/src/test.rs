@@ -402,14 +402,18 @@ fn wait(mut child: Child, timeout: Option<Duration>) -> std::io::Result<Waited> 
     };
     let Some(limit) = timeout else {
         let status = child.wait()?;
-        readers.into_iter().for_each(|r| drop(r.join()));
+        for r in readers {
+            drop(r.join());
+        }
         return Ok((Some(status), take(&buf)));
     };
     let start = Instant::now();
     let mut nap = Duration::from_micros(100);
     loop {
         if let Some(status) = child.try_wait()? {
-            readers.into_iter().for_each(|r| drop(r.join()));
+            for r in readers {
+                drop(r.join());
+            }
             return Ok((Some(status), take(&buf)));
         }
         if start.elapsed() >= limit {

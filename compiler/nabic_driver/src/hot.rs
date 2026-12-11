@@ -592,12 +592,12 @@ mod tests {
     #[test]
     fn fields_added_need_a_default() {
         let old = [field("hp", "i32", false)];
-        assert!(
+        assert_eq!(
             run(
                 &old,
                 &[field("hp", "i32", false), field("mana", "i32", true)]
-            )
-            .is_empty()
+            ),
+            [] as [(std::string::String, std::string::String); 0]
         );
         let e = run(
             &old,
@@ -611,8 +611,14 @@ mod tests {
     #[test]
     fn removed_and_reordered_fields_are_fine() {
         let old = [field("a", "i32", false), field("b", "str", false)];
-        assert!(run(&old, &[field("b", "str", false)]).is_empty());
-        assert!(run(&old, &[field("b", "str", false), field("a", "i32", false)]).is_empty());
+        assert_eq!(
+            run(&old, &[field("b", "str", false)]),
+            [] as [(std::string::String, std::string::String); 0]
+        );
+        assert_eq!(
+            run(&old, &[field("b", "str", false), field("a", "i32", false)]),
+            [] as [(std::string::String, std::string::String); 0]
+        );
     }
 
     #[test]
@@ -627,7 +633,10 @@ mod tests {
     fn renamed_from_names_an_old_field() {
         let mut health = field("health", "i32", false);
         health.renamed_from = "hp".into();
-        assert!(run(&[field("hp", "i32", false)], &[health.clone()]).is_empty());
+        assert_eq!(
+            run(&[field("hp", "i32", false)], &[health.clone()]),
+            [] as [(std::string::String, std::string::String); 0]
+        );
         health.renamed_from = "hpp".into();
         let e = run(&[field("hp", "i32", false)], &[health]);
         assert_eq!(e.len(), 1);

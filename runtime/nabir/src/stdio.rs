@@ -202,7 +202,7 @@ fn nap() {
     let mut ts: libc::timespec = unsafe { core::mem::zeroed() };
     ts.tv_nsec = 1_000_000;
     // SAFETY: `nanosleep` is async-signal-safe; `ts` is valid.
-    unsafe { libc::nanosleep(&ts, ptr::null_mut()) };
+    unsafe { libc::nanosleep(&raw const ts, ptr::null_mut()) };
 }
 
 #[cfg(windows)]

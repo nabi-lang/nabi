@@ -5,7 +5,7 @@
 use nabic_core::term::{self, Role, Stream};
 use std::io::{IsTerminal, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, channel};
 
 /// A key the session acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,10 +154,7 @@ impl Keys {
 
     /// The next key typed, if any.
     pub(crate) fn poll(&self) -> Option<Key> {
-        match self.rx.try_recv() {
-            Ok(k) => Some(k),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
-        }
+        self.rx.try_recv().ok()
     }
 }
 

@@ -113,9 +113,9 @@ pub extern "C" fn nabi_os_stat(dir: i32, path: NabiStr, follow: i32, fd: i32, ou
     // SAFETY: `path` is a C string; `st` is writable.
     let (r, e) = native(|| unsafe {
         if fd >= 0 {
-            libc::fstat(fd, &mut st)
+            libc::fstat(fd, &raw mut st)
         } else {
-            libc::fstatat(at(dir), cs(path).p(), &mut st, flags)
+            libc::fstatat(at(dir), cs(path).p(), &raw mut st, flags)
         }
     });
     if r < 0 {

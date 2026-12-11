@@ -203,10 +203,10 @@ fn drop_entries(items: &mut Vec<Item>) {
     items
         .retain(|i| !matches!(i, Item::Fn(f) if f.attrs.iter().any(|a| a.name() == "export_name")));
     for i in items {
-        if let Item::Mod(m) = i {
-            if let Some(items) = m.items.as_mut() {
-                drop_entries(items);
-            }
+        if let Item::Mod(m) = i
+            && let Some(items) = m.items.as_mut()
+        {
+            drop_entries(items);
         }
     }
 }

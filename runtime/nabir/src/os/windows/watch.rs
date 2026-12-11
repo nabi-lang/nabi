@@ -101,10 +101,10 @@ impl Watch {
 
     fn read(&mut self, buf: *mut u8, off: usize, len: usize, timeout_ms: i32) -> isize {
         if self.events.is_empty() {
-            if !self.armed {
-                if let Err(e) = self.arm() {
-                    return e as isize;
-                }
+            if !self.armed
+                && let Err(e) = self.arm()
+            {
+                return e as isize;
             }
             let hs = [self.ov.hEvent, self.stop];
             let ms = if timeout_ms < 0 {
@@ -117,7 +117,8 @@ impl Watch {
             if r == win::WAIT_OBJECT_0 {
                 let mut n = 0;
                 // SAFETY: our finished request.
-                let ok = unsafe { win::GetOverlappedResult(self.dir, &raw mut self.ov, &mut n, 0) };
+                let ok =
+                    unsafe { win::GetOverlappedResult(self.dir, &raw mut self.ov, &raw mut n, 0) };
                 self.armed = false;
                 if ok == 0 {
                     let e = errno();
@@ -143,7 +144,7 @@ impl Watch {
             if self.armed {
                 win::CancelIoEx(self.dir, &raw mut self.ov);
                 let mut n = 0;
-                win::GetOverlappedResult(self.dir, &raw mut self.ov, &mut n, 1);
+                win::GetOverlappedResult(self.dir, &raw mut self.ov, &raw mut n, 1);
             }
             win::CloseHandle(self.dir);
             win::CloseHandle(self.ov.hEvent);

@@ -147,7 +147,9 @@ impl Parser<'_> {
                 PatternKind::Tuple(ps)
                 | PatternKind::Slice(ps)
                 | PatternKind::EnumVariant { args: ps, .. } => {
-                    ps.iter().for_each(|p| binders(p, out));
+                    for p in ps {
+                        binders(p, out);
+                    }
                 }
                 PatternKind::Or(ps) => {
                     if let Some(p) = ps.first() {

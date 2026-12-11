@@ -259,13 +259,12 @@ impl Em<'_> {
             if self.fuse(mask, dst, next) {
                 return;
             }
-            match self.dst_x(dst) {
+            if let Some(d) = self.dst_x(dst) {
                 // 0 or 1: already zero-extended.
-                Some(d) => self.set_cc(d, mask),
-                None => {
-                    self.set_cc(self.x, mask);
-                    self.st(self.x, dst, K::I8);
-                }
+                self.set_cc(d, mask);
+            } else {
+                self.set_cc(self.x, mask);
+                self.st(self.x, dst, K::I8);
             }
             return;
         }

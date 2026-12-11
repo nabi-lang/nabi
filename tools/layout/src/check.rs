@@ -310,9 +310,9 @@ impl Checker<'_> {
             }
             last_rank = Some(r);
             if let Some((pr, pel)) = prev {
-                let gap = pel + 1..sl;
+                let mut gap = pel + 1..sl;
                 let blanks: Vec<usize> = gap.clone().filter(|&l| self.blank(l)).collect();
-                if let Some(c) = gap.clone().find(|&l| self.plain_comment(l)) {
+                if let Some(c) = gap.find(|&l| self.plain_comment(l)) {
                     self.add('D', c, &format!("{pre}comment-in-header"), String::new());
                 }
                 if pr == r && !blanks.is_empty() {

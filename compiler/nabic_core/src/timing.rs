@@ -7,6 +7,7 @@
 //! over threads sum each thread's time, so they may exceed their parent.
 
 use crate::Pass;
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -189,22 +190,24 @@ pub fn report() -> Option<String> {
     for r in &rows {
         let depth = r.path.len().saturating_sub(1);
         let name = r.path.last().map_or("", String::as_str);
-        out.push_str(&format!(
-            "time: {:>10.1} {:>8} {:>7}  {:depth$}{name}\n",
+        let _ = writeln!(
+            out,
+            "time: {:>10.1} {:>8} {:>7}  {:depth$}{name}",
             r.wall.as_secs_f64() * 1e3,
             mib(r.rss),
             r.calls,
             "",
             depth = depth * 2,
-        ));
+        );
     }
     if let Some(s) = START.get() {
-        out.push_str(&format!(
-            "time: {:>10.1} {:>8} {:>7}  total\n",
+        let _ = writeln!(
+            out,
+            "time: {:>10.1} {:>8} {:>7}  total",
             s.elapsed().as_secs_f64() * 1e3,
             mib(peak_rss()),
             ""
-        ));
+        );
     }
     Some(out)
 }

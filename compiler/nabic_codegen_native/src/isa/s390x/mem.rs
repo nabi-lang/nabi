@@ -48,10 +48,10 @@ impl Em<'_> {
     /// The register holding `v` when it reads as `k` extended by `signed`
     /// (a narrow part is held zero-extended), else `v` loaded into `tmp`.
     pub(crate) fn reg(&mut self, v: V, k: K, signed: bool, tmp: u8) -> u8 {
-        if let V::M(m) = v {
-            if let Some(r) = self.dst_x(m).filter(|_| !signed || int_k(k).bits() >= 64) {
-                return r;
-            }
+        if let V::M(m) = v
+            && let Some(r) = self.dst_x(m).filter(|_| !signed || int_k(k).bits() >= 64)
+        {
+            return r;
         }
         self.ld(tmp, v, k, signed);
         tmp

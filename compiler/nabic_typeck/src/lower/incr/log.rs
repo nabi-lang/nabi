@@ -389,10 +389,10 @@ pub(crate) struct Rec {
 /// names what was read, `answer` makes the log entry.
 pub fn log(key: impl FnOnce() -> String, answer: impl FnOnce() -> Lookup) {
     REC.with(|r| {
-        if let Some(rec) = r.borrow_mut().as_mut() {
-            if rec.seen.insert(key()) {
-                rec.lookups.push(answer());
-            }
+        if let Some(rec) = r.borrow_mut().as_mut()
+            && rec.seen.insert(key())
+        {
+            rec.lookups.push(answer());
         }
     });
 }

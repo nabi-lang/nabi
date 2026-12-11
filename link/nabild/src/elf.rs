@@ -18,6 +18,7 @@ use dso::Dso;
 use nabic_core::{HashMap, HashSet};
 use object::{ObjFile, SectKind};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -761,10 +762,10 @@ pub fn link_with(
     if !l.errors.is_empty() {
         return Err(l.errors.join("\n"));
     }
-    if o.dynamic() {
-        if let Some(ld) = o.loader.as_ref().or(o.interp.as_ref()) {
-            l.loader_tls_get_addr(ld);
-        }
+    if o.dynamic()
+        && let Some(ld) = o.loader.as_ref().or(o.interp.as_ref())
+    {
+        l.loader_tls_get_addr(ld);
     }
     let keep = match plugin {
         Some((p, glue)) => crate::plugin::prepare(&mut l, p, glue)?,
@@ -1171,10 +1172,10 @@ fn check_undefined(l: &Link, o: &Options) -> Result<(), String> {
             continue;
         }
         for r in &a.relocs {
-            if let Some(id) = undef(r.target) {
-                if seen.insert(id) {
-                    bad.push((id, a.file));
-                }
+            if let Some(id) = undef(r.target)
+                && seen.insert(id)
+            {
+                bad.push((id, a.file));
             }
         }
     }
@@ -1201,13 +1202,14 @@ fn check_undefined(l: &Link, o: &Options) -> Result<(), String> {
         } else {
             l.file_name(*fi)
         };
-        msg.push_str(&format!(
+        let _ = write!(
+            msg,
             "undefined symbol: {}\n>>> referenced by {by}",
             l.syms.get(*id).name
-        ));
+        );
     }
     if bad.len() > 20 {
-        msg.push_str(&format!("\n>>> and {} more", bad.len() - 20));
+        let _ = write!(msg, "\n>>> and {} more", bad.len() - 20);
     }
     Err(msg)
 }

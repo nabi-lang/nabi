@@ -419,10 +419,8 @@ impl Plan {
     pub fn got_targets(&self, link: &Link) -> Vec<Target> {
         let mut v = self.personalities.clone();
         for &(cie, i, _) in &self.eh {
-            if cie {
-                if let Some((_, t, true)) = link.cies[i as usize].personality {
-                    v.push(t);
-                }
+            if cie && let Some((_, t, true)) = link.cies[i as usize].personality {
+                v.push(t);
             }
         }
         v

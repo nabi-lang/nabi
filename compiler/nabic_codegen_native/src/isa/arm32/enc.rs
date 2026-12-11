@@ -750,7 +750,7 @@ impl Asm {
 
     /// The index of the next word.
     #[must_use]
-    pub fn pos(&self) -> usize {
+    pub const fn pos(&self) -> usize {
         self.code.len()
     }
 

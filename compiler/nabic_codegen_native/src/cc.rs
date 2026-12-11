@@ -355,7 +355,7 @@ pub fn coerced(c: &CType, pw: u32) -> Shape {
     }
 }
 
-/// Per leaf of [`coerced`]`(c)`: a half (`CScalar::F16`), which moves
+/// Per leaf of `coerced(c)` ([`coerced`]): a half (`CScalar::F16`), which moves
 /// through four bytes of its own.
 #[must_use]
 pub fn half_leaves(c: &CType) -> Vec<bool> {

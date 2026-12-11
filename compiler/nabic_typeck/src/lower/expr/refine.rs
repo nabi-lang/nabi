@@ -416,6 +416,8 @@ pub(crate) fn eq_on_type(
 
 /// `if` over type tests that fail in this instance: the branch is never
 /// lowered (it may be ill-typed for this type); `Err` gives `cond` back.
+// Err hands an expression back, as large as Ok.
+#[allow(clippy::result_large_err)]
 pub(crate) fn skip_then(
     ctx: &mut LowerCtx<'_>,
     tests: Option<&TestShape>,
@@ -456,7 +458,7 @@ pub(crate) fn then_under_tests(
         Some(TestShape::And(ts, _)) => refine(ctx, ts),
         _ => None,
     };
-    let by = refined.as_ref().map(|r| r.by.clone()).unwrap_or_default();
+    let by = refined.as_ref().map_or_default(|r| r.by.clone());
     let swapped = expected
         .filter(|_| refined.is_some())
         .map(|t| swap_params(ctx, t, &by));
@@ -470,10 +472,10 @@ pub(crate) fn then_under_tests(
         }
         unrefine(ctx, r);
         // The branch's `X` value is the slot's `T`.
-        if let (Some(e), Some(t)) = (expected, then_h.trailing.as_mut()) {
-            if swapped.as_ref() == Some(&t.ty) {
-                t.ty = e.clone();
-            }
+        if let (Some(e), Some(t)) = (expected, then_h.trailing.as_mut())
+            && swapped.as_ref() == Some(&t.ty)
+        {
+            t.ty = e.clone();
         }
     }
     match tests {
@@ -554,9 +556,10 @@ pub(crate) fn else_under_tests(
              bound (`{name}: num::One`) and write `{name}::one()`"
         ),
     );
-    if let Some(t) = then_h.trailing.as_mut() {
-        if t.ty != else_h.ty && swap_params(ctx, &else_h.ty, by) == t.ty {
-            t.ty = else_h.ty.clone();
-        }
+    if let Some(t) = then_h.trailing.as_mut()
+        && t.ty != else_h.ty
+        && swap_params(ctx, &else_h.ty, by) == t.ty
+    {
+        t.ty = else_h.ty.clone();
     }
 }

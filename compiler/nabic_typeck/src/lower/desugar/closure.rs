@@ -173,11 +173,12 @@ pub(crate) fn lower_closure_expr(
     }
     // An expected `fn(..) throws (E) -> T`: the body's value is a `T`; an
     // unknown `E` (a `rethrows` parameter) is inferred like no `E`.
-    let mut expected_err = None;
-    if let Some(HirTy::Throws { ok, err }) = expected_ret.clone() {
+    let expected_err = if let Some(HirTy::Throws { ok, err }) = expected_ret.clone() {
         expected_ret = Some(*ok);
-        expected_err = Some(*err).filter(|e| *e != HirTy::Unknown);
-    }
+        Some(*err).filter(|e| *e != HirTy::Unknown)
+    } else {
+        None
+    };
     let declared_ret = ret_ty.map(|t| ctx.resolve_ast_ty(t));
     // `return` inside the closure targets the closure: its declared (or
     // expected) return type, else the first `return` value's type.
@@ -456,10 +457,11 @@ pub(crate) fn closure_ctx<'a>(
                 let t = ctx.resolve_ast_ty(t);
                 // `apply(2, |x: i32| x + 1)`: the annotation fixes the
                 // slot's open literal.
-                if let Some(e) = expected_param_tys.as_ref().and_then(|v| v.get(pi)) {
-                    if crate::lower::infer::active(ctx) && crate::lower::infer::has_var(ctx, e) {
-                        crate::lower::infer::unify(ctx, e, &t);
-                    }
+                if let Some(e) = expected_param_tys.as_ref().and_then(|v| v.get(pi))
+                    && crate::lower::infer::active(ctx)
+                    && crate::lower::infer::has_var(ctx, e)
+                {
+                    crate::lower::infer::unify(ctx, e, &t);
                 }
                 t
             }

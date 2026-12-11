@@ -316,6 +316,8 @@ pub struct LitCand {
 
 /// A handler argument: one capture, or a repetition's items (a
 /// variadic `...T` parameter's arguments, else one array argument).
+// An AST node, built once and moved: boxing would cost an allocation each.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum LitArg {
     One(Expr),
@@ -522,6 +524,8 @@ pub enum ExprKind {
     FString(Vec<FStringPart>),
 }
 
+// An AST node, built once and moved: boxing would cost an allocation each.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum FStringPart {
     /// Literal text as written (escapes not yet decoded, `{{` / `}}`
@@ -536,6 +540,8 @@ pub enum FStringPart {
 
 /// A piece of a format spec: text (`$$` folded to `$`) or a dynamic
 /// `${expr}`.
+// An AST node, built once and moved: boxing would cost an allocation each.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum SpecPiece {
     Text(String),
@@ -813,6 +819,8 @@ pub struct EnumVariant {
     pub span: Span,
 }
 
+// An AST node, built once and moved: boxing would cost an allocation each.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum EnumVariantKind {
     Unit,

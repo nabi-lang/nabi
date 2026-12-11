@@ -44,7 +44,7 @@ pub(crate) fn find(index: &[u8], name: &[u8]) -> Option<(usize, usize)> {
     if name.is_empty() || name.len() > NAME {
         return None;
     }
-    index.chunks_exact(ENTRY).find_map(|e| {
+    index.as_chunks::<ENTRY>().0.iter().find_map(|e| {
         let n = &e[..NAME];
         let end = n.iter().position(|&b| b == 0).unwrap_or(NAME);
         (&n[..end] == name).then(|| (be(&e[NAME..NAME + 4]), be(&e[NAME + 4..NAME + 8])))

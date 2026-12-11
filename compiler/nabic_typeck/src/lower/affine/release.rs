@@ -100,11 +100,11 @@ pub(crate) fn owe_lets(ctx: &mut LowerCtx<'_>, stmts: &mut Vec<HirStmt>, from: u
             _ => None,
         };
         i += 1;
-        if let Some((local, ty)) = bound {
-            if let Some(s) = owe(ctx, local, &ty) {
-                stmts.insert(i, s);
-                i += 1;
-            }
+        if let Some((local, ty)) = bound
+            && let Some(s) = owe(ctx, local, &ty)
+        {
+            stmts.insert(i, s);
+            i += 1;
         }
     }
 }

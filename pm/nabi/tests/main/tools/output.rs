@@ -67,7 +67,7 @@ pub(crate) fn closed_output(args: &[&str], out: bool, input: &str) -> Closed {
     // nabic may be gone before it read everything.
     drop(child.stdin.take().unwrap().write_all(input.as_bytes()));
     let status = child.wait().unwrap();
-    let other = kept.map(|t| t.join().unwrap()).unwrap_or_default();
+    let other = kept.map_or_default(|t| t.join().unwrap());
     Closed { status, other }
 }
 

@@ -333,27 +333,27 @@ pub const extern "C" fn nabi_thread_spawn(_f: NabiFn, _stack_size: usize, _id: u
     0
 }
 
-/// An OS thread running [`run`]`(start)`: its join handle, or 0.
+/// An OS thread running `run(start)` ([`run`]): its join handle, or 0.
 #[cfg(any(unix, nabi_wasi_threads))]
 fn spawn_os(start: *mut Start, stack_size: usize) -> usize {
     // SAFETY: the attr / thread calls get valid out-pointers.
     unsafe {
         let mut attr: libc::pthread_attr_t = core::mem::zeroed();
-        libc::pthread_attr_init(&mut attr);
+        libc::pthread_attr_init(&raw mut attr);
         let size = if stack_size == 0 {
             DEFAULT_STACK
         } else {
             stack_size.max(STACK_MIN)
         };
-        libc::pthread_attr_setstacksize(&mut attr, size);
+        libc::pthread_attr_setstacksize(&raw mut attr, size);
         let mut tid: libc::pthread_t = core::mem::zeroed();
-        let rc = libc::pthread_create(&mut tid, &attr, thread_main, start.cast());
-        libc::pthread_attr_destroy(&mut attr);
+        let rc = libc::pthread_create(&raw mut tid, &raw const attr, thread_main, start.cast());
+        libc::pthread_attr_destroy(&raw mut attr);
         if rc != 0 { 0 } else { tid as usize }
     }
 }
 
-/// An OS thread running [`run`]`(start)`: its handle, or 0.
+/// An OS thread running `run(start)` ([`run`]): its handle, or 0.
 #[cfg(windows)]
 fn spawn_os(start: *mut Start, stack_size: usize) -> usize {
     let size = if stack_size == 0 {
@@ -486,7 +486,7 @@ fn sleep(ns: i64) {
     ts.tv_sec = (ns / 1_000_000_000) as _;
     ts.tv_nsec = (ns % 1_000_000_000) as _;
     // SAFETY: `ts` is valid for read and write (remaining time).
-    while unsafe { libc::nanosleep(&ts, &mut ts) } != 0 {}
+    while unsafe { libc::nanosleep(&raw const ts, &raw mut ts) } != 0 {}
 }
 
 /// A high-resolution waitable timer (`Sleep` rounds to the system tick).
@@ -505,7 +505,7 @@ fn sleep(ns: i64) {
             nabir_common::fatal(b"nabi runtime: CreateWaitableTimerExW failed");
         }
         let due = -((ns + 99) / 100).max(1);
-        win::SetWaitableTimer(t, &due, 0, ptr::null_mut(), ptr::null_mut(), 0);
+        win::SetWaitableTimer(t, &raw const due, 0, ptr::null_mut(), ptr::null_mut(), 0);
         win::WaitForSingleObject(t, win::INFINITE);
         win::CloseHandle(t);
     }
@@ -582,7 +582,7 @@ struct Waiter {
     cond: sys::Cond,
     /// Unlinked by a waker (under the bucket lock).
     woken: bool,
-    next: *mut Waiter,
+    next: *mut Self,
 }
 
 #[cfg(not(nabi_solo))]
@@ -823,7 +823,7 @@ pub extern "C" fn nabi_sync_wake_one(buf: *mut u8, index: usize) {
 /// concurrency).
 struct Initializing {
     state: usize,
-    next: *mut Initializing,
+    next: *mut Self,
 }
 
 fn initializing_head() -> *mut Initializing {

@@ -304,7 +304,7 @@ pub extern "C" fn nabi_os_readlink(
                 0,
                 data.as_mut_ptr().cast(),
                 size as DWORD,
-                &mut n,
+                &raw mut n,
                 ptr::null_mut(),
             )
         };

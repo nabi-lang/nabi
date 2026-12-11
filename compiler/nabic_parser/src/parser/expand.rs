@@ -172,7 +172,7 @@ impl Parser<'_> {
         parse: impl FnOnce(&mut Parser<'_>) -> R,
     ) -> Option<R> {
         let key = format!("macro:{name}:{}", def.package);
-        if self.meta_stack.iter().any(|k| *k == key) || self.meta_stack.len() >= 256 {
+        if self.meta_stack.contains(&key) || self.meta_stack.len() >= 256 {
             self.error(
                 Code::EXPANSION_LIMIT,
                 start,

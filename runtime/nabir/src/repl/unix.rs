@@ -82,8 +82,8 @@ unsafe fn catch_fatal() {
             let mut sa: libc::sigaction = core::mem::zeroed();
             sa.sa_sigaction = on_fatal as *const () as libc::sighandler_t;
             sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(sig, &sa, (*FATAL_PREV.get())[k].as_mut_ptr());
+            libc::sigemptyset(&raw mut sa.sa_mask);
+            libc::sigaction(sig, &raw const sa, (*FATAL_PREV.get())[k].as_mut_ptr());
         }
     }
 }

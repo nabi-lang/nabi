@@ -60,7 +60,7 @@ fn driver() -> &'static PathBuf {
             .arg(dir.join("target"))
             .arg("-o")
             .arg(&exe);
-        let b = output_within(&mut c, Duration::from_secs(1800)).unwrap();
+        let b = output_within(&mut c, Duration::from_mins(30)).unwrap();
         assert!(
             b.status.success(),
             "tls driver does not build:\n{}",

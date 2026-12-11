@@ -45,7 +45,7 @@ fn sweep_block(block: usize, m: &mut BlockMeta, full: bool) -> (usize, usize) {
     // Eight lines a word: full, `BLACK` -> `TAKEN` and the rest `FREE`;
     // minor, `TAKEN` -> `FREE` (and none left: nothing to do).
     let mut any = 0;
-    for w in lines.chunks_exact_mut(8) {
+    for w in lines.as_chunks_mut::<8>().0 {
         let x = u64::from_ne_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]);
         let black = spread(bytes_eq(x, BLACK));
         let taken = spread(bytes_eq(x, TAKEN));
@@ -87,8 +87,10 @@ fn sweep_block(block: usize, m: &mut BlockMeta, full: bool) -> (usize, usize) {
     } else {
         // Lines that went from `TAKEN` to `LIVE`, eight a word.
         lines
-            .chunks_exact(8)
-            .zip(old_lines.chunks_exact(8))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(old_lines.as_chunks::<8>().0)
             .map(|(n, o)| {
                 let w =
                     |c: &[u8]| u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
@@ -112,7 +114,9 @@ const fn bytes_eq(w: u64, v: u8) -> u64 {
 /// The lines of `lines` in `state`, eight a word.
 fn count_lines(lines: &[u8; LINES], state: u8) -> usize {
     lines
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|c| {
             let w = u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
             bytes_eq(w, state).count_ones() as usize
@@ -363,7 +367,7 @@ pub(crate) fn set_full_lines_at(h: &mut Heap) {
 pub(crate) fn sweep_los(full: bool, concurrent: bool) -> usize {
     let h = heap();
     let mut live = 0;
-    let mut link: *mut *mut u8 = &mut h.los;
+    let mut link: *mut *mut u8 = &raw mut h.los;
     let mut young = concurrent;
     // SAFETY: walks the LOS list; freed objects are unlinked before their
     // memory is released.
@@ -374,14 +378,14 @@ pub(crate) fn sweep_los(full: bool, concurrent: bool) -> usize {
             young &= o != h.los_mark_head;
             let old = (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_STICKY != 0;
             if young || (!full && old) {
-                link = &mut (*p).next;
+                link = &raw mut (*p).next;
             } else if survives(o) {
                 live += (*p).size;
                 if !concurrent {
                     // Clean: everything it references is old now.
                     ptr::write_bytes((*p).cards, 0, (*p).size.div_ceil(CARD_SIZE));
                 }
-                link = &mut (*p).next;
+                link = &raw mut (*p).next;
             } else {
                 *link = (*p).next;
                 h.los_count -= 1;

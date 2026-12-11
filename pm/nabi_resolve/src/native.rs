@@ -707,16 +707,15 @@ pub fn nabic_args(
     let mut out = Vec::new();
     for n in natives {
         // Static executables load no shared library.
-        if !t.dynamic_linking {
-            if let Some((_, a)) = n.entry.targets.iter().find(|(name, _)| *name == t.name) {
-                if let Some((l, _)) = a.links.iter().find(|(_, stat)| !stat) {
-                    return Err(format!(
-                        "native package `{}` {} links `{l}` as a shared library, but {} \
+        if !t.dynamic_linking
+            && let Some((_, a)) = n.entry.targets.iter().find(|(name, _)| *name == t.name)
+            && let Some((l, _)) = a.links.iter().find(|(_, stat)| !stat)
+        {
+            return Err(format!(
+                "native package `{}` {} links `{l}` as a shared library, but {} \
                          executables are static (it needs \"static\" links)",
-                        n.entry.name, n.entry.version, t.name
-                    ));
-                }
-            }
+                n.entry.name, n.entry.version, t.name
+            ));
         }
         let (dir, a) = unpack(home, n, t, offline, quiet)?;
         out.push(format!("-L{}", dir.join("lib").display()));

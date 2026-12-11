@@ -34,16 +34,16 @@ pub(crate) fn cmd_rerun(g: &Global, path: Option<&str>) -> Result<i32, String> {
                 run.stop();
                 return Ok(130);
             }
-            if let Some(st) = run.ended() {
-                if !g.quiet {
-                    let how = st
-                        .code()
-                        .map_or_else(|| "by a signal".to_owned(), |c| format!("with {c}"));
-                    ui::status(
-                        "Exited",
-                        &format!("{how}; save a change to run it again (Ctrl-C to stop)"),
-                    );
-                }
+            if let Some(st) = run.ended()
+                && !g.quiet
+            {
+                let how = st
+                    .code()
+                    .map_or_else(|| "by a signal".to_owned(), |c| format!("with {c}"));
+                ui::status(
+                    "Exited",
+                    &format!("{how}; save a change to run it again (Ctrl-C to stop)"),
+                );
             }
             let c = w.poll();
             if !c.is_empty() {

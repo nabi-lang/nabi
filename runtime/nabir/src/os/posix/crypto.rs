@@ -144,7 +144,7 @@ mod keychain {
         // (copied) or borrows from them (array elements).
         unsafe {
             let mut arr: Ref = ptr::null();
-            if (a.anchors)(&mut arr) == 0 && !arr.is_null() {
+            if (a.anchors)(&raw mut arr) == 0 && !arr.is_null() {
                 for i in 0..(a.count)(arr) {
                     push(&a, &mut out, (a.at)(arr, i));
                 }
@@ -152,13 +152,13 @@ mod keychain {
             }
             for domain in [0, 1] {
                 let mut arr: Ref = ptr::null();
-                if (a.domain_certs)(domain, &mut arr) != 0 || arr.is_null() {
+                if (a.domain_certs)(domain, &raw mut arr) != 0 || arr.is_null() {
                     continue;
                 }
                 for i in 0..(a.count)(arr) {
                     let cert = (a.at)(arr, i);
                     let mut s: Ref = ptr::null();
-                    if (a.settings)(cert, domain, &mut s) == 0 && !s.is_null() {
+                    if (a.settings)(cert, domain, &raw mut s) == 0 && !s.is_null() {
                         let unconditional = (a.count)(s) == 0;
                         (a.release)(s);
                         if unconditional {

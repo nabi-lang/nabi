@@ -432,10 +432,10 @@ fn lower_arg(
         ctx.rollback(&mark);
         (clean && !w.is_empty()).then_some(w)
     };
-    if matches!(e.kind, ExprKind::Closure { .. }) {
-        if let Some(t) = wants(ctx).and_then(|w| closure_hint(ctx, &w, e)) {
-            hint = t;
-        }
+    if matches!(e.kind, ExprKind::Closure { .. })
+        && let Some(t) = wants(ctx).and_then(|w| closure_hint(ctx, &w, e))
+    {
+        hint = t;
     }
     let h = if is_default_of(def, i, e) {
         lower_default(ctx, def, subst, e, hint)
@@ -738,8 +738,7 @@ pub(crate) fn call_generic_positional(
         .mono_sigs
         .borrow()
         .get(&mono_id)
-        .map(|s| s.param_tys.clone())
-        .unwrap_or_default();
+        .map_or_default(|s| s.param_tys.clone());
     let shown = ctx.display_path(callee);
     let lowered: Vec<HirExpr> = lowered
         .into_iter()

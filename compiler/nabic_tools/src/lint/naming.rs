@@ -45,8 +45,7 @@ pub(crate) fn to_camel(n: &str) -> String {
         .map(|p| {
             let mut cs = p.chars();
             cs.next()
-                .map(|c| c.to_ascii_uppercase().to_string() + cs.as_str())
-                .unwrap_or_default()
+                .map_or_default(|c| c.to_ascii_uppercase().to_string() + cs.as_str())
         })
         .collect()
 }

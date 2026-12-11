@@ -21,7 +21,7 @@ use nabir_common::sys::libc;
 pub const MAIN: usize = 1;
 
 struct Entry {
-    next: *mut Entry,
+    next: *mut Self,
     /// The pinned weak cell; its word is the object until it dies.
     cell: *mut u8,
     /// `None` once cancelled.

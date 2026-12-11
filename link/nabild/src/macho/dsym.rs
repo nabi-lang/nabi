@@ -738,10 +738,12 @@ fn move_object(obj: &MachO, raw: &[u8], map: &AddrMap, b: Bases) -> Result<Optio
                         targets.push(u.start + v as usize);
                     }
                     FORM_REF_ADDR => targets.push(info.value(a.pos, a.width) as usize),
-                    FORM_ADDR if e.tag == DW_TAG_SUBPROGRAM && a.name == DW_AT_LOW_PC => {
-                        if map.get(info.value(a.pos, a.width)).is_none() {
-                            dead.push((e.off, e.end));
-                        }
+                    FORM_ADDR
+                        if e.tag == DW_TAG_SUBPROGRAM
+                            && a.name == DW_AT_LOW_PC
+                            && map.get(info.value(a.pos, a.width)).is_none() =>
+                    {
+                        dead.push((e.off, e.end));
                     }
                     _ => {}
                 }
@@ -875,15 +877,15 @@ fn move_object(obj: &MachO, raw: &[u8], map: &AddrMap, b: Bases) -> Result<Optio
             if k == 0 {
                 unit.low = lo.map(|(s, v)| (s, aw, v));
                 unit.high = hi.map(|(s, w, addr, _)| (s, w, addr));
-            } else if e.tag == DW_TAG_SUBPROGRAM {
-                if let (Some(n), Some((_, _, addr, h))) = (new_lo, hi) {
-                    let size = if addr {
-                        h.saturating_sub(lo.map_or(0, |l| l.1))
-                    } else {
-                        h
-                    };
-                    unit.code.push((n, n + size));
-                }
+            } else if e.tag == DW_TAG_SUBPROGRAM
+                && let (Some(n), Some((_, _, addr, h))) = (new_lo, hi)
+            {
+                let size = if addr {
+                    h.saturating_sub(lo.map_or(0, |l| l.1))
+                } else {
+                    h
+                };
+                unit.code.push((n, n + size));
             }
         }
 

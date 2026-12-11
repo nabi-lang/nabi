@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use std::fmt::Write as _;
 
 /// The package named by the first positional (default: `.`).
 pub fn discover_arg(a: &Args) -> Package {
@@ -16,10 +17,10 @@ pub fn discover_at(a: &Args, path: &str) -> Package {
     }
     // Code names a library by its package name (an executable beside it
     // too): that name must be one code can spell.
-    if pkg.lib || pkg.library.is_some() {
-        if let Some(e) = nabic_core::reserved_package(&nabic_interface::code_name(&pkg.name)) {
-            fail(&format!("{}: {e}", pkg.root.display()));
-        }
+    if (pkg.lib || pkg.library.is_some())
+        && let Some(e) = nabic_core::reserved_package(&nabic_interface::code_name(&pkg.name))
+    {
+        fail(&format!("{}: {e}", pkg.root.display()));
     }
     pkg
 }
@@ -207,7 +208,9 @@ pub fn compile(a: &Args, pkg: &Package, mode: Mode) -> (CompileResult, String, I
     let warnings: String = warnings.iter().map(|w| result.render(w)).collect();
     print_rendered(&warnings);
     if !errors.is_empty() {
-        errors.iter().for_each(|d| result.report(d));
+        for d in &errors {
+            result.report(d);
+        }
         could_not_build(a, pkg, errors.len(), n);
     }
     stage(a, "front end", t);
@@ -392,7 +395,7 @@ pub fn module_map(name: &str, needs: &[(String, bool)]) -> String {
     let mut m = format!("module {name} {{\n    header \"{name}.h\"\n    link \"{name}\"\n");
     for (n, framework) in needs {
         let kind = if *framework { "framework " } else { "" };
-        m.push_str(&format!("    link {kind}\"{n}\"\n"));
+        let _ = writeln!(m, "    link {kind}\"{n}\"");
     }
     m.push_str("    export *\n}\n");
     m
@@ -465,7 +468,7 @@ pub fn lone_target_dir() -> PathBuf {
     let dir = nabic_core::tmp::user_cache_dir("nabic-target")
         .unwrap_or_else(|e| fail(&format!("{e}; remove it or set NABI_TARGET_DIR")));
     let stamp = dir.join(".evicted");
-    let day = std::time::Duration::from_secs(86_400);
+    let day = std::time::Duration::from_hours(24);
     let due = std::fs::metadata(&stamp)
         .and_then(|m| m.modified())
         .map_or(true, |t| t.elapsed().map_or(true, |a| a > day));
@@ -743,7 +746,7 @@ pub fn also(a: &Args, pkg: &Package, out: &Path) -> Vec<PathBuf> {
 }
 
 /// Lone-file executables unused this long go when another is built.
-pub const SCRIPT_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+pub const SCRIPT_KEPT: std::time::Duration = std::time::Duration::from_hours(24);
 
 /// Lone file `pkg`'s executable, cached at `scripts/<key>/<name>`.
 ///

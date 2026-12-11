@@ -744,15 +744,16 @@ pub fn write(l: &mut Link, o: &Options, start_stop: &[(SymId, String)]) -> Resul
             let data = &l.files[at.file as usize].data;
             for r in &at.relocs {
                 let kind = out.kind(r.target);
-                if let Target::Sym(id) = r.target {
-                    if l.ext(id).ty == STT_GNU_IFUNC && kind == SymKind::Local {
-                        errors.push(format!(
-                            "{}: {}: IFUNC symbols are not supported",
-                            l.file_name(at.file),
-                            l.syms.get(id).name
-                        ));
-                        continue;
-                    }
+                if let Target::Sym(id) = r.target
+                    && l.ext(id).ty == STT_GNU_IFUNC
+                    && kind == SymKind::Local
+                {
+                    errors.push(format!(
+                        "{}: {}: IFUNC symbols are not supported",
+                        l.file_name(at.file),
+                        l.syms.get(id).name
+                    ));
+                    continue;
                 }
                 // Where the block sits is the loader's to say.
                 let model = reloc::exec_tls(l.arch, r.kind);

@@ -188,7 +188,7 @@ const BUILTIN_BANGS: &[&str] = &["cfg", "include_bytes", "include_str"];
 
 impl MetaTable {
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.defs.is_empty()
     }
 

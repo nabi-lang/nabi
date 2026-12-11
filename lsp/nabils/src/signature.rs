@@ -114,10 +114,11 @@ pub(crate) fn signature_help(
             .is_some_and(|&(s, e)| is_self(&utf16_slice(&sig, s, e)));
     let mut active = commas as usize + usize::from(skip_self);
     // A variadic last parameter takes every argument after it.
-    if let Some(&(s, e)) = params.last() {
-        if active >= params.len() && utf16_slice(&sig, s, e).contains("...") {
-            active = params.len() - 1;
-        }
+    if let Some(&(s, e)) = params.last()
+        && active >= params.len()
+        && utf16_slice(&sig, s, e).contains("...")
+    {
+        active = params.len() - 1;
     }
     let params = params
         .iter()
@@ -261,6 +262,6 @@ mod tests {
             .map(|(s, e)| utf16_slice(sig, s, e))
             .collect();
         assert_eq!(got, ["self", "x: Map<i32, fn() -> T>", "ys: ...str"]);
-        assert!(param_ranges("fn g() -> i32").is_empty());
+        assert_eq!(param_ranges("fn g() -> i32"), [] as [(usize, usize); 0]);
     }
 }

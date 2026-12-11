@@ -637,10 +637,10 @@ impl Parser<'_, '_> {
             if f.name.as_deref() == Some(name) {
                 return Some((f.ty, off));
             }
-            if f.anon {
-                if let Some((t, o)) = self.member_of(f.ty.ty, name) {
-                    return Some((t, off + o));
-                }
+            if f.anon
+                && let Some((t, o)) = self.member_of(f.ty.ty, name)
+            {
+                return Some((t, off + o));
             }
         }
         None
@@ -1031,7 +1031,7 @@ pub(crate) fn hex_float(s: &str) -> Option<f64> {
     }
     let mut scale = 1.0 / 16.0;
     for c in frac.chars() {
-        v += f64::from(c.to_digit(16)?) * scale;
+        v = f64::mul_add(f64::from(c.to_digit(16)?), scale, v);
         scale /= 16.0;
     }
     Some(v * 2f64.powi(exp))

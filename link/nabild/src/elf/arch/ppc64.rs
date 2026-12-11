@@ -759,7 +759,7 @@ pub fn write_long_branch(b: &mut [u8], at: usize, to: u64, toc: u64) {
 
 /// Fill code padding `b` with `nop`s.
 pub fn fill_nops(b: &mut [u8]) {
-    for w in b.chunks_exact_mut(4) {
+    for w in b.as_chunks_mut::<4>().0 {
         w.copy_from_slice(&NOP.to_le_bytes());
     }
 }

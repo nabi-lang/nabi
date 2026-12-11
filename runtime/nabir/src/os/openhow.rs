@@ -27,7 +27,7 @@ pub struct How {
 impl How {
     /// # Safety
     /// `how` must be a live `GcBuf<u32>` of `HOW_LEN` elements.
-    pub unsafe fn read(how: *const u8) -> Self {
+    pub const unsafe fn read(how: *const u8) -> Self {
         let mut v = [0u32; HOW_LEN];
         // SAFETY: caller contract.
         unsafe {

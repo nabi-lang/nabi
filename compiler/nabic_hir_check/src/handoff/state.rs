@@ -198,7 +198,7 @@ impl Cur {
         Self(vec![(Tags::new(), St::default())])
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -490,10 +490,10 @@ pub(crate) fn gone_from(s: &St, gone: &mut BTreeMap<Place, Gone>, p: Place, why:
             let rest = &x.1[h.1.len()..];
             for es in s.edges.0.values() {
                 for e in es {
-                    if let Edge::Taken(t, b) = e {
-                        if al.elems(b).contains(h) {
-                            work.push((extend(t, rest), bl.clone()));
-                        }
+                    if let Edge::Taken(t, b) = e
+                        && al.elems(b).contains(h)
+                    {
+                        work.push((extend(t, rest), bl.clone()));
                     }
                 }
             }
@@ -823,13 +823,15 @@ pub(crate) fn summary_edges(
         let Some(mapped) = mapped.filter(|m| m.ends().0 != m.ends().1) else {
             continue;
         };
-        if let (SEdge::Same(rx, ry), Edge::Same(x, y)) = (edge, &mapped) {
-            if rx.0 != RET_ROOT && ry.0 != RET_ROOT && rx.0 != ry.0 {
-                match (elem_of(x), elem_of(y)) {
-                    (Some(at), _) => stores.push((at, y.clone())),
-                    (None, Some(at)) => stores.push((at, x.clone())),
-                    (None, None) => {}
-                }
+        if let (SEdge::Same(rx, ry), Edge::Same(x, y)) = (edge, &mapped)
+            && rx.0 != RET_ROOT
+            && ry.0 != RET_ROOT
+            && rx.0 != ry.0
+        {
+            match (elem_of(x), elem_of(y)) {
+                (Some(at), _) => stores.push((at, y.clone())),
+                (None, Some(at)) => stores.push((at, x.clone())),
+                (None, None) => {}
             }
         }
         add.push(mapped);

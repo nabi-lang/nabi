@@ -286,10 +286,10 @@ impl Fixer<'_, '_> {
             _ => None,
         };
         self.ty(sum_ty);
-        if let (Some(m), HirTy::Sum(ms)) = (member, &*sum_ty) {
-            if let Some(i) = ms.iter().position(|n| *n == m) {
-                *index = u32::try_from(i).expect("variant overflow");
-            }
+        if let (Some(m), HirTy::Sum(ms)) = (member, &*sum_ty)
+            && let Some(i) = ms.iter().position(|n| *n == m)
+        {
+            *index = u32::try_from(i).expect("variant overflow");
         }
     }
 
@@ -371,7 +371,9 @@ impl Fixer<'_, '_> {
                 ..
             } => {
                 self.ty(env_ty);
-                arg_tys.iter_mut().for_each(|t| self.ty(t));
+                for t in arg_tys.iter_mut() {
+                    self.ty(t);
+                }
                 self.ty(ret_ty);
             }
             HirExprKind::Match { arms, scrutinee } => {
@@ -442,15 +444,21 @@ impl Fixer<'_, '_> {
                 self.pattern(sub);
             }
             HirPattern::Or(ps) | HirPattern::Tuple(ps) => {
-                ps.iter_mut().for_each(|p| self.pattern(p));
+                for p in ps.iter_mut() {
+                    self.pattern(p);
+                }
             }
             HirPattern::Struct { struct_id, fields } => {
                 self.struct_id(struct_id);
-                fields.iter_mut().for_each(|(_, p)| self.pattern(p));
+                for (_, p) in fields.iter_mut() {
+                    self.pattern(p);
+                }
             }
             HirPattern::EnumVariant { enum_id, args, .. } => {
                 self.enum_id(enum_id);
-                args.iter_mut().for_each(|p| self.pattern(p));
+                for p in args.iter_mut() {
+                    self.pattern(p);
+                }
             }
             HirPattern::SumVariant {
                 sum_ty,
@@ -579,7 +587,7 @@ impl Fixer<'_, '_> {
             ConstVal::Int { value, ty } if *ty != to && to.is_int() => {
                 if !crate::lower::pattern::int_fits(*value, to) {
                     let src = self.ctx.src(at).unwrap_or("..").to_owned();
-                    let of = origin.map(|(_, o)| format!(", {o}")).unwrap_or_default();
+                    let of = origin.map_or_default(|(_, o)| format!(", {o}"));
                     self.ctx.emit_error_at(
                         Code::LITERAL_OUT_OF_RANGE,
                         at,

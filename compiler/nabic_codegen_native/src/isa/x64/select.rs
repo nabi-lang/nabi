@@ -429,10 +429,10 @@ impl Em<'_> {
                 // the only reader, nothing else is left to do.
                 if matches!(next, Some(Inst::Br { c: V::M(m), .. }) if m == dst) {
                     self.flags = Some(c);
-                    if let Mem::Frame(s, o) = dst {
-                        if self.waits.get(&(*s, *o)) == Some(&(1, 1)) {
-                            return;
-                        }
+                    if let Mem::Frame(s, o) = dst
+                        && self.waits.get(&(*s, *o)) == Some(&(1, 1))
+                    {
+                        return;
                     }
                 }
                 // Stores going out leave the flags alone.

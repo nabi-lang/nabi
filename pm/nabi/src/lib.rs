@@ -574,7 +574,7 @@ fn usage_of(cmd: &str, msg: &str) -> i32 {
 pub(crate) fn all_flags() -> Vec<String> {
     let spec = completion_spec();
     let mut out: Vec<String> = spec.global.clone();
-    out.extend(spec.flags.iter().flat_map(|(_, v)| v.iter().cloned()));
+    out.extend(spec.flags.values().flat_map(|v| v.iter().cloned()));
     out.extend(cli::nabic_spec().global);
     for c in ["test", "bench"] {
         out.extend(flags_of(c));

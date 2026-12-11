@@ -78,13 +78,13 @@ impl Iterator for Utf16<'_> {
     fn next(&mut self) -> Option<u32> {
         let u = u32::from(*self.s.get(self.i)?);
         self.i += 1;
-        if (0xD800..0xDC00).contains(&u) {
-            if let Some(&lo) = self.s.get(self.i) {
-                let lo = u32::from(lo);
-                if (0xDC00..0xE000).contains(&lo) {
-                    self.i += 1;
-                    return Some(0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00));
-                }
+        if (0xD800..0xDC00).contains(&u)
+            && let Some(&lo) = self.s.get(self.i)
+        {
+            let lo = u32::from(lo);
+            if (0xDC00..0xE000).contains(&lo) {
+                self.i += 1;
+                return Some(0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00));
             }
         }
         Some(u)
@@ -92,7 +92,7 @@ impl Iterator for Utf16<'_> {
 }
 
 /// `c` as UTF-16 into `out` (room for 2): the unit count.
-pub fn encode_utf16(c: u32, out: &mut [u16]) -> usize {
+pub const fn encode_utf16(c: u32, out: &mut [u16]) -> usize {
     if c >= 0x10000 {
         let c = c - 0x10000;
         out[0] = 0xD800 | (c >> 10) as u16;
@@ -105,7 +105,7 @@ pub fn encode_utf16(c: u32, out: &mut [u16]) -> usize {
 }
 
 /// `c` (a surrogate allowed) as WTF-8 into `out`: the byte count.
-pub fn encode_wtf8(c: u32, out: &mut [u8; 4]) -> usize {
+pub const fn encode_wtf8(c: u32, out: &mut [u8; 4]) -> usize {
     match c {
         0..0x80 => {
             out[0] = c as u8;
@@ -203,7 +203,7 @@ impl<T: Copy> MBuf<T> {
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    pub fn as_mut_slice(&mut self) -> &mut [T] {
+    pub const fn as_mut_slice(&mut self) -> &mut [T] {
         if self.ptr.is_null() {
             return &mut [];
         }

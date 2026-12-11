@@ -205,7 +205,9 @@ pub(crate) fn inherit_throws(m: &FnDef, td: &nabic_ast::TraitDef) -> Option<FnDe
     d.throws = tm.throws.clone();
     if let nabic_ast::ThrowsKind::Typed(ts) = &mut d.throws {
         let module = resolve::module_of(&td.name);
-        ts.iter_mut().for_each(|t| set_origin(t, &module));
+        for t in ts.iter_mut() {
+            set_origin(t, &module);
+        }
     }
     Some(d)
 }
@@ -225,13 +227,15 @@ pub(crate) fn set_origin(t: &mut Ty, module: &str) {
             }
         }
         AstTyKind::Sum(parts) | AstTyKind::Tuple(parts) => {
-            parts.iter_mut().for_each(|k| set_origin(k, module));
+            for k in parts.iter_mut() {
+                set_origin(k, module);
+            }
         }
         _ => {}
     }
 }
 
-pub(crate) fn is_throwing(t: &nabic_ast::ThrowsKind) -> bool {
+pub(crate) const fn is_throwing(t: &nabic_ast::ThrowsKind) -> bool {
     match t {
         nabic_ast::ThrowsKind::None => false,
         nabic_ast::ThrowsKind::Untyped => true,
@@ -380,8 +384,7 @@ pub(crate) fn generic_trait_impl(
             .trait_path
             .as_ref()
             .and_then(|tp| tp.segments.last())
-            .map(|s| s.generics.clone())
-            .unwrap_or_default(),
+            .map_or_default(|s| s.generics.clone()),
         assoc: impl_assoc_list(impl_def),
         generics: impl_def.generics.clone(),
         where_clause: impl_def.where_clause.clone(),
@@ -468,49 +471,48 @@ pub(crate) fn impl_heads(
                 waiting.push(i);
                 continue;
             };
-            if let Some(r) = provides.as_ref() {
-                if env
+            if let Some(r) = provides.as_ref()
+                && env
                     .impls
                     .refs_on(&ty)
                     .any(|o| o.path == r.path && o.args == r.args)
-                {
-                    // A clash with another package's impl is an orphan,
-                    // reported by `check_impl_rules`.
-                    let pkg = package_of(&p.module);
-                    let here = method_target_for(&ty)
-                        .and_then(|t| env.impls.by_target.get(&t))
-                        .into_iter()
-                        .flatten()
-                        .map(|&o| &env.impls.all[o])
-                        .any(|o| {
-                            package_of(&o.module) == pkg
-                                && o.concrete
-                                    .as_ref()
-                                    .and_then(|(_, r)| r.as_ref())
-                                    .is_some_and(|o| o.path == r.path && o.args == r.args)
-                        });
-                    if !here {
-                        continue;
-                    }
-                    let shown = TraitRef::new(r.path.clone(), r.args.clone(), Vec::new());
-                    let shown = shown.render(&r.path, |t| match t {
-                        HirTy::Struct(id) => env.defs.structs.borrow()[id.0 as usize].name.clone(),
-                        HirTy::Enum(id) => env.defs.enums.borrow()[id.0 as usize].name.clone(),
-                        t => ty_mangle(t),
+            {
+                // A clash with another package's impl is an orphan,
+                // reported by `check_impl_rules`.
+                let pkg = package_of(&p.module);
+                let here = method_target_for(&ty)
+                    .and_then(|t| env.impls.by_target.get(&t))
+                    .into_iter()
+                    .flatten()
+                    .map(|&o| &env.impls.all[o])
+                    .any(|o| {
+                        package_of(&o.module) == pkg
+                            && o.concrete
+                                .as_ref()
+                                .and_then(|(_, r)| r.as_ref())
+                                .is_some_and(|o| o.path == r.path && o.args == r.args)
                     });
-                    diags.push(
-                        nabic_diagnostic::NabiDiagnostic::error(
-                            Code::CONFLICTING_IMPLS,
-                            p.def.span,
-                            format!(
-                                "`{shown}` is implemented more than once for `{}`",
-                                impl_def_display(&p.def.self_ty)
-                            ),
-                        )
-                        .with_help("keep one of the two impls; a type implements a trait once"),
-                    );
+                if !here {
                     continue;
                 }
+                let shown = TraitRef::new(r.path.clone(), r.args.clone(), Vec::new());
+                let shown = shown.render(&r.path, |t| match t {
+                    HirTy::Struct(id) => env.defs.structs.borrow()[id.0 as usize].name.clone(),
+                    HirTy::Enum(id) => env.defs.enums.borrow()[id.0 as usize].name.clone(),
+                    t => ty_mangle(t),
+                });
+                diags.push(
+                    nabic_diagnostic::NabiDiagnostic::error(
+                        Code::CONFLICTING_IMPLS,
+                        p.def.span,
+                        format!(
+                            "`{shown}` is implemented more than once for `{}`",
+                            impl_def_display(&p.def.self_ty)
+                        ),
+                    )
+                    .with_help("keep one of the two impls; a type implements a trait once"),
+                );
+                continue;
             }
             env.impls.resolve(p.at, ty.clone(), provides.clone());
             heads[i] = Some((ty, provides));
@@ -543,8 +545,7 @@ pub(crate) fn impl_head(
         .trait_path
         .as_ref()
         .and_then(|tp| tp.segments.last())
-        .map(|s| s.generics.iter().map(|g| rcx.resolve_ast_ty(g)).collect())
-        .unwrap_or_default();
+        .map_or_default(|s| s.generics.iter().map(|g| rcx.resolve_ast_ty(g)).collect());
     // Omitted trait arguments take the parameter's default
     // (`trait Add<Rhs = Self>`: `impl Add for V` is `impl Add<V> for V`).
     if let Some(td) = trait_def {

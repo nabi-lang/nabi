@@ -255,21 +255,17 @@ impl PrecTable {
     /// Insert `entry`; an error if the token is already bound to a
     /// different trait method.
     pub fn merge(&mut self, entry: OpEntry) -> Option<NabiDiagnostic> {
-        if let Some(e) = self.lookup(&entry.symbol, entry.fixity) {
-            if e.trait_name != entry.trait_name || e.method_name != entry.method_name {
-                return Some(NabiDiagnostic::error(
-                    Code::DUPLICATE_REGISTRATION,
-                    nabic_diagnostic::Span::DUMMY,
-                    format!(
-                        "operator `{}` is bound twice (`{}::{}` and `{}::{}`)",
-                        entry.symbol,
-                        e.trait_name,
-                        e.method_name,
-                        entry.trait_name,
-                        entry.method_name
-                    ),
-                ));
-            }
+        if let Some(e) = self.lookup(&entry.symbol, entry.fixity)
+            && (e.trait_name != entry.trait_name || e.method_name != entry.method_name)
+        {
+            return Some(NabiDiagnostic::error(
+                Code::DUPLICATE_REGISTRATION,
+                nabic_diagnostic::Span::DUMMY,
+                format!(
+                    "operator `{}` is bound twice (`{}::{}` and `{}::{}`)",
+                    entry.symbol, e.trait_name, e.method_name, entry.trait_name, entry.method_name
+                ),
+            ));
         }
         self.insert(entry);
         None
@@ -320,13 +316,13 @@ fn collect_items(
             _ => Vec::new(),
         };
         for attr in stray {
-            if let [p] = attr.path.as_slice() {
-                if matches!(p.as_str(), "infix" | "prefix" | "postfix") {
-                    diags.push(meta_err(
-                        attr,
-                        format!("`#[{p}]` can be attached only to a trait method signature"),
-                    ));
-                }
+            if let [p] = attr.path.as_slice()
+                && matches!(p.as_str(), "infix" | "prefix" | "postfix")
+            {
+                diags.push(meta_err(
+                    attr,
+                    format!("`#[{p}]` can be attached only to a trait method signature"),
+                ));
             }
         }
         let Item::Trait(t) = item else { continue };

@@ -26,19 +26,17 @@ impl Parser<'_, '_> {
                         }),
                     ),
                 ] = items.as_slice()
+                    && d.is_empty()
+                    && self.types.size_align(elem.ty).is_some_and(|x| x.0 <= 4)
+                    && self.types.prim_of(elem.ty).is_some()
                 {
-                    if d.is_empty()
-                        && self.types.size_align(elem.ty).is_some_and(|x| x.0 <= 4)
-                        && self.types.prim_of(elem.ty).is_some()
-                    {
-                        return QualType {
-                            ty: self.types.add(Type::Array {
-                                elem,
-                                len: Some(u.len() as u64 + 1),
-                            }),
-                            ..ty
-                        };
-                    }
+                    return QualType {
+                        ty: self.types.add(Type::Array {
+                            elem,
+                            len: Some(u.len() as u64 + 1),
+                        }),
+                        ..ty
+                    };
                 }
                 let (mut i, mut max) = (0u64, 0u64);
                 for (d, _) in items {

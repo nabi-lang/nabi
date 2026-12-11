@@ -272,11 +272,11 @@ impl Cx<'_> {
                 let mut out = Vec::new();
                 let mut last = None;
                 for (i, s) in ss.iter().enumerate() {
-                    if i + 1 == ss.len() {
-                        if let nabicc_parse::StmtKind::Expr(x) = &s.kind {
-                            last = Some(self.value(x)?);
-                            continue;
-                        }
+                    if i + 1 == ss.len()
+                        && let nabicc_parse::StmtKind::Expr(x) = &s.kind
+                    {
+                        last = Some(self.value(x)?);
+                        continue;
                     }
                     out.push(self.stmt(s)?);
                 }
@@ -911,19 +911,20 @@ impl Cx<'_> {
             }
         }
         // MSVC's `va_start`: `__va_start(&ap, last)`.
-        if let TK::Func(id) = callee.kind {
-            if self.funcs[id].name == "__va_start" && !args.is_empty() {
-                if !self.variadic {
-                    return Err(self.err(
-                        loc,
-                        "`va_start` in a function without `...`: declare it variadic, \
+        if let TK::Func(id) = callee.kind
+            && self.funcs[id].name == "__va_start"
+            && !args.is_empty()
+        {
+            if !self.variadic {
+                return Err(self.err(
+                    loc,
+                    "`va_start` in a function without `...`: declare it variadic, \
                          `int f(int n, ...)`",
-                    ));
-                }
-                let a = self.value(&args[0])?;
-                let void = self.prim_ty(Prim::Void);
-                return Ok(TExpr::new(TK::VaStart(bx(a)), void, loc));
+                ));
             }
+            let a = self.value(&args[0])?;
+            let void = self.prim_ty(Prim::Void);
+            return Ok(TExpr::new(TK::VaStart(bx(a)), void, loc));
         }
         let callee = if let TK::Func(_) = callee.kind {
             callee
@@ -1074,12 +1075,11 @@ impl Cx<'_> {
             if f.name.as_deref() == Some(name) {
                 return Some((f.ty, off, f.bits));
             }
-            if f.anon {
-                if let Some(r) = self.record_of(f.ty.ty) {
-                    if let Some((t, o, b)) = self.find_member(r, name) {
-                        return Some((t, off + o, b));
-                    }
-                }
+            if f.anon
+                && let Some(r) = self.record_of(f.ty.ty)
+                && let Some((t, o, b)) = self.find_member(r, name)
+            {
+                return Some((t, off + o, b));
             }
         }
         None

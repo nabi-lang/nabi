@@ -124,7 +124,7 @@ pub(crate) fn push_exact_root(at: *mut usize) {
 pub(crate) fn push_start(out: &mut impl Out, word: usize) {
     let m = view();
     if m.full
-        || word % 8 != 0
+        || !word.is_multiple_of(8)
         || word < m.base
         || word >= m.base + m.nblocks * BLOCK_SIZE
         || foreign(m, word)

@@ -11,6 +11,7 @@
 //! (`targets/android`, `targets/ios`).
 
 use crate::common::*;
+use std::fmt::Write as _;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt as _;
@@ -315,7 +316,9 @@ fn json(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -366,8 +369,7 @@ fn lint_lines(err: &str) -> Vec<String> {
         let at = lines
             .next()
             .and_then(|w| w.rsplit(':').nth(1).zip(w.rsplit(':').next()))
-            .map(|(line, col)| format!("{line}:{col}"))
-            .unwrap_or_default();
+            .map_or_default(|(line, col)| format!("{line}:{col}"));
         got.push(format!("{at} {msg}"));
     }
     got

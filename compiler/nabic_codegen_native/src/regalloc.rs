@@ -655,12 +655,13 @@ fn prepare_code(f: &Func, regs: &Regs, kill: &dyn Fn(&Inst) -> u64) -> (Func, Al
             } else {
                 cache_roots(f, regs, &cache)
             };
-            let mut same = None;
-            if let Some(lv) = dce(&mut g, regs) {
+            let same = if let Some(lv) = dce(&mut g, regs) {
                 let a = own_conds(&mut g, &lv);
                 let b = coalesce(&mut g, &lv);
-                same = (!a && !b).then_some(lv);
-            }
+                (!a && !b).then_some(lv)
+            } else {
+                None
+            };
             (g, same)
         };
         let mut copies = Vec::new();
@@ -902,7 +903,7 @@ mod tests {
         let a = allocate(&f, &regs);
         assert!(a.get(m(1)).is_some_and(|r| r.fp && r.reg == 16));
         assert!(a.get(m(0)).is_none() && a.get(m(2)).is_none());
-        assert!(a.saved_fp.is_empty());
+        assert_eq!(a.saved_fp, [] as [u32; 0]);
     }
 
     #[test]
@@ -1554,10 +1555,10 @@ mod tests {
             if let Inst::Bin {
                 dst, a: V::M(x), ..
             } = i
+                && *dst == m(0)
+                && *x == m(0)
             {
-                if *dst == m(0) && *x == m(0) {
-                    *dst = m(2);
-                }
+                *dst = m(2);
             }
         }
         let lv = live(&f, &ONE);

@@ -176,7 +176,7 @@ fn dependency_names() {
     assert!(names(&c).contains(&"geom".to_owned()));
     // No index: nothing, and no failure.
     let c = at_bar("nabi.nabion", "Package { deps: { \"geo|\" } }", false);
-    assert!(names(&c).is_empty());
+    assert_eq!(names(&c), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn versions_newest_first() {
     assert_eq!(new_text(&c, "^1.2.0"), "\"^1.2.0\"");
     // Unknown to the index: only the kinds.
     let c = at_bar("nabi.nabion", "Package { deps: { \"nope\": \"|\" } }", true);
-    assert!(names(&c).is_empty());
+    assert_eq!(names(&c), [] as [std::string::String; 0]);
 }
 
 #[test]

@@ -103,6 +103,8 @@ impl Repl {
             repl: None,
             ..self.opts.clone()
         };
+        // Err hands the unit back with its diagnostic.
+        #[allow(clippy::result_large_err)]
         let emit = move || r.emit(kind, &opts).map_err(|d| (d, r));
         let out = nabic_tools::analysis::isolate_or_stop(self.stop.flag(), emit);
         let text = match out {

@@ -66,12 +66,7 @@ pub(crate) fn trail(
     m: &Module,
     href: &dyn Fn(&Module) -> String,
 ) -> Vec<(String, String)> {
-    let page = |path: &str| {
-        mods.iter()
-            .find(|q| q.path == path)
-            .map(href)
-            .unwrap_or_default()
-    };
+    let page = |path: &str| mods.iter().find(|q| q.path == path).map_or_default(href);
     let mut out = vec![(m.root.clone(), page(&m.root))];
     let mut at = m.root.clone();
     if m.path.len() > m.root.len() {

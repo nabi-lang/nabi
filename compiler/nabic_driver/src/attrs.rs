@@ -131,10 +131,14 @@ impl Cx<'_> {
                 self.attrs(&s.attrs, Pos::Struct);
                 match &s.kind {
                     StructKind::Named(fs) => {
-                        fs.iter().for_each(|f| self.attrs(&f.attrs, Pos::Field));
+                        for f in fs {
+                            self.attrs(&f.attrs, Pos::Field);
+                        }
                     }
                     StructKind::Tuple(fs) => {
-                        fs.iter().for_each(|f| self.attrs(&f.attrs, Pos::Field));
+                        for f in fs {
+                            self.attrs(&f.attrs, Pos::Field);
+                        }
                     }
                     StructKind::Unit => {}
                 }
@@ -144,7 +148,9 @@ impl Cx<'_> {
                 for v in &e.variants {
                     self.attrs(&v.attrs, Pos::Variant);
                     if let EnumVariantKind::Named(fs) = &v.kind {
-                        fs.iter().for_each(|f| self.attrs(&f.attrs, Pos::Field));
+                        for f in fs {
+                            self.attrs(&f.attrs, Pos::Field);
+                        }
                     }
                 }
             }

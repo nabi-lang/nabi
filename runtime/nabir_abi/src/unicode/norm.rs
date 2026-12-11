@@ -186,7 +186,7 @@ fn decompose(c: u32, p: u32, compat: bool, out: &mut [u32; t::DECOMP_MAX]) -> us
     if s < S_COUNT {
         out[0] = L_BASE + s / N_COUNT;
         out[1] = V_BASE + s % N_COUNT / T_COUNT;
-        if s % T_COUNT == 0 {
+        if s.is_multiple_of(T_COUNT) {
             return 2;
         }
         out[2] = T_BASE + s % T_COUNT;
@@ -214,7 +214,7 @@ fn compose_pair(a: u32, b: u32) -> Option<u32> {
     }
     let s = a.wrapping_sub(S_BASE);
     let tt = b.wrapping_sub(T_BASE);
-    if s < S_COUNT && s % T_COUNT == 0 && tt > 0 && tt < T_COUNT {
+    if s < S_COUNT && s.is_multiple_of(T_COUNT) && tt > 0 && tt < T_COUNT {
         return Some(a + tt);
     }
     let key = (u64::from(a) << 21) | u64::from(b);
@@ -261,11 +261,9 @@ fn recompose(items: &mut [u64]) -> usize {
         let (c, cc) = ((x & 0x1F_FFFF) as u32, (x >> 24) & 0xFF);
         if let Some(s) = starter.filter(|_| x & SECOND != 0) {
             let blocked = out > s + 1 && (last == 0 || last >= cc);
-            if !blocked {
-                if let Some(m) = compose_pair((items[s] & 0x1F_FFFF) as u32, c) {
-                    items[s] = u64::from(m);
-                    continue;
-                }
+            if !blocked && let Some(m) = compose_pair((items[s] & 0x1F_FFFF) as u32, c) {
+                items[s] = u64::from(m);
+                continue;
             }
         }
         if cc == 0 {

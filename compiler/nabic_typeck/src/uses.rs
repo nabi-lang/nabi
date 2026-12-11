@@ -203,8 +203,7 @@ fn alias_for(full: &str, local: &str) -> String {
             .map(|w| {
                 let mut c = w.chars();
                 c.next()
-                    .map(|f| f.to_uppercase().chain(c).collect::<String>())
-                    .unwrap_or_default()
+                    .map_or_default(|f| f.to_uppercase().chain(c).collect::<String>())
             })
             .collect();
         format!("{camel}{local}")

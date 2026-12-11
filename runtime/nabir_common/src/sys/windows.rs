@@ -42,7 +42,7 @@ pub fn handle(fd: i32) -> HANDLE {
 pub fn is_console(h: HANDLE) -> bool {
     let mut mode = 0;
     // SAFETY: valid out-pointer; any handle value is accepted.
-    unsafe { win::GetConsoleMode(h, &mut mode) != 0 }
+    unsafe { win::GetConsoleMode(h, &raw mut mode) != 0 }
 }
 
 /// Whether `fd` is a terminal.
@@ -56,7 +56,9 @@ pub fn write_handle(h: HANDLE, mut bytes: &[u8]) -> i32 {
         let n = bytes.len().min(1 << 30) as DWORD;
         let mut done = 0;
         // SAFETY: `bytes` is readable for `n` bytes.
-        if unsafe { win::WriteFile(h, bytes.as_ptr().cast(), n, &mut done, ptr::null_mut()) } == 0 {
+        if unsafe { win::WriteFile(h, bytes.as_ptr().cast(), n, &raw mut done, ptr::null_mut()) }
+            == 0
+        {
             return -errno();
         }
         bytes = &bytes[done as usize..];
@@ -120,7 +122,7 @@ fn write_console(h: HANDLE, mut bytes: &[u8], held: Option<&AtomicU32>) -> i32 {
                     h,
                     buf[at..].as_ptr(),
                     (n - at) as DWORD,
-                    &mut done,
+                    &raw mut done,
                     ptr::null_mut(),
                 )
             };
@@ -168,7 +170,7 @@ pub unsafe fn read_stdin(dst: *mut u8, len: usize) -> isize {
         let mut n = 0;
         let want = len.min(1 << 30) as DWORD;
         // SAFETY: caller contract.
-        if unsafe { win::ReadFile(h, dst.cast(), want, &mut n, ptr::null_mut()) } == 0 {
+        if unsafe { win::ReadFile(h, dst.cast(), want, &raw mut n, ptr::null_mut()) } == 0 {
             let e = errno();
             return if e == win::ERROR_BROKEN_PIPE {
                 0
@@ -183,8 +185,15 @@ pub unsafe fn read_stdin(dst: *mut u8, len: usize) -> isize {
     let want = (len / 3).clamp(1, wide.len());
     let mut n = 0;
     // SAFETY: `wide` is writable for `want` units.
-    let ok =
-        unsafe { win::ReadConsoleW(h, wide.as_mut_ptr(), want as DWORD, &mut n, ptr::null_mut()) };
+    let ok = unsafe {
+        win::ReadConsoleW(
+            h,
+            wide.as_mut_ptr(),
+            want as DWORD,
+            &raw mut n,
+            ptr::null_mut(),
+        )
+    };
     if ok == 0 {
         return -(errno() as isize);
     }
@@ -192,7 +201,9 @@ pub unsafe fn read_stdin(dst: *mut u8, len: usize) -> isize {
     if wide.first() == Some(&0x1A) {
         let mut mode = 0;
         // SAFETY: a console handle; valid out-pointer.
-        if unsafe { win::GetConsoleMode(h, &mut mode) } == 0 || mode & win::ENABLE_LINE_INPUT != 0 {
+        if unsafe { win::GetConsoleMode(h, &raw mut mode) } == 0
+            || mode & win::ENABLE_LINE_INPUT != 0
+        {
             return 0;
         }
     }
@@ -285,7 +296,7 @@ fn fine_timers() {
     if !SET.swap(true, Ordering::Relaxed) {
         let mut cur = 0;
         // SAFETY: valid out-pointer; 10000 x 100 ns = 1 ms.
-        unsafe { win::NtSetTimerResolution(10_000, 1, &mut cur) };
+        unsafe { win::NtSetTimerResolution(10_000, 1, &raw mut cur) };
     }
 }
 
@@ -298,7 +309,7 @@ fn qpc_freq() -> i64 {
     }
     let mut f = 0;
     // SAFETY: valid out-pointer; never fails on Windows XP+.
-    unsafe { win::QueryPerformanceFrequency(&mut f) };
+    unsafe { win::QueryPerformanceFrequency(&raw mut f) };
     FREQ.store(f, Ordering::Relaxed);
     f
 }
@@ -307,7 +318,7 @@ fn qpc_freq() -> i64 {
 pub fn monotonic_ns() -> i64 {
     let mut t = 0;
     // SAFETY: valid out-pointer.
-    unsafe { win::QueryPerformanceCounter(&mut t) };
+    unsafe { win::QueryPerformanceCounter(&raw mut t) };
     let f = qpc_freq();
     (t / f) * 1_000_000_000 + (t % f) * 1_000_000_000 / f
 }
@@ -319,7 +330,7 @@ pub const FILETIME_UNIX: i64 = 116_444_736_000_000_000;
 pub fn realtime_ns() -> i64 {
     let mut ft = win::FILETIME { lo: 0, hi: 0 };
     // SAFETY: valid out-pointer.
-    unsafe { win::GetSystemTimePreciseAsFileTime(&mut ft) };
+    unsafe { win::GetSystemTimePreciseAsFileTime(&raw mut ft) };
     filetime_ticks(ft).saturating_sub(FILETIME_UNIX) * 100
 }
 
@@ -434,7 +445,13 @@ pub unsafe fn unmap(p: *mut u8, _len: usize) {
     // SAFETY: a zeroed out-buffer; `p` lies in its allocation.
     let mut m: win::MEMORY_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
     // SAFETY: as above.
-    unsafe { win::VirtualQuery(p.cast(), &mut m, size_of::<win::MEMORY_BASIC_INFORMATION>()) };
+    unsafe {
+        win::VirtualQuery(
+            p.cast(),
+            &raw mut m,
+            size_of::<win::MEMORY_BASIC_INFORMATION>(),
+        )
+    };
     nabi_page_epoch.fetch_add(1, Ordering::Release);
     // SAFETY: caller contract; the whole allocation `p` came from.
     unsafe { win::VirtualFree(m.AllocationBase, 0, win::MEM_RELEASE) };
@@ -467,7 +484,7 @@ pub unsafe fn free_aligned(p: *mut u8) {
     let own = !p.is_null()
         && (p as usize).trailing_zeros() >= 16
         // SAFETY: as above.
-        && unsafe { win::VirtualQuery(p.cast(), &mut m, size_of::<win::MEMORY_BASIC_INFORMATION>()) } != 0
+        && unsafe { win::VirtualQuery(p.cast(), &raw mut m, size_of::<win::MEMORY_BASIC_INFORMATION>()) } != 0
         && m.AllocationBase == p.cast();
     if own {
         nabi_page_epoch.fetch_add(1, Ordering::Release);

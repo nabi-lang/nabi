@@ -188,15 +188,15 @@ pub(crate) fn collect<'a>(
     // `#[derive]` expanded into impls by the parser; a union has
     // no field-wise meaning.
     for item in &program.items {
-        if let Item::Union(u) = item {
-            if let Some((_, at)) = nabic_parser::derive::derive_names(&u.attrs).first() {
-                err(
-                    Code::CANNOT_DERIVE,
-                    &mut pre_diags,
-                    *at,
-                    format!("cannot derive traits for union `{}`", u.name),
-                );
-            }
+        if let Item::Union(u) = item
+            && let Some((_, at)) = nabic_parser::derive::derive_names(&u.attrs).first()
+        {
+            err(
+                Code::CANNOT_DERIVE,
+                &mut pre_diags,
+                *at,
+                format!("cannot derive traits for union `{}`", u.name),
+            );
         }
     }
 
@@ -774,10 +774,10 @@ pub(crate) fn collect<'a>(
             impl crate::walk::AstVisitor for Names {
                 fn ty(&mut self, t: &nabic_ast::Ty) {
                     // `B` and `B::Out`'s base `B`.
-                    if let nabic_ast::TyKind::Path(p) = &t.kind {
-                        if let [s] | [s, _] = p.segments.as_slice() {
-                            self.0.push(s.name.clone());
-                        }
+                    if let nabic_ast::TyKind::Path(p) = &t.kind
+                        && let [s] | [s, _] = p.segments.as_slice()
+                    {
+                        self.0.push(s.name.clone());
                     }
                 }
             }
@@ -1242,8 +1242,7 @@ pub(crate) fn collect<'a>(
                 .trait_path
                 .as_ref()
                 .and_then(|tp| tp.segments.last())
-                .map(|s| s.generics.clone())
-                .unwrap_or_default(),
+                .map_or_default(|s| s.generics.clone()),
             assoc: impl_assoc_list(impl_def),
             generics: impl_def.generics.clone(),
             where_clause: impl_def.where_clause.clone(),
@@ -1442,10 +1441,7 @@ pub(crate) fn collect<'a>(
                 .map(|a| "_".to_owned() + &ty_mangle(a))
                 .collect()
         });
-        let trait_args: Vec<HirTy> = provides
-            .as_ref()
-            .map(|r| r.args.clone())
-            .unwrap_or_default();
+        let trait_args: Vec<HirTy> = provides.as_ref().map_or_default(|r| r.args.clone());
         let trait_def = trait_name
             .as_ref()
             .and_then(|tn| trait_defs.get(tn).copied());
@@ -1742,12 +1738,11 @@ pub(crate) fn collect<'a>(
                 let mut targs = trait_param_args(trait_def, impl_def);
                 // Const arguments (`3`, `W`, `{ W + 1 }`) become literals.
                 for gp in &trait_def.generics.params {
-                    if let nabic_ast::GenericParam::Const { name, .. } = gp {
-                        if let Some(t) = targs.get_mut(name) {
-                            if let Some(v) = const_arg_value(t, names, sc.module) {
-                                *t = const_literal_ty(v, t.span);
-                            }
-                        }
+                    if let nabic_ast::GenericParam::Const { name, .. } = gp
+                        && let Some(t) = targs.get_mut(name)
+                        && let Some(v) = const_arg_value(t, names, sc.module)
+                    {
+                        *t = const_literal_ty(v, t.span);
                     }
                 }
                 let body_subst: HashMap<String, HirTy> = trait_def

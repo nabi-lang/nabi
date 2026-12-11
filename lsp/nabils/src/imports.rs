@@ -141,15 +141,14 @@ fn flatten(t: &UseTree, prefix: &mut Vec<String>, unused: &[Span], out: &mut Vec
             if !unused
                 .iter()
                 .any(|u| (u.start, u.end) == (span.start, span.end))
+                && let Some(last) = prefix.pop()
             {
-                if let Some(last) = prefix.pop() {
-                    let name = match alias {
-                        Some(a) => format!("{last} as {a}"),
-                        None => last.clone(),
-                    };
-                    out.push((prefix.clone(), name));
-                    prefix.push(last);
-                }
+                let name = match alias {
+                    Some(a) => format!("{last} as {a}"),
+                    None => last.clone(),
+                };
+                out.push((prefix.clone(), name));
+                prefix.push(last);
             }
         }
         UseTreeKind::Glob => out.push((prefix.clone(), "*".to_owned())),

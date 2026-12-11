@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use std::fmt::Write as _;
 
 /// One line of the tree: a package and what it depends on (or, inverted,
 /// what depends on it), by index; 0 is the root.
@@ -49,15 +50,16 @@ pub(crate) fn cmd_tree(g: &Global, args: &[String]) -> Result<i32, String> {
     for (i, p) in graph.packages.iter().enumerate() {
         edges.extend(p.deps.iter().filter_map(find).map(|d| (i + 1, d)));
     }
-    let mut start = 0;
-    if let Some(name) = invert {
+    let start = if let Some(name) = invert {
         let at = (graph.packages.iter())
             .position(|p| manifest::same(&p.name, name))
             .ok_or_else(|| {
                 format!("`{name}` is not in the dependency graph; `nabi tree` shows what is")
             })?;
-        start = at + 1;
-    }
+        at + 1
+    } else {
+        0
+    };
     for (from, to) in edges {
         if invert.is_some() {
             nodes[to].next.push(from);
@@ -94,24 +96,24 @@ fn root_label(target: &Target) -> String {
 fn label(p: &resolve::Resolved) -> String {
     let mut s = p.name.clone();
     if let Some(v) = &p.version {
-        s += &format!(" v{v}");
+        let _ = write!(s, " v{v}");
     }
     if let Some(rest) = p.source.strip_prefix("git+") {
         let (url, commit) = rest.rsplit_once('#').unwrap_or((rest, ""));
         let short: String = commit.chars().take(7).collect();
-        s += &format!(" (git {url}#{short})");
+        let _ = write!(s, " (git {url}#{short})");
     } else if let Some(dir) = p.source.strip_prefix("path+") {
-        s += &format!(" (path {})", shown(Path::new(dir)));
-    } else if let Some(index) = p.source.strip_prefix("registry+") {
-        if !registry::same_index(index, registry::DEFAULT) {
-            s += &format!(" ({index})");
-        }
+        let _ = write!(s, " (path {})", shown(Path::new(dir)));
+    } else if let Some(index) = p.source.strip_prefix("registry+")
+        && !registry::same_index(index, registry::DEFAULT)
+    {
+        let _ = write!(s, " ({index})");
     }
     if p.code != p.name {
-        s += &format!(" as {}", p.code);
+        let _ = write!(s, " as {}", p.code);
     }
     if !p.features.is_empty() {
-        s += &format!(" [{}]", p.features.join(", "));
+        let _ = write!(s, " [{}]", p.features.join(", "));
     }
     s
 }
@@ -130,10 +132,10 @@ fn draw(
     let n = &nodes[i];
     let more = !n.next.is_empty() && depth.is_none_or(|d| level < d);
     if shown[i] && more {
-        out.push_str(&format!("{} (*)\n", n.label));
+        let _ = writeln!(out, "{} (*)", n.label);
         return;
     }
-    out.push_str(&format!("{}\n", n.label));
+    let _ = writeln!(out, "{}", n.label);
     if !more {
         return;
     }

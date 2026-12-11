@@ -49,10 +49,10 @@ pub fn run(f: &mut MirFunction, t: &Target) -> bool {
                         ..
                     },
             } = s
+                && defs[target.0 as usize] == 1
+                && stable(*p)
             {
-                if defs[target.0 as usize] == 1 && stable(*p) {
-                    from.insert(*target, (*p, *index));
-                }
+                from.insert(*target, (*p, *index));
             }
         }
     }
@@ -80,12 +80,13 @@ pub fn run(f: &mut MirFunction, t: &Target) -> bool {
             // The parameter giving the most fields at their places.
             let mut count: HashMap<LocalId, usize> = HashMap::default();
             for (i, o) in fields.iter().enumerate() {
-                if let Operand::Copy(l) = o {
-                    if let Some(&(p, j)) = from.get(l) {
-                        if j as usize == i && ty_of(p) == ty && p != *target {
-                            *count.entry(p).or_default() += 1;
-                        }
-                    }
+                if let Operand::Copy(l) = o
+                    && let Some(&(p, j)) = from.get(l)
+                    && j as usize == i
+                    && ty_of(p) == ty
+                    && p != *target
+                {
+                    *count.entry(p).or_default() += 1;
                 }
             }
             let Some((p, _)) = count

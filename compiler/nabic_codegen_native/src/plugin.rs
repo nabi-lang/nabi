@@ -585,13 +585,12 @@ fn exports(
             .hot
             .as_ref()
             .and_then(|h| h.statics.iter().find(|k| k.0 == s.name));
-        if let (Some((_, k)), true) = (key, mine) {
-            if let Some(r) = rows
+        if let (Some((_, k)), true) = (key, mine)
+            && let Some(r) = rows
                 .iter_mut()
                 .find(|r| r.sym == sym && r.kind == kind::DATA)
-            {
-                r.sig = link_hash(k);
-            }
+        {
+            r.sig = link_hash(k);
         }
     }
     rows.sort_by(|a, b| a.sym.cmp(&b.sym));

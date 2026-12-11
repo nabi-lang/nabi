@@ -322,7 +322,7 @@ mod tests {
             data,
             syms: SymbolTable::default(),
         };
-        assert!(fold(&atoms, &[0, 1, 2, 3], &t).is_empty());
+        assert_eq!(fold(&atoms, &[0, 1, 2, 3], &t), [] as [(u32, u32); 0]);
     }
 
     #[test]

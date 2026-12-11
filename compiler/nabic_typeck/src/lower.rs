@@ -246,6 +246,8 @@ pub enum MethodTarget {
     Mangled(String),
 }
 
+// Short-lived, so the large variant is held whole.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub(crate) enum MethodOrFn<'a> {
     Fn(&'a FnDef),
@@ -332,6 +334,8 @@ pub enum EnumRes {
 
 /// Where call arguments come from: still-AST expressions (lowered
 /// against the parameter type) or values already lowered (spread).
+// Short-lived, so the large variant is held whole.
+#[allow(clippy::large_enum_variant)]
 enum ArgSrc<'e> {
     Ast(&'e Expr),
     Lowered(HirExpr),
@@ -916,7 +920,7 @@ impl<'a> LowerCtx<'a> {
     }
 
     /// The location being lowered.
-    pub fn here(&self) -> Span {
+    pub const fn here(&self) -> Span {
         self.at.get()
     }
 

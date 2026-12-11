@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::cli::*;
+use std::fmt::Write as _;
 
 /// An unchanged package is not rebuilt; a changed source, a
 /// different option or a replaced output rebuilds it.
@@ -1079,7 +1080,7 @@ pub(crate) fn library_units(env: &Env, target: Option<&str>, opt: &str) {
     )
     .unwrap();
     let profile = if opt == "-O2" { "release" } else { "debug" };
-    let out_dir = target.map_or(profile.to_owned(), |t| format!("{t}/{profile}"));
+    let out_dir = target.map_or_else(|| profile.to_owned(), |t| format!("{t}/{profile}"));
     let archive = |d: &Path, n: &str| d.join(format!("target/{out_dir}/lib{n}.a"));
     let (lib_a, lib_b) = (archive(&a, "liba"), archive(&b, "libb"));
     let extern_a = format!("liba={}", lib_a.display());
@@ -1299,7 +1300,7 @@ fn release_builds_in_two_places_are_byte_identical() {
     ];
     for ((p, x), (_, y)) in first.iter().zip(&second) {
         assert!(x == y, "{} differs between the two places", p.display());
-        let exe = p.extension().is_none() || p.extension().is_some_and(|e| e == "exe");
+        let exe = p.extension().is_none_or(|e| e == "exe");
         let leaks = std::iter::once(a.display().to_string())
             .chain(ours.iter().flatten().filter(|_| !exe).cloned());
         for l in leaks {
@@ -1367,8 +1368,8 @@ fn clean_builds_are_byte_identical() {
     let mut main = String::from("mod sub;\nuse greet::greet;\nuse greet::shapes::{Area, Shape};\n");
     let mut sum = String::from("0");
     for i in 0..24 {
-        main += &format!("mod m{i};\n");
-        sum += &format!(" + m{i}::f({i})");
+        let _ = writeln!(main, "mod m{i};");
+        let _ = write!(sum, " + m{i}::f({i})");
         put(
             dir.join(format!("app/src/m{i}.nabi")),
             format!(
@@ -1378,7 +1379,8 @@ fn clean_builds_are_byte_identical() {
         )
         .unwrap();
     }
-    main += &format!(
+    let _ = write!(
+        main,
         "let s: Set<str> = Set::new();\nfor (k, _) in greet::words::names() {{ s.insert(k); }}\n\
          println(f\"{{greet(1)}} {{sub::two()}} {{Shape::Tri(2.0, 3.0).area()}} {{s.len()}} {{{sum}}}\");\n"
     );

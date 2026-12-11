@@ -566,8 +566,7 @@ pub(crate) fn debugger(
 fn kill_tree(child: &mut Child) {
     let ps = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output();
     let table: Vec<(i32, i32)> = ps
-        .map(|o| text(&o.stdout))
-        .unwrap_or_default()
+        .map_or_default(|o| text(&o.stdout))
         .lines()
         .filter_map(|l| {
             let mut w = l.split_whitespace().map(str::parse);

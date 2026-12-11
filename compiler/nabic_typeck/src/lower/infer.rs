@@ -404,10 +404,10 @@ pub(crate) fn unify_def_bounds(ctx: &LowerCtx<'_>, base: &str, args: &[HirTy]) {
     rcx.current_module = module_of(base);
     let mut goals: Vec<(HirTy, &Vec<Ty>)> = Vec::new();
     for gp in &generics.params {
-        if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp {
-            if let Some(t) = subst.get(name).filter(|t| has_var(ctx, t)) {
-                goals.push((t.clone(), bounds));
-            }
+        if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp
+            && let Some(t) = subst.get(name).filter(|t| has_var(ctx, t))
+        {
+            goals.push((t.clone(), bounds));
         }
     }
     for w in where_clause {

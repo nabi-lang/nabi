@@ -14,11 +14,11 @@ fn build_node(nodes: &mut Vec<Node>, syms: &[(Vec<u8>, u64, u64)], depth: usize)
         edges: Vec::new(),
     });
     let mut rest = syms;
-    if let Some((n, f, a)) = rest.first() {
-        if n.len() == depth {
-            nodes[id].terminal = Some((*f, *a));
-            rest = &rest[1..];
-        }
+    if let Some((n, f, a)) = rest.first()
+        && n.len() == depth
+    {
+        nodes[id].terminal = Some((*f, *a));
+        rest = &rest[1..];
     }
     while let Some((first, ..)) = rest.first() {
         let b = first[depth];

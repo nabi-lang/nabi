@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::wasm::write::*;
+use std::fmt::Write as _;
 
 /// A name as the name section shows it: Itanium mangling decoded (Rust's
 /// legacy symbols, C++ names with builtin parameter types; others stay
@@ -78,10 +79,10 @@ pub(crate) fn itanium(s: &str) -> Option<String> {
         if list == ["void"] {
             list.clear();
         }
-        out.push_str(&format!("({})", list.join(", ")));
+        let _ = write!(out, "({})", list.join(", "));
     }
     if !suffix.is_empty() {
-        out.push_str(&format!(" (.{suffix})"));
+        let _ = write!(out, " (.{suffix})");
     }
     Some(out)
 }

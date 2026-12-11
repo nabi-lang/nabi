@@ -60,8 +60,10 @@ pub fn counts(record: &[u8], len: usize) -> Option<Vec<u64>> {
         return None;
     }
     Some(
-        body.chunks_exact(8)
-            .map(|c| u64::from_le_bytes(c.try_into().unwrap_or_default()))
+        body.as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
             .collect(),
     )
 }
@@ -286,7 +288,9 @@ mod tests {
     fn record(c: &[u64]) -> Vec<u8> {
         let mut r = b"NABICOV1".to_vec();
         r.extend((c.len() as u64).to_le_bytes());
-        c.iter().for_each(|v| r.extend(v.to_le_bytes()));
+        for v in c {
+            r.extend(v.to_le_bytes());
+        }
         r
     }
 

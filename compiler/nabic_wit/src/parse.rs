@@ -138,17 +138,17 @@ pub enum Prim {
 #[derive(Clone, Debug)]
 pub enum Ty {
     Prim(Prim),
-    List(Box<Ty>),
+    List(Box<Self>),
     /// `list<T, N>`.
-    FixedList(Box<Ty>, u32),
-    Option(Box<Ty>),
-    Result(Option<Box<Ty>>, Option<Box<Ty>>),
-    Tuple(Vec<Ty>),
+    FixedList(Box<Self>, u32),
+    Option(Box<Self>),
+    Result(Option<Box<Self>>, Option<Box<Self>>),
+    Tuple(Vec<Self>),
     Own(String, Pos),
     Borrow(String, Pos),
     Named(String, Pos),
-    Future(Option<Box<Ty>>),
-    Stream(Option<Box<Ty>>),
+    Future(Option<Box<Self>>),
+    Stream(Option<Box<Self>>),
     ErrorContext,
 }
 

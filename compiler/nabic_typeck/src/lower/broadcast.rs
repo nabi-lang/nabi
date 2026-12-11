@@ -46,6 +46,8 @@ pub(crate) fn scalar_op(op: &str) -> Option<&str> {
 }
 
 /// An operand of the tree, evaluated once in source order.
+// Short-lived, so the large variant is held whole.
+#[allow(clippy::large_enum_variant)]
 enum Leaf {
     /// An unsuffixed or plain literal: kept as source so it takes its
     /// type from the other operand.
@@ -166,12 +168,12 @@ fn trait_type(ctx: &mut LowerCtx<'_>, e: &Expr, leaves: &[Leaf]) -> Option<HirTy
 /// on the elements, so the leading operand builds the result.
 fn elementwise_only(ctx: &LowerCtx<'_>, e: &Expr, leaves: &[Leaf]) -> bool {
     fn ops<'x>(e: &'x Expr, out: &mut Vec<&'x str>) {
-        if let ExprKind::OpInfix { op, lhs, rhs } = &e.kind {
-            if scalar_op(op).is_some() {
-                out.push(op);
-                ops(lhs, out);
-                ops(rhs, out);
-            }
+        if let ExprKind::OpInfix { op, lhs, rhs } = &e.kind
+            && scalar_op(op).is_some()
+        {
+            out.push(op);
+            ops(lhs, out);
+            ops(rhs, out);
         }
     }
     let mut syms = Vec::new();
@@ -867,24 +869,23 @@ fn fused(
         },
     };
     let mat = ctx.lang("materialize_trait");
-    if let (Some(k), false, None) = (lead, mat.is_empty(), &result) {
-        if let Leaf::Value { h, .. } = &leaves[k] {
-            if !ctx.has_trait(&h.ty, mat) {
-                let t = ctx.ty_name(&h.ty);
-                return fail(
-                    ctx,
-                    span,
-                    format!(
-                        "`{t}` leads this dot expression (its first operand of the highest \
+    if let (Some(k), false, None) = (lead, mat.is_empty(), &result)
+        && let Leaf::Value { h, .. } = &leaves[k]
+        && !ctx.has_trait(&h.ty, mat)
+    {
+        let t = ctx.ty_name(&h.ty);
+        return fail(
+            ctx,
+            span,
+            format!(
+                "`{t}` leads this dot expression (its first operand of the highest \
                          rank) but cannot hold its result: it does not implement `Materialize`"
-                    ),
-                    format!(
-                        "implement `core::ops::Materialize<U, N>` for `{t}`, or put an \
+            ),
+            format!(
+                "implement `core::ops::Materialize<U, N>` for `{t}`, or put an \
                          `Array` operand of that rank first"
-                    ),
-                );
-            }
-        }
+            ),
+        );
     }
     let name = |k: usize| format!("#b{tag}_{k}");
     let view_of = |k: usize| format!("#fv{tag}_{k}");
@@ -1342,24 +1343,23 @@ fn core_into(
         reads.push(Some(match l {
             Leaf::Lit(x) | Leaf::Callee(x) => x,
             Leaf::Value {
-                h,
-                elem,
-                fixed: f,
-                ..
+                h, elem, fixed: f, ..
             } => {
                 let nm = format!("#b{tag}_{k}");
                 let init = splice(ctx, h);
                 stmts.push(ast.let_(&nm, init));
                 if elem.is_some() {
-                    if let (Some(want), Some(have)) = (fixed, f) {
-                        if want != have {
-                            return fail(
-                                ctx,
-                                span,
-                                format!("broadcast into an array of length {want} from one of length {have}"),
-                                "make both the same length".to_owned(),
-                            );
-                        }
+                    if let (Some(want), Some(have)) = (fixed, f)
+                        && want != have
+                    {
+                        return fail(
+                            ctx,
+                            span,
+                            format!(
+                                "broadcast into an array of length {want} from one of length {have}"
+                            ),
+                            "make both the same length".to_owned(),
+                        );
                     }
                     many.push(nm.clone());
                     spread_item_at(&nm, &ast.path(&idx), span)
@@ -1507,11 +1507,12 @@ fn propagate_none(ctx: &mut LowerCtx<'_>, e: &Expr, leaves: Vec<Leaf>, tag: usiz
 /// Replace every path `name` in `e` by `with` (the element index of the
 /// first array item).
 fn replace_path(e: &mut Expr, name: &str, with: &Expr) {
-    if let ExprKind::Path(p) = &e.kind {
-        if p.segments.len() == 1 && p.segments[0].name == name {
-            *e = with.clone();
-            return;
-        }
+    if let ExprKind::Path(p) = &e.kind
+        && p.segments.len() == 1
+        && p.segments[0].name == name
+    {
+        *e = with.clone();
+        return;
     }
     match &mut e.kind {
         ExprKind::OpInfix { lhs, rhs, .. } => {

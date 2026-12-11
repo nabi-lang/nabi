@@ -127,7 +127,7 @@ unsafe fn find_program(prog: CStrPtr, buf: &mut [u8; PATH_MAX]) -> i32 {
             let p = buf.as_ptr().cast::<libc::c_char>();
             if libc::access(p, libc::X_OK) == 0 {
                 let mut st: libc::stat = core::mem::zeroed();
-                if libc::stat(p, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+                if libc::stat(p, &raw mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR {
                     continue;
                 }
                 return 0;
@@ -233,7 +233,7 @@ fn set_limit(res: i32, soft: i64, hard: i64) -> i32 {
         rlim_max: rlim(hard),
     };
     // SAFETY: a valid `rlimit`.
-    if unsafe { libc::setrlimit(r as _, &l) } < 0 {
+    if unsafe { libc::setrlimit(r as _, &raw const l) } < 0 {
         errno()
     } else {
         0
@@ -368,28 +368,28 @@ unsafe fn fork_exec(
         }
         let mut all: libc::sigset_t = core::mem::zeroed();
         let mut old: libc::sigset_t = core::mem::zeroed();
-        libc::sigfillset(&mut all);
-        libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut old);
+        libc::sigfillset(&raw mut all);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const all, &raw mut old);
         let pid = libc::fork();
         if pid == 0 {
             for sig in 1..65 {
                 let mut sa: libc::sigaction = core::mem::zeroed();
-                if libc::sigaction(sig, ptr::null(), &mut sa) == 0
+                if libc::sigaction(sig, ptr::null(), &raw mut sa) == 0
                     && sa.sa_sigaction != libc::SIG_DFL
                     && sa.sa_sigaction != libc::SIG_IGN
                 {
                     sa.sa_sigaction = libc::SIG_DFL;
                     sa.sa_flags = 0;
-                    libc::sigaction(sig, &sa, ptr::null_mut());
+                    libc::sigaction(sig, &raw const sa, ptr::null_mut());
                 }
             }
-            libc::pthread_sigmask(libc::SIG_SETMASK, &old, ptr::null_mut());
+            libc::pthread_sigmask(libc::SIG_SETMASK, &raw const old, ptr::null_mut());
             let e = child_setup(path, av, env, cwd, modes, ends, pgid, l, tty);
             libc::write(ep[1], (&raw const e).cast(), 4);
             libc::_exit(127);
         }
         let fe = errno();
-        libc::pthread_sigmask(libc::SIG_SETMASK, &old, ptr::null_mut());
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const old, ptr::null_mut());
         libc::close(ep[1]);
         if pid < 0 {
             libc::close(ep[0]);
@@ -405,7 +405,7 @@ unsafe fn fork_exec(
         libc::close(ep[0]);
         if n == 4 {
             let mut st = 0;
-            libc::waitpid(pid, &mut st, 0);
+            libc::waitpid(pid, &raw mut st, 0);
             return Err(e);
         }
         Ok(pid)
@@ -557,8 +557,8 @@ unsafe fn spawn(
     unsafe {
         let mut fa: libc::posix_spawn_file_actions_t = core::mem::zeroed();
         let mut at: libc::posix_spawnattr_t = core::mem::zeroed();
-        posix_spawn_file_actions_init(&mut fa);
-        posix_spawnattr_init(&mut at);
+        posix_spawn_file_actions_init(&raw mut fa);
+        posix_spawnattr_init(&raw mut at);
         let mut rc = 0;
         for (i, m) in modes.iter().enumerate() {
             let fd = i as i32;
@@ -570,10 +570,10 @@ unsafe fn spawn(
                     } else {
                         libc::O_WRONLY
                     };
-                    posix_spawn_file_actions_addopen(&mut fa, fd, c"/dev/null".as_ptr(), fl, 0)
+                    posix_spawn_file_actions_addopen(&raw mut fa, fd, c"/dev/null".as_ptr(), fl, 0)
                 }
-                -3 => posix_spawn_file_actions_adddup2(&mut fa, ends[i][0], fd),
-                src => posix_spawn_file_actions_adddup2(&mut fa, src, fd),
+                -3 => posix_spawn_file_actions_adddup2(&raw mut fa, ends[i][0], fd),
+                src => posix_spawn_file_actions_adddup2(&raw mut fa, src, fd),
             };
             if rc != 0 {
                 break;
@@ -583,15 +583,15 @@ unsafe fn spawn(
         // fork and exec there.
         let mut fork = false;
         if rc == 0 && cwd.len > 0 {
-            rc = posix_spawn_file_actions_addchdir_np(&mut fa, cwd_c);
+            rc = posix_spawn_file_actions_addchdir_np(&raw mut fa, cwd_c);
             if rc == libc::ENOSYS && cfg!(target_os = "android") {
                 (rc, fork) = (0, true);
             }
         }
         if rc == 0 && pgid >= 0 {
-            rc = posix_spawnattr_setflags(&mut at, libc::POSIX_SPAWN_SETPGROUP as _);
+            rc = posix_spawnattr_setflags(&raw mut at, libc::POSIX_SPAWN_SETPGROUP as _);
             if rc == 0 {
-                rc = posix_spawnattr_setpgroup(&mut at, pgid);
+                rc = posix_spawnattr_setpgroup(&raw mut at, pgid);
             }
         }
         // bionic's posix_spawnp reports a program it cannot exec only as
@@ -606,11 +606,18 @@ unsafe fn spawn(
         } else if fork {
             forked(ends)
         } else {
-            rc = posix_spawnp(&mut pid, *av, &fa, &at, av.cast(), env.cast());
+            rc = posix_spawnp(
+                &raw mut pid,
+                *av,
+                &raw const fa,
+                &raw const at,
+                av.cast(),
+                env.cast(),
+            );
             if rc != 0 { -rc } else { pid }
         };
-        posix_spawn_file_actions_destroy(&mut fa);
-        posix_spawnattr_destroy(&mut at);
+        posix_spawn_file_actions_destroy(&raw mut fa);
+        posix_spawnattr_destroy(&raw mut at);
         r
     }
 }
@@ -753,7 +760,7 @@ pub extern "C" fn nabi_os_rlimit(res: i32, out: *mut u8) -> i32 {
         rlim_max: 0,
     };
     // SAFETY: a valid out-pointer.
-    if unsafe { libc::getrlimit(r as _, &mut l) } < 0 {
+    if unsafe { libc::getrlimit(r as _, &raw mut l) } < 0 {
         return -errno();
     }
     let word = |v: libc::rlim_t| {
@@ -809,7 +816,7 @@ pub extern "C" fn nabi_os_waitpid(pid: i32, nohang: i32, out: *mut u8) -> i32 {
     let (r, e) = native(|| {
         loop {
             // SAFETY: plain libc call.
-            let r = unsafe { libc::waitpid(pid, &mut st, flags) };
+            let r = unsafe { libc::waitpid(pid, &raw mut st, flags) };
             if r >= 0 || errno() != libc::EINTR {
                 break r;
             }
@@ -892,12 +899,12 @@ extern "C" fn on_end(sig: libc::c_int) {
     unsafe {
         let mut sa: libc::sigaction = core::mem::zeroed();
         sa.sa_sigaction = libc::SIG_DFL;
-        libc::sigemptyset(&mut sa.sa_mask);
-        libc::sigaction(sig, &sa, ptr::null_mut());
+        libc::sigemptyset(&raw mut sa.sa_mask);
+        libc::sigaction(sig, &raw const sa, ptr::null_mut());
         let mut set: libc::sigset_t = core::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, sig);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, ptr::null_mut());
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, sig);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, ptr::null_mut());
         libc::raise(sig);
         libc::_exit(128 + sig);
     }
@@ -914,17 +921,18 @@ pub(crate) fn flush_on_kill() {
         // SAFETY: zeroed `sigaction`s with the fields set below are valid.
         unsafe {
             let mut old: libc::sigaction = core::mem::zeroed();
-            if libc::sigaction(sig, ptr::null(), &mut old) < 0 || old.sa_sigaction != libc::SIG_DFL
+            if libc::sigaction(sig, ptr::null(), &raw mut old) < 0
+                || old.sa_sigaction != libc::SIG_DFL
             {
                 continue;
             }
             let mut sa: libc::sigaction = core::mem::zeroed();
             sa.sa_sigaction = on_end as *const () as libc::sighandler_t;
-            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigemptyset(&raw mut sa.sa_mask);
             for s in ENDS {
-                libc::sigaddset(&mut sa.sa_mask, s);
+                libc::sigaddset(&raw mut sa.sa_mask, s);
             }
-            libc::sigaction(sig, &sa, ptr::null_mut());
+            libc::sigaction(sig, &raw const sa, ptr::null_mut());
         }
     }
     ACTION.unlock();
@@ -966,9 +974,9 @@ pub extern "C" fn nabi_os_signal_install(sig: i32, read_end: *mut u8) -> i32 {
         let mut sa: libc::sigaction = core::mem::zeroed();
         sa.sa_sigaction = on_signal as *const () as libc::sighandler_t;
         sa.sa_flags = libc::SA_RESTART;
-        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigemptyset(&raw mut sa.sa_mask);
         ACTION.lock();
-        let r = libc::sigaction(sig, &sa, ptr::null_mut());
+        let r = libc::sigaction(sig, &raw const sa, ptr::null_mut());
         let e = errno();
         ACTION.unlock();
         if r < 0 {

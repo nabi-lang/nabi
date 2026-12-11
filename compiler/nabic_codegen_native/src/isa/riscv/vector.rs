@@ -646,7 +646,7 @@ mod tests {
             );
             for x in want {
                 if (x & 0x7f) == OP_V || (x & 0x7f) == LOAD_FP || (x & 0x7f) == STORE_FP {
-                    assert!(!text(*x).is_empty());
+                    assert_ne!(text(*x), "");
                 }
             }
         }

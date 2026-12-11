@@ -5,6 +5,7 @@
 //! (`{game::Player}`); codegen puts the package hash there.
 
 use nabic_ir_common::FunctionId;
+use std::fmt::Write as _;
 
 /// How the module meets other modules at run time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -90,7 +91,7 @@ const SIG: &str = "nabi.plugin.sig.";
 pub fn sig_static(key: &str) -> String {
     let mut s = String::from(SIG);
     for b in key.bytes() {
-        s.push_str(&format!("{b:02x}"));
+        let _ = write!(s, "{b:02x}");
     }
     s
 }

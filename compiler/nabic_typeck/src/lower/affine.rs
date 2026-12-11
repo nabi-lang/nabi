@@ -461,11 +461,11 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
         let mut flags = HashMap::default();
         let mut flag_locals = HashSet::default();
         for l in &f.locals {
-            if let Some(n) = l.name.as_deref().and_then(|n| n.strip_prefix(OWN)) {
-                if let Ok(v) = n.parse::<u32>() {
-                    flags.insert(LocalId(v), l.id);
-                    flag_locals.insert(l.id);
-                }
+            if let Some(n) = l.name.as_deref().and_then(|n| n.strip_prefix(OWN))
+                && let Ok(v) = n.parse::<u32>()
+            {
+                flags.insert(LocalId(v), l.id);
+                flag_locals.insert(l.id);
             }
         }
         let mut inits = HashMap::default();
@@ -700,12 +700,11 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
         }
         // A variable leaves with the scope that declared it (an
         // assignment declares nothing).
-        if fresh || !self.assigning {
-            if let Some(s) = self.scopes.last_mut() {
-                if !s.contains(&r) {
-                    s.push(r);
-                }
-            }
+        if (fresh || !self.assigning)
+            && let Some(s) = self.scopes.last_mut()
+            && !s.contains(&r)
+        {
+            s.push(r);
         }
         Some(r)
     }
@@ -981,10 +980,10 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             self.gave.insert(s, path.to_vec());
         }
         let root = &self.roots[r];
-        if !root.owned {
-            if let Some(p) = root.param {
-                self.out.keeps.insert(p);
-            }
+        if !root.owned
+            && let Some(p) = root.param
+        {
+            self.out.keeps.insert(p);
         }
         if self.report {
             let flag = self.root_local(r).and_then(|l| self.flags.get(&l).copied());
@@ -1018,10 +1017,10 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
                 self.why.insert(s, (e.span, true));
             }
         }
-        if !self.roots[r].owned {
-            if let Some(p) = self.roots[r].param {
-                self.out.keeps.insert(p);
-            }
+        if !self.roots[r].owned
+            && let Some(p) = self.roots[r].param
+        {
+            self.out.keeps.insert(p);
         }
         if self.report {
             let flag = self.root_local(r).and_then(|l| self.flags.get(&l).copied());
@@ -1069,37 +1068,37 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             .filter(|&i| get(st, root.base + i) & LIVE != 0)
             .collect();
         let Some(&first) = open.first() else { return };
-        if let Some((l, ty, arm, q)) = self.arm_open.get(&(root.base + first)).cloned() {
-            if let Some(name) = self.local_name(l) {
-                // The part of the binding left open (`x.b`), when it
-                // closed the others.
-                let leaf = &root.leaves[first];
-                let rel = self.user_path(r, leaf);
-                let rel = rel
-                    .get(q.len()..)
-                    .filter(|_| rel.starts_with(&q))
-                    .unwrap_or(&[]);
-                let mut whole = q.clone();
-                whole.extend_from_slice(rel);
-                let ty = if rel.is_empty() {
-                    ty
-                } else {
-                    self.ty_at(r, &whole)
-                };
-                let name = self.part_text(name.to_owned(), self.ty_at(r, &q), rel);
-                let ty = self.c.ty_name(&ty);
-                let aty = article(&ty);
-                let msg = format!("`{name}` holds {aty} that this arm never closes");
-                let help = format!(
-                    "help: closing {aty} can fail, so it is not closed for you: add \
+        if let Some((l, ty, arm, q)) = self.arm_open.get(&(root.base + first)).cloned()
+            && let Some(name) = self.local_name(l)
+        {
+            // The part of the binding left open (`x.b`), when it
+            // closed the others.
+            let leaf = &root.leaves[first];
+            let rel = self.user_path(r, leaf);
+            let rel = rel
+                .get(q.len()..)
+                .filter(|_| rel.starts_with(&q))
+                .unwrap_or(&[]);
+            let mut whole = q.clone();
+            whole.extend_from_slice(rel);
+            let ty = if rel.is_empty() {
+                ty
+            } else {
+                self.ty_at(r, &whole)
+            };
+            let name = self.part_text(name.to_owned(), self.ty_at(r, &q), rel);
+            let ty = self.c.ty_name(&ty);
+            let aty = article(&ty);
+            let msg = format!("`{name}` holds {aty} that this arm never closes");
+            let help = format!(
+                "help: closing {aty} can fail, so it is not closed for you: add \
                      `try {name}.close();` at the end of this arm"
-                );
-                self.error(Code::UNCLOSED_RESOURCE, root.at, msg, |d| {
-                    d.with_secondary(arm, "it is still open when this arm ends")
-                        .with_note(help)
-                });
-                return;
-            }
+            );
+            self.error(Code::UNCLOSED_RESOURCE, root.at, msg, |d| {
+                d.with_secondary(arm, "it is still open when this arm ends")
+                    .with_note(help)
+            });
+            return;
         }
         let leaf = root.leaves[first].clone();
         let named = root.named;
@@ -1170,10 +1169,9 @@ fn parents(all: &[&HirFunction]) -> HashMap<FunctionId, FunctionId> {
         crate::each_block(body, &mut |e| {
             if let HirExprKind::ClosureValue { fn_id: id, .. }
             | HirExprKind::CoroNew { body_fn: id, .. } = &e.kind
+                && *id != f.id
             {
-                if *id != f.id {
-                    out.entry(*id).or_insert(f.id);
-                }
+                out.entry(*id).or_insert(f.id);
             }
         });
     }
@@ -1308,7 +1306,7 @@ pub(crate) fn check(
         let mut edits: HashMap<FunctionId, Edits> = HashMap::default();
         for f in &order {
             let mut w = Walk::new(&c, f, true);
-            let keeps = c.summary(f.id).map(|s| s.keeps).unwrap_or_default();
+            let keeps = c.summary(f.id).map_or_default(|s| s.keeps);
             w.owned_params = keeps.into_iter().collect();
             for k in c
                 .owned_slots

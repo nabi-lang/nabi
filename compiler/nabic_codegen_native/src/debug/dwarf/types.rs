@@ -67,11 +67,11 @@ impl Info<'_> {
 
     /// Cache type DIE `off` (written from `start` on) under `key`.
     pub(crate) fn cache(&mut self, key: String, start: usize, off: u32) {
-        if let Some(open) = &mut self.any_open {
-            if open.last.is_some_and(|p| p >= start) {
-                open.held.push(key.clone());
-                open.held_offs.insert(off);
-            }
+        if let Some(open) = &mut self.any_open
+            && open.last.is_some_and(|p| p >= start)
+        {
+            open.held.push(key.clone());
+            open.held_offs.insert(off);
         }
         self.types.insert(key, off);
     }

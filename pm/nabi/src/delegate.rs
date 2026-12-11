@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use std::fmt::Write as _;
 
 /// What a command works on, and where its dependencies are prebuilt when
 /// it is not a package (an environment's or a script's `target/`).
@@ -211,7 +212,7 @@ pub(crate) fn script_target(file: &Path, env: &str) -> Result<Target, String> {
             continue;
         };
         let name = shown(&f);
-        key += &format!("\0{}\0{}", f.display(), block.text);
+        let _ = write!(key, "\0{}\0{}", f.display(), block.text);
         let label = format!("{name} (//! nabion block)");
         let m = manifest::parse(&block.text, &label)?;
         for w in &m.warnings {
@@ -269,10 +270,11 @@ pub(crate) fn script_target(file: &Path, env: &str) -> Result<Target, String> {
         }
         for mut d in m.native {
             let req = nabic_nabion::to_line(&d.source.to_value());
-            if let manifest::NativeSource::Direct { url, .. } = &mut d.source {
-                if !url.contains("://") && Path::new(url.as_str()).is_relative() {
-                    *url = local(url);
-                }
+            if let manifest::NativeSource::Direct { url, .. } = &mut d.source
+                && !url.contains("://")
+                && Path::new(url.as_str()).is_relative()
+            {
+                *url = local(url);
             }
             let text = nabic_nabion::to_line(&d.source.to_value());
             if merge(&format!("native {}", d.name), req, text)? {
@@ -700,13 +702,13 @@ pub(crate) fn invocation(
     let mut session = None;
     // The manifest's `name` is the package's.
     let named = package.as_deref().filter(|_| t.env.is_none() && !stdin);
-    if let (Some(name), Some(_)) = (&t.ctx.manifest.name, named) {
-        if !matches!(
+    if let (Some(name), Some(_)) = (&t.ctx.manifest.name, named)
+        && !matches!(
             cmd,
             "fmt" | "clean" | "demangle" | "bindgen" | "inspect" | "lsp" | "jupyter"
-        ) {
-            extra.push(format!("--name={name}"));
-        }
+        )
+    {
+        extra.push(format!("--name={name}"));
     }
     if resolves {
         opts.target = nabic_target::TargetSpec::resolve(target_arg(post)).ok();
@@ -772,8 +774,7 @@ pub(crate) fn invocation(
     // those gets a hint.
     let libs = t.env.as_deref().filter(|_| t.ctx.script).map(|e| {
         let libs: Vec<String> = load_dir(&env_dir(e))
-            .map(|c| c.manifest.deps.into_iter().map(|d| d.name).collect())
-            .unwrap_or_default();
+            .map_or_default(|c| c.manifest.deps.into_iter().map(|d| d.name).collect());
         libs.join(",")
     });
     let handoffs = vec![
@@ -969,13 +970,13 @@ fn link_args(
         && !post.iter().any(|a| a.starts_with("--crate-type"))
     {
         extra.push("--crate-type=cdylib".to_owned());
-        if let Some(v) = t.ctx.manifest.version.as_deref() {
-            if crate::semver::Version::parse(v).is_ok() {
-                extra.push(format!(
-                    "--lib-version={}",
-                    v.split(['-', '+']).next().unwrap_or(v)
-                ));
-            }
+        if let Some(v) = t.ctx.manifest.version.as_deref()
+            && crate::semver::Version::parse(v).is_ok()
+        {
+            extra.push(format!(
+                "--lib-version={}",
+                v.split(['-', '+']).next().unwrap_or(v)
+            ));
         }
     }
     Ok(extra)

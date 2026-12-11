@@ -665,11 +665,11 @@ pub(crate) fn monomorphize_on(
         restore(&mut subst);
     }
 
-    if let Some(HirTy::Param(p)) = self_hint {
-        if let Err(msg) = crate::lower::bounds::pick_bound(ctx, fn_def, *p, &mut subst) {
-            ctx.emit_error(Code::UNSATISFIED_BOUND, msg);
-            return None;
-        }
+    if let Some(HirTy::Param(p)) = self_hint
+        && let Err(msg) = crate::lower::bounds::pick_bound(ctx, fn_def, *p, &mut subst)
+    {
+        ctx.emit_error(Code::UNSATISFIED_BOUND, msg);
+        return None;
     }
 
     // Unbound params take their defaults. One pass: a default
@@ -1025,10 +1025,10 @@ pub(crate) fn check_call_bounds(
     let mut met = true;
     let mut goals: Vec<(HirTy, &Vec<nabic_ast::Ty>)> = Vec::new();
     for gp in &fn_def.generics.params {
-        if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp {
-            if let Some(concrete) = subst.get(name) {
-                goals.push((concrete.clone(), bounds));
-            }
+        if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp
+            && let Some(concrete) = subst.get(name)
+        {
+            goals.push((concrete.clone(), bounds));
         }
     }
     for w in &fn_def.where_clause {
@@ -1280,10 +1280,10 @@ fn unify_bounds(
         .or_else(|| self_ty.map(|t| resolve_in_mono(ctx, fn_def, subst, None, t)));
     let mut goals: Vec<(HirTy, &Vec<Ty>, Option<&str>)> = Vec::new();
     for gp in &fn_def.generics.params {
-        if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp {
-            if let Some(t) = subst.get(name) {
-                goals.push((t.clone(), bounds, Some(name)));
-            }
+        if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp
+            && let Some(t) = subst.get(name)
+        {
+            goals.push((t.clone(), bounds, Some(name)));
         }
     }
     for w in &fn_def.where_clause {
@@ -1296,12 +1296,11 @@ fn unify_bounds(
             let want = ctx.bound_ref(b, &module, |x| {
                 resolve_in_mono(ctx, fn_def, subst, self_hir.clone(), x)
             });
-            if let Some(want) = want {
-                if !ctx.implements_trait(t, &want, 0) {
-                    if let Some(n) = name {
-                        literal_kind_error(ctx, t, &want, n);
-                    }
-                }
+            if let Some(want) = want
+                && !ctx.implements_trait(t, &want, 0)
+                && let Some(n) = name
+            {
+                literal_kind_error(ctx, t, &want, n);
             }
         }
     }

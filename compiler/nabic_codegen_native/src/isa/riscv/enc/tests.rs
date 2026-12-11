@@ -216,7 +216,7 @@ fn forms_encode_and_print_as_the_reference_tools() {
         let mut a = Asm::new(false);
         a.push(i);
         assert_eq!(a.code, [word]);
-        assert!(a.lines(&l, &[]).is_empty());
+        assert_eq!(a.lines(&l, &[]), [] as [(u32, std::string::String); 0]);
     }
 }
 

@@ -8,6 +8,7 @@
 //! the other benchmarks' results.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 const HEADER: &str = "# nabi bench baseline 1";
@@ -100,10 +101,7 @@ impl Baseline {
             .extend(self.stats.iter().map(|(k, v)| (k.clone(), *v)));
         let mut text = format!("{HEADER}\n");
         for ((unit, name), s) in &all.stats {
-            text.push_str(&format!(
-                "{unit}\t{name}\t{:.3}\t{:.3}\n",
-                s.median_ns, s.mad_ns
-            ));
+            let _ = writeln!(text, "{unit}\t{name}\t{:.3}\t{:.3}", s.median_ns, s.mad_ns);
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

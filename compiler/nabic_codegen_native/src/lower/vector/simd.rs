@@ -311,7 +311,7 @@ impl FnLower<'_, '_> {
         if *p == PrimTy::Bool
             || !(p.is_int() || p.is_float())
             || bytes == 0
-            || bytes % vb != 0
+            || !bytes.is_multiple_of(vb)
             || !inserts(isa, w)
             || !matches!(dst, Mem::Frame(..))
             || elements.iter().all(|e| matches!(e, Operand::Const(_)))

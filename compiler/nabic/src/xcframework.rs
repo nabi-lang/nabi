@@ -5,6 +5,7 @@
 
 use nabic_target::TargetSpec;
 use nabic_target::apple::Platform;
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// The slice of `t`: its identifier, platform and variant.
@@ -70,20 +71,20 @@ fn info_plist(xc: &Path, lib: &str) -> String {
             ("LibraryIdentifier", id),
             ("LibraryPath", lib),
         ] {
-            s.push_str(&format!(
-                "\t\t\t<key>{k}</key>\n\t\t\t<string>{v}</string>\n"
-            ));
+            let _ = write!(s, "\t\t\t<key>{k}</key>\n\t\t\t<string>{v}</string>\n");
         }
         s.push_str(
             "\t\t\t<key>SupportedArchitectures</key>\n\t\t\t<array>\n\t\t\t\t<string>arm64</string>\n\t\t\t</array>\n",
         );
-        s.push_str(&format!(
+        let _ = write!(
+            s,
             "\t\t\t<key>SupportedPlatform</key>\n\t\t\t<string>{platform}</string>\n"
-        ));
+        );
         if let Some(v) = variant {
-            s.push_str(&format!(
+            let _ = write!(
+                s,
                 "\t\t\t<key>SupportedPlatformVariant</key>\n\t\t\t<string>{v}</string>\n"
-            ));
+            );
         }
         s.push_str("\t\t</dict>\n");
     }

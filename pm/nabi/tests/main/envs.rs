@@ -68,7 +68,10 @@ fn named_environments() {
     assert_eq!(deps(&home, &elsewhere, &["--env", "work"])[0].0, "greet");
     // Outside a project: `default` (empty), then what `env use` chose,
     // and $NABI_ENV over both.
-    assert!(deps(&home, &elsewhere, &[]).is_empty());
+    assert_eq!(
+        deps(&home, &elsewhere, &[]),
+        [] as [(std::string::String, std::string::String); 0]
+    );
     ok(&nabi(&home, &root, &["env", "use", "work"]));
     assert_eq!(deps(&home, &elsewhere, &[])[0].0, "greet");
     ok(&nabi(
@@ -531,7 +534,10 @@ fn install_registry() {
         ["num@1.0.0"]
     );
     ok(&nabi(&home, &root, &["uninstall", "num"]));
-    assert!(locked_packages(&read(&env.join("nabi.lock"))).is_empty());
+    assert_eq!(
+        locked_packages(&read(&env.join("nabi.lock"))),
+        [] as [std::string::String; 0]
+    );
     // A script gets a registry package into its block, pinned as a package's is.
     let file = root.join("s.nabi");
     write(&file, "use num::one;\nprintln(f\"{one()}\");\n");

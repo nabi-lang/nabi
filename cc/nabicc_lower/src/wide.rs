@@ -53,7 +53,7 @@ impl Fb<'_, '_> {
     }
 
     /// The struct fields of the low and the high half.
-    fn halves(&self) -> (u32, u32) {
+    const fn halves(&self) -> (u32, u32) {
         if self.lx.u.types.t.big_endian {
             (1, 0)
         } else {

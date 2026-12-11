@@ -120,11 +120,10 @@ pub(crate) fn apply(
         SIZE32 => put32(b, (v.size as i64).wrapping_add(v.a))?,
         TLS_LE => put32(b, v.tp + v.a)?,
         TLS_LE_32 => put32(b, -(v.tp + v.a))?,
-        TLS_DTPOFF32 => put32(b, v.dtp + v.a)?,
         // Relaxed with its TLS_LDM in code; DWARF wants the offset in the
         // module's block.
         TLS_LDO_32 if s.alloc => put32(b, v.tp + v.a)?,
-        TLS_LDO_32 => put32(b, v.dtp + v.a)?,
+        TLS_DTPOFF32 | TLS_LDO_32 => put32(b, v.dtp + v.a)?,
         TLS_GD => {
             // leal x@tlsgd(,%ebx,1), %eax; call ___tls_get_addr@plt
             // or leal x@tlsgd(%reg), %eax; call *___tls_get_addr@got(%reg)

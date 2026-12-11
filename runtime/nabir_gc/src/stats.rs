@@ -391,7 +391,7 @@ pub(crate) fn heap_dump() {
         }
         o = next;
     }
-    types.sort_unstable_by(|a, b| b.2.cmp(&a.2));
+    types.sort_unstable_by_key(|a| core::cmp::Reverse(a.2));
     let _ = writeln!(
         Stderr,
         "nabi heap dump: {used} blocks ({} KiB), {objects} objects in them; {los} large objects ({} KiB)",

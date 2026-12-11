@@ -80,20 +80,19 @@ impl Parser<'_> {
                 kind: nabic_ast::TyKind::Path(path),
                 span,
             }) = &p.ty
+                && matches!(path.segments.as_slice(), [s] if s.name == "type")
             {
-                if matches!(path.segments.as_slice(), [s] if s.name == "type") {
-                    self.error_help(
-                        Code::INVALID_SIGNATURE,
-                        *span,
-                        "a `const fn` cannot take a type as an argument: use a \
+                self.error_help(
+                    Code::INVALID_SIGNATURE,
+                    *span,
+                    "a `const fn` cannot take a type as an argument: use a \
                          generic parameter, or a meta block for type introspection",
-                        format!(
-                            "take a type parameter: `const fn {}<T>() -> usize {{ \
+                    format!(
+                        "take a type parameter: `const fn {}<T>() -> usize {{ \
                              T::size() }}`",
-                            def.name
-                        ),
-                    );
-                }
+                        def.name
+                    ),
+                );
             }
         }
         Some(def)

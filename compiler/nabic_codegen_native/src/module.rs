@@ -55,7 +55,7 @@ pub fn compile(
     let glue = unit.is_none_or(|a| a.glue);
     let in_unit = |f: FunctionId| unit.is_none_or(|a| a.core.defines(a.u, f));
     let shared = |f: FunctionId| unit.is_some_and(|a| a.core.shared.contains(&f));
-    let renamed = unit.map(|a| a.core.renamed.clone()).unwrap_or_default();
+    let renamed = unit.map_or_default(|a| a.core.renamed.clone());
     let view: Vec<&nabic_mir::MirFunction> = unit.map_or_else(
         || module.functions.iter().collect(),
         |a| a.core.view(module, a.u),
@@ -317,11 +317,7 @@ pub fn compile(
     let gc_type_base = nabic_mir::gc_abi::USER_TYPE_BASE + pkgs.link.type_offset;
     let mut gc_types: Vec<Vec<u32>> = match unit {
         Some(a) => a.tables.to_vec(),
-        None => opts
-            .repl
-            .as_ref()
-            .map(|r| r.gc_tables.clone())
-            .unwrap_or_default(),
+        None => opts.repl.as_ref().map_or_default(|r| r.gc_tables.clone()),
     };
     let pre_tables = if glue && unit.is_some() {
         0

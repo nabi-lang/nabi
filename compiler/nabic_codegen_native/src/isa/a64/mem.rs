@@ -161,19 +161,20 @@ impl Em<'_> {
     pub(crate) fn reg(&mut self, v: V, k: K, signed: bool, avoid: &[u32]) -> u32 {
         let signed = signed && !k.is_float();
         if let V::M(m) = v {
-            if let Some(a) = self.ra.get(m) {
-                if !a.fp && (k.size() == 8 || !signed) && !avoid.contains(&a.reg) {
-                    return a.reg;
-                }
+            if let Some(a) = self.ra.get(m)
+                && !a.fp
+                && (k.size() == 8 || !signed)
+                && !avoid.contains(&a.reg)
+            {
+                return a.reg;
             }
-            if let Some(h) = self.find(m, k.size(), false) {
-                if !matches!(h.reg, X14 | X15 | X17)
-                    && !avoid.contains(&h.reg)
-                    && (k.size() == 8 || h.ext == Some(signed))
-                {
-                    self.consume(m);
-                    return h.reg;
-                }
+            if let Some(h) = self.find(m, k.size(), false)
+                && !matches!(h.reg, X14 | X15 | X17)
+                && !avoid.contains(&h.reg)
+                && (k.size() == 8 || h.ext == Some(signed))
+            {
+                self.consume(m);
+                return h.reg;
             }
         }
         let r = self.pick(&POOL, avoid);
@@ -184,16 +185,17 @@ impl Em<'_> {
     /// `reg` for a float: a vector register.
     pub(crate) fn freg(&mut self, v: V, k: K, avoid: &[u32]) -> u32 {
         if let V::M(m) = v {
-            if let Some(a) = self.ra.get(m) {
-                if a.fp && !avoid.contains(&a.reg) {
-                    return a.reg;
-                }
+            if let Some(a) = self.ra.get(m)
+                && a.fp
+                && !avoid.contains(&a.reg)
+            {
+                return a.reg;
             }
-            if let Some(h) = self.find(m, k.size(), true) {
-                if !avoid.contains(&h.reg) {
-                    self.consume(m);
-                    return h.reg;
-                }
+            if let Some(h) = self.find(m, k.size(), true)
+                && !avoid.contains(&h.reg)
+            {
+                self.consume(m);
+                return h.reg;
             }
         }
         let r = self.pick(&FP_POOL, avoid);

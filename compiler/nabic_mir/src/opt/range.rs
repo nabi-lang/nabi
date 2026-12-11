@@ -196,15 +196,14 @@ impl Cx<'_> {
             ..
         }
         | Statement::ArrayWrite { index, len, .. } = s
-        {
-            if let Some(&p) = match index {
+            && let Some(&p) = match index {
                 Operand::Copy(l) => self.ints.get(l),
                 Operand::Const(_) => None,
-            } {
-                // Empty: the check always fails, nothing after runs.
-                let _ = self.narrow(env, index, PrimOp::Ge, (0, 0), p);
-                let _ = self.narrow(env, index, PrimOp::Lt, (0, i128::from(*len)), p);
             }
+        {
+            // Empty: the check always fails, nothing after runs.
+            let _ = self.narrow(env, index, PrimOp::Ge, (0, 0), p);
+            let _ = self.narrow(env, index, PrimOp::Lt, (0, i128::from(*len)), p);
         }
         match s {
             Statement::Assign { target, rvalue } => {
@@ -266,17 +265,17 @@ impl Cx<'_> {
                 else_bb,
                 else_args,
             } => {
-                if then_bb != else_bb {
-                    if let Some((op, p, l, r)) = self.cmp(b, cond) {
-                        let op = if k == 0 {
-                            op
-                        } else {
-                            crate::opt::simplify::negate(op)
-                        };
-                        if let (Some(li), Some(ri)) = (self.iv(&env, l, p), self.iv(&env, r, p)) {
-                            self.narrow(&mut env, l, op, ri, p)?;
-                            self.narrow(&mut env, r, crate::opt::simplify::swap(op), li, p)?;
-                        }
+                if then_bb != else_bb
+                    && let Some((op, p, l, r)) = self.cmp(b, cond)
+                {
+                    let op = if k == 0 {
+                        op
+                    } else {
+                        crate::opt::simplify::negate(op)
+                    };
+                    if let (Some(li), Some(ri)) = (self.iv(&env, l, p), self.iv(&env, r, p)) {
+                        self.narrow(&mut env, l, op, ri, p)?;
+                        self.narrow(&mut env, r, crate::opt::simplify::swap(op), li, p)?;
                     }
                 }
                 if k == 0 {
@@ -499,10 +498,10 @@ fn solved<'a>(
         } = s
         {
             for o in [lhs, rhs] {
-                if let Operand::Const(c) = o {
-                    if let Some(v) = int_val(c, *p, pw) {
-                        stops.extend([v - 1, v, v + 1]);
-                    }
+                if let Operand::Const(c) = o
+                    && let Some(v) = int_val(c, *p, pw)
+                {
+                    stops.extend([v - 1, v, v + 1]);
                 }
             }
         }
@@ -776,14 +775,13 @@ fn wraps(cx: &Cx<'_>, entry: &[Option<Env>]) -> bool {
                     },
                 ..
             } = s
+                && let (Some(a), Some(c)) = (cx.iv(&env, lhs, *p), cx.iv(&env, rhs, *p))
             {
-                if let (Some(a), Some(c)) = (cx.iv(&env, lhs, *p), cx.iv(&env, rhs, *p)) {
-                    let (tlo, thi) = cx.range(*p);
-                    if let Some((lo, hi)) = Cx::exact(*op, a, c) {
-                        let clamped = (lo.max(tlo), hi.min(thi));
-                        if (lo < tlo || hi > thi) && clamped != (tlo, thi) {
-                            return true;
-                        }
+                let (tlo, thi) = cx.range(*p);
+                if let Some((lo, hi)) = Cx::exact(*op, a, c) {
+                    let clamped = (lo.max(tlo), hi.min(thi));
+                    if (lo < tlo || hi > thi) && clamped != (tlo, thi) {
+                        return true;
                     }
                 }
             }

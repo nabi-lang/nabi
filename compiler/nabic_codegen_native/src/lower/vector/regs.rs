@@ -30,22 +30,22 @@ pub(crate) fn allocate(
     for (i, op) in body.iter().enumerate() {
         // Operands dying here free their registers for the result.
         for r in uses(op) {
-            if last.get(&r) == Some(&i) && !pinned.contains(&r) {
-                if let Some(p) = map.get(&r) {
-                    if !free.contains(p) {
-                        free.push(*p);
-                    }
-                }
+            if last.get(&r) == Some(&i)
+                && !pinned.contains(&r)
+                && let Some(p) = map.get(&r)
+                && !free.contains(p)
+            {
+                free.push(*p);
             }
         }
-        if let Some(d) = def(op) {
-            if let std::collections::hash_map::Entry::Vacant(e) = map.entry(d) {
-                let p = free.pop()?;
-                e.insert(p);
-                used = used.max(n - free.len());
-                if !last.contains_key(&d) {
-                    free.push(p);
-                }
+        if let Some(d) = def(op)
+            && let std::collections::hash_map::Entry::Vacant(e) = map.entry(d)
+        {
+            let p = free.pop()?;
+            e.insert(p);
+            used = used.max(n - free.len());
+            if !last.contains_key(&d) {
+                free.push(p);
             }
         }
     }

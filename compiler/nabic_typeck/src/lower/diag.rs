@@ -46,13 +46,13 @@ impl<'a> LowerCtx<'a> {
     /// the sink held `since` of them.
     pub(crate) fn help_since(&self, since: usize, help: String) {
         let mut diags = self.env.sink.diagnostics.borrow_mut();
-        if diags.len() > since {
-            if let Some(d) = diags.last_mut().filter(|d| d.is_error()) {
-                // One "may be none" help is enough (a mismatch already said it).
-                let none = |n: &str| n.contains(" may be none") || n.contains(" may be `none`");
-                if !(none(&help) && d.notes.iter().any(|n| none(n))) {
-                    d.notes.push(format!("help: {help}"));
-                }
+        if diags.len() > since
+            && let Some(d) = diags.last_mut().filter(|d| d.is_error())
+        {
+            // One "may be none" help is enough (a mismatch already said it).
+            let none = |n: &str| n.contains(" may be none") || n.contains(" may be `none`");
+            if !(none(&help) && d.notes.iter().any(|n| none(n))) {
+                d.notes.push(format!("help: {help}"));
             }
         }
     }

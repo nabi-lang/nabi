@@ -299,7 +299,7 @@ impl Cx<'_> {
         id
     }
 
-    pub(crate) fn fresh_label(&mut self) -> LabelId {
+    pub(crate) const fn fresh_label(&mut self) -> LabelId {
         self.label_count += 1;
         self.label_count - 1
     }

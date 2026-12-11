@@ -96,7 +96,7 @@ impl Codec for Unit {
         Some(Self {
             head,
             body,
-            files: d.files.map(<[u32]>::to_vec).unwrap_or_default(),
+            files: d.files.map_or_default(<[u32]>::to_vec),
             fresh: false,
         })
     }
@@ -338,11 +338,11 @@ impl<'a> Incr<'a> {
         self.reuse.set(r);
         // A worker's unit holds when it answers here as it did there:
         // the check would give the same errors and the same unit.
-        if let Some(u) = ahead {
-            if let Some(errors) = self.replay_check(env, &u) {
-                self.cache.put(key, &u);
-                return errors;
-            }
+        if let Some(u) = ahead
+            && let Some(errors) = self.replay_check(env, &u)
+        {
+            self.cache.put(key, &u);
+            return errors;
         }
         let start = counts(env);
         let before = Sizes::of(env);
@@ -409,11 +409,7 @@ impl<'a> Incr<'a> {
         }
         let path = env.sources.path(def.span.file).unwrap_or_default();
         let id = FunctionId(u32::try_from(i).unwrap_or(u32::MAX));
-        let name = env
-            .key_of
-            .get(&id)
-            .map(|k| stable_name(k))
-            .unwrap_or_default();
+        let name = env.key_of.get(&id).map_or_default(|k| stable_name(k));
         let key = [name.as_bytes(), path.as_bytes(), &e.buf]
             .iter()
             .fold(self.global, |h, part| nabic_core::hash::fast_add(h, part));

@@ -19,7 +19,7 @@ const SIGMA: [[usize; 16]; 10] = [
     [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
 ];
 
-fn g(v: &mut [u64; 16], [a, b, c, d]: [usize; 4], x: u64, y: u64) {
+const fn g(v: &mut [u64; 16], [a, b, c, d]: [usize; 4], x: u64, y: u64) {
     v[a] = v[a].wrapping_add(v[b]).wrapping_add(x);
     v[d] = (v[d] ^ v[a]).rotate_right(32);
     v[c] = v[c].wrapping_add(v[d]);
@@ -34,8 +34,8 @@ fn g(v: &mut [u64; 16], [a, b, c, d]: [usize; 4], x: u64, y: u64) {
 /// on the final block.
 fn compress(h: &mut [u64; 8], m: &[u8; 128], t: u128, last: bool) {
     let mut w = [0u64; 16];
-    for (i, word) in m.chunks_exact(8).enumerate() {
-        w[i] = u64::from_le_bytes(word.try_into().unwrap_or([0; 8]));
+    for (i, word) in m.as_chunks::<8>().0.iter().enumerate() {
+        w[i] = u64::from_le_bytes(*word);
     }
     let mut v = [0u64; 16];
     v[..8].copy_from_slice(h);
@@ -82,7 +82,7 @@ pub fn blake2b512(data: &[u8]) -> [u8; 64] {
     t += rest.len() as u128;
     compress(&mut h, &m, t, true);
     let mut out = [0u8; 64];
-    for (o, v) in out.chunks_exact_mut(8).zip(h) {
+    for (o, v) in out.as_chunks_mut::<8>().0.iter_mut().zip(h) {
         o.copy_from_slice(&v.to_le_bytes());
     }
     out

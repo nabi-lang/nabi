@@ -11,6 +11,7 @@ pub use nabic_core::suggest::{edit_distance, suggest, suggest_or_synonym};
 
 use nabic_core::term::{Depth, Role};
 use std::fmt;
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -182,12 +183,12 @@ impl SourceMap {
 
     /// How many files there are (the next one's id is this plus 1).
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.files.len()
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
 
@@ -465,7 +466,7 @@ pub struct NabiDiagnostic {
     /// stands for several (codegen's): each reported on its own, after
     /// it. Boxed as `primary`.
     #[allow(clippy::box_collection)]
-    pub more: Option<Box<Vec<NabiDiagnostic>>>,
+    pub more: Option<Box<Vec<Self>>>,
 }
 
 impl NabiDiagnostic {
@@ -666,9 +667,11 @@ impl SourceMap {
         if let Some(file) = self.diag_path(diag) {
             match diag.primary.as_ref().map(|l| l.span) {
                 Some(s) if s.line != 0 => {
-                    out.push_str(&format!("{file}:{}:{}: ", s.line, s.col.max(1)));
+                    let _ = write!(out, "{file}:{}:{}: ", s.line, s.col.max(1));
                 }
-                _ => out.push_str(&format!("{file}: ")),
+                _ => {
+                    let _ = write!(out, "{file}: ");
+                }
             }
         }
         out.push_str(&diag.message);
@@ -828,14 +831,13 @@ impl SourceMap {
     /// stdout (see `set_report_style`).
     pub fn report(&self, diag: &NabiDiagnostic) {
         let text = self.render(diag);
-        if !diag.is_error() {
-            if let Some(c) = CAPTURED
+        if !diag.is_error()
+            && let Some(c) = CAPTURED
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_mut()
-            {
-                c.push_str(&text);
-            }
+        {
+            c.push_str(&text);
         }
         print_rendered(&text);
     }
@@ -990,10 +992,10 @@ impl SourceMap {
             true
         };
         let mut labels: Vec<(usize, &str)> = Vec::new();
-        if let Some(p) = primary {
-            if place(p, true) {
-                labels.push((0, &p.message));
-            }
+        if let Some(p) = primary
+            && place(p, true)
+        {
+            labels.push((0, &p.message));
         }
         for l in &diag.secondary {
             if place(l, false) {
@@ -1018,18 +1020,18 @@ impl SourceMap {
                 Some(s) if s.line != 0 => format!("{file}:{}:{}", s.line, s.col.max(1)),
                 _ => file.clone(),
             };
-            out.push_str(&format!("{pad}{} {loc}\n", paint(Role::Gutter, "-->")));
+            let _ = writeln!(out, "{pad}{} {loc}", paint(Role::Gutter, "-->"));
         }
         if !marks.is_empty() {
-            out.push_str(&format!("{pad} {bar}\n"));
+            let _ = writeln!(out, "{pad} {bar}");
             let mut last: Option<u32> = None;
             for m in &marks {
                 if last != Some(m.line) {
                     if last.is_some_and(|l| m.line > l + 1) {
-                        out.push_str(&format!(" {}\n", paint(Role::Gutter, "...")));
+                        let _ = writeln!(out, " {}", paint(Role::Gutter, "..."));
                     }
                     let n = format!("{:>width$}", m.line);
-                    out.push_str(&format!(" {} {bar} {}\n", paint(Role::Gutter, &n), m.text));
+                    let _ = writeln!(out, " {} {bar} {}", paint(Role::Gutter, &n), m.text);
                 }
                 last = Some(m.line);
                 let (ch, c) = if m.primary {
@@ -1041,7 +1043,7 @@ impl SourceMap {
                 if !m.label.is_empty() {
                     under = format!("{under} {}", m.label);
                 }
-                out.push_str(&format!("{pad} {bar} {}{}\n", m.lead, paint(c, &under)));
+                let _ = writeln!(out, "{pad} {bar} {}{}", m.lead, paint(c, &under));
             }
         }
         for l in elsewhere {
@@ -1050,25 +1052,27 @@ impl SourceMap {
                 Some(p) => format!("{p}:{}:{}", l.span.line, l.span.col.max(1)),
                 None => format!("{}:{}", l.span.line, l.span.col.max(1)),
             };
-            out.push_str(&format!(
-                "{pad}{} {loc}: {}\n",
+            let _ = writeln!(
+                out,
+                "{pad}{} {loc}: {}",
                 paint(Role::Gutter, ":::"),
                 l.message
-            ));
+            );
         }
         if !diag.notes.is_empty() && !marks.is_empty() {
-            out.push_str(&format!("{pad} {bar}\n"));
+            let _ = writeln!(out, "{pad} {bar}");
         }
         for note in &diag.notes {
             let (kind, role, text) = match note.strip_prefix("help: ") {
                 Some(h) => ("help", Role::Help, h),
                 None => ("note", Role::Note, note.as_str()),
             };
-            out.push_str(&format!(
-                "{pad} {} {}: {text}\n",
+            let _ = writeln!(
+                out,
+                "{pad} {} {}: {text}",
                 paint(Role::Gutter, "="),
                 paint(role, kind)
-            ));
+            );
         }
         out
     }

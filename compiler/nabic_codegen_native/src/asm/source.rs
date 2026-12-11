@@ -198,12 +198,13 @@ impl Writer<'_> {
         let s = &self.o.sections[k];
         // 32-bit ARM: the build attributes as directives, from which an
         // assembler writes the section.
-        if self.isa == Isa::Arm && s.ty == 0x7000_0003 {
-            if let Some((t, _)) = arm_attributes(&s.data) {
-                self.out.push('\n');
-                self.out.push_str(&t);
-                return;
-            }
+        if self.isa == Isa::Arm
+            && s.ty == 0x7000_0003
+            && let Some((t, _)) = arm_attributes(&s.data)
+        {
+            self.out.push('\n');
+            self.out.push_str(&t);
+            return;
         }
         let _ = writeln!(self.out);
         let dir = match self.o.format {

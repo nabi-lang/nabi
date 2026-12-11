@@ -198,7 +198,7 @@ impl Cx<'_> {
                 self.conv(v, long)
             }
             "assume_aligned" => self.value(&args[0])?,
-            "assume" | "__assume" => {
+            "assume" | "__assume" | "prefetch" => {
                 for a in args {
                     self.value(a)?;
                 }
@@ -207,12 +207,6 @@ impl Cx<'_> {
             "unreachable" => TExpr::new(TK::Builtin(Builtin::Unreachable, Vec::new()), void, loc),
             "trap" | "debugtrap" | "__debugbreak" => {
                 TExpr::new(TK::Builtin(Builtin::Trap, Vec::new()), void, loc)
-            }
-            "prefetch" => {
-                for a in args {
-                    self.value(a)?;
-                }
-                TExpr::new(TK::Int(0), void, loc)
             }
             "constant_p" => {
                 need(self, 1)?;

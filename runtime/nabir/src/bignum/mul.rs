@@ -86,8 +86,8 @@ pub(crate) fn sqr_basecase(r: &mut [L], a: &[L]) {
     }
     let mut top: L = 0;
     let mut c = 0 as W;
-    for (p, &x) in r.chunks_exact_mut(2).zip(a) {
-        let (lo, hi) = (p[0], p[1]);
+    for (p, &x) in r.as_chunks_mut::<2>().0.iter_mut().zip(a) {
+        let [lo, hi] = *p;
         let sq = x as W * x as W;
         let s0 = ((lo << 1) | top) as W + (sq as L) as W + c;
         let s1 = ((hi << 1) | (lo >> (LB - 1))) as W + (sq >> LB) + (s0 >> LB);
@@ -110,7 +110,7 @@ pub(crate) const fn scratch_bound(n: usize, m: usize) -> usize {
     if lo < KARA {
         return 0;
     }
-    let bits = (usize::BITS - hi.leading_zeros()) as usize;
+    let bits = hi.bit_width() as usize;
     // NTT steps anywhere below use at most this on top (the largest
     // transform bounds it for huge operands).
     let ntt = if hi < NTT_LO {
@@ -352,10 +352,10 @@ pub(crate) const fn packed(n: usize) -> usize {
 }
 
 // `PER` consecutive `u32` limbs are one `L` in memory.
-pub(crate) const _: () = assert!(PER == 1 || cfg!(target_endian = "little"));
+const _: () = assert!(PER == 1 || cfg!(target_endian = "little"));
 
 /// `dst = src` (`dst.len() == packed(src.len())`).
-pub(crate) fn pack(dst: &mut [L], src: &[u32]) {
+pub(crate) const fn pack(dst: &mut [L], src: &[u32]) {
     dst[dst.len() - 1] = 0;
     // SAFETY: `dst` holds at least `src.len()` `u32`s; distinct buffers.
     unsafe {

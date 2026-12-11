@@ -196,7 +196,7 @@ impl<'h> Walk<'_, 'h> {
                 (true, false) => edges_add(Edge::Into(x1.clone(), x2.clone())),
                 (false, true) => edges_add(Edge::Into(x2.clone(), x1.clone())),
                 (false, false) => {}
-            };
+            }
         }
         for e in edges.into_iter().filter(kept) {
             s.edges.insert(e);
@@ -442,7 +442,9 @@ impl<'h> Walk<'_, 'h> {
                 as_kind(self, x, &Fk::Both, out);
             }
             HirExprKind::ArrayInit { elements: xs, .. } => {
-                xs.iter().for_each(|x| as_kind(self, x, &Fk::Both, out));
+                for x in xs {
+                    as_kind(self, x, &Fk::Both, out);
+                }
             }
             HirExprKind::EnumVariantInit {
                 variant_index: v,
@@ -460,7 +462,9 @@ impl<'h> Walk<'_, 'h> {
             | HirExprKind::Loop { .. } => {
                 let mut v = Vec::new();
                 value_exits(e, &mut v);
-                v.into_iter().for_each(|x| self.flows(x, out));
+                for x in v {
+                    self.flows(x, out);
+                }
             }
             // An element of the buffer: what was stored into it.
             HirExprKind::BufGet { buf, .. } => {
@@ -624,10 +628,9 @@ impl<'h> Walk<'_, 'h> {
             value,
             ..
         } = &e.kind
+            && place(target).as_ref() == Some(&p)
         {
-            if place(target).as_ref() == Some(&p) {
-                return self.assign_into(extend(&p, &[*field_index]), value);
-            }
+            return self.assign_into(extend(&p, &[*field_index]), value);
         }
         let k = self.key(e);
         self.expr_to(e, &k);
@@ -646,19 +649,18 @@ impl<'h> Walk<'_, 'h> {
                 _ => break,
             }
         }
-        if let HirExprKind::Call { callee, .. } = &init.kind {
-            if matches!(self.c.ops.get(callee), Some(Op::Handoff(_, w)) if *w != What::Channel)
-                && p.1.is_empty()
-            {
-                let owner = (
-                    self.name(p.0),
-                    self.scopes.last().copied().unwrap_or_default(),
-                );
-                self.c
-                    .owners
-                    .borrow_mut()
-                    .insert((init.span.file, init.span.start), owner);
-            }
+        if let HirExprKind::Call { callee, .. } = &init.kind
+            && matches!(self.c.ops.get(callee), Some(Op::Handoff(_, w)) if *w != What::Channel)
+            && p.1.is_empty()
+        {
+            let owner = (
+                self.name(p.0),
+                self.scopes.last().copied().unwrap_or_default(),
+            );
+            self.c
+                .owners
+                .borrow_mut()
+                .insert((init.span.file, init.span.start), owner);
         }
     }
 
@@ -700,15 +702,15 @@ impl<'h> Walk<'_, 'h> {
             self.guard_copies.insert(p.0, q);
             return;
         }
-        if let HirExprKind::ClosureValue { env, .. } = &e.kind {
-            if let HirExprKind::Tuple { fields } = &env.kind {
-                for (i, x) in fields.iter().enumerate() {
-                    if let Some((l, path)) = place(x) {
-                        if path.is_empty() {
-                            #[allow(clippy::cast_possible_truncation)]
-                            self.guard_parts.insert(extend(p, &[i as u32 | TUPLE]), l);
-                        }
-                    }
+        if let HirExprKind::ClosureValue { env, .. } = &e.kind
+            && let HirExprKind::Tuple { fields } = &env.kind
+        {
+            for (i, x) in fields.iter().enumerate() {
+                if let Some((l, path)) = place(x)
+                    && path.is_empty()
+                {
+                    #[allow(clippy::cast_possible_truncation)]
+                    self.guard_parts.insert(extend(p, &[i as u32 | TUPLE]), l);
                 }
             }
         }

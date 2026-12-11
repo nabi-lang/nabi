@@ -763,9 +763,11 @@ pub(crate) fn real_parse(
             .max_by_key(|(_, d)| d.components().count())?;
         let metas = metas.get(pkg)?;
         let includes = included(&path, &pre.sum.includes);
-        let module = (path != entry)
-            .then(|| file_module(&dirs[pkg], &path))
-            .unwrap_or_default();
+        let module = if path == entry {
+            Vec::default()
+        } else {
+            file_module(&dirs[pkg], &path)
+        };
         let clashes = dep_clashes(&pre, &path, file_id, &module, metas, pkg == 0);
         let (program, mut diags) = cached_parse(&path, file_id, pre, &includes, incr, ext, metas);
         diags.extend(clashes);

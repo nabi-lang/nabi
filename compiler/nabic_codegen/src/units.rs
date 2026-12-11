@@ -672,10 +672,10 @@ impl Key<'_> {
                 .filter(|n| self.s.debug && nabic_mir::debug_visible(n));
             let _ = write!(self.b, "{} {name:?} ", l.id.0);
             self.ty(&l.ty);
-            if self.s.debug {
-                if let Some(d) = self.s.m.debug.locals.get(&(f.id, l.id)) {
-                    self.debug_ty(d);
-                }
+            if self.s.debug
+                && let Some(d) = self.s.m.debug.locals.get(&(f.id, l.id))
+            {
+                self.debug_ty(d);
             }
             self.b.push('\n');
         }

@@ -107,14 +107,13 @@ pub(crate) fn cmd_install(g: &Global, args: &[String]) -> Result<i32, String> {
     }
     pin_newest(g, &mut dep)?;
     let (dir, exact) = resolve::fetch_package(&home(), &dep, Path::new("."), &options(g))?;
-    if !named {
-        if let Some(n) = manifest::find(&dir)
+    if !named
+        && let Some(n) = manifest::find(&dir)
             .map(|m| manifest::load(&m))
             .transpose()?
             .and_then(|m| m.name)
-        {
-            dep.name = n;
-        }
+    {
+        dep.name = n;
     }
     manifest::check_name(&dep.name)?;
     let has_lib = dir.join("src/lib.nabi").is_file();
@@ -210,17 +209,19 @@ pub(crate) fn install_bin(
             exe.display()
         ));
     }
-    if let Some(again) = again {
-        if prev.as_ref() == Some(dep) && exe.exists() && !matches!(dep.source, Source::Path(_)) {
-            if !g.quiet {
-                eprintln!(
-                    "`{name}` {} is installed already ({}); to rebuild it, run `{again}`",
-                    installed_as(&dep.source),
-                    exe.display()
-                );
-            }
-            return Ok(0);
+    if let Some(again) = again
+        && prev.as_ref() == Some(dep)
+        && exe.exists()
+        && !matches!(dep.source, Source::Path(_))
+    {
+        if !g.quiet {
+            eprintln!(
+                "`{name}` {} is installed already ({}); to rebuild it, run `{again}`",
+                installed_as(&dep.source),
+                exe.display()
+            );
         }
+        return Ok(0);
     }
     std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let id = std::process::id();

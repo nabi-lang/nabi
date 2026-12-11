@@ -9,6 +9,7 @@
 use crate::manifest;
 use crate::semver::{Req, Version};
 use nabic_core::HashMap;
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 /// Choices tried before giving up: a graph this hard is better pinned.
@@ -209,12 +210,12 @@ impl<'a> Solver<'a> {
             for n in &c.needs {
                 let k = manifest::key(&n.name);
                 self.needs.push((k.clone(), n.clone(), by.clone()));
-                if let Some((u, v)) = self.chosen.get(&k).cloned() {
-                    if u != n.url || !n.req.matches(&v) {
-                        self.conflict(&k)?;
-                        ok = false;
-                        break;
-                    }
+                if let Some((u, v)) = self.chosen.get(&k).cloned()
+                    && (u != n.url || !n.req.matches(&v))
+                {
+                    self.conflict(&k)?;
+                    ok = false;
+                    break;
                 }
             }
             if ok && self.step()? {
@@ -284,10 +285,10 @@ impl<'a> Solver<'a> {
         let Some((_, n, by)) = self.needs.iter().find(|(x, _, _)| *x == k) else {
             return;
         };
-        if let By::Pkg(p, _) = by {
-            if depth < 32 {
-                self.chain(p, out, depth + 1);
-            }
+        if let By::Pkg(p, _) = by
+            && depth < 32
+        {
+            self.chain(p, out, depth + 1);
         }
         let line = format!("`{name}` {v}: {by} requires `{}` `{}`", n.name, n.text);
         if !out.contains(&line) {
@@ -300,9 +301,9 @@ impl<'a> Solver<'a> {
         let name = &c.name;
         let mut s = format!("no version of package `{name}` meets every requirement on it:");
         for (n, by) in &c.needs {
-            s += &format!("\n  `{}` (required by {by}", n.text);
+            let _ = write!(s, "\n  `{}` (required by {by}", n.text);
             if c.needs.iter().any(|(m, _)| m.url != n.url) {
-                s += &format!(", from {}", n.url);
+                let _ = write!(s, ", from {}", n.url);
             }
             s.push(')');
         }
@@ -313,7 +314,8 @@ impl<'a> Solver<'a> {
             vs.sort();
             vs.dedup();
             let vs: Vec<String> = vs.iter().map(ToString::to_string).collect();
-            s += &format!(
+            let _ = write!(
+                s,
                 "\n{url} has {name} {}; none of them meets all of these",
                 vs.join(", ")
             );
@@ -321,19 +323,20 @@ impl<'a> Solver<'a> {
         if !c.chains.is_empty() {
             s += "\nhow those packages came in:";
             for l in &c.chains {
-                s += &format!("\n  {l}");
+                let _ = write!(s, "\n  {l}");
             }
         }
         if !c.retried.is_empty() {
             let r: Vec<String> = c.retried.iter().map(|n| format!("`{n}`")).collect();
-            s += &format!(
+            let _ = write!(
+                s,
                 "\nthe other versions of {} that fit were tried too",
                 r.join(", ")
             );
         }
         s += "\none build has one version of a package";
         let help = self.help(c, &all);
-        s += &format!("\nhelp: {help}");
+        let _ = write!(s, "\nhelp: {help}");
         s
     }
 

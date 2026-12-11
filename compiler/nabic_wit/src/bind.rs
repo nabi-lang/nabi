@@ -289,18 +289,18 @@ fn targets(loaded: &Loaded, requests: &[Request]) -> Result<Targets, String> {
     let mut todo: Vec<IfaceId> = imports.iter().chain(&exports).copied().collect();
     while let Some(i) = todo.pop() {
         for (_, t) in &r.interfaces[i].types {
-            if let TypeKind::Alias(Type::Id(target)) = r.types[*t].kind {
-                if let Owner::Iface(dep) = r.types[target].owner {
-                    if dep != i && exports.contains(&dep) && imports.contains(&i) {
-                        return Err(format!(
-                            "imported interface `{}` uses types of `{}`, which this component exports: an import cannot name the component's own exported types (component model)",
-                            r.iface_key(i),
-                            r.iface_key(dep)
-                        ));
-                    }
-                    if dep != i && !exports.contains(&dep) && imports.insert(dep) {
-                        todo.push(dep);
-                    }
+            if let TypeKind::Alias(Type::Id(target)) = r.types[*t].kind
+                && let Owner::Iface(dep) = r.types[target].owner
+            {
+                if dep != i && exports.contains(&dep) && imports.contains(&i) {
+                    return Err(format!(
+                        "imported interface `{}` uses types of `{}`, which this component exports: an import cannot name the component's own exported types (component model)",
+                        r.iface_key(i),
+                        r.iface_key(dep)
+                    ));
+                }
+                if dep != i && !exports.contains(&dep) && imports.insert(dep) {
+                    todo.push(dep);
                 }
             }
         }
@@ -378,10 +378,10 @@ fn generate(
         } else {
             let call = g.user_fn(f);
             g.export_fn(&f.wit_name(r), "[export]$root", f, &call)?;
-            if let Some(t) = res {
-                if dtors.insert(t) {
-                    g.dtor(&m, "$root", t);
-                }
+            if let Some(t) = res
+                && dtors.insert(t)
+            {
+                g.dtor(&m, "$root", t);
             }
         }
     }
@@ -414,11 +414,7 @@ fn finish(
     }
     for w in includes {
         let p = &r.packages[r.worlds[w].pkg].name;
-        let v = p
-            .version
-            .as_ref()
-            .map(|v| format!("@{v}"))
-            .unwrap_or_default();
+        let v = p.version.as_ref().map_or_default(|v| format!("@{v}"));
         let _ = writeln!(
             world,
             "    include {}:{}/{}{v};",

@@ -24,13 +24,14 @@ struct Edit {
 pub(crate) fn cmd_fix(mut a: Args) {
     let pkg = discover_arg(&a);
     let dir = std::path::absolute(&pkg.dir).unwrap_or_else(|_| pkg.dir.clone());
-    if !a.allow_dirty && !a.diff {
-        if let Some(files) = uncommitted(&dir) {
-            fail(&format!(
-                "the work tree has uncommitted changes ({files}); commit them first so the fixes \
+    if !a.allow_dirty
+        && !a.diff
+        && let Some(files) = uncommitted(&dir)
+    {
+        fail(&format!(
+            "the work tree has uncommitted changes ({files}); commit them first so the fixes \
                  can be reviewed and undone, or run `nabi fix --allow-dirty`"
-            ));
-        }
+        ));
     }
     prebuild(&mut a, Some(&pkg)).unwrap_or_else(|e| fail(&e));
     let mut fixed: BTreeMap<PathBuf, usize> = BTreeMap::new();

@@ -85,11 +85,11 @@ pub fn layout_in(
             Some((g, x)) => (g.groups[x].size, g.groups[x].align, Some(x)),
             None => (size, align, None),
         };
-        if let Some(x) = group {
-            if placed[x] != u32::MAX {
-                off[s] = placed[x];
-                continue;
-            }
+        if let Some(x) = group
+            && placed[x] != u32::MAX
+        {
+            off[s] = placed[x];
+            continue;
         }
         at = at.next_multiple_of(align.min(cap));
         off[s] = at;
@@ -314,10 +314,9 @@ fn color(f: &Func, gone: &dyn Fn(Slot) -> bool, ptr: u32) -> Option<Groups> {
             dst,
             src: Mem::Frame(x, _),
         } = i
+            && !listing(f, dst, *x)
         {
-            if !listing(f, dst, *x) {
-                items.push((*x, Acc::Write(0, 0)));
-            }
+            items.push((*x, Acc::Write(0, 0)));
         }
         ends.push(items.len() as u32);
     }
@@ -676,7 +675,7 @@ fn color(f: &Func, gone: &dyn Fn(Slot) -> bool, ptr: u32) -> Option<Groups> {
         .filter(|&v| share && ok[slots[v] as usize])
         .map(|v| {
             (
-                key[v].map_or(u32::MAX, |k| k),
+                key[v].unwrap_or(u32::MAX),
                 u32::MAX - f.slots[slots[v] as usize].0,
                 ranges[v].first().map_or(0, |r| r.0),
                 v,

@@ -18,7 +18,7 @@ pub fn thread_start() {
     // SAFETY: plain calls on this thread's own state.
     unsafe {
         let mut size = GUARANTEE;
-        win::SetThreadStackGuarantee(&mut size);
+        win::SetThreadStackGuarantee(&raw mut size);
         if !INSTALLED.swap(true, Ordering::AcqRel) {
             win::AddVectoredExceptionHandler(0, handler);
         }

@@ -169,7 +169,7 @@ impl Embed<'_, '_> {
 }
 
 /// A type whose value can be `()`.
-fn unit_like(ty: &HirTy) -> bool {
+const fn unit_like(ty: &HirTy) -> bool {
     match ty {
         HirTy::Tuple(ts) => ts.is_empty(),
         HirTy::Struct(_)
@@ -544,11 +544,11 @@ pub(crate) fn constant(ctx: &mut LowerCtx<'_>, what: &str, v: HirExpr) -> HirExp
 /// A `#[literal]` handler call runs now when its arguments are constants;
 /// a panic or `throw` inside is a compile error at the literal.
 pub(crate) fn fold_literal(ctx: &LowerCtx<'_>, h: &mut HirExpr, at: Span) {
-    if let HirExprKind::Call { callee, .. } = &h.kind {
-        if is_const_fn(ctx, *callee) {
-            fold_call(ctx, h, at);
-            return;
-        }
+    if let HirExprKind::Call { callee, .. } = &h.kind
+        && is_const_fn(ctx, *callee)
+    {
+        fold_call(ctx, h, at);
+        return;
     }
     match &mut h.kind {
         HirExprKind::Block(b) => {
@@ -585,18 +585,18 @@ fn fold_call(ctx: &LowerCtx<'_>, h: &mut HirExpr, at: Span) {
     match eval_in(ctx, h) {
         Ok(val) => {
             // A handler that threw: its carrier says so.
-            if let (HirTy::Throws { .. }, Value::Tuple(fs)) = (&h.ty, &val) {
-                if let (Some(Value::Bool(true)), Some(err)) = (fs.first(), fs.last()) {
-                    report(
-                        ctx,
-                        at,
-                        "literal",
-                        at,
-                        &format!("the handler threw {}", describe(err)),
-                        &NO_TRACE,
-                    );
-                    return;
-                }
+            if let (HirTy::Throws { .. }, Value::Tuple(fs)) = (&h.ty, &val)
+                && let (Some(Value::Bool(true)), Some(err)) = (fs.first(), fs.last())
+            {
+                report(
+                    ctx,
+                    at,
+                    "literal",
+                    at,
+                    &format!("the handler threw {}", describe(err)),
+                    &NO_TRACE,
+                );
+                return;
             }
             if let Some(c) = embed(ctx, &val, &h.ty, h.span) {
                 *h = c;
@@ -715,17 +715,17 @@ pub(crate) fn static_init(env: &Env<'_>, init_fn: &HirFunction) -> Option<ConstV
     let (Ok(v) | Err(Stop::Return(v))) = interp.block(body, &mut Frame::default()) else {
         return None;
     };
-    if let (HirTy::Array(e, _), Value::Array(vs)) = (&init_fn.ret_ty, &v) {
-        if **e == HirTy::Prim(PrimTy::U8) {
-            return vs
-                .iter()
-                .map(|x| match x {
-                    Value::Int(i, _) => u8::try_from(*i).ok(),
-                    _ => None,
-                })
-                .collect::<Option<Vec<u8>>>()
-                .map(ConstVal::Bytes);
-        }
+    if let (HirTy::Array(e, _), Value::Array(vs)) = (&init_fn.ret_ty, &v)
+        && **e == HirTy::Prim(PrimTy::U8)
+    {
+        return vs
+            .iter()
+            .map(|x| match x {
+                Value::Int(i, _) => u8::try_from(*i).ok(),
+                _ => None,
+            })
+            .collect::<Option<Vec<u8>>>()
+            .map(ConstVal::Bytes);
     }
     match embed(&ctx, &v, &init_fn.ret_ty, init_fn.span)?.kind {
         HirExprKind::Const(c) => Some(c),

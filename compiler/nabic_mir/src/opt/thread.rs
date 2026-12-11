@@ -33,7 +33,7 @@ const BUDGET: usize = 16;
 #[derive(Clone, Debug, PartialEq)]
 enum Val {
     C(ConstVal),
-    Agg(Vec<Option<Val>>),
+    Agg(Vec<Option<Self>>),
 }
 
 /// Locals known along one way through the blocks.
@@ -346,10 +346,10 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
             continue;
         }
         for (arm, t) in crate::opt::succs(&b.terminator).into_iter().enumerate() {
-            if let Some(&x) = idx.get(&t.0) {
-                if joins(x) {
-                    edges.push((p, arm, x));
-                }
+            if let Some(&x) = idx.get(&t.0)
+                && joins(x)
+            {
+                edges.push((p, arm, x));
             }
         }
     }

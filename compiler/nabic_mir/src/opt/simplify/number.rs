@@ -487,10 +487,10 @@ pub(crate) fn blocks(f: &mut MirFunction, sh: &Shape<'_>, pw: u32, k: &alias::Ca
             st.facts.clone_from(&facts[b]);
             for x in &mut st.facts {
                 for o in [&mut x.a, &mut x.b] {
-                    if let Operand::Copy(l) = o {
-                        if let Some(v) = st.vals.get(l) {
-                            *o = v.clone();
-                        }
+                    if let Operand::Copy(l) = o
+                        && let Some(v) = st.vals.get(l)
+                    {
+                        *o = v.clone();
                     }
                 }
                 cx.mark_fact(x);
@@ -593,10 +593,11 @@ fn join(
             let mut m = HashMap::default();
             if !two {
                 for (a, &p) in es[0].iter().zip(params) {
-                    if let Operand::Copy(y) = a {
-                        if !cx.pinned.contains(&p) && cx.ty(*y) == cx.ty(p) {
-                            m.entry(*y).or_insert(p);
-                        }
+                    if let Operand::Copy(y) = a
+                        && !cx.pinned.contains(&p)
+                        && cx.ty(*y) == cx.ty(p)
+                    {
+                        m.entry(*y).or_insert(p);
                     }
                 }
             }
@@ -692,12 +693,13 @@ impl Join<'_, '_> {
                 continue;
             }
             let same = (0..j).find(|&i| edges.iter().all(|e| e[i] == e[j]));
-            if let Some(q) = same.map(|i| self.params[i]) {
-                if !cx.pinned.contains(&q) && cx.ty(q) == cx.ty(p) {
-                    cx.mark(p);
-                    cx.mark(q);
-                    st.vals.insert(p, Operand::Copy(q));
-                }
+            if let Some(q) = same.map(|i| self.params[i])
+                && !cx.pinned.contains(&q)
+                && cx.ty(q) == cx.ty(p)
+            {
+                cx.mark(p);
+                cx.mark(q);
+                st.vals.insert(p, Operand::Copy(q));
             }
         }
         let (first, rest) = (self.ins[0].1, &self.ins[1..]);
@@ -824,17 +826,17 @@ impl Join<'_, '_> {
 /// `rv` with the locals `s` maps read as what they map to; `None` when
 /// it names one as a place (an array, an address).
 fn subst(rv: &RValue, s: &HashMap<LocalId, LocalId>) -> Option<RValue> {
-    if let RValue::AddrOf(l) | RValue::ArrayIndex { array: l, .. } = rv {
-        if s.contains_key(l) {
-            return None;
-        }
+    if let RValue::AddrOf(l) | RValue::ArrayIndex { array: l, .. } = rv
+        && s.contains_key(l)
+    {
+        return None;
     }
     let mut out = rv.clone();
     crate::opt::rvalue_ops_mut(&mut out, &mut |o| {
-        if let Operand::Copy(x) = o {
-            if let Some(p) = s.get(x) {
-                *x = *p;
-            }
+        if let Operand::Copy(x) = o
+            && let Some(p) = s.get(x)
+        {
+            *x = *p;
         }
     });
     Some(out)
@@ -884,11 +886,10 @@ fn add_params(f: &mut MirFunction, made: Vec<Made>, tys: Vec<MirTy>) -> bool {
                 if let Some(j) = match o {
                     Operand::Copy(l) => new(*l),
                     Operand::Const(_) => None,
-                } {
-                    if !used[j] {
-                        used[j] = true;
-                        more = true;
-                    }
+                } && !used[j]
+                {
+                    used[j] = true;
+                    more = true;
                 }
             }
         }
@@ -913,10 +914,10 @@ fn add_params(f: &mut MirFunction, made: Vec<Made>, tys: Vec<MirTy>) -> bool {
         }
     }
     let renum = |o: &mut Operand| {
-        if let Operand::Copy(l) = o {
-            if let Some(k) = new(*l) {
-                *l = id[k].expect("a read parameter is kept");
-            }
+        if let Operand::Copy(l) = o
+            && let Some(k) = new(*l)
+        {
+            *l = id[k].expect("a read parameter is kept");
         }
     };
     for b in &mut f.blocks {
@@ -930,10 +931,9 @@ fn add_params(f: &mut MirFunction, made: Vec<Made>, tys: Vec<MirTy>) -> bool {
                 ..
             }
             | Statement::ArrayWrite { array: l, .. } = s
+                && let Some(k) = new(*l)
             {
-                if let Some(k) = new(*l) {
-                    *l = id[k].expect("a read parameter is kept");
-                }
+                *l = id[k].expect("a read parameter is kept");
             }
         }
         crate::opt::term_ops_mut(&mut b.terminator, &mut |o| renum(o));
@@ -977,15 +977,13 @@ pub(crate) fn walk(cx: &Ctx<'_>, st: &mut State, bb: &mut crate::BasicBlock) -> 
     let mut pending: Vec<(usize, Acc)> = Vec::new();
     // Last unread assignment of a local in this block, if removable.
     let mut unread: HashMap<LocalId, usize> = HashMap::default();
-    let n = bb.stmts.len();
-    for si in 0..n {
-        let s = &mut bb.stmts[si];
+    for (si, s) in bb.stmts.iter_mut().enumerate() {
         crate::opt::stmt_ops_mut(s, &mut |o| {
-            if let Operand::Copy(x) = o {
-                if let Some(v) = st.vals.get(x) {
-                    *o = v.clone();
-                    changed = true;
-                }
+            if let Operand::Copy(x) = o
+                && let Some(v) = st.vals.get(x)
+            {
+                *o = v.clone();
+                changed = true;
             }
         });
         // An element of a copy is the element of what it copies (a
@@ -994,13 +992,12 @@ pub(crate) fn walk(cx: &Ctx<'_>, st: &mut State, bb: &mut crate::BasicBlock) -> 
             rvalue: RValue::ArrayIndex { array, .. },
             ..
         } = s
+            && let Some(Operand::Copy(y)) = st.vals.get(array)
+            && !cx.pinned.contains(array)
+            && !cx.pinned.contains(y)
         {
-            if let Some(Operand::Copy(y)) = st.vals.get(array) {
-                if !cx.pinned.contains(array) && !cx.pinned.contains(y) {
-                    *array = *y;
-                    changed = true;
-                }
-            }
+            *array = *y;
+            changed = true;
         }
         // Element 0 stored back with one field changed: a store of that
         // field (no barrier for the fields that hold references).
@@ -1099,11 +1096,11 @@ pub(crate) fn walk(cx: &Ctx<'_>, st: &mut State, bb: &mut crate::BasicBlock) -> 
     }
     let t = &mut bb.terminator;
     crate::opt::term_ops_mut(t, &mut |o| {
-        if let Operand::Copy(x) = o {
-            if let Some(v) = st.vals.get(x) {
-                *o = v.clone();
-                changed = true;
-            }
+        if let Operand::Copy(x) = o
+            && let Some(v) = st.vals.get(x)
+        {
+            *o = v.clone();
+            changed = true;
         }
     });
     // A branch the facts decide.
@@ -1428,7 +1425,9 @@ pub(crate) fn record(cx: &Ctx<'_>, st: &mut State, t: LocalId, rv: &RValue) {
             elements: fields, ..
         } => {
             cx.mark(t);
-            fields.iter().for_each(|o| cx.mark_op(o));
+            for o in fields {
+                cx.mark_op(o);
+            }
             st.aggs.insert(t, Rc::new(Agg::Fields(fields.clone())));
         }
         // A box holds what it was made of until a store or call says
@@ -1493,21 +1492,22 @@ pub(crate) fn simplify_rv(cx: &Ctx<'_>, st: &State, t: LocalId, rv: &RValue) -> 
         || arith(rv)
         || cx.pure_call(rv)
         || (pure(rv, cx.pw) && !matches!(rv, RValue::Use(_) | RValue::ArrayInit { .. }));
-    if cse {
-        if let Some((_, h, _)) = st.exprs.iter().find(|(e, h, _)| **e == *rv && *h != t) {
-            if cx.ty(*h) == tt && !cx.pinned.contains(h) {
-                return Some(RValue::Use(Operand::Copy(*h)));
-            }
-        }
+    if cse
+        && let Some((_, h, _)) = st.exprs.iter().find(|(e, h, _)| **e == *rv && *h != t)
+        && cx.ty(*h) == tt
+        && !cx.pinned.contains(h)
+    {
+        return Some(RValue::Use(Operand::Copy(*h)));
     }
     if let Some(new) = fold(cx, st, tt, rv) {
         return Some(new);
     }
     // What a store there wrote.
-    if let Some((_, v)) = st.stored.iter().rev().find(|(e, _)| **e == *rv) {
-        if cx.is(v, tt) && !reads(v, t) {
-            return Some(RValue::Use(v.clone()));
-        }
+    if let Some((_, v)) = st.stored.iter().rev().find(|(e, _)| **e == *rv)
+        && cx.is(v, tt)
+        && !reads(v, t)
+    {
+        return Some(RValue::Use(v.clone()));
     }
     None
 }
@@ -1710,7 +1710,7 @@ mod tests {
         let mut f = diamond(true);
         assert!(crate::opt::simplify::run(&mut f, 64, &calls(&[])));
         assert_eq!(muls(&f), 2);
-        assert!(f.blocks[3].params.is_empty());
+        assert_eq!(f.blocks[3].params, [] as [nabic_ir_common::LocalId; 0]);
     }
 
     #[test]
@@ -1720,7 +1720,7 @@ mod tests {
         f.blocks[2].stmts[0] = set(3, bin(PrimOp::Add, x(0), int(2)));
         crate::opt::simplify::run(&mut f, 64, &calls(&[]));
         assert_eq!(muls(&f), 2);
-        assert!(f.blocks[3].params.is_empty());
+        assert_eq!(f.blocks[3].params, [] as [nabic_ir_common::LocalId; 0]);
     }
 
     #[test]
@@ -1732,7 +1732,7 @@ mod tests {
             .push(set(0, bin(PrimOp::Add, x(0), int(1))));
         crate::opt::simplify::run(&mut f, 64, &calls(&[]));
         assert_eq!(muls(&f), 3);
-        assert!(f.blocks[3].params.is_empty());
+        assert_eq!(f.blocks[3].params, [] as [nabic_ir_common::LocalId; 0]);
     }
 
     #[test]

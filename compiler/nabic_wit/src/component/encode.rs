@@ -57,7 +57,7 @@ pub struct Builder {
     pub core_tables: u32,
 }
 
-fn bump(c: &mut u32) -> u32 {
+const fn bump(c: &mut u32) -> u32 {
     *c += 1;
     *c - 1
 }
@@ -92,7 +92,7 @@ impl Builder {
         out
     }
 
-    fn count(&mut self, sort: u8) -> u32 {
+    const fn count(&mut self, sort: u8) -> u32 {
         match sort {
             FUNC => bump(&mut self.funcs),
             TYPE => bump(&mut self.types),
@@ -101,7 +101,7 @@ impl Builder {
         }
     }
 
-    fn core_count(&mut self, sort: u8) -> u32 {
+    const fn core_count(&mut self, sort: u8) -> u32 {
         match sort {
             CORE_FUNC => bump(&mut self.core_funcs),
             CORE_TABLE => bump(&mut self.core_tables),

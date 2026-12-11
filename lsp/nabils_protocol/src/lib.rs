@@ -3,6 +3,7 @@
 //! `file://` URIs.
 
 use nabic_diagnostic::Json;
+use std::fmt::Write as _;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -20,10 +21,10 @@ pub fn read_message(input: &mut impl BufRead) -> Option<Json> {
             if line.is_empty() {
                 break;
             }
-            if let Some((k, v)) = line.split_once(':') {
-                if k.eq_ignore_ascii_case("content-length") {
-                    len = v.trim().parse::<usize>().ok();
-                }
+            if let Some((k, v)) = line.split_once(':')
+                && k.eq_ignore_ascii_case("content-length")
+            {
+                len = v.trim().parse::<usize>().ok();
             }
         }
         // Read what comes, not what the header claims: a huge length
@@ -175,7 +176,7 @@ pub fn path_to_uri(path: &str, windows: bool) -> String {
         if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) || drive_colon {
             out.push(b as char);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out

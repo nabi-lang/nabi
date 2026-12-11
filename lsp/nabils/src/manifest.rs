@@ -9,6 +9,7 @@ use nabi_manifest::manifest::{DEP_FLAGS, FIELDS, PROFILES};
 use nabic_diagnostic::Json;
 use nabic_tools::lint::{Group, LINTS};
 use nabils_protocol::range;
+use std::fmt::Write as _;
 
 /// Package names offered at once.
 const MAX_NAMES: usize = 200;
@@ -218,11 +219,11 @@ fn step(stack: &mut Vec<Frame>, tokens: &[Token], at: usize) {
             }
         }
         Tok::Punct(':') => {
-            if let Some(f) = stack.last_mut() {
-                if let Some(k) = f.pending.take() {
-                    f.keys.push(k.clone());
-                    f.key = Some(k);
-                }
+            if let Some(f) = stack.last_mut()
+                && let Some(k) = f.pending.take()
+            {
+                f.keys.push(k.clone());
+                f.key = Some(k);
             }
         }
         Tok::Punct(',') => {
@@ -352,10 +353,10 @@ fn package_in(tokens: &[Token], open: usize) -> Option<String> {
             Tok::Punct(')' | '}' | ']') if depth == 0 => break,
             Tok::Punct(')' | '}' | ']') => depth -= 1,
             Tok::Ident(k) if depth == 0 && k == "package" => {
-                if let [colon, value, ..] = &rest[i + 1..] {
-                    if let (Tok::Punct(':'), Tok::Str { value, .. }) = (&colon.tok, &value.tok) {
-                        return Some(value.clone());
-                    }
+                if let [colon, value, ..] = &rest[i + 1..]
+                    && let (Tok::Punct(':'), Tok::Str { value, .. }) = (&colon.tok, &value.tok)
+                {
+                    return Some(value.clone());
                 }
             }
             _ => {}
@@ -463,10 +464,10 @@ fn declared(text: &str) -> Vec<String> {
             (Some(Tok::Str { value, .. }), Tok::Punct(':')) => Some(value.clone()),
             _ => None,
         };
-        if let Some(k) = key.filter(|_| stack.len() == 2 && is_deps(&stack[1])) {
-            if stack[1].slot.as_deref() == Some("deps") {
-                out.push(k);
-            }
+        if let Some(k) = key.filter(|_| stack.len() == 2 && is_deps(&stack[1]))
+            && stack[1].slot.as_deref() == Some("deps")
+        {
+            out.push(k);
         }
         step(&mut stack, &tokens, at);
     }
@@ -574,8 +575,7 @@ pub(crate) fn complete(
             // Filtered here: the client asks again as the name grows.
             incomplete = true;
             index
-                .map(|i| names(i, prefix))
-                .unwrap_or_default()
+                .map_or_default(|i| names(i, prefix))
                 .into_iter()
                 .map(|n| Choice {
                     key: role == Role::Key,
@@ -586,8 +586,7 @@ pub(crate) fn complete(
         Some(Want::Versions(dep)) => {
             let mut out: Vec<Choice> = index
                 .and_then(|i| i.package(&dep))
-                .map(|p| versions(&p))
-                .unwrap_or_default();
+                .map_or_default(|p| versions(&p));
             // Outside a string, a dependency may be any kind.
             if quoted.is_none() && stack.len() == 2 {
                 out.extend(DEP_KINDS.iter().map(|k| Choice {
@@ -759,7 +758,7 @@ pub(crate) fn hover(
     let p = index?.package(&dep)?;
     let mut md = format!("**{}**", p.name);
     if let Some(r) = p.latest() {
-        md.push_str(&format!(" {} (latest)", r.version));
+        let _ = write!(md, " {} (latest)", r.version);
     }
     if let Some(d) = &p.description {
         md.push_str("\n\n");

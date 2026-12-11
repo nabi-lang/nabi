@@ -80,13 +80,12 @@ pub fn compile_source(
 ) -> Result<CompiledProject, Vec<NabiDiagnostic>> {
     // Tests of the tools' survival: a debug nabic panics on a root file
     // containing `NABI_TEST_ICE`.
-    if cfg!(debug_assertions) {
-        if let Some(m) = std::env::var("NABI_TEST_ICE")
+    if cfg!(debug_assertions)
+        && let Some(m) = std::env::var("NABI_TEST_ICE")
             .ok()
             .filter(|m| !m.is_empty())
-        {
-            assert!(!source.contains(&m), "NABI_TEST_ICE");
-        }
+    {
+        assert!(!source.contains(&m), "NABI_TEST_ICE");
     }
     let mut diags: Vec<NabiDiagnostic> = Vec::new();
     let (mut config, prebuilt) = load_prebuilt(config, &mut diags);
@@ -121,8 +120,7 @@ pub fn compile_source(
     let seeds = p
         .modules
         .first()
-        .map(|m| m.hir.any_seeds.clone())
-        .unwrap_or_default();
+        .map_or_default(|m| m.hir.any_seeds.clone());
     let mut interface = nabihir::interface(&p.sources, files, &lib, src_dir, &seeds);
     // Its WIT, so a dependent needs no `.wit` file on disk.
     if let Some(w) = p.modules.first().and_then(|m| m.mir.link.wit.as_ref()) {
@@ -140,12 +138,10 @@ pub fn compile_source(
             .packages
             .iter()
             .find(|(n, _)| *n == lib)
-            .map(|(_, h)| h.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, h)| h.clone());
         let sha256 = (m.mir.link.sha256.iter())
             .find(|(n, _)| *n == lib)
-            .map(|(_, h)| h.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, h)| h.clone());
         // Its copies of other packages' code are not its interface. A
         // `#<kind>\u{1f}<function>` key is about that function.
         let subject = |f: &str| {
@@ -427,10 +423,8 @@ pub(crate) fn compile_unit_in(
         PREPASSED.with(|p| {
             p.borrow_mut().retain(|path, _| {
                 let user = package_of(&pkgs, path).is_some_and(|(i, _)| i == 0);
-                if !user {
-                    if let Some(i) = &incr {
-                        i.count_parse(true);
-                    }
+                if !user && let Some(i) = &incr {
+                    i.count_parse(true);
                 }
                 user
             });
@@ -783,11 +777,11 @@ pub(crate) fn compile_unit_in(
         .unwrap_or(0);
     plugin_facts(&mut mir, config, path);
     let coverage = cover(&mut mir, own.as_ref(), files);
-    if let Some(h) = &config.hot {
-        if let Err(mut e) = crate::hot::prepare(&mut mir, h) {
-            diags.append(&mut e);
-            return Err(diags);
-        }
+    if let Some(h) = &config.hot
+        && let Err(mut e) = crate::hot::prepare(&mut mir, h)
+    {
+        diags.append(&mut e);
+        return Err(diags);
     }
 
     Ok(CompiledProject {

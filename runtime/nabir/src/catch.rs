@@ -17,7 +17,7 @@ use nabir_common::tls;
 /// buffer follows at `JMP_AT`.
 #[repr(C)]
 struct Record {
-    prev: *mut Record,
+    prev: *mut Self,
     shadow: *mut u8,
     statics: usize,
     foreign: u32,

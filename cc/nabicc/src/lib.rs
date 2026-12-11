@@ -28,6 +28,7 @@ pub use nabicc_target as target;
 use crate::flags::{Flags, Mode};
 use nabic_target::TargetSpec;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -350,7 +351,7 @@ fn write_deps(
     s.push('\n');
     if d.phony {
         for p in deps.iter().skip(1) {
-            s.push_str(&format!("\n{}:\n", p.replace(' ', "\\ ")));
+            let _ = write!(s, "\n{}:\n", p.replace(' ', "\\ "));
         }
     }
     let path = match (&d.file, d.only) {

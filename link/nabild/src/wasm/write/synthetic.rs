@@ -16,11 +16,11 @@ pub(crate) fn init_memory(l: &mut Link, o: &Options, out: &mut Out) {
         let a = l.atom_of(id);
         l.atoms[a as usize].live = true;
         out.init_memory = Some(a);
-        if o.shared_memory {
-            if let Some(t) = l.synth.tls_base {
-                let ta = l.atom_of(t);
-                l.atoms[ta as usize].live = true;
-            }
+        if o.shared_memory
+            && let Some(t) = l.synth.tls_base
+        {
+            let ta = l.atom_of(t);
+            l.atoms[ta as usize].live = true;
         }
     }
     if o.shared_memory
@@ -90,10 +90,10 @@ pub(crate) fn func_index(l: &Link, out: &Out, id: SymId) -> u32 {
 }
 
 pub(crate) fn set_body(l: &mut Link, id: SymId, body: &[u8]) {
-    if let Def::Defined { atom, .. } = l.syms.get(id).def {
-        if let Chunk::Func { body: b, .. } = &mut l.chunks[atom as usize] {
-            *b = Some(func_bytes(body));
-        }
+    if let Def::Defined { atom, .. } = l.syms.get(id).def
+        && let Chunk::Func { body: b, .. } = &mut l.chunks[atom as usize]
+    {
+        *b = Some(func_bytes(body));
     }
 }
 
@@ -137,11 +137,12 @@ pub(crate) fn bodies(l: &mut Link, o: &Options, out: &Out, inits: &[(u32, SymId)
             b.push(0);
         }
         for n in ["__wasm_apply_tls_relocs", "__wasm_apply_global_tls_relocs"] {
-            if let Some(t) = l.syms.find(n) {
-                if l.defined(t) && l.live(t) {
-                    b.push(0x10);
-                    uleb(&mut b, u64::from(func_index(l, out, t)));
-                }
+            if let Some(t) = l.syms.find(n)
+                && l.defined(t)
+                && l.live(t)
+            {
+                b.push(0x10);
+                uleb(&mut b, u64::from(func_index(l, out, t)));
             }
         }
         b.push(0x0b);

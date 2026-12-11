@@ -55,9 +55,9 @@ fn hms(t: &mut Text, secs: i32) {
     }
     let s = secs.unsigned_abs();
     _ = write!(t, "{}", s / 3600);
-    if s % 3600 != 0 {
+    if !s.is_multiple_of(3600) {
         _ = write!(t, ":{:02}", s / 60 % 60);
-        if s % 60 != 0 {
+        if !s.is_multiple_of(60) {
             _ = write!(t, ":{:02}", s % 60);
         }
     }
@@ -151,7 +151,9 @@ pub(crate) fn local(t: &mut Text) {
         if let Some(n) = tz_name(key) {
             t.push(n.as_bytes());
         } else if key.iter().all(|c| (0x20..0x7F).contains(c)) {
-            key.iter().for_each(|&c| t.push(&[c as u8]));
+            for &c in key {
+                t.push(&[c as u8]);
+            }
         }
     }
     t.push(b"\n");

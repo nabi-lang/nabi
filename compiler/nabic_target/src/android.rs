@@ -151,15 +151,13 @@ fn lib_dir_in(ndk: &Path, t: &TargetSpec) -> Result<PathBuf, String> {
     if d.join("libc.so").is_file() {
         return Ok(d);
     }
-    let have = std::fs::read_dir(&base)
-        .map(|r| {
-            let mut v: Vec<u32> = r
-                .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-                .collect();
-            v.sort_unstable();
-            v
-        })
-        .unwrap_or_default();
+    let have = std::fs::read_dir(&base).map_or_default(|r| {
+        let mut v: Vec<u32> = r
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .collect();
+        v.sort_unstable();
+        v
+    });
     Err(match (have.first(), have.last()) {
         (Some(lo), Some(hi)) => format!(
             "the Android NDK at {} has no API {api} libraries for {} (it has {lo} to {hi}): \

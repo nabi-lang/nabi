@@ -22,10 +22,10 @@ fn in_ci() -> bool {
 pub(crate) fn requirement(root: &str, offline: bool) -> Option<(String, String)> {
     let star = semver::Req::parse("*").ok()?;
     let carried = crate::bundle::Bundle::here().map(|b| b.entries(root));
-    if let Some(all) = carried.filter(|a| registry::is_official(a)) {
-        if let (Some(best), _) = registry::best_here(&all, &star) {
-            return Some((best.name.clone(), caret(&best.version)));
-        }
+    if let Some(all) = carried.filter(|a| registry::is_official(a))
+        && let (Some(best), _) = registry::best_here(&all, &star)
+    {
+        return Some((best.name.clone(), caret(&best.version)));
     }
     let home = home();
     let url = registry::DEFAULT;
@@ -60,10 +60,10 @@ fn sources_in(dir: &Path, out: &mut Vec<String>) {
         let p = e.path();
         if p.is_dir() {
             sources_in(&p, out);
-        } else if p.extension().is_some_and(|x| x == "nabi") {
-            if let Ok(t) = std::fs::read_to_string(&p) {
-                out.push(t);
-            }
+        } else if p.extension().is_some_and(|x| x == "nabi")
+            && let Ok(t) = std::fs::read_to_string(&p)
+        {
+            out.push(t);
         }
     }
 }

@@ -334,16 +334,17 @@ pub(crate) fn report() {
             (b"", b"")
         };
         let empty: &[u8] = b"";
-        let mut at = [empty; 5];
-        if let Some((path, line)) = place.and_then(|p| p.at) {
-            at = [
+        let at = if let Some((path, line)) = place.and_then(|p| p.at) {
+            [
                 b"             at ",
                 path,
                 b":",
                 decimal(line, &mut lb),
                 b"\n",
-            ];
-        }
+            ]
+        } else {
+            [empty; 5]
+        };
         let index = decimal(shown, &mut dec);
         out(&[
             &b"   "[..4usize.saturating_sub(index.len())],

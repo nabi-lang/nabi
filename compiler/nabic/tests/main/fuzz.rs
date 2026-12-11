@@ -641,9 +641,9 @@ fn run_check(src: &str) -> Outcome {
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
             let mut r: libc::rlimit = std::mem::zeroed();
-            if libc::getrlimit(libc::RLIMIT_CPU, &mut r) == 0 {
+            if libc::getrlimit(libc::RLIMIT_CPU, &raw mut r) == 0 {
                 r.rlim_cur = CHECK_CPU_SECS.min(r.rlim_max);
-                if libc::setrlimit(libc::RLIMIT_CPU, &r) == 0 {
+                if libc::setrlimit(libc::RLIMIT_CPU, &raw const r) == 0 {
                     return Ok(());
                 }
             }
@@ -897,18 +897,18 @@ fn front_end(src: &str) -> Result<(), String> {
         let (_, diags) = nabic_parser::parse_program(&tokens, "fuzz.nabi");
         let clean = !has_error(&lex_diags) && !has_error(&diags);
         let path = Path::new("fuzz.nabi");
-        if let Ok(once) = nabic_tools::fmt::format_file(path, src) {
-            if clean {
-                let (t2, l2) = nabic_lexer::Lexer::new(&once, "fuzz.nabi").lex_all();
-                let (_, d2) = nabic_parser::parse_program(&t2, "fuzz.nabi");
-                if has_error(&l2) || has_error(&d2) {
-                    return Err("fmt: output of a clean parse has errors".into());
-                }
-                match nabic_tools::fmt::format_file(path, &once) {
-                    Ok(twice) if twice == once => {}
-                    Ok(_) => return Err("fmt: not idempotent".into()),
-                    Err(_) => return Err("fmt: rejects its own output".into()),
-                }
+        if let Ok(once) = nabic_tools::fmt::format_file(path, src)
+            && clean
+        {
+            let (t2, l2) = nabic_lexer::Lexer::new(&once, "fuzz.nabi").lex_all();
+            let (_, d2) = nabic_parser::parse_program(&t2, "fuzz.nabi");
+            if has_error(&l2) || has_error(&d2) {
+                return Err("fmt: output of a clean parse has errors".into());
+            }
+            match nabic_tools::fmt::format_file(path, &once) {
+                Ok(twice) if twice == once => {}
+                Ok(_) => return Err("fmt: not idempotent".into()),
+                Err(_) => return Err("fmt: rejects its own output".into()),
             }
         }
         Ok(())
@@ -979,10 +979,10 @@ fn drive(target: &str, test: &(dyn Fn(&str) -> Result<(), String> + Sync)) -> Fo
                     };
                     bytes::take_note();
                     let r = test(&src);
-                    if let (Ok(()), Some(n)) = (&r, bytes::take_note()) {
-                        if corpus.offer(&n, src.as_bytes()) {
-                            extra.write().unwrap().push(src.clone());
-                        }
+                    if let (Ok(()), Some(n)) = (&r, bytes::take_note())
+                        && corpus.offer(&n, src.as_bytes())
+                    {
+                        extra.write().unwrap().push(src.clone());
                     }
                     if let Err(sig) = r {
                         found

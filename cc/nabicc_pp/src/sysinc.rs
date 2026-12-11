@@ -3,6 +3,7 @@
 
 use crate::{Dir, DirKind};
 use nabicc_target::{Arch, Os, Target};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The options clang would take that change what a header declares.
@@ -72,9 +73,9 @@ impl Opts {
                 o.user.push(v.into());
             } else if let Some(v) = val("-D")? {
                 let (n, d) = v.split_once('=').unwrap_or((&v, "1"));
-                o.defines.push_str(&format!("#define {n} {d}\n"));
+                let _ = writeln!(o.defines, "#define {n} {d}");
             } else if let Some(v) = val("-U")? {
-                o.defines.push_str(&format!("#undef {v}\n"));
+                let _ = writeln!(o.defines, "#undef {v}");
             } else if a.starts_with("-std=") || a == "-w" || a.starts_with("-W") {
                 // The dialect is C17 with GNU extensions; warnings are not
                 // reported.
@@ -207,14 +208,13 @@ pub fn msvc_include_dirs() -> Vec<PathBuf> {
         ])
         .output()
         .ok()
-        .map(|o| {
+        .map_or_default(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
                 .map(|l| PathBuf::from(l.trim()))
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     for vs in installs {
         if let Some(v) = newest_dir(&vs.join(r"VC\Tools\MSVC")) {
             out.push(v.join("include"));

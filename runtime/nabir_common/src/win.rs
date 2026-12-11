@@ -181,7 +181,7 @@ pub struct OVERLAPPED_ENTRY {
 pub struct EXCEPTION_RECORD {
     pub ExceptionCode: u32,
     pub ExceptionFlags: u32,
-    pub ExceptionRecord: *mut EXCEPTION_RECORD,
+    pub ExceptionRecord: *mut Self,
     pub ExceptionAddress: *mut c_void,
     pub NumberParameters: u32,
     pub ExceptionInformation: [usize; 15],
