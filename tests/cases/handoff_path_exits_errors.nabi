@@ -1,0 +1,29 @@
+// expect-error: error[E0105]: `a` was sent through a channel at line 11
+// expect-error: handoff_path_exits_errors.nabi:16:5: `a` was sent through a channel at line 11
+// expect-error: handoff_path_exits_errors.nabi:23:5: `a` shares `r`, which was sent through a channel at line 22
+
+// A value a branch sent on one path is gone after it, whatever value the
+// branch gives; and so is the value it gives on the path that sent that.
+
+fn sent_arm(tx: Sender<List<i32>>, c: bool) -> usize {
+    let a: List<i32> = [1];
+    let r = if c {
+        try! tx.send(a);
+        [2]
+    } else {
+        [3]
+    };
+    a.len() + r.len()
+}
+
+fn given_arm(tx: Sender<List<i32>>, c: bool) -> usize {
+    let a: List<i32> = [1];
+    let r = if c { a } else { [3] };
+    try! tx.send(r);
+    a.len()
+}
+
+fn main() {
+    let (tx, _rx) = channel::<List<i32>>();
+    println(f"{sent_arm(tx, true)} {given_arm(tx, true)}");
+}

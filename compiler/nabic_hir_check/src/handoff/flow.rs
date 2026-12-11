@@ -380,6 +380,10 @@ impl<'h> Walk<'_, 'h> {
             out.push((Fk::Is(Vec::new()), p));
             return;
         }
+        if let Some(v) = self.slot(e) {
+            out.push((Fk::Is(Vec::new()), (v, Vec::new())));
+            return;
+        }
         let sub = |s: &Self, i: u32, x: &HirExpr, out: &mut Vec<Flow>| {
             let mut v = Vec::new();
             s.flows(x, &mut v);
@@ -640,6 +644,7 @@ impl<'h> Walk<'_, 'h> {
             self.stream_moved(e, e.span);
         }
         self.store(&p, e, false);
+        self.settle(e);
         self.retag(&k, &p);
         // The variable that holds a new lock / `Handoff`: named in hints.
         let mut init = e;

@@ -1,0 +1,49 @@
+// A value out of a branch, `match` or `??` is the one its path took: a
+// value one arm sent is not what another arm's fresh value is.
+// needs: threads
+// expect-exit: 0
+// expect-stdout:
+// 1 1 2 1
+
+fn branched(tx: Sender<List<i32>>, c: bool) -> usize {
+    let a: List<i32> = [1];
+    let r = if c {
+        try! tx.send(a);
+        [2]
+    } else {
+        a
+    };
+    r.len()
+}
+
+fn matched(tx: Sender<List<i32>>, n: i32) -> usize {
+    let a: List<i32> = [1];
+    let r = match n {
+        0 => {
+            try! tx.send(a);
+            [2, 3]
+        }
+        _ => a,
+    };
+    r.len()
+}
+
+fn coalesced(tx: Sender<List<i32>>, o: List<i32> | none) -> usize {
+    let a: List<i32> = [1];
+    let r = o ?? {
+        try! tx.send(a);
+        [4]
+    };
+    r.len()
+}
+
+fn main() {
+    let (tx, rx) = channel::<List<i32>>();
+    let x = branched(tx, true);
+    let y = matched(tx, 1);
+    let z = matched(tx, 0);
+    let w = coalesced(tx, none);
+    let _ = rx.recv();
+    let _ = rx.recv();
+    println(f"{x} {y} {z} {w}");
+}
