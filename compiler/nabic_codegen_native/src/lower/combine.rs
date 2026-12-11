@@ -235,26 +235,24 @@ impl<'a> Cx<'a> {
     fn offset(&self, o: &'a Operand) -> (&'a Operand, i128) {
         if let Operand::Copy(l) = o {
             let i = l.0 as usize;
-            if self.defs.get(i) == Some(&1) {
-                if let Some(&s) = self.at.get(l) {
-                    if let Statement::Assign {
-                        rvalue:
-                            RValue::BinOp {
-                                op: PrimOp::Add | PrimOp::WrappingAdd,
-                                op_ty: MirTy::Prim(PrimTy::Usize),
-                                lhs,
-                                rhs,
-                            },
-                        ..
-                    } = &self.stmts[s]
-                    {
-                        if let Some(k) = const_int(rhs) {
-                            return (lhs, k);
-                        }
-                        if let Some(k) = const_int(lhs) {
-                            return (rhs, k);
-                        }
-                    }
+            if self.defs.get(i) == Some(&1)
+                && let Some(&s) = self.at.get(l)
+                && let Statement::Assign {
+                    rvalue:
+                        RValue::BinOp {
+                            op: PrimOp::Add | PrimOp::WrappingAdd,
+                            op_ty: MirTy::Prim(PrimTy::Usize),
+                            lhs,
+                            rhs,
+                        },
+                    ..
+                } = &self.stmts[s]
+            {
+                if let Some(k) = const_int(rhs) {
+                    return (lhs, k);
+                }
+                if let Some(k) = const_int(lhs) {
+                    return (rhs, k);
                 }
             }
         }
@@ -331,8 +329,8 @@ impl<'a> Cx<'a> {
             }
         }
         // Between the loads: no write of memory.
-        for s in first..=last {
-            let ok = match &self.stmts[s] {
+        for s in &self.stmts[first..=last] {
+            let ok = match s {
                 Statement::Loc(..) => true,
                 Statement::Assign { rvalue, .. } => matches!(
                     rvalue,

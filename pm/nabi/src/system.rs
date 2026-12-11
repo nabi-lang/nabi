@@ -129,22 +129,22 @@ pub fn find(name: &str, s: &SystemLib, t: &TargetSpec, env: &Env) -> Result<Foun
         looked.push(format!("vcpkg ({})", dir.display()));
     }
     // 4. The macOS SDK's own libraries (libz, libsqlite3, ...).
-    if t.object_format == ObjectFormat::MachO {
-        if let Ok(sdk) = nabic_target::apple::sdk_for(t) {
-            let lib = sdk.join("usr/lib");
-            if names
-                .iter()
-                .all(|n| lib.join(format!("lib{n}.tbd")).is_file())
-            {
-                return Ok(Found {
-                    libs: names.iter().map(|n| (n.clone(), false)).collect(),
-                    include: vec![sdk.join("usr/include")],
-                    from: sdk.display().to_string(),
-                    ..Found::default()
-                });
-            }
-            looked.push("the macOS SDK".to_owned());
+    if t.object_format == ObjectFormat::MachO
+        && let Ok(sdk) = nabic_target::apple::sdk_for(t)
+    {
+        let lib = sdk.join("usr/lib");
+        if names
+            .iter()
+            .all(|n| lib.join(format!("lib{n}.tbd")).is_file())
+        {
+            return Ok(Found {
+                libs: names.iter().map(|n| (n.clone(), false)).collect(),
+                include: vec![sdk.join("usr/include")],
+                from: sdk.display().to_string(),
+                ..Found::default()
+            });
         }
+        looked.push("the macOS SDK".to_owned());
     }
     Err(not_found(name, module, s, t, native, &looked, env))
 }
@@ -296,7 +296,7 @@ pub fn pc_dirs(t: &TargetSpec, native: bool, env: &Env) -> Vec<PathBuf> {
             .filter(|p| !p.as_os_str().is_empty())
             .collect()
     };
-    let mut out = (env.var)("PKG_CONFIG_PATH").map(split).unwrap_or_default();
+    let mut out = (env.var)("PKG_CONFIG_PATH").map_or_default(split);
     if let Some(l) = (env.var)("PKG_CONFIG_LIBDIR") {
         out.extend(split(l));
         return out;

@@ -318,7 +318,7 @@ fn print_expr(out: &mut String, e: &HirExpr) {
             out.push_str(if *align { "align_of()" } else { "size_of()" });
         }
         HirExprKind::TypeDesc(n) => {
-            out.push_str(&format!("type_desc({n})"));
+            let _ = write!(out, "type_desc({n})");
         }
         HirExprKind::BufGet { buf, index, .. } => {
             out.push_str("buf_get(");

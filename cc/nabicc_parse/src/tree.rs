@@ -189,7 +189,7 @@ impl Expr {
 pub enum Init {
     Expr(Expr),
     /// `{ .. }`: each item with its designators.
-    List(Vec<(Vec<Desig>, Init)>, Loc),
+    List(Vec<(Vec<Desig>, Self)>, Loc),
 }
 
 #[derive(Clone, Debug)]

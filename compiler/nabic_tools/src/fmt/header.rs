@@ -45,14 +45,13 @@ pub fn reorder(src: &str, tokens: &[Token]) -> String {
     // The file, then each inline `mod x {` that ends its line.
     let mut starts = vec![0];
     for (i, w) in tokens.windows(3).enumerate() {
-        if let [m, n, b] = w {
-            if m.kind == TokenKind::Mod
-                && matches!(n.kind, TokenKind::Ident(_))
-                && b.kind == TokenKind::LBrace
-                && cx.line(i + 3) > b.span.line as usize - 1
-            {
-                starts.push(b.span.line as usize);
-            }
+        if let [m, n, b] = w
+            && m.kind == TokenKind::Mod
+            && matches!(n.kind, TokenKind::Ident(_))
+            && b.kind == TokenKind::LBrace
+            && cx.line(i + 3) > b.span.line as usize - 1
+        {
+            starts.push(b.span.line as usize);
         }
     }
     let mut out: Vec<String> = lines.iter().map(|&l| l.to_owned()).collect();

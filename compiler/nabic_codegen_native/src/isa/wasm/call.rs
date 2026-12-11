@@ -57,8 +57,7 @@ pub(crate) fn fn_ty(params: &[Part], ret: Option<&[Part]>, variadic: bool) -> Ty
     }
     (
         p,
-        ret.map(|r| r.iter().map(|x| vt(x.k)).collect())
-            .unwrap_or_default(),
+        ret.map_or_default(|r| r.iter().map(|x| vt(x.k)).collect()),
     )
 }
 

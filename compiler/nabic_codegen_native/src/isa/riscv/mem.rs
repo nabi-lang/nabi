@@ -110,12 +110,11 @@ impl Em<'_> {
     /// A register holding `v` as `k` extended by `signed`: its own, else
     /// `tmp` loaded.
     pub(crate) fn reg(&mut self, v: V, k: K, signed: bool, tmp: u32) -> u32 {
-        if let V::M(m) = v {
-            if let Some(r) = self.dst_x(m) {
-                if !signed || int_k(k).bits() >= self.xlen() {
-                    return r;
-                }
-            }
+        if let V::M(m) = v
+            && let Some(r) = self.dst_x(m)
+            && (!signed || int_k(k).bits() >= self.xlen())
+        {
+            return r;
         }
         self.ld(tmp, v, k, signed);
         tmp
@@ -123,10 +122,10 @@ impl Em<'_> {
 
     /// `reg` for a float (rv64).
     pub(crate) fn freg(&mut self, v: V, k: K, tmp: u32) -> u32 {
-        if let V::M(m) = v {
-            if let Some(r) = self.dst_f(m) {
-                return r;
-            }
+        if let V::M(m) = v
+            && let Some(r) = self.dst_f(m)
+        {
+            return r;
         }
         self.ldf(tmp, v, k);
         tmp

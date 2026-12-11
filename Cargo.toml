@@ -15,7 +15,7 @@ members = [
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 authors = ["Han Damin <miniex@daminstudio.net>"]
 
@@ -42,7 +42,6 @@ nabic_target = { path = "compiler/nabic_target" }
 nabic_tools = { path = "compiler/nabic_tools" }
 nabic_typeck = { path = "compiler/nabic_typeck" }
 nabic_wit = { path = "compiler/nabic_wit" }
-nabicc = { path = "cc/nabicc" }
 nabicc_bindgen = { path = "cc/nabicc_bindgen" }
 nabicc_lex = { path = "cc/nabicc_lex" }
 nabicc_lower = { path = "cc/nabicc_lower" }

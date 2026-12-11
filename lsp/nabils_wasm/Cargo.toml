@@ -12,7 +12,7 @@ authors.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
-[dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 nabils = { workspace = true }
 
 [lints]

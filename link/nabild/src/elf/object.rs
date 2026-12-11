@@ -700,17 +700,16 @@ pub fn parse(l: &mut Link, fi: u32, name: String, data: Vec<u8>) -> Result<Vec<F
                 && !sname.is_empty()
                 && !sname.starts_with(".L")
                 && (!sname.starts_with('$') || arm_mapping(l.arch, sname))
+                && let Some((atom, off)) = sects[shndx as usize].locate(value)
             {
-                if let Some((atom, off)) = sects[shndx as usize].locate(value) {
-                    locals.push(LocalSym {
-                        name: strtab + e.name as usize,
-                        atom,
-                        off,
-                        ty,
-                        size,
-                        other: e.other,
-                    });
-                }
+                locals.push(LocalSym {
+                    name: strtab + e.name as usize,
+                    atom,
+                    off,
+                    ty,
+                    size,
+                    other: e.other,
+                });
             }
             continue;
         }

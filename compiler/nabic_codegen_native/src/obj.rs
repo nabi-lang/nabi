@@ -169,7 +169,7 @@ impl Section {
     /// Align the end to `align` bytes; the offset there.
     pub fn align_to(&mut self, align: u32) -> u32 {
         let a = align.max(1);
-        while self.data.len() % a as usize != 0 {
+        while !self.data.len().is_multiple_of(a as usize) {
             self.data.push(0);
         }
         self.align = self.align.max(a.trailing_zeros());

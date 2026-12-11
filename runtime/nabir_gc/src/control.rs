@@ -67,7 +67,7 @@ const fn predict_minor(h: &Heap, young: usize) -> u64 {
 
 /// After a minor collection of `young` bytes that took `ns`: learn its
 /// cost per byte (a moving average).
-pub(crate) fn note_minor(h: &mut Heap, young: usize, ns: u64) {
+pub(crate) const fn note_minor(h: &mut Heap, young: usize, ns: u64) {
     if young < GOAL_YOUNG_MIN {
         return;
     }

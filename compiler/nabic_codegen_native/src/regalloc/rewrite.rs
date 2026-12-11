@@ -87,19 +87,21 @@ pub(crate) fn coalesce(f: &mut Func, lv: &Live) -> bool {
         let (s, e) = (lv.cfg.starts[b], lv.cfg.end(b));
         let mut live = lv.live_out.bits(b);
         for at in (s..e).rev() {
-            if at > s {
-                if let (Some((size, a, t @ Mem::Frame(..))), [vt]) =
+            if at > s
+                && let (Some((size, a, t @ Mem::Frame(..))), [vt]) =
                     (a_move(&f.insts[at]), &lv.defs[at - 1])
+            {
+                let dead = !live.has(*vt) && lv.uses[at].contains(vt);
+                let c = lv.cands[*vt];
+                if dead
+                    && a != t
+                    && c.0 == part_of(t)
+                    && c.1 == size
+                    && let Some(x) = retarget(&f.insts[at - 1], t, a, size)
                 {
-                    let dead = !live.has(*vt) && lv.uses[at].contains(vt);
-                    let c = lv.cands[*vt];
-                    if dead && a != t && c.0 == part_of(t) && c.1 == size {
-                        if let Some(x) = retarget(&f.insts[at - 1], t, a, size) {
-                            f.insts[at - 1] = x;
-                            drop[at] = true;
-                            any = true;
-                        }
-                    }
+                    f.insts[at - 1] = x;
+                    drop[at] = true;
+                    any = true;
                 }
             }
             for &d in &lv.defs[at] {
@@ -180,7 +182,7 @@ pub(crate) fn split_words(f: &Func, regs: &Regs) -> Option<Func> {
     let words = |ok: &mut Vec<bool>, want: &mut Vec<bool>, m: Mem, size: u32| {
         if let Mem::Frame(s, o) = m {
             let s = s as usize;
-            if o % w == 0 && size % w == 0 && o + size <= f.slots[s].0 {
+            if o % w == 0 && size.is_multiple_of(w) && o + size <= f.slots[s].0 {
                 want[s] = true;
             } else {
                 ok[s] = false;
@@ -204,10 +206,10 @@ pub(crate) fn split_words(f: &Func, regs: &Regs) -> Option<Func> {
                 words(&mut ok, &mut want, *dst, *size);
                 words(&mut ok, &mut want, *src, *size);
                 for m in [dst, src] {
-                    if let Mem::Ind(s, _) = m {
-                        if regs.ptr != w {
-                            ok[*s as usize] = false;
-                        }
+                    if let Mem::Ind(s, _) = m
+                        && regs.ptr != w
+                    {
+                        ok[*s as usize] = false;
                     }
                 }
             }
@@ -288,15 +290,14 @@ pub(crate) fn forward_moves(f: &Func) -> Option<Func> {
         let i = &f.insts[at];
         if let Some((size, a @ Mem::Frame(..), t @ Mem::Frame(ts, to))) =
             f.insts.get(at + 1).and_then(a_move)
+            && a != t
+            && waits.get(&(ts, to)) == Some(&(size, 1))
+            && let Some(x) = retarget(i, t, a, size)
         {
-            if a != t && waits.get(&(ts, to)) == Some(&(size, 1)) {
-                if let Some(x) = retarget(i, t, a, size) {
-                    out.insts.push(x);
-                    any = true;
-                    at += 2;
-                    continue;
-                }
-            }
+            out.insts.push(x);
+            any = true;
+            at += 2;
+            continue;
         }
         // `t = j; .. t ..`, `t` read only by the next instruction: it
         // reads `j`.
@@ -308,27 +309,27 @@ pub(crate) fn forward_moves(f: &Func) -> Option<Func> {
             },
             Some(next),
         ) = (i, f.insts.get(at + 1))
+            && t != j
+            && waits.get(&(*ts, *to)) == Some(&(k.size(), 1))
         {
-            if t != j && waits.get(&(*ts, *to)) == Some(&(k.size(), 1)) {
-                let mut y = next.clone();
-                let mut hits = 0;
-                map_mems(&mut y, &mut |m, acc| match *m {
-                    Mem::Frame(..) if *m == *t && acc == Acc::Read => {
-                        *m = *j;
-                        hits += 1;
-                    }
-                    Mem::Ind(s, d) if s == *ts && *to == 0 && *jo == 0 => {
-                        *m = Mem::Ind(*js, d);
-                        hits += 1;
-                    }
-                    _ => {}
-                });
-                if hits == 1 {
-                    out.insts.push(y);
-                    any = true;
-                    at += 2;
-                    continue;
+            let mut y = next.clone();
+            let mut hits = 0;
+            map_mems(&mut y, &mut |m, acc| match *m {
+                Mem::Frame(..) if *m == *t && acc == Acc::Read => {
+                    *m = *j;
+                    hits += 1;
                 }
+                Mem::Ind(s, d) if s == *ts && *to == 0 && *jo == 0 => {
+                    *m = Mem::Ind(*js, d);
+                    hits += 1;
+                }
+                _ => {}
+            });
+            if hits == 1 {
+                out.insts.push(y);
+                any = true;
+                at += 2;
+                continue;
             }
         }
         out.insts.push(i.clone());

@@ -124,7 +124,7 @@ impl<const P: u32> Mont<P> {
         }
         // h = 2 and 1 together; the twiddles are 1 but for w_4.
         let w4 = rt[3];
-        for p in a.chunks_exact_mut(4) {
+        for p in a.as_chunks_mut::<4>().0 {
             let (y0, y2) = (
                 Self::fold::<2>(p[0] + p[2]),
                 Self::fold::<2>(p[0] + 2 * P - p[2]),
@@ -147,7 +147,7 @@ impl<const P: u32> Mont<P> {
         let n = a.len();
         // h = 1 and 2 together; the twiddles are 1 but for w_4^-1.
         let w4 = irt[3];
-        for p in a.chunks_exact_mut(4) {
+        for p in a.as_chunks_mut::<4>().0 {
             let (y0, y1) = (
                 Self::fold::<2>(p[0] + p[1]),
                 Self::fold::<2>(p[0] + 2 * P - p[1]),
@@ -452,7 +452,7 @@ pub(crate) const fn dot_len(lo: usize, total: usize) -> Option<usize> {
 }
 
 /// `L`s as `u32` digits, mutable.
-pub(crate) fn digits32_mut(a: &mut [L]) -> &mut [u32] {
+pub(crate) const fn digits32_mut(a: &mut [L]) -> &mut [u32] {
     // SAFETY: as in `digits32`.
     unsafe { slice::from_raw_parts_mut(a.as_mut_ptr().cast::<u32>(), a.len() * PER) }
 }
@@ -481,7 +481,7 @@ pub(crate) fn ntt_mul(r: &mut [L], a: &[L], b: &[L], t: &mut [L]) {
         Mont::<P3>::scale(n),
     ];
     let c = garner(out, res, n, s, false);
-    debug_assert!(c == 0);
+    debug_assert_eq!(c, 0);
 }
 
 /// The transform length `nabi_nat_mul` takes for an `an` x `bn` product

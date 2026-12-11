@@ -63,10 +63,10 @@ pub(crate) struct Finding {
 /// reaches a diagnostic.
 fn demangle(name: &str) -> &str {
     for suf in ["__mac", "__meta"] {
-        if let Some(base) = name.strip_suffix(suf) {
-            if !base.is_empty() {
-                return base;
-            }
+        if let Some(base) = name.strip_suffix(suf)
+            && !base.is_empty()
+        {
+            return base;
         }
     }
     name
@@ -1000,8 +1000,7 @@ impl<'a> Cx<'a> {
 
     /// Statement-position calls: `unused_must_use`, `ignored_error`.
     fn discarded(&mut self, e: &Expr) {
-        let mut inner = e;
-        if let ExprKind::Try { kind, operand } = &e.kind {
+        let inner = if let ExprKind::Try { kind, operand } = &e.kind {
             if *kind == TryKind::Optional {
                 self.hit(
                     "ignored_error",
@@ -1009,8 +1008,10 @@ impl<'a> Cx<'a> {
                     "`try?` result discarded: the error is silently ignored".to_owned(),
                 );
             }
-            inner = operand;
-        }
+            operand
+        } else {
+            e
+        };
         let name = match &inner.kind {
             ExprKind::Call { callee, .. } => match &callee.kind {
                 ExprKind::Path(p) => p.segments.last().map(|s| s.name.as_str()),
@@ -1098,7 +1099,9 @@ fn pat_names(p: &Pattern, out: &mut HashSet<String>) {
         }
         PatternKind::EnumVariant { path, args } => {
             out.extend(path.segments.iter().map(|s| s.name.clone()));
-            args.iter().for_each(|x| pat_names(x, out));
+            for x in args {
+                pat_names(x, out);
+            }
         }
         PatternKind::Binding { name, sub } => {
             out.insert(name.clone());
@@ -1112,7 +1115,9 @@ fn pat_names(p: &Pattern, out: &mut HashSet<String>) {
             }
         }
         PatternKind::Tuple(ps) | PatternKind::Slice(ps) | PatternKind::Or(ps) => {
-            ps.iter().for_each(|x| pat_names(x, out));
+            for x in ps {
+                pat_names(x, out);
+            }
         }
         _ => {}
     }
@@ -1132,7 +1137,9 @@ fn pat_binds(p: &Pattern, out: &mut Vec<(String, Span)>) {
         }
         | PatternKind::Rest(Some(b)) => out.push((b.clone(), p.span)),
         PatternKind::Tuple(ps) | PatternKind::Slice(ps) | PatternKind::Or(ps) => {
-            ps.iter().for_each(|x| pat_binds(x, out));
+            for x in ps {
+                pat_binds(x, out);
+            }
         }
         PatternKind::EnumVariant { args, .. } => args.iter().for_each(|x| pat_binds(x, out)),
         PatternKind::Struct { fields, .. } => {
@@ -1161,7 +1168,9 @@ impl Cx<'_> {
 impl AstVisitor for Cx<'_> {
     fn or_pattern(&mut self, alts: &[Pattern]) {
         let mut all = Vec::new();
-        alts.iter().for_each(|a| pat_binds(a, &mut all));
+        for a in alts {
+            pat_binds(a, &mut all);
+        }
         let mut names: Vec<&String> = all.iter().map(|(n, _)| n).collect();
         names.sort();
         names.dedup();
@@ -1261,19 +1270,19 @@ impl AstVisitor for Cx<'_> {
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Assign(target, value) => {
-                if let ExprKind::Path(p) = &target.kind {
-                    if let [seg] = p.segments.as_slice() {
-                        self.assign_targets.insert(key(target.span));
-                        self.mark_written(&seg.name);
-                        if matches!(&value.kind, ExprKind::Path(q)
+                if let ExprKind::Path(p) = &target.kind
+                    && let [seg] = p.segments.as_slice()
+                {
+                    self.assign_targets.insert(key(target.span));
+                    self.mark_written(&seg.name);
+                    if matches!(&value.kind, ExprKind::Path(q)
                             if q.segments.len() == 1 && q.segments[0].name == seg.name)
-                        {
-                            self.hit(
-                                "self_assignment",
-                                s.span,
-                                format!("`{0}` is assigned to itself", seg.name),
-                            );
-                        }
+                    {
+                        self.hit(
+                            "self_assignment",
+                            s.span,
+                            format!("`{0}` is assigned to itself", seg.name),
+                        );
                     }
                 }
             }
@@ -1291,22 +1300,22 @@ impl AstVisitor for Cx<'_> {
                     .extend(path.segments.iter().map(|s| s.name.clone()));
             }
             StmtKind::Item(i) => {
-                if let Item::Use(u) = i {
-                    if self.in_fn > 0 {
-                        self.findings.push(Finding {
-                            lint: "local_use",
-                            span: u.span,
-                            msg: "`use` inside a function body".to_owned(),
-                            notes: vec![
-                                "move it to the top of the file, with the other `use` items \
+                if let Item::Use(u) = i
+                    && self.in_fn > 0
+                {
+                    self.findings.push(Finding {
+                        lint: "local_use",
+                        span: u.span,
+                        msg: "`use` inside a function body".to_owned(),
+                        notes: vec![
+                            "move it to the top of the file, with the other `use` items \
                                  (the order is `pub mod`, `mod`, `pub use`, `use`)"
-                                    .to_owned(),
-                            ],
-                            secondary: None,
-                            base: None,
-                            fix: None,
-                        });
-                    }
+                                .to_owned(),
+                        ],
+                        secondary: None,
+                        base: None,
+                        fix: None,
+                    });
                 }
                 // A nested item can't see the enclosing locals.
                 let saved = std::mem::take(&mut self.scopes);
@@ -1322,11 +1331,11 @@ impl AstVisitor for Cx<'_> {
             ExprKind::Path(p) => {
                 self.file_names
                     .extend(p.segments.iter().map(|s| s.name.clone()));
-                if let [seg] = p.segments.as_slice() {
-                    if !self.assign_targets.contains(&key(e.span)) {
-                        let n = seg.name.clone();
-                        self.mark_used(&n);
-                    }
+                if let [seg] = p.segments.as_slice()
+                    && !self.assign_targets.contains(&key(e.span))
+                {
+                    let n = seg.name.clone();
+                    self.mark_used(&n);
                 }
             }
             ExprKind::MethodCall {

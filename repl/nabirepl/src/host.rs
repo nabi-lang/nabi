@@ -475,7 +475,7 @@ impl Repl {
                     CellStdin::Ask(ask) => ask(),
                     _ => None,
                 };
-                let got = got.map(|l| l + "\n").unwrap_or_default();
+                let got = got.map_or_default(|l| l + "\n");
                 let mut ctl = *rd.get_ref();
                 write!(ctl, "in {}\n{got}", got.len())?;
             }

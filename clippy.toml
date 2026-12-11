@@ -1,4 +1,5 @@
 # `NABION` is a name (Nabi Object Notation), not code.
 doc-valid-idents = ["NABION", ".."]
-# `NabiDiagnostic` (128 bytes) is the error type throughout.
-large-error-threshold = 136
+# `NabiDiagnostic` (136 bytes) is the error type throughout; the lint
+# fires at the threshold itself.
+large-error-threshold = 144

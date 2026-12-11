@@ -85,10 +85,10 @@ impl Pp<'_> {
                 if conds.pop().is_none() {
                     return Err(self.err(d.loc, "#endif without #if"));
                 }
-                if conds.is_empty() {
-                    if let Guard::In(g) = *guard {
-                        *guard = Guard::After(g);
-                    }
+                if conds.is_empty()
+                    && let Guard::In(g) = *guard
+                {
+                    *guard = Guard::After(g);
                 }
             }
             "error" => {
@@ -182,10 +182,10 @@ impl Pp<'_> {
                     let (lx, conds, guard, _, _) = self.top_file();
                     lx.skip_line();
                     conds.pop();
-                    if conds.is_empty() {
-                        if let Guard::In(g) = *guard {
-                            *guard = Guard::After(g);
-                        }
+                    if conds.is_empty()
+                        && let Guard::In(g) = *guard
+                    {
+                        *guard = Guard::After(g);
                     }
                     return Ok(());
                 }
@@ -437,10 +437,10 @@ impl Pp<'_> {
         if self.stack.len() > 300 {
             return Err(self.err(loc, "#include nested too deeply"));
         }
-        if let Some(g) = self.guards.get(&path) {
-            if self.macros.contains_key(g) {
-                return Ok(());
-            }
+        if let Some(g) = self.guards.get(&path)
+            && self.macros.contains_key(g)
+        {
+            return Ok(());
         }
         if !builtin && (once || !self.once.is_empty()) {
             let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -617,18 +617,18 @@ impl Pp<'_> {
                         }
                     }
                 }
-                if let Some(n) = parts[1..].iter().find_map(|p| num(self, p)) {
-                    if valid(n) {
-                        self.pack_now = n;
-                    }
+                if let Some(n) = parts[1..].iter().find_map(|p| num(self, p))
+                    && valid(n)
+                {
+                    self.pack_now = n;
                 }
             }
             Some("show") => {}
             Some(_) => {
-                if let Some(n) = num(self, &parts[0]) {
-                    if valid(n) {
-                        self.pack_now = n;
-                    }
+                if let Some(n) = num(self, &parts[0])
+                    && valid(n)
+                {
+                    self.pack_now = n;
                 }
             }
         }

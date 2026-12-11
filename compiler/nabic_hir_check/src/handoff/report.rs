@@ -167,23 +167,21 @@ impl Walk<'_, '_> {
         // leaving the lock.
         if self.hidden(p.0) {
             // A `return`'s value: `escapes_guard` reports it.
-            if let Gone::Guard(site, guard, tie) = g {
-                if matches!(tie, Tie::Taken | Tie::Shared)
-                    && !self.returning
-                    && self.thrown != Some(p.0)
-                {
-                    self.block_value_escapes(site, guard, at);
-                }
+            if let Gone::Guard(site, guard, tie) = g
+                && matches!(tie, Tie::Taken | Tie::Shared)
+                && !self.returning
+                && self.thrown != Some(p.0)
+            {
+                self.block_value_escapes(site, guard, at);
             }
             return;
         }
-        if let Gone::Guard(site, guard, _) = g {
-            if self
+        if let Gone::Guard(site, guard, _) = g
+            && self
                 .reported
                 .contains(&((guard, Vec::new()), site.file, site.start))
-            {
-                return;
-            }
+        {
+            return;
         }
         // What was handed over is still among `p`'s elements.
         let in_elems = gp.0 == p.0 && gp.1.len() > p.1.len() && gp.1[p.1.len()..].contains(&ELEM);
@@ -199,10 +197,12 @@ impl Walk<'_, '_> {
         }
         let mut x = written.map_or_else(|| self.name(p.0), |e| self.show(e));
         // Only a field of it went: name the field (`b.buf`).
-        if gp.0 == p.0 && gp.1.len() > p.1.len() && !gp.1.contains(&ELEM) {
-            if let Some(f) = self.field_path(p, &gp.1[p.1.len()..]) {
-                x = format!("{x}{f}");
-            }
+        if gp.0 == p.0
+            && gp.1.len() > p.1.len()
+            && !gp.1.contains(&ELEM)
+            && let Some(f) = self.field_path(p, &gp.1[p.1.len()..])
+        {
+            x = format!("{x}{f}");
         }
         if let Gone::Guard(site, guard, Tie::Itself) = g {
             let gname = self.name(guard);

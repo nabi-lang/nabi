@@ -77,13 +77,14 @@ impl Cx<'_> {
             return Ok(0);
         }
         // `char s[] = { "abc" }`.
-        if let ([(d, Init::Expr(e))], Some(_)) = (items, self.char_array(ty)) {
-            if d.is_empty() && matches!(e.kind, ExprKind::Str(..)) {
-                let list = [(Vec::new(), Init::Expr(e.clone()))];
-                let mut pos = 0;
-                self.elem(ty, off, None, &list, &mut pos, out)?;
-                return Ok(self.string_len(ty, e));
-            }
+        if let ([(d, Init::Expr(e))], Some(_)) = (items, self.char_array(ty))
+            && d.is_empty()
+            && matches!(e.kind, ExprKind::Str(..))
+        {
+            let list = [(Vec::new(), Init::Expr(e.clone()))];
+            let mut pos = 0;
+            self.elem(ty, off, None, &list, &mut pos, out)?;
+            return Ok(self.string_len(ty, e));
         }
         let mut pos = 0;
         let n = self.fill(ty, off, items, &mut pos, true, false, out)?;

@@ -365,8 +365,7 @@ impl TargetSpec {
                     return format!("{why}; `nabic --print target-list` lists the supported ones");
                 }
                 let near = nabic_core::suggest::suggest(n, BUILTIN.iter().copied())
-                    .map(|s| format!("; did you mean `{s}`?"))
-                    .unwrap_or_default();
+                    .map_or_default(|s| format!("; did you mean `{s}`?"));
                 format!(
                     "unknown target `{n}`{near} (`nabic --print target-list` lists the supported \
                      ones; a custom target is a `<name>.nabion` file)"

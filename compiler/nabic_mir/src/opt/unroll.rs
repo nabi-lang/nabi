@@ -344,10 +344,10 @@ fn apply(f: &mut MirFunction, p: &Plan) {
             let name = &names[k];
             if !name.is_empty() {
                 let mut op = |o: &mut Operand| {
-                    if let Operand::Copy(x) = o {
-                        if let Some(&y) = name.get(x) {
-                            *x = y;
-                        }
+                    if let Operand::Copy(x) = o
+                        && let Some(&y) = name.get(x)
+                    {
+                        *x = y;
                     }
                 };
                 for s in &mut b.stmts {

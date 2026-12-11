@@ -220,14 +220,14 @@ pub(crate) fn lower_method_call(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr 
     let span = expr.span;
     // `d[k, default: v].push(x)`: the receiver is the stored value,
     // `v` inserted first when `k` is absent.
-    if let ExprKind::Index(d, idx) = &receiver.kind {
-        if nabic_ast::as_index_default(idx).is_some() {
-            let mut call = expr.clone();
-            if let ExprKind::MethodCall { receiver, .. } = &mut call.kind {
-                **receiver = index_default_call(d, idx, "get_or_insert");
-            }
-            return lower_method_call(ctx, &call);
+    if let ExprKind::Index(d, idx) = &receiver.kind
+        && nabic_ast::as_index_default(idx).is_some()
+    {
+        let mut call = expr.clone();
+        if let ExprKind::MethodCall { receiver, .. } = &mut call.kind {
+            **receiver = index_default_call(d, idx, "get_or_insert");
         }
+        return lower_method_call(ctx, &call);
     }
     let all_args = with_trailing_closure(args, trailing_closure.as_deref());
     let elem = element_receiver(receiver).map(|_| (ctx.probe_mark(), ctx.throwing_calls));
@@ -526,11 +526,11 @@ pub(crate) fn method_call_on(
     let pick = bound_pick(ctx, &recv_h.ty, method).or(pick);
     // `Ord::min` / `max` take an argument: `xs.max()` is the items'.
     let unary_ord = args.is_empty() && matches!(method, "min" | "max");
-    if pick.is_none() || unary_ord {
-        if let Some(it) = iter_forward(ctx, &recv_h, method, span) {
-            ctx.method_type_args = type_args;
-            return method_call_on(ctx, it, method, args, span);
-        }
+    if (pick.is_none() || unary_ord)
+        && let Some(it) = iter_forward(ctx, &recv_h, method, span)
+    {
+        ctx.method_type_args = type_args;
+        return method_call_on(ctx, it, method, args, span);
     }
     let fn_id = match pick {
         Some(MethodPick::Concrete(id)) => Some(id),
@@ -741,16 +741,16 @@ fn unsolved_header(
                 .into_iter()
                 .filter(|n| names.contains(n))
                 .collect();
-            if let [one] = free.as_slice() {
-                if crate::lower::mono::solve_const(e, *v, &names).is_none() {
-                    hit = Some((
-                        gi,
-                        crate::lower::collect::impl_def_display(a),
-                        one.clone(),
-                        *v,
-                    ));
-                    break;
-                }
+            if let [one] = free.as_slice()
+                && crate::lower::mono::solve_const(e, *v, &names).is_none()
+            {
+                hit = Some((
+                    gi,
+                    crate::lower::collect::impl_def_display(a),
+                    one.clone(),
+                    *v,
+                ));
+                break;
             }
         }
         if hit.is_some() {
@@ -987,7 +987,7 @@ pub(crate) fn pick_by_args<'e>(
         let tr = env.method_info(*id).and_then(|i| i.trait_name.clone())?;
         let sig = ctx.sig_by_id(*id);
         let slots: Option<Vec<HirTy>> = if pos.is_empty() {
-            Some(vec![sig.ret_ty.clone()])
+            Some(vec![sig.ret_ty])
         } else {
             (1..=pos.len())
                 .map(|i| sig.param_tys.get(i).cloned())
@@ -1283,8 +1283,7 @@ pub(crate) fn pick_method_in<'e>(
                 let params = ctx
                     .env
                     .trait_of(key)
-                    .map(|i| i.params.join(", "))
-                    .unwrap_or_default();
+                    .map_or_default(|i| i.params.join(", "));
                 let tr = leaf(key);
                 return Err(format!(
                     "method `{method}` on `{}` is ambiguous: several {one} impls provide it - \

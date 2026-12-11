@@ -207,14 +207,12 @@ pub(crate) fn layout_help(ctx: &LowerCtx<'_>, e: &Expr) -> Option<String> {
     struct Find(Option<String>);
     impl crate::walk::AstVisitor for Find {
         fn expr(&mut self, e: &Expr) {
-            if let ExprKind::Call { callee, .. } = &e.kind {
-                if let ExprKind::Path(p) = &callee.kind {
-                    if let [head, m] = p.segments.as_slice() {
-                        if matches!(m.name.as_str(), "size" | "align") {
-                            self.0.get_or_insert_with(|| head.name.clone());
-                        }
-                    }
-                }
+            if let ExprKind::Call { callee, .. } = &e.kind
+                && let ExprKind::Path(p) = &callee.kind
+                && let [head, m] = p.segments.as_slice()
+                && matches!(m.name.as_str(), "size" | "align")
+            {
+                self.0.get_or_insert_with(|| head.name.clone());
             }
         }
     }

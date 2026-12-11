@@ -55,18 +55,18 @@ pub(crate) fn lower_cast(
                 format!("cannot cast to `{to_name}`: {h}"),
             );
         }
-        if let (HirTy::Enum(_), HirTy::Prim(p)) = (&from_ty, &to_ty) {
-            if p.is_int() {
-                return ctx.error_expr(
-                    Code::INVALID_CAST,
-                    span,
-                    format!(
-                        "cannot cast `{}` as `{to_name}`: only an enum whose variants carry no \
+        if let (HirTy::Enum(_), HirTy::Prim(p)) = (&from_ty, &to_ty)
+            && p.is_int()
+        {
+            return ctx.error_expr(
+                Code::INVALID_CAST,
+                span,
+                format!(
+                    "cannot cast `{}` as `{to_name}`: only an enum whose variants carry no \
                          payload casts to an integer",
-                        ctx.ty_name(&from_ty)
-                    ),
-                );
-            }
+                    ctx.ty_name(&from_ty)
+                ),
+            );
         }
         return ctx.error_expr(
             Code::INVALID_CAST,
@@ -99,10 +99,10 @@ pub(crate) fn lower_cast(
         );
     }
     // Only `bool` casts as `bool`: a number compares with zero instead.
-    if let (HirTy::Prim(PrimTy::Bool), HirTy::Prim(p)) = (&to_ty, &from_ty) {
-        if *p != PrimTy::Bool {
-            return bool_cast(ctx, operand, *p, span);
-        }
+    if let (HirTy::Prim(PrimTy::Bool), HirTy::Prim(p)) = (&to_ty, &from_ty)
+        && *p != PrimTy::Bool
+    {
+        return bool_cast(ctx, operand, *p, span);
     }
     HirExpr {
         kind: HirExprKind::Cast {
@@ -169,7 +169,7 @@ pub(crate) fn wrapped(src: &str) -> bool {
 
 /// `x as T?` casts to the type `T?`; say so when the cast fails, since `?`
 /// propagation was likely meant.
-pub(crate) fn optional_cast_hint(ty: &Ty) -> &'static str {
+pub(crate) const fn optional_cast_hint(ty: &Ty) -> &'static str {
     let optional = matches!(&ty.kind, AstTyKind::Sum(ps)
         if matches!(ps.as_slice(), [n, t] if n.nest_inner().is_some()
             && matches!(t.kind, AstTyKind::None)));
@@ -381,10 +381,9 @@ pub(crate) fn lower_infix(
     );
     if ctx.env.sink.diagnostics.borrow().len() > since
         && !lit_operand_help(ctx, (lhs, &tys.0), (rhs, &tys.1))
+        && let Some(help) = operand_help(ctx, op, (lhs, &tys.0), (rhs, &tys.1))
     {
-        if let Some(help) = operand_help(ctx, op, (lhs, &tys.0), (rhs, &tys.1)) {
-            ctx.help_since(since, help);
-        }
+        ctx.help_since(since, help);
     }
     e
 }
@@ -698,19 +697,11 @@ pub(crate) fn lower_infix_typed(
     }
     // A primitive on the left of a user type (`impl Mul<Duration> for f64`),
     // or an operator with no primitive lowering.
-    if let HirTy::Prim(lp) = crate::lower::infer::zonk(ctx, &lhs_h.ty) {
-        if matches!(rhs_h.ty, HirTy::Struct(_) | HirTy::Enum(_)) || infix_for_prim(op, lp).is_none()
-        {
-            return dispatch_user_op_lit(
-                ctx,
-                op,
-                Fixity::Infix,
-                lhs_h,
-                Some(rhs_h),
-                Some(rhs),
-                span,
-            );
-        }
+    if let HirTy::Prim(lp) = crate::lower::infer::zonk(ctx, &lhs_h.ty)
+        && (matches!(rhs_h.ty, HirTy::Struct(_) | HirTy::Enum(_))
+            || infix_for_prim(op, lp).is_none())
+    {
+        return dispatch_user_op_lit(ctx, op, Fixity::Infix, lhs_h, Some(rhs_h), Some(rhs), span);
     }
     // Comparisons on a sum dispatch on the variant (`sum_structural_call`).
     if let HirTy::Sum(_) = lhs_h.ty {
@@ -734,14 +725,13 @@ pub(crate) fn lower_infix_typed(
             return sum_structural_call(ctx, lhs_h, m, &[], Some(rhs_h), span);
         }
     }
-    if let (HirTy::Prim(lp), HirTy::Prim(rp)) = (&lhs_h.ty, &rhs_h.ty) {
-        if lp == rp {
-            if let Some((primop, result_ty)) = infix_for_prim(op, *lp) {
-                let e = hir_binop(primop, lhs_h, rhs_h, result_ty, span);
-                check_const_overflow(ctx, &e.kind, &e.ty, span);
-                return e;
-            }
-        }
+    if let (HirTy::Prim(lp), HirTy::Prim(rp)) = (&lhs_h.ty, &rhs_h.ty)
+        && lp == rp
+        && let Some((primop, result_ty)) = infix_for_prim(op, *lp)
+    {
+        let e = hir_binop(primop, lhs_h, rhs_h, result_ty, span);
+        check_const_overflow(ctx, &e.kind, &e.ty, span);
+        return e;
     }
     ctx.error_expr(
         Code::INVALID_OPERATOR,
@@ -926,9 +916,9 @@ pub(crate) fn dyn_op(
             let e = HirExpr {
                 kind: HirExprKind::PrimUnaryOp {
                     op: primop,
-                    operand: Box::new(xv.clone()),
+                    operand: Box::new(xv),
                 },
-                ty: ty.clone(),
+                ty,
                 span,
             };
             finish(ctx, e)
@@ -1174,12 +1164,12 @@ pub(crate) fn lower_prefix(
     span: nabic_diagnostic::Span,
 ) -> HirExpr {
     // `-5` / `-1.5`: a negative literal (range-checked as negative).
-    if op == "-" {
-        if let ExprKind::Literal(lit @ (AstLit::Int(_) | AstLit::Float(_))) = &operand.kind {
-            return crate::lower::half::literal(ctx, lit, true, span)
-                .or_else(|| crate::lower::bignum::literal(ctx, lit, true, span))
-                .unwrap_or_else(|| lower_literal(ctx, lit, true, span));
-        }
+    if op == "-"
+        && let ExprKind::Literal(lit @ (AstLit::Int(_) | AstLit::Float(_))) = &operand.kind
+    {
+        return crate::lower::half::literal(ctx, lit, true, span)
+            .or_else(|| crate::lower::bignum::literal(ctx, lit, true, span))
+            .unwrap_or_else(|| lower_literal(ctx, lit, true, span));
     }
     let mut operand_h = lower_expr(ctx, operand);
     if operand_h.ty == HirTy::Unknown {
@@ -1219,17 +1209,17 @@ pub(crate) fn lower_prefix_typed(
     if matches!(operand_h.ty, HirTy::AnyTrait(_)) {
         return dyn_op(ctx, op, operand_h, None, span);
     }
-    if let HirTy::Prim(p) = &operand_h.ty {
-        if let Some((primop, result_ty)) = prefix_for_prim(op, *p) {
-            return HirExpr {
-                kind: HirExprKind::PrimUnaryOp {
-                    op: primop,
-                    operand: Box::new(operand_h),
-                },
-                ty: result_ty,
-                span,
-            };
-        }
+    if let HirTy::Prim(p) = &operand_h.ty
+        && let Some((primop, result_ty)) = prefix_for_prim(op, *p)
+    {
+        return HirExpr {
+            kind: HirExprKind::PrimUnaryOp {
+                op: primop,
+                operand: Box::new(operand_h),
+            },
+            ty: result_ty,
+            span,
+        };
     }
     ctx.error_expr(
         Code::INVALID_OPERATOR,
@@ -1317,21 +1307,17 @@ pub(crate) fn dispatch_user_op_lit(
     }
     let want = TraitRef::plain(op_trait);
     let lhs = closure_as_fn(ctx, lhs, &|ctx, t| ctx.implements_trait(t, &want, 0));
-    let impls: Vec<FunctionId> = ctx
-        .env
-        .methods_on(&lhs.ty, &method)
-        .map(|ids| {
-            ids.iter()
-                .copied()
-                .filter(|id| {
-                    ctx.env
-                        .method_info(*id)
-                        .and_then(|i| i.trait_name.as_deref())
-                        .is_some_and(is_op_trait)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let impls: Vec<FunctionId> = ctx.env.methods_on(&lhs.ty, &method).map_or_default(|ids| {
+        ids.iter()
+            .copied()
+            .filter(|id| {
+                ctx.env
+                    .method_info(*id)
+                    .and_then(|i| i.trait_name.as_deref())
+                    .is_some_and(is_op_trait)
+            })
+            .collect()
+    });
     // Several impls (`Sub<Duration>` and `Sub<Instant>` for `Instant`): the
     // one whose `Rhs` is the right operand's type, else the one a literal
     // fits (`pick_literal_impl`), else the first.
@@ -1425,16 +1411,16 @@ pub(crate) fn dispatch_user_op_lit(
                 _ => None,
             }
         };
-        if let Some(gm) = gm {
-            if gm.info.trait_name.as_deref().is_some_and(is_op_trait) {
-                let mut args = vec![lhs];
-                args.extend(rhs);
-                let Some((callee, ty)) = monomorphize(ctx, &gm.def, Some(&gm.self_ty), &args, span)
-                else {
-                    return poison(span);
-                };
-                return op_call(ctx, callee, args, ty, &method, span);
-            }
+        if let Some(gm) = gm
+            && gm.info.trait_name.as_deref().is_some_and(is_op_trait)
+        {
+            let mut args = vec![lhs];
+            args.extend(rhs);
+            let Some((callee, ty)) = monomorphize(ctx, &gm.def, Some(&gm.self_ty), &args, span)
+            else {
+                return poison(span);
+            };
+            return op_call(ctx, callee, args, ty, &method, span);
         }
         // The trait is there for another right operand (`Mul<f32>`, not
         // `Mul<f64>`): name both sides and the impl that is missing.
@@ -1776,10 +1762,10 @@ pub(crate) fn generic_op_by_rhs<'e>(
             exact.push(gm);
         } else if coercible(ctx, &want, &rhs_ty) {
             loose.push(gm);
-        } else if let (HirTy::Prim(_), Some(v)) = (&want, lit_rhs.and_then(untyped_lit_value)) {
-            if literal_fits(ctx, v, &want) {
-                lit.push(gm);
-            }
+        } else if let (HirTy::Prim(_), Some(v)) = (&want, lit_rhs.and_then(untyped_lit_value))
+            && literal_fits(ctx, v, &want)
+        {
+            lit.push(gm);
         }
     }
     match (exact.as_slice(), loose.as_slice(), lit.as_slice()) {

@@ -76,12 +76,12 @@ impl AstVisitor for Scan<'_> {
             }
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
                 for a in args {
-                    if let CallArg::Positional(x) = a {
-                        if is_literal(x) {
-                            self.out
-                                .literals
-                                .push((x.span.start as usize, x.span.end as usize));
-                        }
+                    if let CallArg::Positional(x) = a
+                        && is_literal(x)
+                    {
+                        self.out
+                            .literals
+                            .push((x.span.start as usize, x.span.end as usize));
                     }
                 }
             }
@@ -128,7 +128,7 @@ pub(crate) fn inlay_hints(a: &Analysis, key: &str, text: &str) -> Vec<Hint> {
                     .find(|(s, _)| *s == f.span.start as usize)
             })
             .flatten();
-        for (name, end) in lifted.map(|(_, open)| open.as_slice()).unwrap_or_default() {
+        for (name, end) in lifted.map_or_default(|(_, open)| open.as_slice()) {
             if let Some(p) = f.params.iter().find(|p| p.name == *name) {
                 found.push((*end, ty_label(a, hir, &p.ty), 1));
             }

@@ -155,7 +155,7 @@ impl SymTab {
         self.aux(rec);
     }
 
-    fn len(&self) -> u32 {
+    const fn len(&self) -> u32 {
         (self.recs.len() / self.size()) as u32
     }
 }

@@ -45,10 +45,7 @@ pub(crate) fn info(
         .map(|d| Dispatcher {
             id: d.id,
             method: format!("{}.{}", d.trait_key, d.method),
-            tags: all()
-                .find(|f| f.id == d.id)
-                .map(arm_tags)
-                .unwrap_or_default(),
+            tags: all().find(|f| f.id == d.id).map_or_default(arm_tags),
         })
         .collect();
     let mut exports = Vec::new();

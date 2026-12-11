@@ -830,14 +830,14 @@ fn riscv_arg(ty: &MirTy, target: &Target, gprs: &mut u32, fprs: &mut u32) -> Arg
     if size == 0 {
         return ArgAbi::Direct;
     }
-    if *fprs > 0 {
-        if let Some((c, ints, floats)) = riscv_fp(ty, target) {
-            if ints <= *gprs && floats <= *fprs {
-                *gprs -= ints;
-                *fprs -= floats;
-                return ArgAbi::Coerce(c);
-            }
-        }
+    if *fprs > 0
+        && let Some((c, ints, floats)) = riscv_fp(ty, target)
+        && ints <= *gprs
+        && floats <= *fprs
+    {
+        *gprs -= ints;
+        *fprs -= floats;
+        return ArgAbi::Coerce(c);
     }
     if size <= xlen {
         *gprs = gprs.saturating_sub(1);
@@ -1251,7 +1251,7 @@ mod tests {
         let v = classify(&arm, &[MirTy::Prim(I32)], &st(&[F64, F64]), true).unwrap();
         assert_eq!(v.ret, RetAbi::Sret);
         let s = MirTy::Prim(PrimTy::Str);
-        let nabi = classify_nabi(&arm, &[s.clone()], &s).unwrap();
+        let nabi = classify_nabi(&arm, std::slice::from_ref(&s), &s).unwrap();
         assert_eq!(nabi.args[0], ArgAbi::Coerce(arr(2, Int(32))));
         assert_eq!(nabi.ret, RetAbi::Sret);
         // Arguments alone split as C lays them out.
@@ -1462,7 +1462,12 @@ mod tests {
     #[test]
     fn runtime_aggregates_follow_c() {
         let big = MirTy::Tuple(vec![MirTy::Prim(I64); 3]);
-        let a = classify_nabi(&on("aarch64-apple-darwin"), &[big.clone()], &big).unwrap();
+        let a = classify_nabi(
+            &on("aarch64-apple-darwin"),
+            std::slice::from_ref(&big),
+            &big,
+        )
+        .unwrap();
         assert_eq!(a.args[0], ArgAbi::Indirect { byval: false });
         assert_eq!(a.ret, RetAbi::Sret);
         let x = on("x86_64-unknown-linux-gnu");
@@ -1570,7 +1575,7 @@ mod tests {
         assert_eq!(s390x_arg(&ff, &t), co(CType::int(32)));
         let t = kinds("riscv64gc-unknown-linux-gnu");
         assert_eq!(
-            classify(&t, &[ff.clone()], &MirTy::Unit, false)
+            classify(&t, std::slice::from_ref(&ff), &MirTy::Unit, false)
                 .unwrap()
                 .args[0],
             co(CType::int(64))
@@ -1599,7 +1604,7 @@ mod tests {
         assert_eq!(aapcs_ret(&h2, &t), RetAbi::Coerce(arr(2, CScalar::F16)));
         let t = kinds("x86_64-unknown-linux-gnu");
         assert_eq!(
-            sysv(&[h.clone()], &h2, &t),
+            sysv(std::slice::from_ref(&h), &h2, &t),
             (
                 RetAbi::Coerce(CType::Scalar(CScalar::F32)),
                 vec![co(CType::Scalar(CScalar::F32))]
@@ -1632,10 +1637,10 @@ mod tests {
         let bf = MirTy::Struct(StructId(21), vec![MirTy::Prim(PrimTy::U16)]);
         assert!(c_refusal(&t, &[bf], &MirTy::Unit).is_some());
         for triple in ["powerpc64le-unknown-linux-gnu", "wasm32-unknown-unknown"] {
-            assert!(c_refusal(&kinds(triple), &[h.clone()], &MirTy::Unit).is_some());
+            assert!(c_refusal(&kinds(triple), std::slice::from_ref(&h), &MirTy::Unit).is_some());
         }
         let t = kinds("i686-unknown-linux-gnu");
-        assert!(c_refusal(&t, &[h.clone()], &MirTy::Unit).is_none());
+        assert!(c_refusal(&t, std::slice::from_ref(&h), &MirTy::Unit).is_none());
         let (why, help) = c_refusal(&t, &[], &h).unwrap();
         assert!(
             why.contains("`_Float16` result") && help.contains("f16::from_bits"),
@@ -1658,11 +1663,11 @@ mod tests {
         );
         let t = kinds("x86_64-unknown-linux-gnu");
         assert_eq!(
-            sysv(&[v4.clone()], &v4, &t),
+            sysv(std::slice::from_ref(&v4), &v4, &t),
             (RetAbi::Coerce(v128.clone()), vec![co(v128.clone())])
         );
         let t = kinds("x86_64-pc-windows-msvc");
-        let a = classify(&t, &[v4.clone()], &v4, false).unwrap();
+        let a = classify(&t, std::slice::from_ref(&v4), &v4, false).unwrap();
         assert_eq!(a.args, [ArgAbi::Indirect { byval: false }]);
         assert_eq!(a.ret, RetAbi::Coerce(v128));
         assert!(c_refusal(&t, &[simd(32, 3)], &MirTy::Unit).is_some());

@@ -133,10 +133,10 @@ const NOT_SUPPORTED: &[(&str, &str, Option<&str>)] = &[
 /// Why `name`, an in-progress target (without [`IN_PROGRESS_VAR`]) or
 /// one not supported, is refused, and what to use instead.
 pub(crate) fn unavailable(name: &str) -> Option<String> {
-    if !in_progress_on() {
-        if let Some(why) = refusal(name) {
-            return Some(why);
-        }
+    if !in_progress_on()
+        && let Some(why) = refusal(name)
+    {
+        return Some(why);
     }
     let &(_, what, alt) = NOT_SUPPORTED.iter().find(|(n, ..)| *n == name)?;
     let instead = match alt {

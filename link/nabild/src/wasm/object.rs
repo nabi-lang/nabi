@@ -134,7 +134,7 @@ impl<'a> Rd<'a> {
         loop {
             match self.u8()? {
                 0x0b => return Ok((start, self.at)),
-                0x41 | 0x42 => {
+                0x41 | 0x42 | 0xd0 => {
                     self.sleb()?;
                 }
                 0x43 => {
@@ -145,9 +145,6 @@ impl<'a> Rd<'a> {
                 }
                 0x23 | 0xd2 => {
                     self.uleb()?;
-                }
-                0xd0 => {
-                    self.sleb()?;
                 }
                 0xfd => {
                     self.uleb()?;
@@ -333,10 +330,10 @@ pub fn parse(
     let mut ids: Vec<SymId> = Vec::with_capacity(syms.len());
     let mut called = vec![false; syms.len()];
     for r in pending.iter().flat_map(|(_, v)| v) {
-        if r.ty == R_FUNCTION_INDEX_LEB as u8 {
-            if let Some(c) = called.get_mut(r.idx as usize) {
-                *c = true;
-            }
+        if r.ty == R_FUNCTION_INDEX_LEB as u8
+            && let Some(c) = called.get_mut(r.idx as usize)
+        {
+            *c = true;
         }
     }
     let mut table_syms = 0;
@@ -971,14 +968,12 @@ fn symbol(
         }
     };
     let mut flags = s.flags;
-    if s.kind == SYM_DATA {
-        if let Some(a) = atom {
-            if let Chunk::Data { flags: f, .. } = &l.chunks[a as usize] {
-                if f & SEG_TLS != 0 {
-                    flags |= TLS;
-                }
-            }
-        }
+    if s.kind == SYM_DATA
+        && let Some(a) = atom
+        && let Chunk::Data { flags: f, .. } = &l.chunks[a as usize]
+        && f & SEG_TLS != 0
+    {
+        flags |= TLS;
     }
     let sig = match s.kind {
         SYM_FUNCTION => p.func_sigs.get(idx).copied(),
@@ -1054,12 +1049,12 @@ fn symbol(
         return Ok(l.syms.intern(&format!("\0{fi}.{i}")));
     }
     let id = l.undefined(&name, fi, &info)?;
-    if s.kind == SYM_FUNCTION {
-        if let Some(sig) = sig {
-            l.files[fi as usize]
-                .undef_funcs
-                .push((i as u32, sig, called));
-        }
+    if s.kind == SYM_FUNCTION
+        && let Some(sig) = sig
+    {
+        l.files[fi as usize]
+            .undef_funcs
+            .push((i as u32, sig, called));
     }
     Ok(id)
 }

@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use std::fmt::Write as _;
 
 pub(crate) fn cmd_update(g: &Global, names: &[String]) -> Result<i32, String> {
     let in_package = g.env.is_none() && package_dir(Path::new(".")).is_some();
@@ -250,7 +251,7 @@ fn encode(s: &str) -> String {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             out.push(char::from(b));
         } else {
-            out += &format!("%{b:02X}");
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out

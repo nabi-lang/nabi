@@ -44,7 +44,7 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.sources.is_empty() && self.manifests.is_empty() && !self.toolchain
     }
 }

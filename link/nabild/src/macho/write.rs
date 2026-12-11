@@ -315,24 +315,20 @@ fn relocate(
             }
             a64::GOT_LOAD_PAGE21 | a64::GOT_LOAD_PAGEOFF12 => {
                 let slot = img.got_addr(r.target);
-                match slot {
-                    Some(g) => {
-                        let g = (g as i64 + r.addend) as u64;
-                        if r.kind == a64::GOT_LOAD_PAGE21 {
-                            patch32(buf, o, |i| a64::page21(i, p, g)).map_err(ctx)?;
-                        } else {
-                            patch32(buf, o, |i| a64::pageoff12(i, g)).map_err(ctx)?;
-                        }
+                if let Some(g) = slot {
+                    let g = (g as i64 + r.addend) as u64;
+                    if r.kind == a64::GOT_LOAD_PAGE21 {
+                        patch32(buf, o, |i| a64::page21(i, p, g)).map_err(ctx)?;
+                    } else {
+                        patch32(buf, o, |i| a64::pageoff12(i, g)).map_err(ctx)?;
                     }
+                } else {
                     // Defined here: the address itself, no slot.
-                    None => {
-                        let t = target()?;
-                        if r.kind == a64::GOT_LOAD_PAGE21 {
-                            patch32(buf, o, |i| a64::page21(i, p, t)).map_err(ctx)?;
-                        } else {
-                            patch32(buf, o, |i| a64::pageoff12(a64::ldr_to_add(i)?, t))
-                                .map_err(ctx)?;
-                        }
+                    let t = target()?;
+                    if r.kind == a64::GOT_LOAD_PAGE21 {
+                        patch32(buf, o, |i| a64::page21(i, p, t)).map_err(ctx)?;
+                    } else {
+                        patch32(buf, o, |i| a64::pageoff12(a64::ldr_to_add(i)?, t)).map_err(ctx)?;
                     }
                 }
             }
@@ -494,7 +490,7 @@ fn relocate_x86(
 }
 
 fn pad8(b: &mut Vec<u8>) {
-    while b.len() % 8 != 0 {
+    while !b.len().is_multiple_of(8) {
         b.push(0);
     }
 }
@@ -770,11 +766,11 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
         for r in &a.relocs {
             match r.kind {
                 a64::BRANCH26 | x64::BRANCH if is_dylib(r.target) => {
-                    if let Target::Sym(id) = r.target {
-                        if let std::collections::hash_map::Entry::Vacant(e) = stub_of.entry(id) {
-                            e.insert(stubs.len());
-                            stubs.push(id);
-                        }
+                    if let Target::Sym(id) = r.target
+                        && let std::collections::hash_map::Entry::Vacant(e) = stub_of.entry(id)
+                    {
+                        e.insert(stubs.len());
+                        stubs.push(id);
                     }
                     want_got(r.target, &mut got, &mut got_of);
                 }

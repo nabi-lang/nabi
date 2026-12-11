@@ -389,8 +389,7 @@ pub(crate) fn rethrows_value(
         .mono_sigs
         .borrow()
         .get(&id)
-        .map(|s| s.param_tys.clone())
-        .unwrap_or_default();
+        .map_or_default(|s| s.param_tys.clone());
     Some(HirExpr {
         kind: HirExprKind::FnRef(id),
         ty: HirTy::Fn(params, Box::new(ret), ctx.env.names.all_auto()),

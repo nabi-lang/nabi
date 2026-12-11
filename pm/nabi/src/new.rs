@@ -48,10 +48,8 @@ pub(crate) fn cmd_new(g: &Global, cmd: &str, args: &[String]) -> Result<i32, Str
     };
     // Check the name as typed, before touching the file system: on
     // Windows `nul` names the device, which exists and has no file name.
-    if !init {
-        if let Some(n) = dir.file_name().and_then(|n| n.to_str()) {
-            manifest::check_new_name(n)?;
-        }
+    if !init && let Some(n) = dir.file_name().and_then(|n| n.to_str()) {
+        manifest::check_new_name(n)?;
     }
     if init {
         for f in ["src/main.nabi", "src/lib.nabi"] {
@@ -255,10 +253,10 @@ pub(crate) fn init_script(g: &Global, file: &Path) -> Result<i32, String> {
     if !t.ctx.manifest.native.is_empty() {
         let natives = t.ctx.manifest.native.iter().map(|d| {
             let mut s = d.source.clone();
-            if let NativeSource::Direct { url, .. } = &mut s {
-                if Path::new(url.as_str()).is_absolute() {
-                    *url = relative(dir, Path::new(url.as_str())).display().to_string();
-                }
+            if let NativeSource::Direct { url, .. } = &mut s
+                && Path::new(url.as_str()).is_absolute()
+            {
+                *url = relative(dir, Path::new(url.as_str())).display().to_string();
             }
             (Value::str(&d.name), s.to_value())
         });

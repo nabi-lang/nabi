@@ -5,7 +5,7 @@ use crate::*;
 
 /// LSP `Diagnostic` of `d`, whose span is in `text`.
 pub(crate) fn diag_json(d: &NabiDiagnostic, uri: &str, text: &str) -> Json {
-    let span = d.primary.as_ref().map(|l| l.span).unwrap_or_default();
+    let span = d.primary.as_ref().map_or_default(|l| l.span);
     let mut message = d.message.clone();
     for n in &d.notes {
         message.push('\n');

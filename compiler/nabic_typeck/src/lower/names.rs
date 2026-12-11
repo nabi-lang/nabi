@@ -368,7 +368,7 @@ impl TypeNames {
                     abs[0].insert_str(0, nabic_parser::PKG_ROOT);
                     abs
                 };
-                let last = p.segments.pop().map(|s| s.generics).unwrap_or_default();
+                let last = p.segments.pop().map_or_default(|s| s.generics);
                 let n = abs.len();
                 p.segments = abs
                     .into_iter()

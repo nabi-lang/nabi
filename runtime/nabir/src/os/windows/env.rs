@@ -107,8 +107,9 @@ pub extern "C" fn nabi_os_hostname(buf: *mut u8, off: usize, len: usize) -> isiz
     let mut w = [0u16; 256];
     let mut n = w.len() as DWORD;
     // SAFETY: `w` is writable for `n` units.
-    let ok =
-        unsafe { win::GetComputerNameExW(win::COMPUTER_NAME_DNS_HOSTNAME, w.as_mut_ptr(), &mut n) };
+    let ok = unsafe {
+        win::GetComputerNameExW(win::COMPUTER_NAME_DNS_HOSTNAME, w.as_mut_ptr(), &raw mut n)
+    };
     if ok == 0 {
         return fail() as isize;
     }

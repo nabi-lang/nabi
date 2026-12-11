@@ -134,6 +134,8 @@ pub(crate) fn literal(
 }
 
 /// An integer literal's bits in `h`: exact, else the error.
+// Err is the error expression that stands in for the literal.
+#[allow(clippy::result_large_err)]
 fn int_bits(ctx: &LowerCtx<'_>, half: Half, text: &str, span: Span) -> Result<u16, HirExpr> {
     let fmt = half.format();
     let Some((v, _)) = crate::lower::expr::parse_int_literal(text) else {
@@ -172,6 +174,8 @@ fn int_bits(ctx: &LowerCtx<'_>, half: Half, text: &str, span: Span) -> Result<u1
 }
 
 /// A float literal's bits in `h`, rounded once; inf is the error.
+// Err is the error expression that stands in for the literal.
+#[allow(clippy::result_large_err)]
 fn float_bits(ctx: &LowerCtx<'_>, half: Half, text: &str, span: Span) -> Result<u16, HirExpr> {
     let fmt = half.format();
     let clean: String = text.chars().filter(|c| *c != '_').collect();

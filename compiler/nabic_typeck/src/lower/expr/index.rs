@@ -250,6 +250,8 @@ pub(crate) fn lower_slice_form(
 
 /// `arr[idx]` on an axis-indexed type, or the misuse error on a one-axis
 /// one; else the lowered `arr` back for the other forms.
+// Err hands an expression back, as large as Ok.
+#[allow(clippy::result_large_err)]
 pub(crate) fn axis_index_read(
     ctx: &mut LowerCtx<'_>,
     arr: &Expr,

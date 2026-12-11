@@ -11,7 +11,7 @@ use crate::*;
 /// thread exit) is retired onto the lock-free [`LOG_FULL`] stack.
 #[repr(C)]
 pub(crate) struct LogChunk {
-    pub(crate) next: *mut LogChunk,
+    pub(crate) next: *mut Self,
     /// End of the logged objects (`*mut u8` each, from `self + 1`).
     pub(crate) end: usize,
 }

@@ -2,6 +2,7 @@
 // carries (`(path under library/, text)`), and the stack is sized for
 // the parser and the checks (no threads to give them their own).
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The library tiers a check loads.
@@ -43,10 +44,11 @@ fn main() {
     for f in &files {
         let rel = f.strip_prefix(&library).unwrap();
         let rel = rel.to_str().unwrap().replace('\\', "/");
-        code.push_str(&format!(
-            "    ({rel:?}, include_str!({:?})),\n",
+        let _ = writeln!(
+            code,
+            "    ({rel:?}, include_str!({:?})),",
             f.display().to_string()
-        ));
+        );
     }
     code.push_str("];\n");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("library.rs");

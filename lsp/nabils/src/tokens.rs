@@ -193,11 +193,11 @@ pub(crate) fn classify(text: &str, ops: &[String]) -> Vec<Sem> {
             }
             // A user-defined literal suffix (#[literal(number "x")]).
             TokenKind::IntLit(s) | TokenKind::FloatLit(s) => {
-                if let Some(sfx) = nabic_parser::user_suffix(s) {
-                    if suffixes.contains(sfx) {
-                        let end = t.span.end as usize;
-                        spans.push((end - sfx.len(), sfx.len(), DECORATOR, 0));
-                    }
+                if let Some(sfx) = nabic_parser::user_suffix(s)
+                    && suffixes.contains(sfx)
+                {
+                    let end = t.span.end as usize;
+                    spans.push((end - sfx.len(), sfx.len(), DECORATOR, 0));
                 }
             }
             // A user-defined operator (#[infix] / #[prefix] / #[postfix]):
@@ -210,18 +210,18 @@ pub(crate) fn classify(text: &str, ops: &[String]) -> Vec<Sem> {
             TokenKind::HashLBracket | TokenKind::HashBangLBracket => {
                 if let Some(close) = balanced_close(&toks, i) {
                     attr_end = attr_end.max(close);
-                    if let Some(TokenKind::Ident(n)) = kind(i + 1) {
-                        if is_kind(nabic_parser::MetaKind::Attribute, n) {
-                            let (o, l) = span(&toks[i + 1]);
-                            spans.push((o, l, DECORATOR, 0));
-                        }
+                    if let Some(TokenKind::Ident(n)) = kind(i + 1)
+                        && is_kind(nabic_parser::MetaKind::Attribute, n)
+                    {
+                        let (o, l) = span(&toks[i + 1]);
+                        spans.push((o, l, DECORATOR, 0));
                     }
                     for x in &toks[i + 1..close] {
-                        if let TokenKind::Ident(n) = &x.kind {
-                            if is_kind(nabic_parser::MetaKind::Derive, n) {
-                                let (o, l) = span(x);
-                                spans.push((o, l, DECORATOR, 0));
-                            }
+                        if let TokenKind::Ident(n) = &x.kind
+                            && is_kind(nabic_parser::MetaKind::Derive, n)
+                        {
+                            let (o, l) = span(x);
+                            spans.push((o, l, DECORATOR, 0));
                         }
                     }
                 }
@@ -332,7 +332,9 @@ impl<'t> Names<'t> {
                 kind(self, &s.name, s.span, STRUCT, 0);
                 self.generics(&s.generics);
                 if let StructKind::Named(fields) = &s.kind {
-                    fields.iter().for_each(|f| self.field(f));
+                    for f in fields {
+                        self.field(f);
+                    }
                 }
             }
             Item::Union(u) => {
@@ -346,7 +348,9 @@ impl<'t> Names<'t> {
                 for v in &e.variants {
                     kind(self, &v.name, v.span, ENUM_MEMBER, 0);
                     if let EnumVariantKind::Named(fields) = &v.kind {
-                        fields.iter().for_each(|f| self.field(f));
+                        for f in fields {
+                            self.field(f);
+                        }
                     }
                 }
             }

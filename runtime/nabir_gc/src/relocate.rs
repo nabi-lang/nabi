@@ -338,7 +338,7 @@ pub(crate) fn forward(o: *mut u8) -> *mut u8 {
     let size = gc_word(o).load(Ordering::Relaxed) as usize;
     let Some(to) = copy_alloc(size) else {
         flags
-            .fetch_update(Ordering::Release, Ordering::Relaxed, |f| {
+            .try_update(Ordering::Release, Ordering::Relaxed, |f| {
                 Some((f | FLAG_NOEVAC) & !FLAG_COPYING)
             })
             .ok();
@@ -358,7 +358,7 @@ pub(crate) fn forward(o: *mut u8) -> *mut u8 {
     }
     gc_word(o).store(to as u64, Ordering::Relaxed);
     flags
-        .fetch_update(Ordering::Release, Ordering::Relaxed, |f| {
+        .try_update(Ordering::Release, Ordering::Relaxed, |f| {
             Some((f | FLAG_FORWARDED) & !FLAG_COPYING)
         })
         .ok();

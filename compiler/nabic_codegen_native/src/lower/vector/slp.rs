@@ -224,26 +224,26 @@ impl<'f> Block<'_, 'f> {
                 let same = defs.iter().all(|(_, rv)| {
                     matches!(rv, RValue::BinOp { op: o, op_ty: t, .. } if o == op && t == op_ty)
                 });
-                if let (true, Some(v)) = (*op_ty == ty && same, vbin(*op, self.p, self.checks)) {
-                    if self.isa.bin(v, self.w) {
-                        let mark = (self.claim.len(), self.nodes.len());
-                        let (ls, rs): (Vec<Operand>, Vec<Operand>) = defs
-                            .iter()
-                            .map(|(_, rv)| match rv {
-                                RValue::BinOp { lhs, rhs, .. } => (lhs.clone(), rhs.clone()),
-                                _ => unreachable!("checked above"),
-                            })
-                            .unzip();
-                        self.claim.extend(defs.iter().map(|d| d.0));
-                        if let Some(a) = self.node(&ls, at) {
-                            if let Some(b) = self.node(&rs, at) {
-                                self.nodes.push(Node::Op { op: v, a, b });
-                                return Some(self.nodes.len() - 1);
-                            }
-                        }
-                        self.claim.truncate(mark.0);
-                        self.nodes.truncate(mark.1);
+                if let (true, Some(v)) = (*op_ty == ty && same, vbin(*op, self.p, self.checks))
+                    && self.isa.bin(v, self.w)
+                {
+                    let mark = (self.claim.len(), self.nodes.len());
+                    let (ls, rs): (Vec<Operand>, Vec<Operand>) = defs
+                        .iter()
+                        .map(|(_, rv)| match rv {
+                            RValue::BinOp { lhs, rhs, .. } => (lhs.clone(), rhs.clone()),
+                            _ => unreachable!("checked above"),
+                        })
+                        .unzip();
+                    self.claim.extend(defs.iter().map(|d| d.0));
+                    if let Some(a) = self.node(&ls, at)
+                        && let Some(b) = self.node(&rs, at)
+                    {
+                        self.nodes.push(Node::Op { op: v, a, b });
+                        return Some(self.nodes.len() - 1);
                     }
+                    self.claim.truncate(mark.0);
+                    self.nodes.truncate(mark.1);
                 }
             }
             // Adjacent elements of one buffer.

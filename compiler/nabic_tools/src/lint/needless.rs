@@ -199,10 +199,10 @@ impl Cx<'_> {
         let mut holes = parts
             .iter()
             .filter(|p| !matches!(p, FStringPart::Lit(t) if t.is_empty()));
-        if let (Some(FStringPart::Hole { expr, spec }), None) = (holes.next(), holes.next()) {
-            if spec.is_empty() {
-                self.formats.insert(whole(expr.span), e.span);
-            }
+        if let (Some(FStringPart::Hole { expr, spec }), None) = (holes.next(), holes.next())
+            && spec.is_empty()
+        {
+            self.formats.insert(whole(expr.span), e.span);
         }
     }
 

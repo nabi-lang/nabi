@@ -257,17 +257,15 @@ pub fn emit(obj: &mut Obj, f: &Func) {
     }
     // `sp` is `r11 - frame`.
     let off = |s: u32| e.slot_off[s as usize] as i32 - frame as i32;
-    let locs = track
-        .map(|t| {
-            t.finish(
-                &e.ra,
-                (&e.skipped, &[]),
-                (4 * e.pos() as u32, 4),
-                &off,
-                &debug_reg,
-            )
-        })
-        .unwrap_or_default();
+    let locs = track.map_or_default(|t| {
+        t.finish(
+            &e.ra,
+            (&e.skipped, &[]),
+            (4 * e.pos() as u32, 4),
+            &off,
+            &debug_reg,
+        )
+    });
     let debug = f.debug.as_ref().map(|d| {
         let offs = d
             .vars
@@ -288,12 +286,12 @@ impl Em<'_> {
     }
 
     /// Index of the next instruction.
-    fn pos(&self) -> usize {
+    const fn pos(&self) -> usize {
         self.a.pos()
     }
 
     /// Byte offset of the next instruction in the section.
-    fn here_off(&self) -> u32 {
+    const fn here_off(&self) -> u32 {
         self.start + 4 * self.pos() as u32
     }
 

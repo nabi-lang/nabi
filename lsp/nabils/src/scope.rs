@@ -324,10 +324,11 @@ impl AstVisitor for Scopes {
             ExprKind::FString(_) => self.fstrings.push(e.span),
             ExprKind::StructInit { fields, .. } => {
                 for (name, value) in fields {
-                    if let ExprKind::Path(p) = &value.kind {
-                        if p.segments.len() == 1 && p.segments[0].name == *name {
-                            self.shorthands.push(value.span);
-                        }
+                    if let ExprKind::Path(p) = &value.kind
+                        && p.segments.len() == 1
+                        && p.segments[0].name == *name
+                    {
+                        self.shorthands.push(value.span);
                     }
                 }
             }

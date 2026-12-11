@@ -392,7 +392,7 @@ impl TermMode {
         // SAFETY: a std handle and an out parameter.
         let h = unsafe { GetStdHandle(-10i32 as u32) };
         let mut m = 0;
-        (unsafe { GetConsoleMode(h, &mut m) } != 0).then_some(Self { saved: (h, m) })
+        (unsafe { GetConsoleMode(h, &raw mut m) } != 0).then_some(Self { saved: (h, m) })
     }
 }
 
@@ -1129,8 +1129,14 @@ mod tests {
                 .map(|c| (c.text, c.kind))
                 .collect::<Vec<_>>()
         };
-        assert!(list(&r, "use demo::").is_empty());
-        assert!(bare(&r).is_empty());
+        assert_eq!(
+            list(&r, "use demo::"),
+            [] as [(std::string::String, nabirepl_lineedit::Kind); 0]
+        );
+        assert_eq!(
+            bare(&r),
+            [] as [(std::string::String, nabirepl_lineedit::Kind); 0]
+        );
         // In the session, not built yet: its public items, re-exports and
         // features included, from its sources.
         let want = vec![
@@ -1354,13 +1360,19 @@ a;
             )
         };
         let mut r = repl();
-        assert!(r.package_hint(missing("function `add`")).notes.is_empty());
+        assert_eq!(
+            r.package_hint(missing("function `add`")).notes,
+            [] as [std::string::String; 0]
+        );
         r.package = Some(src);
         assert_eq!(
             r.package_hint(missing("function `add`")).notes,
             ["help: `add` is defined in this package; load this package: `nabi repl .`"]
         );
-        assert!(r.package_hint(missing("value `nope`")).notes.is_empty());
+        assert_eq!(
+            r.package_hint(missing("value `nope`")).notes,
+            [] as [std::string::String; 0]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -614,7 +614,7 @@ pub fn free_places(params: &[nabic_ast::Param], body: &Expr) -> Vec<(String, Vec
             !self.scopes.iter().any(|s| s.iter().any(|b| b == name))
         }
     }
-    fn root_name(e: &Expr) -> Option<&str> {
+    const fn root_name(e: &Expr) -> Option<&str> {
         match &e.kind {
             ExprKind::Path(p) => match p.segments.as_slice() {
                 [seg] => Some(seg.name.as_str()),

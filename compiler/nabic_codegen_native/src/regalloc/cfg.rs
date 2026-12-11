@@ -250,9 +250,9 @@ impl Cfg {
                 let x = local[b];
                 for (k, &s) in self.succ[b].iter().enumerate() {
                     if s == *h {
-                        cyc += x * probs[b][k];
+                        cyc = x.mul_add(probs[b][k], cyc);
                     } else if body_of[*h].is_some_and(|x| x.has(s)) && !back(b, s) {
-                        local[s] += x * probs[b][k];
+                        local[s] = x.mul_add(probs[b][k], local[s]);
                     }
                 }
             }
@@ -267,7 +267,7 @@ impl Cfg {
             let x = freq[b];
             for (k, &s) in self.succ[b].iter().enumerate() {
                 if !back(b, s) {
-                    freq[s] += x * probs[b][k];
+                    freq[s] = x.mul_add(probs[b][k], freq[s]);
                 }
             }
         }

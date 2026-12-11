@@ -75,7 +75,7 @@ fn vector(ty: &MirTy, t: &Target) -> bool {
     };
     let MirTy::Prim(p) = **e else { return false };
     let bytes = t.size_align(e).0 * n;
-    p != PrimTy::Bool && (p.is_int() || p.is_float()) && bytes > 0 && bytes % 16 == 0
+    p != PrimTy::Bool && (p.is_int() || p.is_float()) && bytes > 0 && bytes.is_multiple_of(16)
 }
 
 /// Integer locals assigned once, a constant (what an unrolled `for k in
@@ -481,10 +481,9 @@ impl Rw<'_> {
             index,
             ..
         } = &rvalue
+            && let Some(ps) = self.parts(*x)
         {
-            if let Some(ps) = self.parts(*x) {
-                rvalue = RValue::Use(Operand::Copy(ps[*index as usize]));
-            }
+            rvalue = RValue::Use(Operand::Copy(ps[*index as usize]));
         }
         if let RValue::ArrayIndex {
             array,
@@ -493,17 +492,16 @@ impl Rw<'_> {
             elem_ty,
             len,
         } = &mut rvalue
+            && let Some(ps) = self.parts(*array).cloned()
         {
-            if let Some(ps) = self.parts(*array).cloned() {
-                if matches!(self.ty(*array), MirTy::Array(..)) {
-                    let k = const_elem(index, *len, &self.cs).expect("a constant element");
-                    rvalue = RValue::Use(Operand::Copy(ps[k]));
-                } else {
-                    let k = array_field(self.t, self.ty(*array), *offset, elem_ty, *len)
-                        .expect("an array field read in place");
-                    *array = ps[k];
-                    *offset = 0;
-                }
+            if matches!(self.ty(*array), MirTy::Array(..)) {
+                let k = const_elem(index, *len, &self.cs).expect("a constant element");
+                rvalue = RValue::Use(Operand::Copy(ps[k]));
+            } else {
+                let k = array_field(self.t, self.ty(*array), *offset, elem_ty, *len)
+                    .expect("an array field read in place");
+                *array = ps[k];
+                *offset = 0;
             }
         }
         let Some(ts) = self.parts(target).cloned() else {
@@ -703,15 +701,14 @@ fn round(f: &mut MirFunction, t: &Target) -> bool {
 fn bind(f: &mut MirFunction, rw: &Rw<'_>) {
     let parts = |l: LocalId| -> Vec<Option<Operand>> {
         rw.parts(l)
-            .map(|ps| ps.iter().map(|p| Some(Operand::Copy(*p))).collect())
-            .unwrap_or_default()
+            .map_or_default(|ps| ps.iter().map(|p| Some(Operand::Copy(*p))).collect())
     };
     for b in &mut f.dbg.binds {
-        if let Some(Operand::Copy(l)) = b.value {
-            if rw.parts(l).is_some() {
-                b.value = None;
-                b.parts = parts(l);
-            }
+        if let Some(Operand::Copy(l)) = b.value
+            && rw.parts(l).is_some()
+        {
+            b.value = None;
+            b.parts = parts(l);
         }
         for p in &mut b.parts {
             if matches!(p, Some(Operand::Copy(l)) if rw.parts(*l).is_some()) {

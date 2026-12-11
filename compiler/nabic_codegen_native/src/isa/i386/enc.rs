@@ -547,7 +547,7 @@ impl Asm {
 
     /// The offset of the next instruction.
     #[must_use]
-    pub fn pos(&self) -> usize {
+    pub const fn pos(&self) -> usize {
         self.code.len()
     }
 

@@ -41,15 +41,15 @@ fn stack_bounds() -> Option<(usize, usize)> {
     // and destroyed after; out-pointers are valid.
     unsafe {
         let mut attr: libc::pthread_attr_t = core::mem::zeroed();
-        if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
+        if libc::pthread_getattr_np(libc::pthread_self(), &raw mut attr) != 0 {
             return None;
         }
         let mut addr: *mut libc::c_void = ptr::null_mut();
         let mut size = 0usize;
         let mut guard = 0usize;
-        let ok = libc::pthread_attr_getstack(&attr, &mut addr, &mut size) == 0
-            && libc::pthread_attr_getguardsize(&attr, &mut guard) == 0;
-        libc::pthread_attr_destroy(&mut attr);
+        let ok = libc::pthread_attr_getstack(&raw const attr, &raw mut addr, &raw mut size) == 0
+            && libc::pthread_attr_getguardsize(&raw const attr, &raw mut guard) == 0;
+        libc::pthread_attr_destroy(&raw mut attr);
         if !ok {
             return None;
         }
@@ -61,7 +61,7 @@ fn stack_bounds() -> Option<(usize, usize)> {
         let mut lo = addr as usize;
         let mut rl: libc::rlimit = core::mem::zeroed();
         if libc::syscall(libc::SYS_gettid) == libc::c_long::from(libc::getpid())
-            && libc::getrlimit(libc::RLIMIT_STACK, &mut rl) == 0
+            && libc::getrlimit(libc::RLIMIT_STACK, &raw mut rl) == 0
             && rl.rlim_cur != libc::RLIM_INFINITY
         {
             let mut top = lo + size;
@@ -86,16 +86,16 @@ fn stack_bounds() -> Option<(usize, usize)> {
     // and destroyed after; out-pointers are valid.
     unsafe {
         let mut attr: libc::pthread_attr_t = core::mem::zeroed();
-        if libc::pthread_attr_init(&mut attr) != 0 {
+        if libc::pthread_attr_init(&raw mut attr) != 0 {
             return None;
         }
         let mut addr: *mut libc::c_void = ptr::null_mut();
         let mut size = 0usize;
         let mut guard = 0usize;
-        let ok = libc::pthread_attr_get_np(libc::pthread_self(), &mut attr) == 0
-            && libc::pthread_attr_getstack(&attr, &mut addr, &mut size) == 0
-            && libc::pthread_attr_getguardsize(&attr, &mut guard) == 0;
-        libc::pthread_attr_destroy(&mut attr);
+        let ok = libc::pthread_attr_get_np(libc::pthread_self(), &raw mut attr) == 0
+            && libc::pthread_attr_getstack(&raw const attr, &raw mut addr, &raw mut size) == 0
+            && libc::pthread_attr_getguardsize(&raw const attr, &raw mut guard) == 0;
+        libc::pthread_attr_destroy(&raw mut attr);
         // The guard sits below the reported stack.
         ok.then_some((addr as usize, guard))
     }
@@ -127,7 +127,7 @@ pub fn thread_start() {
             ss_flags: 0,
             ss_size: ALT_SIZE,
         };
-        libc::sigaltstack(&ss, ptr::null_mut());
+        libc::sigaltstack(&raw const ss, ptr::null_mut());
         if !INSTALLED.swap(true, Ordering::AcqRel) {
             install(handler as *const () as libc::sighandler_t);
         }
@@ -144,7 +144,7 @@ pub fn thread_exit() {
             ss_flags: libc::SS_DISABLE,
             ss_size: 0,
         };
-        if libc::sigaltstack(&off, &mut old) != 0 || old.ss_sp.is_null() {
+        if libc::sigaltstack(&raw const off, &raw mut old) != 0 || old.ss_sp.is_null() {
             return;
         }
         if old.ss_flags & libc::SS_DISABLE == 0 && old.ss_size == ALT_SIZE {
@@ -178,8 +178,8 @@ unsafe fn install(action: libc::sighandler_t) {
             let mut sa: libc::sigaction = core::mem::zeroed();
             sa.sa_sigaction = action;
             sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(sig, &sa, (*PREV.0.get())[k].as_mut_ptr());
+            libc::sigemptyset(&raw mut sa.sa_mask);
+            libc::sigaction(sig, &raw const sa, (*PREV.0.get())[k].as_mut_ptr());
         }
     }
 }

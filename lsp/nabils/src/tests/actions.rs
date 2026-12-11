@@ -17,7 +17,7 @@ fn parse_diag_has_width() {
             _ => Vec::new(),
         })
         .collect();
-    assert!(!diags.is_empty());
+    assert_ne!(diags, [] as [nabic_diagnostic::Json; 0]);
     for d in diags {
         let r = d.get("range");
         assert_ne!(r.get("start"), r.get("end"), "{d}");

@@ -319,17 +319,15 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             }
         }
         let off = |s: u32| e.slot_off[s as usize] as i32 - frame as i32;
-        let locs = track
-            .map(|t| {
-                t.finish(
-                    &e.ra,
-                    (&e.waits, &e.stored),
-                    (e.a.pos() as u32, 8),
-                    &off,
-                    &debug_reg,
-                )
-            })
-            .unwrap_or_default();
+        let locs = track.map_or_default(|t| {
+            t.finish(
+                &e.ra,
+                (&e.waits, &e.stored),
+                (e.a.pos() as u32, 8),
+                &off,
+                &debug_reg,
+            )
+        });
         let debug = f.debug.as_ref().map(|d| {
             let offs = d
                 .vars
@@ -409,7 +407,7 @@ impl Em<'_> {
     }
 
     /// The integer argument register at position `n`.
-    fn arg_reg(&self, n: u8) -> u32 {
+    const fn arg_reg(&self, n: u8) -> u32 {
         if self.obj.coff {
             WIN_ARGS[n as usize]
         } else {
@@ -418,7 +416,7 @@ impl Em<'_> {
     }
 
     /// The hidden result pointer's register.
-    fn sret_reg(&self) -> u32 {
+    const fn sret_reg(&self) -> u32 {
         if self.obj.coff { RCX } else { RDI }
     }
 

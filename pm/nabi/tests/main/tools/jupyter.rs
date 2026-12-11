@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::tools::*;
+use std::fmt::Write as _;
 
 /// `nabi jupyter` driven by a hand-written ZMTP client (no Jupyter
 /// needed): heartbeat, `kernel_info`, cells that bind, show, print and
@@ -138,7 +139,7 @@ pub(crate) fn jupyter_kernel_speaks_the_wire_protocol() {
         let id = mine.get("msg_id").clone();
         write_msg(s, &frames).unwrap();
         let reply = parse_msg(key, read_msg(s).unwrap()).expect("a signed reply");
-        assert!(reply.ids.is_empty());
+        assert_eq!(reply.ids, [] as [std::vec::Vec<u8>; 0]);
         assert_eq!(reply.parent.get("msg_id"), &id);
         let mut published = Vec::new();
         loop {
@@ -790,7 +791,7 @@ pub(crate) fn compiling_cells_interrupt(c: &mut Client<'_>, kernel: u32) {
     // About ten seconds to compile in a (tested) debug build.
     let mut code = "{ let a0 = 1i64; ".to_owned();
     for i in 1..20_000 {
-        code += &format!("let a{i} = a{} + 1i64; ", i - 1);
+        let _ = write!(code, "let a{i} = a{} + 1i64; ", i - 1);
     }
     code += "a19999 }";
     let how: &[&str] = if cfg!(unix) {

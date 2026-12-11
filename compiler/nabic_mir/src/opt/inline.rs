@@ -217,10 +217,9 @@ fn callees(f: &MirFunction) -> Vec<FunctionId> {
             rvalue: RValue::Call { callee, .. },
             ..
         } = s
+            && seen.insert(*callee)
         {
-            if seen.insert(*callee) {
-                out.push(*callee);
-            }
+            out.push(*callee);
         }
     }
     out
@@ -299,29 +298,27 @@ fn specialize(
         }
         for s in &b.stmts {
             if let Statement::Assign { target: l, .. } | Statement::ArrayWrite { array: l, .. } = s
+                && *l == p
             {
-                if *l == p {
-                    return None;
-                }
+                return None;
             }
         }
     }
     let mut s = d.clone();
     let mut read = false;
     for st in s.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
-        if let Statement::Assign { rvalue, .. } = st {
-            if matches!(rvalue, RValue::FieldRead {
+        if let Statement::Assign { rvalue, .. } = st
+            && matches!(rvalue, RValue::FieldRead {
                 target: Operand::Copy(x),
                 index: 0,
                 field_ty: MirTy::Prim(PrimTy::I32),
             } if *x == p)
-            {
-                *rvalue = RValue::Use(Operand::Const(ConstVal::Int {
-                    value: tag,
-                    ty: PrimTy::I32,
-                }));
-                read = true;
-            }
+        {
+            *rvalue = RValue::Use(Operand::Const(ConstVal::Int {
+                value: tag,
+                ty: PrimTy::I32,
+            }));
+            read = true;
         }
     }
     if !read {
@@ -1188,7 +1185,7 @@ mod tests {
         let mut m = module(vec![caller, callee]);
         run(&mut m);
         let f = &m.functions[0];
-        assert!(callees_of(f).is_empty());
+        assert_eq!(callees_of(f), [] as [u32; 0]);
         // The copy of `_1` is pinned, and still assigned.
         let [p] = f.pins[..] else {
             panic!("pins: {:?}", f.pins)

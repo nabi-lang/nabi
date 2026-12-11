@@ -206,10 +206,10 @@ fn loop_test(func: &MirFunction, h: u32, ls: &[u32], late: bool) -> Option<Test>
     let mut test: Option<Test> = None;
     for l in ls {
         let t = test_into(func.blocks.iter().find(|b| b.id.0 == *l)?, h)?;
-        if let Some(seen) = &test {
-            if seen.ctr != t.ctr || !same(&seen.bound, &t.bound) || seen.ty != t.ty {
-                return None;
-            }
+        if let Some(seen) = &test
+            && (seen.ctr != t.ctr || !same(&seen.bound, &t.bound) || seen.ty != t.ty)
+        {
+            return None;
         }
         test = Some(t);
     }
@@ -259,10 +259,10 @@ fn eligible(
     {
         return None;
     }
-    if let Operand::Copy(n) = &test.bound {
-        if addressed.contains(n) || *n == test.ctr {
-            return None;
-        }
+    if let Operand::Copy(n) = &test.bound
+        && (addressed.contains(n) || *n == test.ctr)
+    {
+        return None;
     }
     // `ctr < bound` held before the step: a wrapping one never wraps.
     let step = |s: &Statement| {
@@ -348,11 +348,10 @@ fn apply(func: &mut MirFunction, header: u32, latches: &[u32], test: &Test) {
                 target,
                 rvalue: RValue::BinOp { rhs, .. },
             } = st
+                && *target == c
             {
-                if *target == c {
-                    *rhs = Operand::Copy(lim);
-                    break;
-                }
+                *rhs = Operand::Copy(lim);
+                break;
             }
         }
         strips.push(BasicBlock {
@@ -989,6 +988,6 @@ mod tests {
             .push(assign(LocalId(2), RValue::StaticAddr("s".into())));
         let mut fns = vec![g];
         strip(&mut fns);
-        assert!(fns[0].strips.is_empty());
+        assert_eq!(fns[0].strips, [] as [u32; 0]);
     }
 }

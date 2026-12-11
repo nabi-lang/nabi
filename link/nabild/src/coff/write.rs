@@ -10,6 +10,7 @@ use crate::coff::{
 use crate::symtab::{AtomId, Def, Reloc, SymId, Target};
 use nabic_core::HashMap;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 const SECTION_ALIGN: u64 = 0x1000;
 const FILE_ALIGN: u64 = 0x200;
@@ -370,17 +371,15 @@ fn sections(l: &Link, o: &Options, idata: Option<&Idata>) -> Vec<OutSec> {
         partials.insert((".idata$5".to_owned(), RDATA), iat.clone());
         partials.insert((".idata$6".to_owned(), RDATA), names.clone());
     }
-    let ours: nabic_core::HashSet<AtomId> = idata
-        .map(|(d, n, a, b, c)| {
-            d.iter()
-                .chain(a)
-                .chain(b)
-                .chain(c)
-                .copied()
-                .chain([*n])
-                .collect()
-        })
-        .unwrap_or_default();
+    let ours: nabic_core::HashSet<AtomId> = idata.map_or_default(|(d, n, a, b, c)| {
+        d.iter()
+            .chain(a)
+            .chain(b)
+            .chain(c)
+            .copied()
+            .chain([*n])
+            .collect()
+    });
     for (k, a) in l.atoms.iter().enumerate() {
         let k = k as AtomId;
         if !a.live || ours.contains(&k) {
@@ -948,10 +947,10 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
             let at = (s.file_off + atom.addr - s.rva) as usize;
             let mut b = bytes.to_vec();
             for r in &atom.relocs {
-                if let Err(e) = apply(l, &mut b, r, atom.addr, &secs) {
-                    if errors.len() < 20 {
-                        errors.push(format!("{}: {e}", l.file_name(atom.file)));
-                    }
+                if let Err(e) = apply(l, &mut b, r, atom.addr, &secs)
+                    && errors.len() < 20
+                {
+                    errors.push(format!("{}: {e}", l.file_name(atom.file)));
                 }
             }
             buf[at..at + b.len()].copy_from_slice(&b);
@@ -1278,7 +1277,7 @@ pub fn write(l: &mut Link, o: &Options) -> Result<(), String> {
     if let Some(p) = o.implib.as_ref().filter(|_| o.dll) {
         let mut def = format!("LIBRARY {dll}\nEXPORTS\n");
         for e in &o.exports {
-            def.push_str(&format!("    {e}\n"));
+            let _ = writeln!(def, "    {e}");
         }
         let lib = crate::coff::import::import_library(l.arch.machine(), &def)?;
         let _ = std::fs::remove_file(p);

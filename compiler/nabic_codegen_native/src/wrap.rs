@@ -510,7 +510,7 @@ impl FnLower<'_, '_> {
         // collector evacuates concurrently only if every module's has.
         let mb = self.c.sym("nabi_gc_module_barrier");
         let on = Self::imm(i64::from(self.c.load_barrier), K::I32);
-        self.call_sym(mb, &[i32_.clone()], &MirTy::Unit, &[on], None);
+        self.call_sym(mb, std::slice::from_ref(&i32_), &MirTy::Unit, &[on], None);
         if let Some((base, arr, n)) = list {
             let regs = self.c.sym("nabi_gc_register_types");
             let p = self.word_tmp();

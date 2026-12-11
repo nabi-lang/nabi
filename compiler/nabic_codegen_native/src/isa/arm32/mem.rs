@@ -262,7 +262,7 @@ impl Em<'_> {
         if let Some(n) = self.dreg(m) {
             if k == K::F64 {
                 self.vmov_d(n, f);
-            } else if f % 2 == 0 {
+            } else if f.is_multiple_of(2) {
                 self.vmov_d(n, f / 2);
             } else {
                 self.vmov_sr(f, IP, true);

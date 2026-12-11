@@ -25,10 +25,10 @@ const MAGIC: &[u8; 8] = b"NABIFN01";
 const RESTAMP: Duration = crate::cache::GRACE;
 
 /// The daily trim runs when this mark is older than a day.
-const TRIM: Duration = Duration::from_secs(24 * 3600);
+const TRIM: Duration = Duration::from_hours(24);
 
 /// Entries unused this long go in the daily trim.
-pub const UNUSED: Duration = Duration::from_secs(30 * 24 * 3600);
+pub const UNUSED: Duration = Duration::from_hours(720);
 
 /// What kind of result an entry holds: its folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

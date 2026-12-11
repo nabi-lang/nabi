@@ -319,17 +319,18 @@ impl FnLower<'_, '_> {
                                 ..
                             },
                     } = s2
+                        && *target == a
+                        && x == tl
+                        && *index == k
                     {
-                        if *target == a && x == tl && *index == k {
-                            if !self.fuse.skip.contains(&(pos, j)) {
-                                self.wb.insert((pos, j), (*tl, k, e.changed));
-                                let ds = self.deaths.after_stmt.get_mut(pos);
-                                for d in ds.into_iter().flat_map(|d| &mut d[i..j]) {
-                                    d.retain(|l| *l != a);
-                                }
+                        if !self.fuse.skip.contains(&(pos, j)) {
+                            self.wb.insert((pos, j), (*tl, k, e.changed));
+                            let ds = self.deaths.after_stmt.get_mut(pos);
+                            for d in ds.into_iter().flat_map(|d| &mut d[i..j]) {
+                                d.retain(|l| *l != a);
                             }
-                            break;
                         }
+                        break;
                     }
                     let def = match s2 {
                         Statement::Assign { target, .. } => Some(*target),

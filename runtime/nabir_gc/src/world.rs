@@ -27,7 +27,7 @@ use nabir_common::tls::{self, MUTATOR_GC_COOPERATING, MUTATOR_PARKED, MUTATOR_RU
 
 /// One registered mutator thread.
 pub struct Mutator {
-    next: *mut Mutator,
+    next: *mut Self,
     /// The owner's TLS slots, published by [`attach`] (null before).
     yield_flag: *const AtomicU8,
     state: *const AtomicU8,
@@ -732,7 +732,7 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
 pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
     #[repr(C)]
     struct Frame {
-        prev: *mut Frame,
+        prev: *mut Self,
         count: usize,
         // `slots: [usize; count]` follows: root word addresses, or a run
         // of `n` words as `(n << 1) | 1` and the first's address. A

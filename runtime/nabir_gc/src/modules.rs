@@ -327,7 +327,7 @@ pub(crate) mod tests {
     pub(crate) fn a_retired_module_lives_while_reached() {
         #[repr(C)]
         struct Frame {
-            prev: *mut Frame,
+            prev: *mut Self,
             count: usize,
         }
         static LEAF: [u32; 4] = [24, 1, 0, 0];
@@ -353,7 +353,7 @@ pub(crate) mod tests {
                     prev: ptr::null_mut(),
                     count: 1,
                 },
-                &mut root,
+                &raw mut root,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();

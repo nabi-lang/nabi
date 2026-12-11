@@ -97,10 +97,10 @@ fn thread(f: &mut MirFunction) -> bool {
                     // A parameter returned is the argument passed.
                     let mut t = t.clone();
                     crate::opt::term_ops_mut(&mut t, &mut |o| {
-                        if let Operand::Copy(l) = o {
-                            if let Some(k) = ps.iter().position(|p| p == l) {
-                                *o = args[k].clone();
-                            }
+                        if let Operand::Copy(l) = o
+                            && let Some(k) = ps.iter().position(|p| p == l)
+                        {
+                            *o = args[k].clone();
                         }
                     });
                     b.terminator = t;
@@ -167,10 +167,7 @@ fn merge(f: &mut MirFunction) -> bool {
         if gone.contains(&f.blocks[i].id.0) {
             continue;
         }
-        loop {
-            let Terminator::Goto { target, .. } = &f.blocks[i].terminator else {
-                break;
-            };
+        while let Terminator::Goto { target, .. } = &f.blocks[i].terminator {
             let c = *target;
             if c == f.blocks[i].id
                 || c == entry

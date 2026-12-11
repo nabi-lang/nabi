@@ -232,12 +232,11 @@ pub(crate) fn check_static_cycles(module: &mut HirModule) {
             let body = s.init_fn.and_then(|id| bodies.get(&id)?.body.as_ref());
             if let Some(b) = body {
                 crate::each_block(b, &mut |e| {
-                    if let HirExprKind::StaticRef(n) = &e.kind {
-                        if let Some(&j) = index.get(n.as_str()) {
-                            if !out.contains(&j) {
-                                out.push(j);
-                            }
-                        }
+                    if let HirExprKind::StaticRef(n) = &e.kind
+                        && let Some(&j) = index.get(n.as_str())
+                        && !out.contains(&j)
+                    {
+                        out.push(j);
                     }
                 });
             }

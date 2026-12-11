@@ -412,10 +412,10 @@ impl FnBuilder<'_> {
         scrut: LocalId,
         scrut_ty: &MirTy,
     ) -> Operand {
-        if let HirPattern::SumVariant { sum_ty, .. } = pat {
-            if let Some((_, n)) = self.niche(sum_ty) {
-                return self.niche_tag(Operand::Copy(scrut), scrut_ty, &n);
-            }
+        if let HirPattern::SumVariant { sum_ty, .. } = pat
+            && let Some((_, n)) = self.niche(sum_ty)
+        {
+            return self.niche_tag(Operand::Copy(scrut), scrut_ty, &n);
         }
         self.extract_tag(scrut, scrut_ty)
     }

@@ -322,10 +322,10 @@ impl Watch {
     }
 
     fn read(&mut self, buf: *mut u8, off: usize, len: usize, timeout_ms: i32) -> isize {
-        if self.events.is_empty() {
-            if let Err(e) = self.pump() {
-                return -(e as isize);
-            }
+        if self.events.is_empty()
+            && let Err(e) = self.pump()
+        {
+            return -(e as isize);
         }
         if self.events.is_empty() && timeout_ms != 0 {
             let mut p = libc::pollfd {

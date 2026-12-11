@@ -942,11 +942,11 @@ pub(crate) fn lower_call(
         return call_value(ctx, callee_h, args, span);
     };
     // A local of `fn(...)` / closure type shadows items.
-    if let [s] = p.segments.as_slice() {
-        if let Some(local) = ctx.lookup(&s.name) {
-            let callee_h = read_var(ctx, local, callee.span);
-            return call_value(ctx, callee_h, args, span);
-        }
+    if let [s] = p.segments.as_slice()
+        && let Some(local) = ctx.lookup(&s.name)
+    {
+        let callee_h = read_var(ctx, local, callee.span);
+        return call_value(ctx, callee_h, args, span);
     }
     match alias_path(ctx, p) {
         Ok(a) => lower_path_call(ctx, a.as_ref().unwrap_or(p), args, span),
@@ -971,13 +971,13 @@ pub(crate) fn plain_fresh_future(ctx: &LowerCtx<'_>, args: &[CallArg]) -> bool {
     };
     // A local such a future went into, named nowhere else, at the loop
     // depth it was made at (another pass would hand the same one over).
-    if let ExprKind::Path(p) = &e.kind {
-        if let [s] = p.segments.as_slice() {
-            return ctx
-                .lookup(&s.name)
-                .and_then(|l| ctx.sole_fresh.get(&l))
-                .is_some_and(|&depth| depth == ctx.breakables.len());
-        }
+    if let ExprKind::Path(p) = &e.kind
+        && let [s] = p.segments.as_slice()
+    {
+        return ctx
+            .lookup(&s.name)
+            .and_then(|l| ctx.sole_fresh.get(&l))
+            .is_some_and(|&depth| depth == ctx.breakables.len());
     }
     fresh_future(ctx, e)
 }
@@ -1344,107 +1344,103 @@ pub(crate) fn lower_path_call(
     // (`Stack::new()`) resolves when one instance has the method.
     // `Tr::m(x)`, `T::f()`, `i32::add(a, b)`, `Self::f()` go through the
     // trait's impls for the type.
-    if let Some((method, ty_segs)) = segs.split_last().filter(|(_, t)| !t.is_empty()) {
-        if let Some(r) =
+    if let Some((method, ty_segs)) = segs.split_last().filter(|(_, t)| !t.is_empty())
+        && let Some(r) =
             path_call_via_impls(ctx, &p.segments, ty_segs, method, args, &display, span)
-        {
-            return r;
-        }
+    {
+        return r;
     }
 
-    if let Some((method, ty_segs)) = segs.split_last() {
-        if !ty_segs.is_empty() {
-            if let Some(full) = ctx.canon_type(ty_segs) {
-                let method = (*method).to_owned();
-                if let Some(r) = named_type_overload(ctx, &full, &method, args, &display, span) {
+    if let Some((method, ty_segs)) = segs.split_last()
+        && !ty_segs.is_empty()
+        && let Some(full) = ctx.canon_type(ty_segs)
+    {
+        let method = (*method).to_owned();
+        if let Some(r) = named_type_overload(ctx, &full, &method, args, &display, span) {
+            return r;
+        }
+        let hits = match path_method_hits(ctx, &full, &method) {
+            Ok(h) => h,
+            Err(msg) => {
+                discard_args(ctx, args);
+                return ctx.error_expr(Code::AMBIGUOUS_ITEM, span, msg);
+            }
+        };
+        match hits.as_slice() {
+            [fn_id] => {
+                check_method_visible(ctx, *fn_id, &method);
+                let sig = ctx.sig_by_id(*fn_id);
+                return call_sig(ctx, &sig, &display, None, args, span);
+            }
+            [] => {
+                if let Some(r) = named_type_call(ctx, &p.segments, &full, &method, args, span) {
                     return r;
                 }
-                let hits = match path_method_hits(ctx, &full, &method) {
-                    Ok(h) => h,
-                    Err(msg) => {
-                        discard_args(ctx, args);
-                        return ctx.error_expr(Code::AMBIGUOUS_ITEM, span, msg);
-                    }
+                // A generic impl's method: `Self` is the expected type
+                // (`let b: Box<i32> = Box::zero()`), else `self`'s.
+                let of_base = |ctx: &LowerCtx<'_>, t: &HirTy| match t {
+                    HirTy::Struct(id) => enum_base_name(&ctx.struct_def(*id).name) == full,
+                    HirTy::Enum(id) => enum_base_name(&ctx.enum_def(*id).name) == full,
+                    _ => false,
                 };
-                match hits.as_slice() {
-                    [fn_id] => {
-                        check_method_visible(ctx, *fn_id, &method);
-                        let sig = ctx.sig_by_id(*fn_id);
-                        return call_sig(ctx, &sig, &display, None, args, span);
-                    }
-                    [] => {
-                        if let Some(r) =
-                            named_type_call(ctx, &p.segments, &full, &method, args, span)
-                        {
-                            return r;
-                        }
-                        // A generic impl's method: `Self` is the expected type
-                        // (`let b: Box<i32> = Box::zero()`), else `self`'s.
-                        let of_base = |ctx: &LowerCtx<'_>, t: &HirTy| match t {
-                            HirTy::Struct(id) => enum_base_name(&ctx.struct_def(*id).name) == full,
-                            HirTy::Enum(id) => enum_base_name(&ctx.enum_def(*id).name) == full,
-                            _ => false,
-                        };
-                        let expected = ctx.current_expected().cloned().filter(|t| of_base(ctx, t));
-                        if let Some(r) =
-                            static_call_on_base(ctx, expected, &full, &method, args, &display, span)
-                        {
-                            return r;
-                        }
-                        if let Some((a @ (CallArg::Positional(e) | CallArg::Ref(e)), rest)) =
-                            args.split_first()
-                        {
-                            let recv = lower_expected(ctx, e, HirTy::Unknown);
-                            let t = recv.ty.clone();
-                            if of_base(ctx, &t) {
-                                ctx.explicit_recv = Some(matches!(a, CallArg::Ref(_)));
-                                let r = call_impl_method(
-                                    ctx,
-                                    &t,
-                                    &method,
-                                    None,
-                                    Some(recv),
-                                    rest,
-                                    &display,
-                                    span,
-                                );
-                                ctx.explicit_recv = None;
-                                if let Some(r) = r {
-                                    return r;
-                                }
-                            }
-                            discard_args(ctx, rest);
-                        }
-                        let ty = ctx
-                            .lookup_struct(&full)
-                            .map(HirTy::Struct)
-                            .or_else(|| ctx.lookup_enum(&full).map(HirTy::Enum));
-                        if ty.is_some_and(|t| trait_out_of_scope(ctx, &t, &method, span)) {
-                            return poison(span);
-                        }
-                        let e = ctx.error_expr(
-                            Code::NO_METHOD,
-                            span,
-                            format!(
-                                "no associated function `{method}` on `{}`",
-                                ctx.env.names.visible_path(&full)
-                            ),
-                        );
-                        crate::lower::suggest::no_assoc_help(ctx, &full, &method, &display, span);
-                        return e;
-                    }
-                    _ => {
-                        return ctx.error_expr(
-                            Code::GENERIC_ARGUMENTS,
-                            span,
-                            format!(
-                                "`{display}` is ambiguous: several instantiations of `{}` \
-                                 provide `{method}` - name the type arguments",
-                                ctx.env.names.visible_path(&full)
-                            ),
-                        );
-                    }
+                let expected = ctx.current_expected().cloned().filter(|t| of_base(ctx, t));
+                if let Some(r) =
+                    static_call_on_base(ctx, expected, &full, &method, args, &display, span)
+                {
+                    return r;
                 }
+                if let Some((a @ (CallArg::Positional(e) | CallArg::Ref(e)), rest)) =
+                    args.split_first()
+                {
+                    let recv = lower_expected(ctx, e, HirTy::Unknown);
+                    let t = recv.ty.clone();
+                    if of_base(ctx, &t) {
+                        ctx.explicit_recv = Some(matches!(a, CallArg::Ref(_)));
+                        let r = call_impl_method(
+                            ctx,
+                            &t,
+                            &method,
+                            None,
+                            Some(recv),
+                            rest,
+                            &display,
+                            span,
+                        );
+                        ctx.explicit_recv = None;
+                        if let Some(r) = r {
+                            return r;
+                        }
+                    }
+                    discard_args(ctx, rest);
+                }
+                let ty = ctx
+                    .lookup_struct(&full)
+                    .map(HirTy::Struct)
+                    .or_else(|| ctx.lookup_enum(&full).map(HirTy::Enum));
+                if ty.is_some_and(|t| trait_out_of_scope(ctx, &t, &method, span)) {
+                    return poison(span);
+                }
+                let e = ctx.error_expr(
+                    Code::NO_METHOD,
+                    span,
+                    format!(
+                        "no associated function `{method}` on `{}`",
+                        ctx.env.names.visible_path(&full)
+                    ),
+                );
+                crate::lower::suggest::no_assoc_help(ctx, &full, &method, &display, span);
+                return e;
+            }
+            _ => {
+                return ctx.error_expr(
+                    Code::GENERIC_ARGUMENTS,
+                    span,
+                    format!(
+                        "`{display}` is ambiguous: several instantiations of `{}` \
+                                 provide `{method}` - name the type arguments",
+                        ctx.env.names.visible_path(&full)
+                    ),
+                );
             }
         }
     }
@@ -1466,10 +1462,10 @@ pub(crate) fn static_call_on_base(
     display: &str,
     span: nabic_diagnostic::Span,
 ) -> Option<HirExpr> {
-    if let Some(t) = expected {
-        if let Some(r) = call_impl_method(ctx, &t, method, None, None, args, display, span) {
-            return Some(r);
-        }
+    if let Some(t) = expected
+        && let Some(r) = call_impl_method(ctx, &t, method, None, None, args, display, span)
+    {
+        return Some(r);
     }
     let env = ctx.env;
     let cands: Vec<&GenericMethod> = env
@@ -1564,12 +1560,7 @@ pub(crate) fn not_tuple_struct(
     span: nabic_diagnostic::Span,
 ) -> HirExpr {
     let written = ctx.src(p.span).map_or_else(
-        || {
-            p.segments
-                .last()
-                .map(|s| s.name.clone())
-                .unwrap_or_default()
-        },
+        || p.segments.last().map_or_default(|s| s.name.clone()),
         str::to_owned,
     );
     let msg = format!("`{display}` is not a tuple struct - use `{display} {{ field: ... }}`");

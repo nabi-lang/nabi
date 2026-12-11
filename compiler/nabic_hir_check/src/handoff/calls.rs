@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::handoff::*;
+use std::fmt::Write as _;
 
 impl Walk<'_, '_> {
     /// An array literal two of whose elements are one object holds it
@@ -66,7 +67,7 @@ impl Walk<'_, '_> {
                     }
                     for (sub, x) in same_reach(st, b) {
                         if let (true, Some(i)) = (sub.is_empty(), self.param_index(x.0)) {
-                            found.push((i, x.1.clone()));
+                            found.push((i, x.1));
                         }
                     }
                 }
@@ -107,7 +108,7 @@ impl Walk<'_, '_> {
         let mut out = String::new();
         for &k in rest {
             if k & TUPLE != 0 {
-                out.push_str(&format!(".{}", k & !TUPLE));
+                let _ = write!(out, ".{}", k & !TUPLE);
                 let HirTy::Tuple(ts) = t else { return None };
                 t = ts.get((k & !TUPLE) as usize)?.clone();
                 continue;
@@ -120,7 +121,7 @@ impl Walk<'_, '_> {
                 break;
             }
             let f = def.fields.get(k as usize)?;
-            out.push_str(&format!(".{}", f.name));
+            let _ = write!(out, ".{}", f.name);
             t = f.ty.clone();
         }
         Some(out)

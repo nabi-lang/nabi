@@ -424,18 +424,18 @@ pub(crate) fn lower_atomic_intrinsic(
         order[k] = ord;
     }
     let buf = lower_expected(ctx, pos[0], HirTy::Unknown);
-    if let HirTy::GcBuf(e) = &buf.ty {
-        if let Some((id, word)) = transparent_word(ctx, e) {
-            if !matches!(op, "load" | "store" | "xchg" | "cas") {
-                discard_args(ctx, &args[1..]);
-                return ctx.error_expr(
-                    Code::BUILTIN_CALL,
-                    span,
-                    format!("`atomic_{op}` needs an integer, found `{}`", ctx.ty_name(e)),
-                );
-            }
-            return atomic_on_word(ctx, (op, order), buf, id, word, &pos[1..2 + values], span);
+    if let HirTy::GcBuf(e) = &buf.ty
+        && let Some((id, word)) = transparent_word(ctx, e)
+    {
+        if !matches!(op, "load" | "store" | "xchg" | "cas") {
+            discard_args(ctx, &args[1..]);
+            return ctx.error_expr(
+                Code::BUILTIN_CALL,
+                span,
+                format!("`atomic_{op}` needs an integer, found `{}`", ctx.ty_name(e)),
+            );
         }
+        return atomic_on_word(ctx, (op, order), buf, id, word, &pos[1..2 + values], span);
     }
     let elem = match &buf.ty {
         HirTy::GcBuf(e) if matches!(**e, HirTy::Prim(p) if p.is_int() || p == PrimTy::Bool) => {

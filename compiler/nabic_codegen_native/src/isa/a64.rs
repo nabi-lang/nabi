@@ -282,8 +282,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
         let off = |s: u32| e.slot_off[s as usize] as i32 - frame as i32;
         let end = 4 * e.a.pos() as u32;
         let locs = track
-            .map(|t| t.finish(&e.ra, (&e.waits, &e.stored), (end, 8), &off, &debug_reg))
-            .unwrap_or_default();
+            .map_or_default(|t| t.finish(&e.ra, (&e.waits, &e.stored), (end, 8), &off, &debug_reg));
         let debug = f.debug.as_ref().map(|d| {
             let offs = d
                 .vars
@@ -418,7 +417,7 @@ impl Em<'_> {
         self.ra.get(m).filter(|a| a.fp).map(|a| a.reg)
     }
 
-    fn pos(&self) -> usize {
+    const fn pos(&self) -> usize {
         self.a.pos()
     }
 

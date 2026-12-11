@@ -133,15 +133,15 @@ fn find(want: Option<Kind>, adapter: Option<PathBuf>) -> Result<Backend, String>
         let kind = want.unwrap_or(if named_gdb { Kind::Gdb } else { Kind::Lldb });
         return Ok(Backend::new(kind, p));
     }
-    if want != Some(Kind::Gdb) {
-        if let Some(p) = lldb_dap() {
-            return Ok(Backend::new(Kind::Lldb, p));
-        }
+    if want != Some(Kind::Gdb)
+        && let Some(p) = lldb_dap()
+    {
+        return Ok(Backend::new(Kind::Lldb, p));
     }
-    if want != Some(Kind::Lldb) {
-        if let Some(p) = gdb_dap() {
-            return Ok(Backend::new(Kind::Gdb, p));
-        }
+    if want != Some(Kind::Lldb)
+        && let Some(p) = gdb_dap()
+    {
+        return Ok(Backend::new(Kind::Gdb, p));
     }
     let what = match want {
         Some(Kind::Lldb) => "no lldb-dap (or lldb-vscode) on PATH",

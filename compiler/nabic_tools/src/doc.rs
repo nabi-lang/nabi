@@ -278,8 +278,7 @@ fn dep_version(files: &[File<'_>], root: &str) -> String {
         .skip(1)
         .take(4)
         .find_map(|d| std::fs::read_to_string(d.join("nabi.nabion")).ok())
-        .map(|t| manifest_version(&t))
-        .unwrap_or_default()
+        .map_or_default(|t| manifest_version(&t))
 }
 
 /// The top-level `version: ".."` field of a manifest's text.
@@ -306,10 +305,10 @@ fn manifest_version(text: &str) -> String {
                 && (k == 0 || !(b[k - 1].is_ascii_alphanumeric() || b[k - 1] == b'_')) =>
             {
                 let rest = text[k + "version".len()..].trim_start();
-                if let Some(v) = rest.strip_prefix(':').map(str::trim_start) {
-                    if let Some(v) = v.strip_prefix('"') {
-                        return v[..v.find('"').unwrap_or(0)].to_owned();
-                    }
+                if let Some(v) = rest.strip_prefix(':').map(str::trim_start)
+                    && let Some(v) = v.strip_prefix('"')
+                {
+                    return v[..v.find('"').unwrap_or(0)].to_owned();
                 }
             }
             _ => {}
@@ -547,7 +546,7 @@ mod tests {
         let ms: Vec<&str> = p.members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(ms, ["x", "get"]);
         assert!(p.traits.is_empty(), "{:?}", p.traits);
-        assert!(ps[0].children.is_empty());
+        assert_eq!(ps[0].children, [] as [std::string::String; 0]);
     }
 
     /// The twin of the web kit's `nav_markup`: the same fixture, the

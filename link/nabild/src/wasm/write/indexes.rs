@@ -216,10 +216,10 @@ pub(crate) fn scan(l: &mut Link, o: &Options, out: &mut Out) -> Result<(), Strin
                 }
                 let Target::Sym(id) = r.target else { continue };
                 let defined = l.defined(id);
-                if is_table_index(r.kind) {
-                    if let Some(k) = fn_key(l, out, id) {
-                        add_slot(out, k);
-                    }
+                if is_table_index(r.kind)
+                    && let Some(k) = fn_key(l, out, id)
+                {
+                    add_slot(out, k);
                 }
                 if matches!(r.kind, R_GLOBAL_INDEX_LEB | R_GLOBAL_INDEX_I32)
                     && l.ext(id).kind != Some(SYM_GLOBAL)

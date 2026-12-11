@@ -138,10 +138,10 @@ pub fn prim_named(name: &str) -> Option<PrimTy> {
 }
 
 fn resolve_path_ty(path: &Path) -> HirTy {
-    if let [seg] = path.segments.as_slice() {
-        if let Some(prim) = prim_named(&seg.name) {
-            return HirTy::Prim(prim);
-        }
+    if let [seg] = path.segments.as_slice()
+        && let Some(prim) = prim_named(&seg.name)
+    {
+        return HirTy::Prim(prim);
     }
     HirTy::Path(path.segments.iter().map(|s| s.name.clone()).collect())
 }

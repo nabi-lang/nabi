@@ -21,6 +21,7 @@ mod tests;
 
 use crate::check::{Lang, check};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -180,9 +181,9 @@ fn summary(v: &[Violation]) -> String {
     }
     let mut s = String::new();
     for ((r, k), n) in &by {
-        s.push_str(&format!("{r} {k}: {n}\n"));
+        let _ = writeln!(s, "{r} {k}: {n}");
     }
-    s.push_str(&format!("total: {}\n", v.len()));
+    let _ = writeln!(s, "total: {}", v.len());
     s
 }
 

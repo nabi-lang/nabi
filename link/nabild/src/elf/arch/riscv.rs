@@ -528,11 +528,10 @@ pub const NOP: u32 = 0x0000_0013;
 
 /// Fill code padding `b` with `nop`s.
 pub fn fill_nops(b: &mut [u8]) {
-    let mut w = b.chunks_exact_mut(4);
-    for c in &mut w {
-        c.copy_from_slice(&NOP.to_le_bytes());
+    let (words, r) = b.as_chunks_mut::<4>();
+    for c in words {
+        *c = NOP.to_le_bytes();
     }
-    let r = w.into_remainder();
     if r.len() >= 2 {
         r[..2].copy_from_slice(&1u16.to_le_bytes());
     }

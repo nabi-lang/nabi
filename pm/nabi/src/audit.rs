@@ -258,10 +258,10 @@ fn advisories(home: &Path, url: &str, offline: bool, quiet: bool) -> Result<Vec<
             file.display()
         )
     };
-    if let Some((text, age)) = &have {
-        if offline || *age < FRESH {
-            return parse(text).map_err(bad);
-        }
+    if let Some((text, age)) = &have
+        && (offline || *age < FRESH)
+    {
+        return parse(text).map_err(bad);
     }
     if offline {
         return Err(format!(
@@ -450,8 +450,7 @@ fn report(
             .hit
             .severity
             .as_deref()
-            .map(|s| format!(" (severity {s})"))
-            .unwrap_or_default();
+            .map_or_default(|s| format!(" (severity {s})"));
         let summary = if f.advisory.summary.is_empty() {
             String::new()
         } else {

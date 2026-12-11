@@ -489,10 +489,10 @@ fn entry_test(func: &MirFunction, header: u32) -> Option<Test> {
     let mut test: Option<Test> = None;
     for b in func.blocks.iter().filter(|b| succs(b).contains(&header)) {
         let t = test_into(b, header)?;
-        if let Some(seen) = &test {
-            if seen.ctr != t.ctr || !same(&seen.bound, &t.bound) || seen.ty != t.ty {
-                return None;
-            }
+        if let Some(seen) = &test
+            && (seen.ctr != t.ctr || !same(&seen.bound, &t.bound) || seen.ty != t.ty)
+        {
+            return None;
         }
         test = Some(t);
     }

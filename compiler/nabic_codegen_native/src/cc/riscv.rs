@@ -13,7 +13,7 @@ pub(crate) struct Riscv {
 }
 
 impl Riscv {
-    pub(crate) fn stack(&mut self, size: u32, align: u32) -> u32 {
+    pub(crate) const fn stack(&mut self, size: u32, align: u32) -> u32 {
         self.stack = self.stack.next_multiple_of(align);
         self.stack += size;
         self.stack - size
@@ -24,7 +24,7 @@ impl Riscv {
     /// XLEN stack slot. rv32: an 8-byte scalar takes two `a` registers,
     /// the last one and stack offset 0, or 8 aligned stack bytes; as a
     /// variadic, an even register first.
-    pub(crate) fn one(&mut self, k: K, fixed: bool) -> Loc {
+    pub(crate) const fn one(&mut self, k: K, fixed: bool) -> Loc {
         if !self.rv32 && k.is_float() && fixed && self.fi < 8 {
             self.fi += 1;
             return Loc::Fp(self.fi - 1);

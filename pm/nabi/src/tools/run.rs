@@ -90,11 +90,7 @@ fn own_bin(bin: &str, path: &str) -> Result<(), String> {
     let dir = crate::package_dir(Path::new(path)).unwrap_or_else(|| Path::new(path).to_path_buf());
     let name = crate::manifest::find(&dir)
         .and_then(|m| crate::manifest::load(&m).ok()?.name)
-        .unwrap_or_else(|| {
-            nabic_interface::discover(&dir)
-                .map(|p| p.name)
-                .unwrap_or_default()
-        });
+        .unwrap_or_else(|| nabic_interface::discover(&dir).map_or_default(|p| p.name));
     if crate::manifest::same(bin, &name) {
         return Ok(());
     }

@@ -15,6 +15,7 @@ mod group;
 mod header;
 
 use nabic_lexer::{Lexer, TokenKind};
+use std::fmt::Write as _;
 use std::path::Path;
 
 const INDENT: usize = 4;
@@ -282,10 +283,10 @@ pub fn line_diff(old: &str, new: &str) -> String {
             j += 1;
         } else if i < a.len() && (j == b.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
             // The old line first, as `diff` prints it.
-            out.push_str(&format!("-{:>5} {}\n", i + 1, a[i]));
+            let _ = writeln!(out, "-{:>5} {}", i + 1, a[i]);
             i += 1;
         } else {
-            out.push_str(&format!("+{:>5} {}\n", j + 1, b[j]));
+            let _ = writeln!(out, "+{:>5} {}", j + 1, b[j]);
             j += 1;
         }
     }

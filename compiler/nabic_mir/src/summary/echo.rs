@@ -20,7 +20,7 @@ enum V {
     /// Field `i` of parameter `j` as passed.
     Field(u32, u32),
     /// A tuple of these.
-    Pack(Vec<V>),
+    Pack(Vec<Self>),
     /// Anything else.
     Top,
 }
@@ -236,14 +236,14 @@ pub fn echo(f: &MirFunction) -> Echo {
         }
     }
     for (k, v) in got.iter().flatten().enumerate() {
-        if let V::Param(j, s) = v {
-            if f.param_tys.get(*j as usize) == rets.get(k) {
-                return Echo {
-                    field: k as u32 + 1,
-                    param: *j,
-                    changed: *s,
-                };
-            }
+        if let V::Param(j, s) = v
+            && f.param_tys.get(*j as usize) == rets.get(k)
+        {
+            return Echo {
+                field: k as u32 + 1,
+                param: *j,
+                changed: *s,
+            };
         }
     }
     none

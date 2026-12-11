@@ -133,6 +133,7 @@
 
 use nabic_target::{Linker, ObjectFormat, TargetSpec};
 use std::env;
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -194,7 +195,7 @@ pub struct Env {
 pub fn setup() -> Env {
     let workspace = nabic_core::real_path(workspace()).unwrap();
     let bootstrap = workspace.join("library/core/src/lib.nabi");
-    assert!(bootstrap.exists(), "missing {bootstrap:?}");
+    assert!(bootstrap.exists(), "missing {}", bootstrap.display());
 
     // `cargo test` doesn't rebuild the staticlib on its own (nabic must not
     // depend on nabir), so build it here to never link a stale runtime.
@@ -224,7 +225,8 @@ pub fn setup() -> Env {
         .join(spec().runtime_lib());
     assert!(
         nabir.exists(),
-        "missing {nabir:?} after cargo build -p nabir"
+        "missing {} after cargo build -p nabir",
+        nabir.display()
     );
 
     Env {
@@ -579,13 +581,14 @@ fn lacks(need: &str) -> bool {
 }
 
 /// A run's exit code `got` is the expected one. A `wasm32-wasip2`
-/// component exits through `wasi:cli/exit`, which carries only success
-/// or failure (1); wasmtime fails (1) a preview 1 module's exit with a
+/// component exits through `wasi:cli/exit`: wasi-libc's `exit` calls
+/// `exit-with-code`, and a host without it gives only success or
+/// failure (1). wasmtime fails (1) a preview 1 module's exit with a
 /// code of 126 or more (a trap, such as `abort`'s, still gives 134).
 pub fn exit_matches(got: i32, expected: i32) -> bool {
     let t = spec();
     if t.linker == Linker::WasmComponent {
-        got == i32::from(expected != 0)
+        got == expected || got == i32::from(expected != 0)
     } else if wasm() && !t.reactor() {
         got == expected || (expected >= 126 && got == 1)
     } else {
@@ -989,7 +992,7 @@ pub fn flatten_diagnostics(stderr: &str) -> String {
         let msg = w[0].split_once("]: ").map(|(_, m)| m);
         let loc = w[1].trim_start().strip_prefix("--> ");
         if let (Some(msg), Some(loc)) = (msg, loc) {
-            out.push_str(&format!("\n{loc}: {msg}"));
+            let _ = write!(out, "\n{loc}: {msg}");
         }
     }
     out
@@ -1026,8 +1029,7 @@ pub fn check_expect_error(source: &str, stderr: &str) -> Result<(), String> {
         let at = lines
             .get(i + 1)
             .and_then(|n| n.trim_start().strip_prefix("--> "))
-            .map(|loc| format!("{loc}: {msg}"))
-            .unwrap_or_default();
+            .map_or_default(|loc| format!("{loc}: {msg}"));
         if !wants.iter().any(|w| l.contains(w) || at.contains(w)) {
             return Err(format!("build stderr has unexpected error {l:?} ({at})"));
         }
@@ -1039,7 +1041,7 @@ pub fn check_expect_error(source: &str, stderr: &str) -> Result<(), String> {
 pub struct Rng(pub u64);
 
 impl Rng {
-    pub fn next(&mut self) -> u64 {
+    pub const fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -1048,21 +1050,21 @@ impl Rng {
     }
 
     /// Uniform in `0..n` (`n > 0`).
-    pub fn below(&mut self, n: usize) -> usize {
+    pub const fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 
     /// True with probability `pct`%.
-    pub fn chance(&mut self, pct: u64) -> bool {
+    pub const fn chance(&mut self, pct: u64) -> bool {
         self.next() % 100 < pct
     }
 
-    pub fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+    pub const fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
         &xs[self.below(xs.len())]
     }
 
     /// Uniform in `lo..=hi`.
-    pub fn range(&mut self, lo: i64, hi: i64) -> i64 {
+    pub const fn range(&mut self, lo: i64, hi: i64) -> i64 {
         let span = hi.wrapping_sub(lo) as u64;
         let r = if span == u64::MAX {
             self.next()

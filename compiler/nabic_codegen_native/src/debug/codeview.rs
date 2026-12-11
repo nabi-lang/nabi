@@ -225,7 +225,7 @@ fn constant(b: &mut Vec<u8>, ty: u32, bits: u64) {
 
 /// `LF_PAD<n>` bytes up to a multiple of 4 of `b`'s length plus `extra`.
 fn pad(b: &mut Vec<u8>, extra: usize) {
-    while (b.len() + extra) % 4 != 0 {
+    while !(b.len() + extra).is_multiple_of(4) {
         let left = 4 - (b.len() + extra) % 4;
         b.push(0xf0 | left as u8);
     }
@@ -243,7 +243,7 @@ fn subsection(out: &mut Vec<u8>, kind: u32, data: &[u8]) {
     put32(out, kind);
     put32(out, data.len() as u32);
     out.extend_from_slice(data);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }
@@ -858,15 +858,15 @@ impl FnSyms<'_> {
             );
             return;
         };
-        if let [(0, hi, Place::Frame(off))] = spans[..] {
-            if hi >= self.fr.len {
-                sym(
-                    &mut self.b,
-                    S_DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE,
-                    &off.to_le_bytes(),
-                );
-                return;
-            }
+        if let [(0, hi, Place::Frame(off))] = spans[..]
+            && hi >= self.fr.len
+        {
+            sym(
+                &mut self.b,
+                S_DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE,
+                &off.to_le_bytes(),
+            );
+            return;
         }
         for (lo, hi, p) in spans {
             // A range's length is 16 bits.
@@ -955,8 +955,8 @@ impl FnSyms<'_> {
                 .iter()
                 .any(|i| within(d, s, i.scope) && !sites.iter().any(|x| x.0 == i.scope))
         };
-        for i in 0..d.vars.len() {
-            if self.owner(d.vars[i].scope, blocks) == id && !dead(d.vars[i].scope) {
+        for (i, v) in d.vars.iter().enumerate() {
+            if self.owner(v.scope, blocks) == id && !dead(v.scope) {
                 self.var(i);
             }
         }
@@ -1242,10 +1242,10 @@ pub fn write(obj: &Obj, m: &MirModule, sources: &nabic_diagnostic::SourceMap) ->
 
         // Each callee inlined here: its file and line.
         for &(c, func) in &sites {
-            if let Some(x) = d.inlined.iter().find(|x| x.scope == c) {
-                if !inlinees.iter().any(|i| i.0 == func) {
-                    inlinees.push((func, chk(x.file), x.line));
-                }
+            if let Some(x) = d.inlined.iter().find(|x| x.scope == c)
+                && !inlinees.iter().any(|i| i.0 == func)
+            {
+                inlinees.push((func, chk(x.file), x.line));
             }
         }
 

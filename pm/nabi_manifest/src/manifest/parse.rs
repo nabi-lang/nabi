@@ -37,8 +37,7 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
     for k in pkg.known(&FIELDS) {
         let Some(d) = pkg.get(k) else { continue };
         let near = nabic_core::suggest::suggest(k, FIELDS.iter().copied())
-            .map(|n| format!("; did you mean `{n}`?"))
-            .unwrap_or_default();
+            .map_or_default(|n| format!("; did you mean `{n}`?"));
         warn(d, &format!("unknown field `{k}` is ignored{near}"));
         extra.push((k.to_owned(), d.value().clone()));
     }
@@ -128,13 +127,13 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
             warn(d, &m);
         }
     }
-    if let Some(d) = pkg.opt("version") {
-        if let Err(e) = crate::semver::Version::parse(&d.string()?) {
-            warn(
-                d,
-                &format!("{e}; `nabi publish` needs one, e.g. `version: \"0.1.0\"`"),
-            );
-        }
+    if let Some(d) = pkg.opt("version")
+        && let Err(e) = crate::semver::Version::parse(&d.string()?)
+    {
+        warn(
+            d,
+            &format!("{e}; `nabi publish` needs one, e.g. `version: \"0.1.0\"`"),
+        );
     }
     if let Some(d) = pkg.opt("nabi_version") {
         crate::pin::nabi_version(&d.string()?).map_err(|e| d.error(&e))?;
@@ -361,8 +360,7 @@ pub(crate) fn chain_lints(
     path: &Path,
     seen: &mut Vec<PathBuf>,
 ) -> Result<Vec<(String, Level)>, String> {
-    let mut out = Vec::new();
-    if let Some(from) = &m.lints_from {
+    let mut out = if let Some(from) = &m.lints_from {
         let err = |what: String| format!("{}: `lints_from: {from:?}`: {what}", path.display());
         let dir = path.parent().unwrap_or_else(|| Path::new(".")).join(from);
         if !dir.is_dir() {
@@ -379,8 +377,10 @@ pub(crate) fn chain_lints(
             return Err(err(format!("cycle: {}", names.join(" -> "))));
         }
         seen.push(real);
-        out = chain_lints(&load(&next)?, &next, seen)?;
-    }
+        chain_lints(&load(&next)?, &next, seen)?
+    } else {
+        Vec::new()
+    };
     out.extend(m.lints.iter().cloned());
     Ok(out)
 }

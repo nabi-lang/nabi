@@ -256,10 +256,8 @@ fn frame(ctx: &dyn Facts, send: &str, sync: Option<&str>, f: &HirFunction) -> Fr
     let mut held: Vec<LocalId> = w.held.into_iter().collect();
     held.sort();
     // The component that makes a type not `key` (`auto_trait_cause`).
-    let cause = |t: Option<&HirTy>, key: &str| {
-        t.map(|t| ctx.auto_trait_cause(t, key, 0))
-            .unwrap_or_default()
-    };
+    let cause =
+        |t: Option<&HirTy>, key: &str| t.map_or_default(|t| ctx.auto_trait_cause(t, key, 0));
     let view = |l: LocalId| {
         ty_of(l).filter(|t| is_stream_view(ctx, t)).map(|t| {
             format!(
@@ -276,13 +274,13 @@ fn frame(ctx: &dyn Facts, send: &str, sync: Option<&str>, f: &HirFunction) -> Fr
         Found::Capture(l) => format!(
             "it captures `{}: {}`, which is not `Send`{}",
             name(l),
-            ty_of(l).map(|t| ctx.ty_name(t)).unwrap_or_default(),
+            ty_of(l).map_or_default(|t| ctx.ty_name(t)),
             cause(ty_of(l), send)
         ),
         Found::Held(l) => format!(
             "it holds `{}: {}`, which is not `Send`{}, across an `await`",
             name(l),
-            ty_of(l).map(|t| ctx.ty_name(t)).unwrap_or_default(),
+            ty_of(l).map_or_default(|t| ctx.ty_name(t)),
             cause(ty_of(l), send)
         ),
         Found::Temp(t) => format!(
@@ -319,8 +317,8 @@ fn frame(ctx: &dyn Facts, send: &str, sync: Option<&str>, f: &HirFunction) -> Fr
             "it captures `{}: {}`, which is not `Sync`{} (the spawner keeps its \
              copy)",
             name(l),
-            ty_of(l).map(|t| ctx.ty_name(t)).unwrap_or_default(),
-            sync.map(|k| cause(ty_of(l), k)).unwrap_or_default()
+            ty_of(l).map_or_default(|t| ctx.ty_name(t)),
+            sync.map_or_default(|k| cause(ty_of(l), k))
         )
     });
     (why, why_shared, why_cell, held)
@@ -492,10 +490,11 @@ impl Walk<'_> {
                         }
                         prior.clear();
                     }
-                    if let Child::E(x) = c {
-                        if operands && self.found.is_none() {
-                            prior.push(&x.ty);
-                        }
+                    if let Child::E(x) = c
+                        && operands
+                        && self.found.is_none()
+                    {
+                        prior.push(&x.ty);
                     }
                 }
             }
@@ -573,10 +572,10 @@ impl Flow<'_> {
         let e = self.nodes.entry(n.clone()).or_default();
         let before = e.len();
         e.extend(s.iter().copied());
-        if e.len() > before {
-            if let Some(r) = self.readers.get(&n) {
-                self.dirty.extend(r.iter().copied());
-            }
+        if e.len() > before
+            && let Some(r) = self.readers.get(&n)
+        {
+            self.dirty.extend(r.iter().copied());
         }
     }
 
@@ -635,11 +634,7 @@ impl Flow<'_> {
         for s in &b.stmts {
             self.stmt(s);
         }
-        let mut r = b
-            .trailing
-            .as_ref()
-            .map(|t| self.expr(t))
-            .unwrap_or_default();
+        let mut r = b.trailing.as_ref().map_or_default(|t| self.expr(t));
         if labelled {
             r.extend(self.breaks.pop().unwrap_or_default());
         }
@@ -883,8 +878,7 @@ impl Flow<'_> {
                 let params: Vec<LocalId> = self
                     .all
                     .get(body_fn)
-                    .map(|f| f.params.iter().map(|p| p.local).collect())
-                    .unwrap_or_default();
+                    .map_or_default(|f| f.params.iter().map(|p| p.local).collect());
                 for (p, v) in params.iter().zip(&vals) {
                     self.add(Node::Local(*body_fn, *p), v);
                 }
@@ -1068,11 +1062,15 @@ pub fn each_child<'e>(e: &'e HirExpr, out: &mut dyn FnMut(Child<'e>)) {
         | K::ArrayInit { elements: args, .. } => args.iter().for_each(|a| out(Child::E(a))),
         K::CallIndirect { callee, args, .. } => {
             out(Child::E(callee));
-            args.iter().for_each(|a| out(Child::E(a)));
+            for a in args {
+                out(Child::E(a));
+            }
         }
         K::CallClosure { closure, args, .. } => {
             out(Child::E(closure));
-            args.iter().for_each(|a| out(Child::E(a)));
+            for a in args {
+                out(Child::E(a));
+            }
         }
         K::If {
             cond,
@@ -1114,7 +1112,9 @@ pub fn each_child<'e>(e: &'e HirExpr, out: &mut dyn FnMut(Child<'e>)) {
         } => {
             out(Child::E(buf));
             out(Child::E(index));
-            args.iter().for_each(|a| out(Child::E(a)));
+            for a in args {
+                out(Child::E(a));
+            }
         }
         K::ArrayIndex { array, index, .. } => {
             out(Child::E(array));

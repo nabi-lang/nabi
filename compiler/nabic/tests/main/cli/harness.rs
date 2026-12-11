@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::cli::*;
+use std::fmt::Write as _;
 
 #[test]
 fn lib_package_builds_archive_and_runs_tests() {
@@ -539,7 +540,9 @@ fn test_coverage() {
             match l.strip_prefix("SF:").map(|p| p.replace('\\', "/")) {
                 Some(p) if p.ends_with("/src/lib.nabi") => shown.push_str("SF:LIB\n"),
                 Some(p) if p.ends_with("/src/main.nabi") => shown.push_str("SF:MAIN\n"),
-                _ => shown.push_str(&format!("{l}\n")),
+                _ => {
+                    let _ = writeln!(shown, "{l}");
+                }
             }
         }
         assert_eq!(shown, expect, "{opt:?}\n{lcov}");

@@ -166,16 +166,22 @@ fn emitted_code_follows_the_runtime_abi() {
 /// Every C symbol the runtime defines is `nabi_`-prefixed.
 #[test]
 fn runtime_symbols_carry_the_nabi_prefix() {
-    if cfg!(windows) || Command::new("nm").arg("--version").output().is_err() {
+    let Some(version) = Command::new("nm").arg("--version").output().ok() else {
+        eprintln!("skipped: no nm");
+        return;
+    };
+    if cfg!(windows) {
         eprintln!("skipped: no nm");
         return;
     }
     let env = crate::common::setup();
-    let out = Command::new("nm")
-        .arg("-g")
-        .arg(&env.nabir)
-        .output()
-        .unwrap();
+    let mut nm = Command::new("nm");
+    // llvm-nm (macOS, FreeBSD) reads the bitcode core's objects embed;
+    // one older than rustc's LLVM rejects it. The symbol tables suffice.
+    if text(&version.stdout).contains("llvm-nm") {
+        nm.arg("--no-llvm-bc");
+    }
+    let out = nm.arg("-g").arg(&env.nabir).output().unwrap();
     assert_exit(&out, 0);
     let listing = text(&out.stdout);
     let defined: std::collections::BTreeSet<&str> = listing
@@ -190,11 +196,41 @@ fn runtime_symbols_carry_the_nabi_prefix() {
                 .unwrap_or(s)
         })
         .collect();
+    // The C math compiler_builtins defines where a C library may not
+    // (C23's, and the `f16` / `f128` forms).
+    let libm = |s: &str| {
+        let base = ["f128", "f16", "f"]
+            .iter()
+            .find_map(|x| s.strip_suffix(x))
+            .unwrap_or(s);
+        [
+            "ceil",
+            "copysign",
+            "fabs",
+            "fdim",
+            "floor",
+            "fma",
+            "fmax",
+            "fmaximum",
+            "fmaximum_num",
+            "fmin",
+            "fminimum",
+            "fminimum_num",
+            "fmod",
+            "rint",
+            "round",
+            "roundeven",
+            "sqrt",
+            "trunc",
+        ]
+        .contains(&base)
+    };
     let toolchain = |s: &str| {
         // Rust-mangled and reserved `_` names, compiler builtins.
         ["_", "rust_", "anon.", "ltmp", "atomic_", "."]
             .iter()
             .any(|p| s.starts_with(p))
+            || libm(s)
     };
     let foreign: Vec<&&str> = defined
         .iter()

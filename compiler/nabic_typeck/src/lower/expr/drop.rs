@@ -5,6 +5,8 @@ use crate::lower::expr::*;
 
 /// `x.drop()` is banned for `Drop::drop`; the `using` desugar's
 /// `x.#drop()` requires `Drop`.
+// Err is the error expression that stands in for the call.
+#[allow(clippy::result_large_err)]
 pub(crate) fn drop_method<'m>(
     ctx: &LowerCtx<'_>,
     recv_ty: &HirTy,
@@ -384,10 +386,10 @@ pub(crate) fn lower_transfer(
                 );
             }
         };
-        if transfer_needs(ctx, &t, 0) {
-            if let Some(def) = ctx.env.generic_fn(copy) {
-                return call_generic(ctx, def, None, None, args, copy, span);
-            }
+        if transfer_needs(ctx, &t, 0)
+            && let Some(def) = ctx.env.generic_fn(copy)
+        {
+            return call_generic(ctx, def, None, None, args, copy, span);
         }
         let x = lower_expected(ctx, x, t.clone());
         return coerce(ctx, &t, x, &|| format!("the value of `{name}`"));

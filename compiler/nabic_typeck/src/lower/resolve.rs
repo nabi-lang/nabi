@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
 use nabic_diagnostic::Code;
+use std::fmt::Write as _;
 
 /// The module path of `module::path::name` (`""` at the package root).
 pub fn module_of(name: &str) -> String {
@@ -106,10 +107,10 @@ pub(crate) fn resolve_name(
     // A lone `pkg` / `sup` is an ordinary name (`fn sup()`); as
     // a path root it needs something after it.
     let rooted = root_path(segments, module).filter(|_| segments.len() > 1);
-    if segments.first() == Some(&"sup") {
-        if let Some(p) = rooted {
-            return Ok(Some(p.join("::")).filter(|k| (set.exists)(k)));
-        }
+    if segments.first() == Some(&"sup")
+        && let Some(p) = rooted
+    {
+        return Ok(Some(p.join("::")).filter(|k| (set.exists)(k)));
     }
     let absolute = rooted.is_some();
     let resolved: Vec<String> =
@@ -293,15 +294,14 @@ pub fn root_path(segments: &[&str], module: &str) -> Option<Vec<String>> {
     // The root package's own `std` / `core` / `bare` modules live apart
     // from the library's (a lone `pkg::std` is an item, not the module).
     let path = out.len() > 1;
-    if let Some(first) = out.first_mut().filter(|_| path) {
-        if nabic_core::TIERS.contains(&first.as_str())
-            && package_of(module).is_empty()
-            && segments[0]
-                .strip_prefix(nabic_parser::PKG_ROOT)
-                .is_none_or(str::is_empty)
-        {
-            first.push(SHADOW);
-        }
+    if let Some(first) = out.first_mut().filter(|_| path)
+        && nabic_core::TIERS.contains(&first.as_str())
+        && package_of(module).is_empty()
+        && segments[0]
+            .strip_prefix(nabic_parser::PKG_ROOT)
+            .is_none_or(str::is_empty)
+    {
+        first.push(SHADOW);
     }
     Some(out)
 }
@@ -801,10 +801,10 @@ pub(crate) fn substitute_params(ty: &mut HirTy, params: &HashMap<String, HirTy>)
     let rec = |t: &mut HirTy| substitute_params(t, params);
     match ty {
         HirTy::Path(parts) => {
-            if parts.len() == 1 {
-                if let Some(replacement) = params.get(&parts[0]) {
-                    *ty = replacement.clone();
-                }
+            if parts.len() == 1
+                && let Some(replacement) = params.get(&parts[0])
+            {
+                *ty = replacement.clone();
             }
         }
         HirTy::Sum(parts) => {
@@ -866,8 +866,9 @@ pub(crate) fn instance(
         }
     }
     let mut open = Vec::new();
-    args.iter()
-        .for_each(|a| collect::collect_unknown_paths(a, &mut open));
+    for a in &args {
+        collect::collect_unknown_paths(a, &mut open);
+    }
     if !open.is_empty() || (args.contains(&HirTy::Unknown) && !misfit_pad) {
         return None;
     }
@@ -902,10 +903,10 @@ pub(crate) fn resolve_ty_with_structs(
                 module: p.origin.as_deref().unwrap_or(sc.module),
                 ..sc
             };
-            if let ([seg], Some(params)) = (p.segments.as_slice(), params) {
-                if let Some(t) = params.get(&seg.name).filter(|_| seg.generics.is_empty()) {
-                    return t.clone();
-                }
+            if let ([seg], Some(params)) = (p.segments.as_slice(), params)
+                && let Some(t) = params.get(&seg.name).filter(|_| seg.generics.is_empty())
+            {
+                return t.clone();
             }
             let prim = resolve_ty(ty);
             if matches!(prim, HirTy::Prim(_)) {
@@ -985,8 +986,9 @@ pub(crate) fn resolve_ty_with_structs(
             if !generics.is_empty() || defs.bare_instance(&full) {
                 let args: Vec<HirTy> = generics.iter().map(rec).collect();
                 let mut open = Vec::new();
-                args.iter()
-                    .for_each(|a| collect::collect_unknown_paths(a, &mut open));
+                for a in &args {
+                    collect::collect_unknown_paths(a, &mut open);
+                }
                 return instance(defs, &full, args, sc, ty.span).unwrap_or_else(|| {
                     if let Some(a) = open.into_iter().find(|a| a != "_") {
                         sc.names
@@ -1161,19 +1163,24 @@ pub(crate) fn instance_mangle(t: &HirTy) -> String {
         match t {
             HirTy::Fn(args, ret, b) => {
                 if *b != crate::FnBounds::default() {
-                    out.push_str(&format!(
+                    let _ = write!(
+                        out,
                         "_B{}{}{}{}",
                         b.auto.join("+"),
                         if b.unsafe_fn { "u" } else { "" },
                         if b.c_abi { "c" } else { "" },
                         if b.stdcall { "s" } else { "" }
-                    ));
+                    );
                 }
-                args.iter().for_each(|a| bounds(a, out));
+                for a in args {
+                    bounds(a, out);
+                }
                 bounds(ret, out);
             }
             HirTy::Closure { args, ret, env, .. } => {
-                args.iter().for_each(|a| bounds(a, out));
+                for a in args {
+                    bounds(a, out);
+                }
                 bounds(ret, out);
                 bounds(env, out);
             }

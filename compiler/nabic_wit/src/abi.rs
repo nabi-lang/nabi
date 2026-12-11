@@ -129,10 +129,10 @@ pub fn align(r: &Resolve, t: &Type) -> u32 {
             if let Some(n) = flag_count(r, t) {
                 return flags_size(n).max(1);
             }
-            if let Type::Id(id) = t {
-                if let TypeKind::Alias(a) = &r.types[r.dealias(*id)].kind {
-                    return align(r, a);
-                }
+            if let Type::Id(id) = t
+                && let TypeKind::Alias(a) = &r.types[r.dealias(*id)].kind
+            {
+                return align(r, a);
             }
             4
         }
@@ -168,10 +168,10 @@ pub fn size(r: &Resolve, t: &Type) -> u32 {
             if let Some(n) = flag_count(r, t) {
                 return flags_size(n);
             }
-            if let Type::Id(id) = t {
-                if let TypeKind::Alias(a) = &r.types[r.dealias(*id)].kind {
-                    return size(r, a);
-                }
+            if let Type::Id(id) = t
+                && let TypeKind::Alias(a) = &r.types[r.dealias(*id)].kind
+            {
+                return size(r, a);
             }
             4
         }
@@ -227,10 +227,10 @@ pub fn flatten(r: &Resolve, t: &Type) -> Vec<Flat> {
             if let Some(n) = flag_count(r, t) {
                 return vec![Flat::I32; n.div_ceil(32)];
             }
-            if let Type::Id(id) = t {
-                if let TypeKind::Alias(a) = &r.types[r.dealias(*id)].kind {
-                    return flatten(r, a);
-                }
+            if let Type::Id(id) = t
+                && let TypeKind::Alias(a) = &r.types[r.dealias(*id)].kind
+            {
+                return flatten(r, a);
             }
             vec![Flat::I32]
         }

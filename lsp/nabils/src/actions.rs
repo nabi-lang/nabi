@@ -54,11 +54,11 @@ pub(crate) fn code_actions(uri: &str, doc: &Doc, context: &Json, at: &Json) -> V
     let mut impls = Vec::new();
     for (j, d) in chosen(diags, context, at) {
         let span = d.primary.as_ref().map(|l| l.span);
-        if !impls.contains(&span) {
-            if let Some(a) = crate::members::stubs(&b, &program.items, any, diags, d) {
-                impls.push(span);
-                out.push(a);
-            }
+        if !impls.contains(&span)
+            && let Some(a) = crate::members::stubs(&b, &program.items, any, diags, d)
+        {
+            impls.push(span);
+            out.push(a);
         }
         out.extend(crate::derive::derive(&b, &program.items, j, d));
     }

@@ -245,16 +245,15 @@ impl Parser<'_> {
         }
         // `fucn main`, `retrun x`: an identifier that reads as a
         // misspelled keyword, followed by another word.
-        if let Some(TokenKind::Ident(word)) = self.prev_kind() {
-            if matches!(found, TokenKind::Ident(_)) {
-                if let Some(k) = keyword_hint(word).map(|k| format!("did you mean `{k}`?")) {
-                    let at = self.prev_span().unwrap_or(here);
-                    return d
-                        .with_span(here, "")
-                        .with_secondary(at, "not a keyword")
-                        .with_help(k);
-                }
-            }
+        if let Some(TokenKind::Ident(word)) = self.prev_kind()
+            && matches!(found, TokenKind::Ident(_))
+            && let Some(k) = keyword_hint(word).map(|k| format!("did you mean `{k}`?"))
+        {
+            let at = self.prev_span().unwrap_or(here);
+            return d
+                .with_span(here, "")
+                .with_secondary(at, "not a keyword")
+                .with_help(k);
         }
         d.with_span(here, "")
     }
@@ -276,10 +275,11 @@ impl Parser<'_> {
     /// `span` widened to the end of the previous token: a compound
     /// expression covers all its tokens.
     pub(crate) fn to_prev(&self, mut span: Span) -> Span {
-        if let Some(p) = self.prev_span() {
-            if p.file == span.file && p.end > span.end {
-                span.end = p.end;
-            }
+        if let Some(p) = self.prev_span()
+            && p.file == span.file
+            && p.end > span.end
+        {
+            span.end = p.end;
         }
         span
     }

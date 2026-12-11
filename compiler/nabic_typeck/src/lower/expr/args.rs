@@ -796,6 +796,8 @@ pub(crate) fn list_item(ctx: &mut LowerCtx<'_>, e: &Expr) -> CallArg {
 }
 
 /// One trailing argument of a variadic `...T` call.
+// Short-lived, so the large variant is held whole.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum VarPart<'e> {
     Arg(&'e Expr),
     /// `..x`: a tuple's fields, or a `List` / `Slice` / array's elements.
@@ -1076,7 +1078,7 @@ pub(crate) fn sig_of_def(callee: &str, def: &FnDef) -> String {
     let params = def.params.iter().map(|p| {
         let t =
             p.ty.as_ref()
-                .map_or("_".to_owned(), nabic_ast::print::print_ty);
+                .map_or_else(|| "_".to_owned(), nabic_ast::print::print_ty);
         let t = if p.variadic { format!("...{t}") } else { t };
         (p.name.as_str(), t)
     });

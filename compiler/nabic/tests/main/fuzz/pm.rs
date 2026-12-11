@@ -60,10 +60,10 @@ fn escapes(dir: &Path, real: &Path) -> Option<String> {
             if std::fs::canonicalize(&p).is_ok_and(|r| !r.starts_with(real)) {
                 return Some("a link resolves outside the unpack directory".into());
             }
-        } else if meta.is_dir() {
-            if let Some(e) = escapes(&p, real) {
-                return Some(e);
-            }
+        } else if meta.is_dir()
+            && let Some(e) = escapes(&p, real)
+        {
+            return Some(e);
         }
     }
     None

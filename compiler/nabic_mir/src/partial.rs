@@ -146,16 +146,16 @@ pub fn part_stores(b: &BasicBlock) -> HashMap<usize, PartStore> {
                     field,
                     value,
                 }) = known.get(v)
+                    && *b == val(&vals, buf)
+                    && *i == val(&vals, index)
                 {
-                    if *b == val(&vals, buf) && *i == val(&vals, index) {
-                        out.insert(
-                            at,
-                            PartStore {
-                                field: *field,
-                                value: value.clone(),
-                            },
-                        );
-                    }
+                    out.insert(
+                        at,
+                        PartStore {
+                            field: *field,
+                            value: value.clone(),
+                        },
+                    );
                 }
                 known.clear();
             }

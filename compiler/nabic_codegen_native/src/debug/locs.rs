@@ -24,7 +24,7 @@ pub enum Place {
     /// A wasm local: its index.
     Local(u32),
     /// Byte pieces in order, `(size, where)`; `None`: not available.
-    Pieces(Vec<(u32, Option<Place>)>),
+    Pieces(Vec<(u32, Option<Self>)>),
 }
 
 /// `[start, end)` code offsets of a function and where a variable is
@@ -321,7 +321,7 @@ impl<'f> Track<'f> {
         let mut cuts: Vec<u32> = vec![0, end];
         cuts.extend(from);
         for o in only.iter().flatten() {
-            cuts.extend([o.0, o.1]);
+            cuts.extend(<[_; 2]>::from(*o));
         }
         for p in &parts {
             for r in &p.2 {

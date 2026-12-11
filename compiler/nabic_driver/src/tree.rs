@@ -71,29 +71,28 @@ pub(crate) fn collect_module_tree(
     mut keep: Option<&mut Vec<SourceFile>>,
     files: &mut SourceMap,
 ) -> Vec<nabic_ast::Stmt> {
-    let parsed = match PARSED.with(|p| p.borrow_mut().remove(body_path)) {
-        Some(p) => p,
+    let parsed = if let Some(p) = PARSED.with(|p| p.borrow_mut().remove(body_path)) {
+        p
+    } else {
         // A file the pre-pass did not see (its result was cached).
-        None => {
-            let read = preloaded.map_or_else(|| read_source(body_path), |s| Ok(s.to_owned()));
-            let source = match read {
-                Ok(s) => s,
-                Err(e) => {
-                    diags.push(NabiDiagnostic::error(
-                        Code::MODULE_FILE,
-                        nabic_diagnostic::Span::DUMMY,
-                        format!("cannot read module file {}: {e}", body_path.display()),
-                    ));
-                    return Vec::new();
-                }
-            };
-            let file = body_path.display().to_string();
-            // Every span parsed from here on knows its file (diagnostic locations).
-            let file_id = files.add(file.clone(), source.clone());
-            let (program, d) = parse_file(&source, file, file_id, ext, metas);
-            let keeping = keep.is_some();
-            settle(body_path, file_id, program, d, metas, keeping)
-        }
+        let read = preloaded.map_or_else(|| read_source(body_path), |s| Ok(s.to_owned()));
+        let source = match read {
+            Ok(s) => s,
+            Err(e) => {
+                diags.push(NabiDiagnostic::error(
+                    Code::MODULE_FILE,
+                    nabic_diagnostic::Span::DUMMY,
+                    format!("cannot read module file {}: {e}", body_path.display()),
+                ));
+                return Vec::new();
+            }
+        };
+        let file = body_path.display().to_string();
+        // Every span parsed from here on knows its file (diagnostic locations).
+        let file_id = files.add(file.clone(), source.clone());
+        let (program, d) = parse_file(&source, file, file_id, ext, metas);
+        let keeping = keep.is_some();
+        settle(body_path, file_id, program, d, metas, keeping)
     };
     let Parsed {
         items,

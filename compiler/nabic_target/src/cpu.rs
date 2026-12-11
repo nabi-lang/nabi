@@ -221,7 +221,7 @@ pub struct Features(Vec<&'static str>);
 impl Features {
     #[must_use]
     pub fn has(&self, f: &str) -> bool {
-        self.0.iter().any(|x| *x == f)
+        self.0.contains(&f)
     }
 
     fn on(&mut self, t: Table, f: &str) {
@@ -284,8 +284,7 @@ pub fn known_cpu(arch: &str, cpu: &str) -> Result<(), String> {
     }
     let names: Vec<&str> = cpus.iter().map(|(n, _)| *n).collect();
     let near = nabic_core::suggest::suggest(cpu, names.iter().copied())
-        .map(|s| format!("did you mean `{s}`? "))
-        .unwrap_or_default();
+        .map_or_default(|s| format!("did you mean `{s}`? "));
     Err(format!(
         "-C target-cpu: unknown {arch} CPU `{cpu}`; {near}the known ones: {}, or `native`",
         names.join(", ")

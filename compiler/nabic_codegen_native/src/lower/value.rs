@@ -42,10 +42,10 @@ impl FnLower<'_, '_> {
                         self.zero_val(ty)
                     };
                 };
-                if let (MirTy::Prim(a), MirTy::Prim(b)) = (&from, ty) {
-                    if prim_class(*a, self.pw()) != prim_class(*b, self.pw()) {
-                        return self.cast(Val::S(V::M(m), cc::prim_k(*a, self.pw())), &from, ty);
-                    }
+                if let (MirTy::Prim(a), MirTy::Prim(b)) = (&from, ty)
+                    && prim_class(*a, self.pw()) != prim_class(*b, self.pw())
+                {
+                    return self.cast(Val::S(V::M(m), cc::prim_k(*a, self.pw())), &from, ty);
                 }
                 match cc::scalar_k(&from, self.c.t) {
                     Some(k) => Val::S(V::M(m), k),

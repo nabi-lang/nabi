@@ -307,7 +307,7 @@ pub(crate) fn var_locals(
         let mut cuts = vec![0, end];
         for &k in &mine {
             for x in &held[k] {
-                cuts.extend([x.0, x.1]);
+                cuts.extend(<[_; 2]>::from(*x));
             }
         }
         cuts.sort_unstable();

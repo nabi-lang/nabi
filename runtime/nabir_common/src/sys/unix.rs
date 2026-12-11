@@ -203,7 +203,7 @@ impl Cond {
         ts.tv_sec = (at / 1_000_000_000) as _;
         ts.tv_nsec = (at % 1_000_000_000) as _;
         // SAFETY: caller holds `lock`; valid timespec.
-        unsafe { libc::pthread_cond_timedwait(self.0.get(), lock.0.get(), &ts) };
+        unsafe { libc::pthread_cond_timedwait(self.0.get(), lock.0.get(), &raw const ts) };
     }
 
     pub fn broadcast(&self) {
@@ -218,7 +218,7 @@ fn clock_ns(clock: libc::clockid_t) -> i64 {
     // padding fields).
     let mut ts: libc::timespec = unsafe { core::mem::zeroed() };
     // SAFETY: valid out-pointer.
-    unsafe { libc::clock_gettime(clock, &mut ts) };
+    unsafe { libc::clock_gettime(clock, &raw mut ts) };
     ts.tv_sec as i64 * 1_000_000_000 + ts.tv_nsec as i64
 }
 
@@ -465,7 +465,7 @@ pub fn alloc_aligned(size: usize, align: usize) -> *mut u8 {
     }
     let mut p: *mut libc::c_void = core::ptr::null_mut();
     // SAFETY: valid out-pointer; `align` is a power of two > 16.
-    if unsafe { libc::posix_memalign(&mut p, align, size) } != 0 {
+    if unsafe { libc::posix_memalign(&raw mut p, align, size) } != 0 {
         return core::ptr::null_mut();
     }
     p.cast()
@@ -491,7 +491,7 @@ pub fn spawn_detached(f: extern "C" fn()) -> bool {
     // SAFETY: plain pthread calls.
     unsafe {
         let mut t: libc::pthread_t = core::mem::zeroed();
-        if libc::pthread_create(&mut t, core::ptr::null(), start, f as *mut libc::c_void) != 0 {
+        if libc::pthread_create(&raw mut t, core::ptr::null(), start, f as *mut libc::c_void) != 0 {
             return false;
         }
         libc::pthread_detach(t);

@@ -81,10 +81,11 @@ pub unsafe extern "C" fn nabi_os_open(dir: i32, path: NabiStr, how: *const u8) -
     if how.directory && !is_dir(hd.0) {
         return -win::ERROR_DIRECTORY;
     }
-    if how.disposition == 1 && e == win::ERROR_ALREADY_EXISTS {
-        if let Err(e) = truncate_existing(hd.0, how.attrs) {
-            return e;
-        }
+    if how.disposition == 1
+        && e == win::ERROR_ALREADY_EXISTS
+        && let Err(e) = truncate_existing(hd.0, how.attrs)
+    {
+        return e;
     }
     let raw = hd.0;
     core::mem::forget(hd);
@@ -285,7 +286,7 @@ pub extern "C" fn nabi_os_poll_read(fd1: i32, fd2: i32) -> i32 {
                 ptr::null_mut(),
                 0,
                 ptr::null_mut(),
-                &mut avail,
+                &raw mut avail,
                 ptr::null_mut(),
             )
         };
@@ -315,7 +316,13 @@ pub extern "C" fn nabi_os_poll_read(fd1: i32, fd2: i32) -> i32 {
                     // I/O driver's port (`aio::iocp`).
                     ovs[i].hEvent = owned[i] | 1;
                     let mut n = 0;
-                    let ok = win::ReadFile(h(fd), (&raw mut dummy).cast(), 0, &mut n, &mut ovs[i]);
+                    let ok = win::ReadFile(
+                        h(fd),
+                        (&raw mut dummy).cast(),
+                        0,
+                        &raw mut n,
+                        &raw mut ovs[i],
+                    );
                     if ok == 0 && errno() == win::ERROR_IO_PENDING {
                         pending[i] = true;
                         events[k] = owned[i];
@@ -332,8 +339,8 @@ pub extern "C" fn nabi_os_poll_read(fd1: i32, fd2: i32) -> i32 {
                     }
                     if pending[i] {
                         let mut n = 0;
-                        win::CancelIoEx(h(fd), &mut ovs[i]);
-                        win::GetOverlappedResult(h(fd), &mut ovs[i], &mut n, 1);
+                        win::CancelIoEx(h(fd), &raw mut ovs[i]);
+                        win::GetOverlappedResult(h(fd), &raw mut ovs[i], &raw mut n, 1);
                     }
                     win::CloseHandle(owned[i]);
                 }
@@ -357,7 +364,7 @@ fn access_of(hd: HANDLE) -> u32 {
     // SAFETY: zeroed status block; a 4-byte FileAccessInformation (8).
     let s = unsafe {
         let mut iosb: win::IO_STATUS_BLOCK = zeroed();
-        win::NtQueryInformationFile(hd, &mut iosb, (&raw mut access).cast(), 4, 8)
+        win::NtQueryInformationFile(hd, &raw mut iosb, (&raw mut access).cast(), 4, 8)
     };
     if s < 0 { 0 } else { access }
 }
@@ -404,7 +411,7 @@ pub extern "C" fn nabi_os_ftruncate(fd: i32, len: u64) -> i32 {
 pub extern "C" fn nabi_os_lseek(fd: i32, off: i64, whence: i32) -> i64 {
     let mut at = 0;
     // SAFETY: valid out-pointer.
-    if unsafe { win::SetFilePointerEx(h(fd), off, &mut at, whence.clamp(0, 2) as DWORD) } == 0 {
+    if unsafe { win::SetFilePointerEx(h(fd), off, &raw mut at, whence.clamp(0, 2) as DWORD) } == 0 {
         return i64::from(fail());
     }
     at
@@ -420,7 +427,15 @@ pub extern "C" fn nabi_os_dup(fd: i32) -> i32 {
     // SAFETY: duplicates within this process.
     let ok = unsafe {
         let me = win::GetCurrentProcess();
-        win::DuplicateHandle(me, h(fd), me, &mut out, 0, 0, win::DUPLICATE_SAME_ACCESS)
+        win::DuplicateHandle(
+            me,
+            h(fd),
+            me,
+            &raw mut out,
+            0,
+            0,
+            win::DUPLICATE_SAME_ACCESS,
+        )
     };
     if ok == 0 { fail() } else { out as i32 }
 }
@@ -507,7 +522,7 @@ pub(crate) fn granularity() -> usize {
     // SAFETY: zeroed info is a valid out-buffer.
     let mut si: win::SYSTEM_INFO = unsafe { zeroed() };
     // SAFETY: valid out-pointer.
-    unsafe { win::GetSystemInfo(&mut si) };
+    unsafe { win::GetSystemInfo(&raw mut si) };
     let g = si.dwAllocationGranularity as usize;
     G.store(g, Ordering::Relaxed);
     g
@@ -625,7 +640,7 @@ pub extern "C" fn nabi_os_flock(fd: i32, op: i32) -> i32 {
     // SAFETY: zeroed OVERLAPPED = offset 0; the handle is synchronous.
     let mut ov: win::OVERLAPPED = unsafe { zeroed() };
     // SAFETY: as above; unlocking an unlocked range just fails.
-    unsafe { win::UnlockFileEx(hd, 0, u32::MAX, u32::MAX, &mut ov) };
+    unsafe { win::UnlockFileEx(hd, 0, u32::MAX, u32::MAX, &raw mut ov) };
     if op & 8 != 0 {
         return 1;
     }
@@ -637,7 +652,8 @@ pub extern "C" fn nabi_os_flock(fd: i32, op: i32) -> i32 {
         flags |= win::LOCKFILE_FAIL_IMMEDIATELY;
     }
     // SAFETY: as above.
-    let (ok, e) = native(|| unsafe { win::LockFileEx(hd, flags, 0, u32::MAX, u32::MAX, &mut ov) });
+    let (ok, e) =
+        native(|| unsafe { win::LockFileEx(hd, flags, 0, u32::MAX, u32::MAX, &raw mut ov) });
     match (ok, e) {
         (0, win::ERROR_LOCK_VIOLATION) if op & 4 != 0 => 0,
         (0, e) => -e,

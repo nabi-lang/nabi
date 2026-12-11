@@ -35,6 +35,7 @@ use crate::manifest::{self, Dep, Features, GitRef, Manifest, Source};
 use crate::semver::{Req, Version};
 use nabi_toolchain::net::{curl_flags, https_or_local};
 use nabic_nabion::{Decoder, Doc, Kind, Value};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1247,11 +1248,15 @@ fn send(url: &str, token: Option<&str>, body: Option<&str>) -> Result<(u16, Stri
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut config = String::new();
     if let Some(t) = token {
-        config += &format!("header = {}\n", q(&format!("Authorization: Bearer {t}")));
+        let _ = writeln!(
+            config,
+            "header = {}",
+            q(&format!("Authorization: Bearer {t}"))
+        );
     }
     if let Some(b) = body {
         config += "header = \"Content-Type: application/nabion; charset=utf-8\"\n";
-        config += &format!("data-raw = {}\n", q(b));
+        let _ = writeln!(config, "data-raw = {}", q(b));
     }
     let mut child = Command::new("curl")
         .arg("-sS")
@@ -1573,7 +1578,10 @@ mod tests {
     #[test]
     fn sources_replace() {
         let home = nabic_core::tmp::test_dir("sources");
-        assert!(sources(&home).unwrap().is_empty());
+        assert_eq!(
+            sources(&home).unwrap(),
+            [] as [(std::string::String, std::string::String); 0]
+        );
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
             home.join("sources.nabion"),

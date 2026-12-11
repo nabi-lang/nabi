@@ -578,7 +578,7 @@ fn listing_shows_labels_targets_and_relocations() {
         labels: Vec::new(),
         relocs: &[],
     };
-    assert!(a.lines(&l).is_empty());
+    assert_eq!(a.lines(&l), [] as [(u32, std::string::String); 0]);
     let mut obj = crate::obj::Obj::new(false, true, false);
     obj.ppc64 = true;
     let toc = obj.sym(".TOC.");

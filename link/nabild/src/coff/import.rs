@@ -802,10 +802,10 @@ fn replace(s: &str, from: &str, to: &str) -> Result<String, String> {
     if let Some(p) = s.find(from) {
         return Ok(format!("{}{to}{}", &s[..p], &s[p + from.len()..]));
     }
-    if let (Some(f), Some(t)) = (from.strip_prefix('_'), to.strip_prefix('_')) {
-        if let Some(p) = s.find(f) {
-            return Ok(format!("{}{t}{}", &s[..p], &s[p + f.len()..]));
-        }
+    if let (Some(f), Some(t)) = (from.strip_prefix('_'), to.strip_prefix('_'))
+        && let Some(p) = s.find(f)
+    {
+        return Ok(format!("{}{t}{}", &s[..p], &s[p + f.len()..]));
     }
     Err(format!("{s}: replacing '{from}' with '{to}' failed"))
 }

@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::parser::meta::*;
+use std::fmt::Write as _;
 
 /// A meta name `find_meta` resolved; short-lived, so the block is held
 /// whole.
@@ -244,7 +245,7 @@ impl Parser<'_> {
             } else {
                 format!("{q}::{name}")
             };
-            help.push_str(&format!(", or add `use {import};`"));
+            let _ = write!(help, ", or add `use {import};`");
         }
         let owner = match forms.as_slice() {
             [q] => format!("package `{q}`'s {}", kind_word(kind)),
@@ -371,11 +372,10 @@ impl Parser<'_> {
                             "write `use dep::{name}!;`, where `dep` is the package that defines it"
                         )),
                     );
-                } else if !self.meta.is_empty() {
-                    if let Some(MetaUse::Def(d)) = self.find_meta(MetaKind::Macro, &path, name, at)
-                    {
-                        self.meta_visible(&d, at);
-                    }
+                } else if !self.meta.is_empty()
+                    && let Some(MetaUse::Def(d)) = self.find_meta(MetaKind::Macro, &path, name, at)
+                {
+                    self.meta_visible(&d, at);
                 }
                 None
             }
@@ -490,13 +490,14 @@ impl Parser<'_> {
             return Some(None);
         }
         let mut words = attr_words(&ma);
-        let mut attr_keys = None;
-        if ma.name() == "impl_derive_attribute" {
-            if let Some((attr, keys)) = keyed_attr(&ma) {
-                words.push(attr);
-                attr_keys = Some(keys);
-            }
-        }
+        let attr_keys = if ma.name() == "impl_derive_attribute"
+            && let Some((attr, keys)) = keyed_attr(&ma)
+        {
+            words.push(attr);
+            Some(keys)
+        } else {
+            None
+        };
         let arity = if ma.name() == "impl_derive_attribute" {
             2
         } else {
@@ -657,6 +658,8 @@ impl Parser<'_> {
         fn named(fs: &[nabic_ast::NamedField]) -> impl Iterator<Item = &Attribute> {
             fs.iter().flat_map(|f| f.attrs.iter())
         }
+        // Grows by the fields' and variants' attributes below.
+        #[allow(clippy::needless_collect)]
         let mut attrs: Vec<&Attribute> = item.attrs().iter().collect();
         match item {
             Item::Struct(s) => match &s.kind {

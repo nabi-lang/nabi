@@ -205,24 +205,21 @@ fn session(g: &Global, pre: &[String], rest: &[String], keys: &Keys, first: bool
             Some(Key::Restart) => return End::Restart("as asked (`r`)".to_owned()),
             None => {}
         }
-        if !exited {
-            if let Some(st) = prog.exited() {
-                let code = st.code();
-                exited = true;
-                drain(&mut ch, &mut pending, &mut plan);
-                if code == Some(LOAD_FAILED) && pending.is_empty() {
-                    ui::status(
-                        "Stopped",
-                        "the program did not load; fix it and save, or press `r`",
-                    );
-                } else {
-                    let how =
-                        code.map_or_else(|| "by a signal".to_owned(), |c| format!("with {c}"));
-                    ui::status(
-                        "Exited",
-                        &format!("{how}; save a file or press `r` to run it again, `q` to quit"),
-                    );
-                }
+        if !exited && let Some(st) = prog.exited() {
+            let code = st.code();
+            exited = true;
+            drain(&mut ch, &mut pending, &mut plan);
+            if code == Some(LOAD_FAILED) && pending.is_empty() {
+                ui::status(
+                    "Stopped",
+                    "the program did not load; fix it and save, or press `r`",
+                );
+            } else {
+                let how = code.map_or_else(|| "by a signal".to_owned(), |c| format!("with {c}"));
+                ui::status(
+                    "Exited",
+                    &format!("{how}; save a file or press `r` to run it again, `q` to quit"),
+                );
             }
         }
         drain(&mut ch, &mut pending, &mut plan);
@@ -336,12 +333,11 @@ fn drain(ch: &mut Channel, pending: &mut VecDeque<Load>, plan: &mut Plan) {
         if let Reply::Waiting(_) = r {
             pending[at].waiting = true;
         }
-        if r.last() {
-            if let Some(l) = pending.remove(at) {
-                if let Reply::Applied(_) = r {
-                    plan.hot[l.pkg].live = Some(l.n);
-                }
-            }
+        if r.last()
+            && let Some(l) = pending.remove(at)
+            && let Reply::Applied(_) = r
+        {
+            plan.hot[l.pkg].live = Some(l.n);
         }
     }
 }
@@ -519,12 +515,11 @@ mod sys {
 
         /// Whether the program is connected (accepting it if it waits).
         pub(super) fn connect(&mut self) -> bool {
-            if self.stream.is_none() {
-                if let Ok((s, _)) = self.listener.accept() {
-                    if s.set_nonblocking(true).is_ok() {
-                        self.stream = Some(s);
-                    }
-                }
+            if self.stream.is_none()
+                && let Ok((s, _)) = self.listener.accept()
+                && s.set_nonblocking(true).is_ok()
+            {
+                self.stream = Some(s);
             }
             self.stream.is_some()
         }
@@ -722,10 +717,10 @@ mod tests {
         let mut ch = Channel::open(&dir).unwrap();
         // Queued until the program connects.
         ch.send("load /a.dylib").unwrap();
-        assert!(ch.lines().is_empty());
+        assert_eq!(ch.lines(), [] as [std::string::String; 0]);
         let mut peer = std::os::unix::net::UnixStream::connect(&ch.endpoint).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        assert!(ch.lines().is_empty());
+        assert_eq!(ch.lines(), [] as [std::string::String; 0]);
         let mut line = String::new();
         BufReader::new(peer.try_clone().unwrap())
             .read_line(&mut line)

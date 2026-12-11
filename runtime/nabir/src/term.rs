@@ -181,7 +181,7 @@ unsafe fn enter(saved: &mut State) -> i32 {
     let input = sys::handle(0);
     let mut m = 0;
     // SAFETY: any handle value is accepted; valid out-pointer.
-    if unsafe { win::GetConsoleMode(input, &mut m) } == 0 {
+    if unsafe { win::GetConsoleMode(input, &raw mut m) } == 0 {
         return -crate::os::errno();
     }
     let raw =
@@ -196,7 +196,7 @@ unsafe fn enter(saved: &mut State) -> i32 {
     let output = sys::handle(1);
     let mut o = 0;
     // SAFETY: as above.
-    if unsafe { win::GetConsoleMode(output, &mut o) } != 0
+    if unsafe { win::GetConsoleMode(output, &raw mut o) } != 0
         // SAFETY: a console handle.
         && unsafe {
             win::SetConsoleMode(output, o | win::ENABLE_VIRTUAL_TERMINAL_PROCESSING)
@@ -224,7 +224,7 @@ fn size(fd: i32) -> i64 {
     // SAFETY: an all-zero structure is plain data.
     let mut info: win::CONSOLE_SCREEN_BUFFER_INFO = unsafe { core::mem::zeroed() };
     // SAFETY: valid out-pointer; any handle value is accepted.
-    if unsafe { win::GetConsoleScreenBufferInfo(sys::handle(fd), &mut info) } == 0 {
+    if unsafe { win::GetConsoleScreenBufferInfo(sys::handle(fd), &raw mut info) } == 0 {
         return -i64::from(crate::os::errno());
     }
     let w = &info.srWindow;

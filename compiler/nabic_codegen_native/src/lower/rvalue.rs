@@ -78,10 +78,10 @@ impl FnLower<'_, '_> {
                     .zip(&sig.params)
                     .map(|(a, ty)| self.val(a, ty))
                     .collect();
-                if let Some(op) = sig.simd {
-                    if self.simd_call(op, &sig.params, &sig.ret, &vals, dst) {
-                        return;
-                    }
+                if let Some(op) = sig.simd
+                    && self.simd_call(op, &sig.params, &sig.ret, &vals, dst)
+                {
+                    return;
                 }
                 if sig.nosp {
                     self.call_rt("nabi_nosp_enter", &[], None);
@@ -186,24 +186,24 @@ impl FnLower<'_, '_> {
                     self.push(Inst::Zero { dst: d, size: all });
                     return;
                 }
-                if nabi_by_ref(&ty, t) {
-                    if let Some(bytes) = const_bytes(elements, elem_ty, t) {
-                        let sym = self.c.obj.bytes(&bytes);
-                        let w = self.word();
-                        let p = self.tmp_k(w);
-                        self.push(Inst::Sym {
-                            dst: p,
-                            sym,
-                            got: false,
-                        });
-                        let Mem::Frame(s, _) = p else { unreachable!() };
-                        self.push(Inst::Copy {
-                            dst: d,
-                            src: Mem::Ind(s, 0),
-                            size: all,
-                        });
-                        return;
-                    }
+                if nabi_by_ref(&ty, t)
+                    && let Some(bytes) = const_bytes(elements, elem_ty, t)
+                {
+                    let sym = self.c.obj.bytes(&bytes);
+                    let w = self.word();
+                    let p = self.tmp_k(w);
+                    self.push(Inst::Sym {
+                        dst: p,
+                        sym,
+                        got: false,
+                    });
+                    let Mem::Frame(s, _) = p else { unreachable!() };
+                    self.push(Inst::Copy {
+                        dst: d,
+                        src: Mem::Ind(s, 0),
+                        size: all,
+                    });
+                    return;
                 }
                 for (i, e) in elements.iter().enumerate() {
                     let v = self.val(e, elem_ty);
@@ -435,17 +435,16 @@ impl FnLower<'_, '_> {
             }
             RValue::AddrOf(l) => {
                 let Some(d) = dst else { return };
-                match self.local_mem(*l) {
-                    Some(m) => self.push(Inst::Addr { dst: d, src: m }),
+                if let Some(m) = self.local_mem(*l) {
+                    self.push(Inst::Addr { dst: d, src: m });
+                } else {
                     // A `()` local has no storage: any aligned address does.
-                    None => {
-                        let w = self.word();
-                        self.push(Inst::Mov {
-                            k: w,
-                            dst: d,
-                            src: V::I(1),
-                        });
-                    }
+                    let w = self.word();
+                    self.push(Inst::Mov {
+                        k: w,
+                        dst: d,
+                        src: V::I(1),
+                    });
                 }
             }
             RValue::SizeOf { ty, align } => {

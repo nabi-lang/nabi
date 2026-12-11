@@ -372,17 +372,15 @@ pub fn emit(obj: &mut Obj, f: &Func) {
         // `esp` is `ebp - 12 - frame`.
         let below = (frame + SAVED - 4) as i32;
         let off = |s: u32| e.slot_off[s as usize] as i32 - below;
-        let locs = track
-            .map(|t| {
-                t.finish(
-                    &e.ra,
-                    (&e.skipped, &[]),
-                    (e.a.pos() as u32, 4),
-                    &off,
-                    &debug_reg,
-                )
-            })
-            .unwrap_or_default();
+        let locs = track.map_or_default(|t| {
+            t.finish(
+                &e.ra,
+                (&e.skipped, &[]),
+                (e.a.pos() as u32, 4),
+                &off,
+                &debug_reg,
+            )
+        });
         let debug = f.debug.as_ref().map(|d| {
             let offs = d
                 .vars
@@ -827,7 +825,7 @@ mod tests {
     #[test]
     fn short_forms() {
         assert_eq!(bytes(|e| e.mov(EAX, ECX)), [0x8b, 0xc1]);
-        assert!(bytes(|e| e.mov(EAX, EAX)).is_empty());
+        assert_eq!(bytes(|e| e.mov(EAX, EAX)), [] as [u8; 0]);
         assert_eq!(bytes(|e| e.mov_imm(ECX, 0)), [0x31, 0xc9]);
         assert_eq!(
             bytes(|e| e.alu_imm(Alu::Sub, gr(ESP), 20)),

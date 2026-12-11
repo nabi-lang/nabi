@@ -185,19 +185,18 @@ impl AstVisitor for Locals {
         if (e.span.start as usize..=e.span.end as usize).contains(&self.off) {
             self.around = self.in_scope();
         }
-        if let ExprKind::Path(p) = &e.kind {
-            if let [seg] = p.segments.as_slice() {
-                if (e.span.start as usize..=e.span.end as usize).contains(&self.off) {
-                    let hit = self
-                        .scopes
-                        .iter()
-                        .rev()
-                        .flat_map(|s| s.iter().rev())
-                        .find(|(n, _)| *n == seg.name);
-                    if let Some((_, span)) = hit {
-                        self.found = Some(*span);
-                    }
-                }
+        if let ExprKind::Path(p) = &e.kind
+            && let [seg] = p.segments.as_slice()
+            && (e.span.start as usize..=e.span.end as usize).contains(&self.off)
+        {
+            let hit = self
+                .scopes
+                .iter()
+                .rev()
+                .flat_map(|s| s.iter().rev())
+                .find(|(n, _)| *n == seg.name);
+            if let Some((_, span)) = hit {
+                self.found = Some(*span);
             }
         }
     }

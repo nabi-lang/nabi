@@ -11,7 +11,7 @@ use nabic_ir_common::{FunctionId, LocalId, MONO_MARK};
 const MAX_COPIES: usize = 8;
 
 /// A function value `{code, env}` (`ty::fat_fn`).
-fn is_fn_value(ty: &MirTy) -> bool {
+const fn is_fn_value(ty: &MirTy) -> bool {
     matches!(ty, MirTy::Tuple(ps) if matches!(ps.as_slice(), [MirTy::Fn(..), MirTy::GcRef]))
 }
 
@@ -181,20 +181,18 @@ pub fn closures(
             let param = copy.params[p];
             // Its code: `g`.
             for s in copy.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
-                if let Statement::Assign { rvalue, .. } = s {
-                    if let RValue::FieldRead {
+                if let Statement::Assign { rvalue, .. } = s
+                    && let RValue::FieldRead {
                         target: Operand::Copy(t),
                         index: 0,
                         field_ty,
                     } = rvalue
-                    {
-                        if *t == param {
-                            *rvalue = RValue::FnAddr {
-                                callee: g,
-                                fn_ty: field_ty.clone(),
-                            };
-                        }
-                    }
+                    && *t == param
+                {
+                    *rvalue = RValue::FnAddr {
+                        callee: g,
+                        fn_ty: field_ty.clone(),
+                    };
                 }
             }
             functions.push(copy);

@@ -9,6 +9,7 @@ use crate::unicode::{
     mixed_script, normalize_ident, skeleton,
 };
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
+use std::fmt::Write as _;
 
 /// `i128` / `u128` lex as suffixes so HIR can say what to write instead.
 pub const INT_SUFFIXES: &[&str] = &[
@@ -1244,7 +1245,7 @@ impl<'src> Lexer<'src> {
         let all = latin && twins.iter().all(|(_, t)| t.is_some());
         let mut msg = format!("identifier `{name}` mixes Cyrillic with Latin or Greek letters");
         if let Some((c, Some(t))) = twins.first().filter(|_| all) {
-            msg.push_str(&format!(": {} looks like Latin `{t}`", describe(*c)));
+            let _ = write!(msg, ": {} looks like Latin `{t}`", describe(*c));
         }
         let mut d = NabiDiagnostic::warning(Code::LINT, span, msg)
             .with_file(self.file.clone())
@@ -1677,12 +1678,13 @@ impl<'src> Lexer<'src> {
                             "char literal must contain exactly one code point",
                         );
                         // `'hello'` (Python, JS): text is a string.
-                        if first.is_some() && prefix.is_none() {
-                            if let Some(d) = self.diagnostics.pop() {
-                                self.diagnostics.push(d.with_help(format!(
-                                    "a string uses double quotes: `\"{body}\"`"
-                                )));
-                            }
+                        if first.is_some()
+                            && prefix.is_none()
+                            && let Some(d) = self.diagnostics.pop()
+                        {
+                            self.diagnostics.push(
+                                d.with_help(format!("a string uses double quotes: `\"{body}\"`")),
+                            );
                         }
                     }
                 }

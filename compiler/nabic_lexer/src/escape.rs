@@ -3,6 +3,8 @@
 //! decode with the same functions.
 
 /// Which literal the body belongs to.
+use std::fmt::Write as _;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EscapeMode {
     /// `"..."` - `\xHH` is ASCII only; `\` + newline continues the line.
@@ -113,7 +115,7 @@ pub fn escape_bytes(bytes: &[u8]) -> String {
         if b.is_ascii_graphic() && b != b'\\' && b != b'"' || b == b' ' {
             out.push(char::from(b));
         } else {
-            out.push_str(&format!("\\x{b:02X}"));
+            let _ = write!(out, "\\x{b:02X}");
         }
     }
     out

@@ -440,12 +440,13 @@ impl<'h> Walk<'_, 'h> {
                 dest: k.cloned(),
             });
             self.cur.clone_from(&head);
-            let mut exit = Cur::default();
-            if let Some(c) = cond {
+            let exit = if let Some(c) = cond {
                 let (yes, no) = self.test(c);
                 self.cur = yes;
-                exit = no;
-            }
+                no
+            } else {
+                Cur::default()
+            };
             self.forget(&fresh);
             self.block(body);
             let f = self.frames.pop().expect("loop frame");
@@ -486,12 +487,11 @@ impl<'h> Walk<'_, 'h> {
         }
         // The release the lowering adds for an affine value (`if #own
         // { drop }`) runs only while it still owns the value.
-        if let HirExprKind::If { cond, .. } = &e.kind {
-            if let HirExprKind::Local(l) = cond.kind {
-                if self.local_name(l).is_some_and(|n| n.starts_with("#own")) {
-                    return;
-                }
-            }
+        if let HirExprKind::If { cond, .. } = &e.kind
+            && let HirExprKind::Local(l) = cond.kind
+            && self.local_name(l).is_some_and(|n| n.starts_with("#own"))
+        {
+            return;
         }
         let returning = std::mem::take(&mut self.returning);
         match &e.kind {
@@ -608,14 +608,14 @@ impl<'h> Walk<'_, 'h> {
                     } else {
                         s
                     };
-                    if !s.gives.is_empty() {
-                        if let Some(f) = self.c.fns.get(callee) {
-                            let n = shown_fn(self.c, f);
-                            self.c
-                                .callees
-                                .borrow_mut()
-                                .insert((e.span.file, e.span.start), n);
-                        }
+                    if !s.gives.is_empty()
+                        && let Some(f) = self.c.fns.get(callee)
+                    {
+                        let n = shown_fn(self.c, f);
+                        self.c
+                            .callees
+                            .borrow_mut()
+                            .insert((e.span.file, e.span.start), n);
                     }
                     self.apply(&s, &args, e, true, takes);
                     if literal {
@@ -628,10 +628,10 @@ impl<'h> Walk<'_, 'h> {
                 if self.c.par.contains(callee) {
                     self.par_result(*callee, &args, e);
                 }
-                if self.c.clears.contains(callee) {
-                    if let Some(p) = args.first().and_then(|a| place(a)) {
-                        self.cleared(&p);
-                    }
+                if self.c.clears.contains(callee)
+                    && let Some(p) = args.first().and_then(|a| place(a))
+                {
+                    self.cleared(&p);
                 }
             }
             HirExprKind::CallIndirect { callee, args, .. } => {

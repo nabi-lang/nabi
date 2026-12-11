@@ -261,12 +261,11 @@ impl FnLower<'_, '_> {
                 } => erased_stores.push(*b),
                 _ => {}
             }
-            if !exited {
-                if let Statement::Assign { rvalue, .. } = s {
-                    if let Some(x) = load_base(rvalue) {
-                        deref.insert(x);
-                    }
-                }
+            if !exited
+                && let Statement::Assign { rvalue, .. } = s
+                && let Some(x) = load_base(rvalue)
+            {
+                deref.insert(x);
             }
         }
         let mut distinct: Vec<(LocalId, LocalId)> = Vec::new();
@@ -505,10 +504,10 @@ impl FnLower<'_, '_> {
         for it in &items {
             match *it {
                 Item::S(s) => {
-                    if let Statement::Assign { target, .. } = s {
-                        if skipped.contains(target) {
-                            continue;
-                        }
+                    if let Statement::Assign { target, .. } = s
+                        && skipped.contains(target)
+                    {
+                        continue;
                     }
                     bl.stmt(s, &reductions).ok()?;
                 }

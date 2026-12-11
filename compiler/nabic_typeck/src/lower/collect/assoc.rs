@@ -83,10 +83,10 @@ pub(crate) fn trait_param_args_from(
             matches!(&d.kind, AstTyKind::Path(p)
                 if p.segments.len() == 1 && p.segments[0].name == "Self")
         });
-        if i < given || is_self {
-            if let Some(a) = args.get_mut(name) {
-                stamp(a, module, &params);
-            }
+        if (i < given || is_self)
+            && let Some(a) = args.get_mut(name)
+        {
+            stamp(a, module, &params);
         }
     }
     args
@@ -292,7 +292,9 @@ pub(crate) fn add_self_assoc_sigs(program: &mut Program) {
                             subst_assoc_ty(t, &assoc);
                         }
                         if let nabic_ast::ThrowsKind::Typed(ts) = &mut d.throws {
-                            ts.iter_mut().for_each(|t| subst_assoc_ty(t, &assoc));
+                            for t in ts.iter_mut() {
+                                subst_assoc_ty(t, &assoc);
+                            }
                         }
                         let mut names: Vec<String> = assoc.keys().cloned().collect();
                         names.sort_unstable();
@@ -602,10 +604,10 @@ pub(crate) fn impl_param_types(
         }
     }
     for (ii, mi, pi, ty) in fills {
-        if let Item::Impl(i) = &mut program.items[ii] {
-            if let AstImplItem::Method(d) = &mut i.items[mi] {
-                d.params[pi].ty = Some(ty);
-            }
+        if let Item::Impl(i) = &mut program.items[ii]
+            && let AstImplItem::Method(d) = &mut i.items[mi]
+        {
+            d.params[pi].ty = Some(ty);
         }
     }
 }
@@ -743,7 +745,9 @@ pub(crate) fn subst_assoc_sig(def: &mut FnDef, assoc: &HashMap<String, Ty>) {
         subst_assoc_ty(t, assoc);
     }
     if let nabic_ast::ThrowsKind::Typed(ts) = &mut def.throws {
-        ts.iter_mut().for_each(|t| subst_assoc_ty(t, assoc));
+        for t in ts.iter_mut() {
+            subst_assoc_ty(t, assoc);
+        }
     }
     // Bounds and defaults too: `fn chain<J: IntoIterator<Item = Item>>`,
     // `fn collect<C = List<Item>>`.
@@ -752,7 +756,9 @@ pub(crate) fn subst_assoc_sig(def: &mut FnDef, assoc: &HashMap<String, Ty>) {
             bounds, default, ..
         } = gp
         {
-            bounds.iter_mut().for_each(|b| subst_assoc_ty(b, assoc));
+            for b in bounds.iter_mut() {
+                subst_assoc_ty(b, assoc);
+            }
             if let Some(d) = default {
                 subst_assoc_ty(d, assoc);
             }
@@ -781,16 +787,16 @@ pub(crate) fn subst_assoc_ty(ty: &mut Ty, assoc: &HashMap<String, Ty>) {
             }
             // `Item::IntoIter` -> `List<T>::IntoIter` (a projection on
             // the impl's type).
-            if let [s, x] = p.segments.as_slice() {
-                if let (true, Some(AstTyKind::Path(ap))) = (
+            if let [s, x] = p.segments.as_slice()
+                && let (true, Some(AstTyKind::Path(ap))) = (
                     s.generics.is_empty() && x.generics.is_empty(),
                     assoc.get(&s.name).map(|t| &t.kind),
-                ) {
-                    let mut segs = ap.segments.clone();
-                    segs.push(x.clone());
-                    p.segments = segs;
-                    return;
-                }
+                )
+            {
+                let mut segs = ap.segments.clone();
+                segs.push(x.clone());
+                p.segments = segs;
+                return;
             }
             for s in &mut p.segments {
                 for g in &mut s.generics {
@@ -846,7 +852,9 @@ pub(crate) fn subst_assoc_ty(ty: &mut Ty, assoc: &HashMap<String, Ty>) {
             }
         }
         AstTyKind::Fn(args, ret, _) => {
-            args.iter_mut().for_each(|t| subst_assoc_ty(t, assoc));
+            for t in args.iter_mut() {
+                subst_assoc_ty(t, assoc);
+            }
             subst_assoc_ty(ret, assoc);
         }
         AstTyKind::Throws { ok, err } => {

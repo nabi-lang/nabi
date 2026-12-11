@@ -282,10 +282,10 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             rel: r.rel,
         })
         .collect();
-    if f.track {
-        if let Some(m) = &e.marks {
-            e.lines = rows_at(&f.rows, m);
-        }
+    if f.track
+        && let Some(m) = &e.marks
+    {
+        e.lines = rows_at(&f.rows, m);
     }
     let sym = f.sym;
     let lines = e
@@ -301,19 +301,15 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             .collect();
         (d.clone(), offs)
     });
-    let locs = e
-        .marks
-        .take()
-        .map(|m| {
-            var_locals(
-                f,
-                (&e.regs, &sizes),
-                (&e.slot_off, &live),
-                &m,
-                (e.a.pos() as u32, shift),
-            )
-        })
-        .unwrap_or_default();
+    let locs = e.marks.take().map_or_default(|m| {
+        var_locals(
+            f,
+            (&e.regs, &sizes),
+            (&e.slot_off, &live),
+            &m,
+            (e.a.pos() as u32, shift),
+        )
+    });
     let fp = e.fp;
     let o = e.obj;
     o.fns.push(crate::obj::FnRange {

@@ -121,7 +121,7 @@ impl<const N: usize> Buf<N> {
         self.b[self.len] = 0;
     }
 
-    fn truncate(&mut self, len: usize) {
+    const fn truncate(&mut self, len: usize) {
         self.len = len;
         self.b[len] = 0;
     }
@@ -285,7 +285,7 @@ fn add_why(s: &[u8]) {
         let w = WHY_BUF.get();
         let at = (*w).1;
         let n = s.len().min(WHY - at);
-        (*w).0[at..at + n].copy_from_slice(&s[..n]);
+        (&mut (*w).0)[at..at + n].copy_from_slice(&s[..n]);
         (*w).1 = at + n;
     }
 }
@@ -300,7 +300,7 @@ fn why() -> &'static [u8] {
     // SAFETY: as `add_why`.
     unsafe {
         let w = WHY_BUF.get();
-        &(*w).0[..(*w).1]
+        &(&(*w).0)[..(*w).1]
     }
 }
 
@@ -345,7 +345,7 @@ struct Sym {
     name: *mut u8,
     now: *mut u8,
     addr: *mut u8,
-    next: *mut Sym,
+    next: *mut Self,
 }
 
 const NSYMS: usize = 4096;

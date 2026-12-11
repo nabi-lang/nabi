@@ -26,7 +26,7 @@ impl Arm {
         self.s[i * w..(i + n) * w].fill(true);
     }
 
-    pub(crate) fn stack(&mut self, size: u32, align: u32) -> u32 {
+    pub(crate) const fn stack(&mut self, size: u32, align: u32) -> u32 {
         self.stack = self.stack.next_multiple_of(align);
         self.stack += size;
         self.stack - size

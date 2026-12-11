@@ -88,17 +88,17 @@ pub enum Value {
     Char(u32),
     Str(Rc<str>),
     None,
-    Tuple(Vec<Value>),
-    Array(Vec<Value>),
-    Struct(StructId, Vec<Value>),
-    Enum(EnumId, u32, Vec<Value>),
-    Sum(u32, Option<Box<Value>>),
+    Tuple(Vec<Self>),
+    Array(Vec<Self>),
+    Struct(StructId, Vec<Self>),
+    Enum(EnumId, u32, Vec<Self>),
+    Sum(u32, Option<Box<Self>>),
     /// A `GcBuf`: shared, mutable; never embedded.
-    Buf(Rc<RefCell<Vec<Value>>>),
+    Buf(Rc<RefCell<Vec<Self>>>),
     Fn(FunctionId),
-    Closure(FunctionId, Box<Value>),
+    Closure(FunctionId, Box<Self>),
     /// A union's storage: the value last written; reads reinterpret it.
-    Union(Box<Value>),
+    Union(Box<Self>),
 }
 
 /// Why evaluation stopped: an error, or a control transfer in flight.
@@ -292,11 +292,11 @@ impl<'b> Interp<'b> {
 
     /// A string result pays for its bytes.
     fn charge(&mut self, v: R<Value>, span: Span) -> R<Value> {
-        if let Ok(Value::Str(s)) = &v {
-            if s.len() >= STR_STEP {
-                self.steps += (s.len() / STR_STEP) as u64;
-                self.step(span)?;
-            }
+        if let Ok(Value::Str(s)) = &v
+            && s.len() >= STR_STEP
+        {
+            self.steps += (s.len() / STR_STEP) as u64;
+            self.step(span)?;
         }
         v
     }
@@ -508,10 +508,10 @@ impl<'b> Interp<'b> {
                     if !self.pattern(&arm.pat, &v, f, span)? {
                         continue;
                     }
-                    if let Some(g) = &arm.guard {
-                        if !self.cond(g, f)? {
-                            continue;
-                        }
+                    if let Some(g) = &arm.guard
+                        && !self.cond(g, f)?
+                    {
+                        continue;
                     }
                     return self.expr(&arm.body, f);
                 }

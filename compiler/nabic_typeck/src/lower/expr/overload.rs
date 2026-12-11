@@ -112,11 +112,12 @@ pub(crate) fn qpath_call(
             format!("`{display}`: not a trait after `as`"),
         );
     };
-    if method == "drop" && key == ctx.lang("drop_method") {
-        if let Some(e) = direct_drop_error(ctx, span) {
-            discard_args(ctx, args);
-            return e;
-        }
+    if method == "drop"
+        && key == ctx.lang("drop_method")
+        && let Some(e) = direct_drop_error(ctx, span)
+    {
+        discard_args(ctx, args);
+        return e;
     }
     let (recv, rest) = match args.split_first() {
         Some((a @ (CallArg::Positional(e) | CallArg::Ref(e)), rest)) => {
@@ -358,18 +359,18 @@ pub(crate) fn path_call_via_impls(
         return Some(poison(span));
     }
     // `T::default()` for a `T | none` sum is `none`.
-    if let (HirTy::Sum(vs), "default", []) = (&t, method, args) {
-        if let Some(i) = vs.iter().position(HirTy::is_none) {
-            return Some(HirExpr {
-                kind: HirExprKind::SumWrap {
-                    sum_ty: t.clone(),
-                    variant_index: u32::try_from(i).expect("variant overflow"),
-                    value: None,
-                },
-                ty: t.clone(),
-                span,
-            });
-        }
+    if let (HirTy::Sum(vs), "default", []) = (&t, method, args)
+        && let Some(i) = vs.iter().position(HirTy::is_none)
+    {
+        return Some(HirExpr {
+            kind: HirExprKind::SumWrap {
+                sum_ty: t.clone(),
+                variant_index: u32::try_from(i).expect("variant overflow"),
+                value: None,
+            },
+            ty: t.clone(),
+            span,
+        });
     }
     // `T::from_str(s)` under `T: FromStr` is the bound's method, not an
     // inherent one of the same name (`int::from_str(s, radix)`).

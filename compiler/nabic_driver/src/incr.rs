@@ -317,7 +317,7 @@ impl Incr {
 
 /// Library stages and pre-pass stores unused this long go when another
 /// is written.
-const LIBRARY_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+const LIBRARY_KEPT: std::time::Duration = std::time::Duration::from_hours(24);
 
 /// Folder under `cache_dir` with the library's collected stages, one file
 /// per key, shared by every build of the toolchain.

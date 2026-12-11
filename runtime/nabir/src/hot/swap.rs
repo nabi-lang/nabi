@@ -500,10 +500,10 @@ fn process(h: &mut Hot, l: &mut Load) -> Step {
         ]));
     }
     if ch.affected.is_empty() {
-        if !l.loaded {
-            if let Err(e) = load(h, l) {
-                return refused(e.as_slice());
-            }
+        if !l.loaded
+            && let Err(e) = load(h, l)
+        {
+            return refused(e.as_slice());
         }
         let vs = with_new(h, l.desc);
         world::lock();
@@ -572,7 +572,7 @@ fn process(h: &mut Hot, l: &mut Load) -> Step {
         drop_defaults();
         match r {
             Outcome::Done(objects, _) => return applied(h, l, &ch, objects),
-            Outcome::Blocked if short => continue,
+            Outcome::Blocked if short => {}
             Outcome::Blocked => return Step::Wait(why),
         }
     }
@@ -957,19 +957,19 @@ fn refusal(o: &TypeDesc, n: &TypeDesc) -> Option<MBuf<u8>> {
         return Some(m);
     }
     for f in items(&n.fields) {
-        if let Some(g) = old_field(o, f) {
-            if g.ty.key_hash != f.ty.key_hash {
-                m.extend(b"field `");
-                m.extend(text(&g.name));
-                m.extend(b"` of `");
-                m.extend(text(&n.name));
-                m.extend(b"` changed from `");
-                m.extend(text(&g.ty.name));
-                m.extend(b"` to `");
-                m.extend(text(&f.ty.name));
-                m.extend(b"` while the program runs; give the new field its own name with a default to start it fresh, or restart with `r`");
-                return Some(m);
-            }
+        if let Some(g) = old_field(o, f)
+            && g.ty.key_hash != f.ty.key_hash
+        {
+            m.extend(b"field `");
+            m.extend(text(&g.name));
+            m.extend(b"` of `");
+            m.extend(text(&n.name));
+            m.extend(b"` changed from `");
+            m.extend(text(&g.ty.name));
+            m.extend(b"` to `");
+            m.extend(text(&f.ty.name));
+            m.extend(b"` while the program runs; give the new field its own name with a default to start it fresh, or restart with `r`");
+            return Some(m);
         }
     }
     if n.kind == kind::ENUM {
@@ -1626,7 +1626,7 @@ fn xform(
             let (Some(oe), Some(ne)) = (elem(o), elem(n)) else {
                 return Err(no_desc(n));
             };
-            let count = if oe.size == 0 { 0 } else { o.size / oe.size };
+            let count = o.size.checked_div(oe.size).unwrap_or(0);
             for k in 0..count as usize {
                 // SAFETY: element `k` of both arrays.
                 let (s, d) = unsafe {

@@ -207,15 +207,15 @@ pub(crate) fn build_id(out: &Out<'_>, buf: &mut [u8]) {
     };
     // Two lanes of a multiply-xorshift hash over 8-byte words.
     let (mut a, mut b) = (0x9e37_79b9_7f4a_7c15u64, 0xc2b2_ae3d_27d4_eb4fu64);
-    let mut words = buf.chunks_exact(8);
-    for w in &mut words {
-        let x = u64::from_le_bytes(w.try_into().unwrap());
+    let (words, rest) = buf.as_chunks::<8>();
+    for w in words {
+        let x = u64::from_le_bytes(*w);
         a = (a ^ x).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(31);
         b = (b ^ x.rotate_left(17))
             .wrapping_mul(0xc4ce_b9fe_1a85_ec53)
             .rotate_left(29);
     }
-    for &x in words.remainder() {
+    for &x in rest {
         a = (a ^ u64::from(x)).wrapping_mul(0xff51_afd7_ed55_8ccd);
     }
     let h = (a ^ (b >> 7)).wrapping_mul(0x94d0_49bb_1331_11eb) ^ b;

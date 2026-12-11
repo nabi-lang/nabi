@@ -707,7 +707,7 @@ impl<'p, 't> Parser<'p, 't> {
                 t.loc,
                 &format!(
                     "expected ';' after the declaration of `{}`, found {}",
-                    d.name.map(|n| n.0).unwrap_or_default(),
+                    d.name.map_or_default(|n| n.0),
                     self.describe(t)
                 ),
             ));

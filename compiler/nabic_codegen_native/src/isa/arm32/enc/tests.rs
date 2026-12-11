@@ -498,7 +498,7 @@ fn listing_shows_labels_targets_data_and_relocations() {
         labels: vec![(4, 2)],
         relocs: &relocs,
     };
-    assert!(off.lines(&l).is_empty());
+    assert_eq!(off.lines(&l), [] as [(u32, std::string::String); 0]);
     let lines = a.lines(&l);
     crate::asm::function(&mut obj, &l, &lines, crate::asm::Bytes::Words);
     let want = "

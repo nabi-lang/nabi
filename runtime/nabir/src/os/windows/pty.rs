@@ -49,17 +49,17 @@ impl Pty {
         // SAFETY: valid out-pointers; every handle made is closed on
         // failure.
         unsafe {
-            if win::CreatePipe(&mut h[0], &mut h[1], ptr::null_mut(), 0) == 0 {
+            if win::CreatePipe(&raw mut h[0], &raw mut h[1], ptr::null_mut(), 0) == 0 {
                 return Err(fail());
             }
-            if win::CreatePipe(&mut h[2], &mut h[3], ptr::null_mut(), 0) == 0 {
+            if win::CreatePipe(&raw mut h[2], &raw mut h[3], ptr::null_mut(), 0) == 0 {
                 let e = fail();
                 win::CloseHandle(h[0]);
                 win::CloseHandle(h[1]);
                 return Err(e);
             }
             let mut hpc = 0isize;
-            let r = create(coord(cols, rows), h[0], h[3], 0, &mut hpc);
+            let r = create(coord(cols, rows), h[0], h[3], 0, &raw mut hpc);
             if r < 0 {
                 for x in h {
                     win::CloseHandle(x);
@@ -140,7 +140,15 @@ pub(crate) fn watch(hpc: isize, process: HANDLE) -> i64 {
     // written before it is shared.
     unsafe {
         let me = win::GetCurrentProcess();
-        win::DuplicateHandle(me, process, me, &mut mine, 0, 0, win::DUPLICATE_SAME_ACCESS);
+        win::DuplicateHandle(
+            me,
+            process,
+            me,
+            &raw mut mine,
+            0,
+            0,
+            win::DUPLICATE_SAME_ACCESS,
+        );
         let c = libc::malloc(size_of::<Console>()).cast::<Console>();
         if c.is_null() {
             nabir_common::oom();
@@ -154,7 +162,7 @@ pub(crate) fn watch(hpc: isize, process: HANDLE) -> i64 {
         let mut wait = 0;
         if mine != 0
             && win::RegisterWaitForSingleObject(
-                &mut wait,
+                &raw mut wait,
                 mine,
                 on_exit,
                 c.cast(),

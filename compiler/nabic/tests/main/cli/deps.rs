@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::cli::*;
+use std::fmt::Write as _;
 
 #[test]
 fn extern_dependencies_are_top_level_names() {
@@ -914,9 +915,9 @@ fn check_recursive_value_aliases_quickly() {
     let dir = scratch("check-recursive-aliases");
     let (mut decl, mut copy, mut init) = (String::new(), String::new(), String::new());
     for i in 0..4 {
-        decl += &format!(" f{i}: List<Dict<str, Value>>;");
-        copy += &format!(", f{i}: captured.f{i}");
-        init += &format!(", f{i}: [Dict::new()]");
+        let _ = write!(decl, " f{i}: List<Dict<str, Value>>;");
+        let _ = write!(copy, ", f{i}: captured.f{i}");
+        let _ = write!(init, ", f{i}: [Dict::new()]");
     }
     let pushes = "    for i in 1..items.len() { args.push(eval(items[i], env)); }\n";
     let src = format!(

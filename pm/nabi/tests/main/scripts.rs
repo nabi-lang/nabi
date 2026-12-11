@@ -181,7 +181,7 @@ fn script_executables_are_cached_by_content() {
     assert_eq!((out.as_str(), compiled), ("one\n", true));
     assert!(rel.contains("release"), "{rel}");
     // Unused for a day, an entry goes when another is built.
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 3600);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_hours(48);
     fs::File::options()
         .write(true)
         .open(entry.join("used"))

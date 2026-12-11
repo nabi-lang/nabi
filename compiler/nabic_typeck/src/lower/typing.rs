@@ -60,10 +60,10 @@ impl LowerCtx<'_> {
             }
             nabic_ast::ConstExpr::Literal(_) => return Err(not_int()),
             nabic_ast::ConstExpr::Path(p) => {
-                if let [seg] = p.segments.as_slice() {
-                    if let Some((v, p)) = self.ty_subst.get(&seg.name).and_then(HirTy::as_const) {
-                        return Ok((v, p.filter(|p| matches!(p, PrimTy::Char | PrimTy::Bool))));
-                    }
+                if let [seg] = p.segments.as_slice()
+                    && let Some((v, p)) = self.ty_subst.get(&seg.name).and_then(HirTy::as_const)
+                {
+                    return Ok((v, p.filter(|p| matches!(p, PrimTy::Char | PrimTy::Bool))));
                 }
                 Expr {
                     kind: ExprKind::Path(p.clone()),
@@ -91,10 +91,10 @@ impl LowerCtx<'_> {
                     .map(|c| c.0)
             };
             let names = &self.env.names;
-            if let Some(n) = names.const_int(len, &self.current_module, &param) {
-                if let Ok(n) = u32::try_from(n) {
-                    return Some(n);
-                }
+            if let Some(n) = names.const_int(len, &self.current_module, &param)
+                && let Ok(n) = u32::try_from(n)
+            {
+                return Some(n);
             }
             if !pending {
                 self.env.sink.sig_pass.set(Some(true));
@@ -197,10 +197,11 @@ impl LowerCtx<'_> {
                 let param =
                     matches!(p.segments.as_slice(), [s] if self.ty_subst.contains_key(&s.name));
                 let names = &self.env.names;
-                if !param && !names.some_types.is_empty() {
-                    if let Some(x) = self.some_type_name(p, module) {
-                        return mono::some_type_ty(self, &x);
-                    }
+                if !param
+                    && !names.some_types.is_empty()
+                    && let Some(x) = self.some_type_name(p, module)
+                {
+                    return mono::some_type_ty(self, &x);
                 }
                 let alias = (!param && names.alias_depth.get() < 32)
                     .then(|| names.plain_alias(ty, module, self.here()))
@@ -218,35 +219,33 @@ impl LowerCtx<'_> {
                         return r;
                     }
                 }
-                if let [seg] = p.segments.as_slice() {
-                    if seg.generics.is_empty() {
-                        if let Some(t) = self.ty_subst.get(&seg.name) {
-                            return t.clone();
+                if let [seg] = p.segments.as_slice()
+                    && seg.generics.is_empty()
+                {
+                    if let Some(t) = self.ty_subst.get(&seg.name) {
+                        return t.clone();
+                    }
+                    // `X` in a trait / impl body is `Self::X`.
+                    if self.self_ty.is_some() && self.assoc_names.contains(&seg.name) {
+                        let mut sp = p.clone();
+                        sp.segments.insert(
+                            0,
+                            nabic_ast::PathSegment {
+                                name: "Self".to_owned(),
+                                generics: Vec::new(),
+                            },
+                        );
+                        if let Some(t) = self.projection(&sp) {
+                            return t;
                         }
-                        // `X` in a trait / impl body is `Self::X`.
-                        if self.self_ty.is_some() && self.assoc_names.contains(&seg.name) {
-                            let mut sp = p.clone();
-                            sp.segments.insert(
-                                0,
-                                nabic_ast::PathSegment {
-                                    name: "Self".to_owned(),
-                                    generics: Vec::new(),
-                                },
-                            );
-                            if let Some(t) = self.projection(&sp) {
-                                return t;
-                            }
-                        }
-                        // A `const` item as a const generic argument (`Grid<W, 3>`).
-                        if self.canon_type(&[seg.name.as_str()]).is_none()
-                            && self.resolve_in(&[seg.name.as_str()], false).is_some()
-                        {
-                            if let Ok((v, t)) =
-                                self.eval_const_arg(&nabic_ast::ConstExpr::Path(p.clone()))
-                            {
-                                return HirTy::Const(v, t);
-                            }
-                        }
+                    }
+                    // A `const` item as a const generic argument (`Grid<W, 3>`).
+                    if self.canon_type(&[seg.name.as_str()]).is_none()
+                        && self.resolve_in(&[seg.name.as_str()], false).is_some()
+                        && let Ok((v, t)) =
+                            self.eval_const_arg(&nabic_ast::ConstExpr::Path(p.clone()))
+                    {
+                        return HirTy::Const(v, t);
                     }
                 }
                 if let Some(t) = self.projection(p) {
@@ -272,8 +271,9 @@ impl LowerCtx<'_> {
                             .filter(|s| !s.is_dummy())
                             .unwrap_or_else(|| self.here());
                         let mut leftover = Vec::new();
-                        args.iter()
-                            .for_each(|a| collect_unknown_paths(a, &mut leftover));
+                        for a in &args {
+                            collect_unknown_paths(a, &mut leftover);
+                        }
                         // An inference variable is an argument like any type.
                         leftover.retain(|p| p != "_");
                         let mark = self.env.sink.diagnostics.borrow().len();
@@ -644,10 +644,10 @@ impl LowerCtx<'_> {
             }
         }
         for w in where_clause {
-            if let AstTyKind::Path(p) = &w.ty.kind {
-                if let [seg] = p.segments.as_slice() {
-                    add(&seg.name, &w.bounds);
-                }
+            if let AstTyKind::Path(p) = &w.ty.kind
+                && let [seg] = p.segments.as_slice()
+            {
+                add(&seg.name, &w.bounds);
             }
         }
     }

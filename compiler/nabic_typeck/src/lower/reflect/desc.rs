@@ -324,7 +324,7 @@ fn fill(ctx: &mut LowerCtx<'_>, ty: &HirTy, span: nabic_diagnostic::Span) -> Typ
                         let fa = va.and_then(|a| a.fields.get(i));
                         fields.push(field_desc(ctx, &fname, i, t, FIELD_PUB, fa, span));
                     }
-                    let vattrs = va.map(|a| a.attrs.clone()).unwrap_or_default();
+                    let vattrs = va.map_or_default(|a| a.attrs.clone());
                     let mut vd = VariantDesc {
                         name: v.name.clone(),
                         tag: u32::try_from(v.tag & 0xffff_ffff).unwrap_or(0),

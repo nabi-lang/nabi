@@ -33,7 +33,7 @@ pub const GRACE: Duration = Duration::from_secs(3600);
 const SCRATCH: Duration = Duration::from_secs(3600);
 
 /// The ledger is scanned again at least this often.
-const RESCAN: Duration = Duration::from_secs(24 * 3600);
+const RESCAN: Duration = Duration::from_hours(24);
 
 /// A scan lock older than this is left by a process that died.
 const STALE_LOCK: Duration = Duration::from_secs(600);
@@ -276,9 +276,7 @@ fn evict(dir: &Path, unused: Option<Duration>, max: Option<(u64, u64)>, grace: D
 fn files(dir: &Path) -> Vec<(PathBuf, std::fs::Metadata, bool)> {
     let mut out = Vec::new();
     let list = |p: &Path| -> Vec<std::fs::DirEntry> {
-        std::fs::read_dir(p)
-            .map(|d| d.flatten().collect())
-            .unwrap_or_default()
+        std::fs::read_dir(p).map_or_default(|d| d.flatten().collect())
     };
     let dirs = |p: &Path| -> Vec<PathBuf> {
         list(p)

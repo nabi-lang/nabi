@@ -42,10 +42,11 @@ pub(crate) fn missing_docs(items: &[Item], out: &mut Vec<Finding>) {
         match item {
             Item::Impl(im) if im.trait_path.is_none() => {
                 for ii in &im.items {
-                    if let ImplItem::Method(m) = ii {
-                        if m.vis == Visibility::Pub && !documented(&m.attrs) {
-                            out.push(hit("fn", &m.name, m.span));
-                        }
+                    if let ImplItem::Method(m) = ii
+                        && m.vis == Visibility::Pub
+                        && !documented(&m.attrs)
+                    {
+                        out.push(hit("fn", &m.name, m.span));
                     }
                 }
                 continue;
@@ -72,10 +73,10 @@ pub(crate) fn missing_docs(items: &[Item], out: &mut Vec<Finding>) {
         }
         if let Item::Trait(t) = item {
             for ti in &t.items {
-                if let TraitItem::Method(m) = ti {
-                    if !documented(&m.attrs) {
-                        out.push(hit("fn", &m.name, m.span));
-                    }
+                if let TraitItem::Method(m) = ti
+                    && !documented(&m.attrs)
+                {
+                    out.push(hit("fn", &m.name, m.span));
                 }
             }
         }

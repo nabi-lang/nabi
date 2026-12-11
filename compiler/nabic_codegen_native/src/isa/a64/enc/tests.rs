@@ -669,7 +669,7 @@ fn listing_follows_patches() {
         labels: vec![(8, 3)],
         relocs: &[],
     };
-    assert!(a.lines(&l, false).is_empty());
+    assert_eq!(a.lines(&l, false), [] as [(u32, std::string::String); 0]);
     let mut a = Asm::new(true);
     a.push(b_cond(Cond::NE, 0));
     a.push(cbz(false, R(9), 0));

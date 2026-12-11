@@ -26,10 +26,10 @@ pub(crate) fn mentioned(e: &Expr) -> nabic_core::HashSet<String> {
     struct Names(nabic_core::HashSet<String>);
     impl nabic_hir::walk::AstVisitor for Names {
         fn expr(&mut self, e: &Expr) {
-            if let ExprKind::Path(p) = &e.kind {
-                if let [seg] = p.segments.as_slice() {
-                    self.0.insert(seg.name.clone());
-                }
+            if let ExprKind::Path(p) = &e.kind
+                && let [seg] = p.segments.as_slice()
+            {
+                self.0.insert(seg.name.clone());
             }
         }
     }
@@ -76,10 +76,10 @@ pub(crate) fn narrowings(ctx: &LowerCtx<'_>, cond: &Expr) -> Vec<(String, Narrow
         return vec![(x, Narrow::Some)];
     }
     // `!(x is none)`.
-    if let ExprKind::OpPrefix { op, operand } = &cond.kind {
-        if let Some(x) = none_test(ctx, operand, true).filter(|_| op == "!") {
-            return vec![(x, Narrow::Some)];
-        }
+    if let ExprKind::OpPrefix { op, operand } = &cond.kind
+        && let Some(x) = none_test(ctx, operand, true).filter(|_| op == "!")
+    {
+        return vec![(x, Narrow::Some)];
     }
     match &cond.kind {
         ExprKind::OpInfix { op, lhs, rhs } if op == "&&" => {

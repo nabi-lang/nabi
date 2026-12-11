@@ -18,6 +18,7 @@ use dylib::Dylib;
 use nabic_core::HashMap;
 use object::ObjFile;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -622,10 +623,10 @@ fn fold_code(l: &mut Link, o: &Options, roots: &[Target]) {
         }
     }
     for s in &l.syms.syms {
-        if let Def::Defined { atom, .. } = s.def {
-            if !o.no_exports && !s.private_extern || s.no_dead_strip {
-                taken[atom as usize] = true;
-            }
+        if let Def::Defined { atom, .. } = s.def
+            && (!o.no_exports && !s.private_extern || s.no_dead_strip)
+        {
+            taken[atom as usize] = true;
         }
     }
     // An LSDA keeps its function, as in lld; else the encodings must
@@ -746,13 +747,14 @@ fn check_undefined(l: &Link, o: &Options) -> Result<(), String> {
         } else {
             l.file_name(*fi)
         };
-        msg.push_str(&format!(
+        let _ = write!(
+            msg,
             "undefined symbol: {}\n>>> referenced by {by}",
             l.syms.get(*id).name
-        ));
+        );
     }
     if bad.len() > 20 {
-        msg.push_str(&format!("\n>>> and {} more", bad.len() - 20));
+        let _ = write!(msg, "\n>>> and {} more", bad.len() - 20);
     }
     Err(msg)
 }

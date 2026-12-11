@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::lint::*;
+use std::fmt::Write as _;
 
 /// What kind of code a lint finds. Every lint is in exactly one, and
 /// the group sets its default level.
@@ -402,25 +403,21 @@ pub(crate) const LIBRARY_LEVELS: &[(Level, &str)] = &[(Level::Deny, "missing_doc
 pub fn list() -> String {
     let mut s = String::from("lints by group (default level, release that added it):\n");
     for g in Group::ALL {
-        s.push_str(&format!(
-            "{} ({}): {}\n",
-            g.name(),
-            g.level().name(),
-            g.desc()
-        ));
+        let _ = writeln!(s, "{} ({}): {}", g.name(), g.level().name(), g.desc());
         for l in LINTS.iter().filter(|l| l.group == g) {
-            s.push_str(&format!(
-                "  {:<24} {:<5} {:<6} {}\n",
+            let _ = writeln!(
+                s,
+                "  {:<24} {:<5} {:<6} {}",
                 l.name,
                 l.default.name(),
                 l.since,
                 l.desc
-            ));
+            );
         }
     }
     s.push_str("other groups: all (every lint), warnings (every warning-level lint)");
     for (g, ls) in GROUPS {
-        s.push_str(&format!(", {g} ({})", ls.join(", ")));
+        let _ = write!(s, ", {g} ({})", ls.join(", "));
     }
     s.push('\n');
     s

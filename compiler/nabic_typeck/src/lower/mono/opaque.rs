@@ -238,10 +238,10 @@ pub(crate) struct SomePaths(pub(crate) Vec<String>);
 
 impl crate::walk::AstVisitor for SomePaths {
     fn ty(&mut self, t: &Ty) {
-        if let AstTyKind::Path(p) = &t.kind {
-            if let Some(s) = p.segments.last() {
-                self.0.push(s.name.clone());
-            }
+        if let AstTyKind::Path(p) = &t.kind
+            && let Some(s) = p.segments.last()
+        {
+            self.0.push(s.name.clone());
         }
     }
 }

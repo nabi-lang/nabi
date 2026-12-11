@@ -15,10 +15,11 @@ pub(crate) fn literal_ty(
 ) -> HirTy {
     // A literal meeting an open literal's variable shares it
     // (`[1, 2, 3]`: one element type for the later uses to fix).
-    if let Some(t @ HirTy::Var(_)) = ctx.current_expected() {
-        if active(ctx) && zonk(ctx, t) == HirTy::Prim(prim) {
-            return t.clone();
-        }
+    if let Some(t @ HirTy::Var(_)) = ctx.current_expected()
+        && active(ctx)
+        && zonk(ctx, t) == HirTy::Prim(prim)
+    {
+        return t.clone();
     }
     let sink = &ctx.env.sink;
     let all = sink.lit_open.get().is_some();
@@ -145,10 +146,10 @@ pub(crate) fn open_literals_in(ctx: &LowerCtx<'_>, t: &HirTy, out: &mut Vec<usiz
     let mut rec = |t: &HirTy| open_literals_in(ctx, t, out);
     match t {
         HirTy::Var(_) => {
-            if let Some((v, _)) = open_literal(ctx, t) {
-                if !out.contains(&v) {
-                    out.push(v);
-                }
+            if let Some((v, _)) = open_literal(ctx, t)
+                && !out.contains(&v)
+            {
+                out.push(v);
             }
         }
         HirTy::Struct(id) => ctx.struct_def(*id).generic_args.iter().for_each(rec),

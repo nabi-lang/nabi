@@ -184,18 +184,17 @@ pub(crate) fn no_method_help(
     if let Some(base) = ["FrozenList", "FrozenDict", "FrozenSet"]
         .into_iter()
         .find(|b| shown.starts_with(&format!("{b}<")))
+        && !has(method)
     {
-        if !has(method) {
-            let to = match base {
-                "FrozenList" => "to_list",
-                "FrozenDict" => "to_dict",
-                _ => "to_set",
-            };
-            return format!(
-                "a `{base}` never changes, so other threads can read it without a lock; to \
+        let to = match base {
+            "FrozenList" => "to_list",
+            "FrozenDict" => "to_dict",
+            _ => "to_set",
+        };
+        return format!(
+            "a `{base}` never changes, so other threads can read it without a lock; to \
                  change the elements, make a copy that can: `let ys = {r}.{to}();`"
-            );
-        }
+        );
     }
     if let Some((plain, help)) = twin_help(ctx, ty, method, &format!("{r}.")) {
         if let Some(at) = method_span(ctx, recv.span, span, method) {

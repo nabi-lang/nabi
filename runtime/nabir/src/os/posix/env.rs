@@ -20,7 +20,7 @@ pub extern "C" fn nabi_os_current_exe(buf: *mut u8, off: usize, len: usize) -> i
         let mut raw = [0u8; PATH_MAX + 1];
         let mut size = raw.len() as u32;
         // SAFETY: `raw` is writable for `size` bytes.
-        if unsafe { ns_get_executable_path(raw.as_mut_ptr().cast(), &mut size) } != 0 {
+        if unsafe { ns_get_executable_path(raw.as_mut_ptr().cast(), &raw mut size) } != 0 {
             return -(libc::ENAMETOOLONG as isize);
         }
         // SAFETY: `raw` is NUL-terminated; `path` has PATH_MAX bytes.
@@ -45,7 +45,7 @@ pub extern "C" fn nabi_os_current_exe(buf: *mut u8, off: usize, len: usize) -> i
                 mib.as_ptr(),
                 mib.len() as u32,
                 path.as_mut_ptr().cast(),
-                &mut size,
+                &raw mut size,
                 ptr::null(),
                 0,
             )

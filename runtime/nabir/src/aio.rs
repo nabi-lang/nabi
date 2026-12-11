@@ -42,7 +42,7 @@ pub struct Op {
     pub ov: win::OVERLAPPED,
     /// The live-op table's chain (`iocp`).
     #[cfg(windows)]
-    pub next: *mut Op,
+    pub next: *mut Self,
     /// The handle, for the position update in [`nabi_io_op_take`].
     #[cfg(windows)]
     pub hd: win::HANDLE,

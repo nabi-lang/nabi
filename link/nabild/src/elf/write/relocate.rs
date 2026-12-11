@@ -15,21 +15,21 @@ pub(crate) fn write_atoms(out: &Out<'_>, buf: &mut [u8]) {
         let range = s.off as usize..(s.off + s.size) as usize;
         if s.flags & SHF_EXECINSTR != 0 {
             match l.arch {
-                Arch::X86_64 | Arch::I386 => buf[range.clone()].fill(0x90),
+                Arch::X86_64 | Arch::I386 => buf[range].fill(0x90),
                 Arch::Arm => {
-                    for w in buf[range.clone()].chunks_exact_mut(4) {
+                    for w in buf[range].as_chunks_mut::<4>().0 {
                         w.copy_from_slice(&arm32::NOP.to_le_bytes());
                     }
                 }
                 Arch::Aarch64 => {
-                    for w in buf[range.clone()].chunks_exact_mut(4) {
+                    for w in buf[range].as_chunks_mut::<4>().0 {
                         w.copy_from_slice(&0xd503_201fu32.to_le_bytes());
                     }
                 }
-                Arch::Riscv64 | Arch::Riscv32 => riscv::fill_nops(&mut buf[range.clone()]),
-                Arch::Ppc64 => ppc64::fill_nops(&mut buf[range.clone()]),
+                Arch::Riscv64 | Arch::Riscv32 => riscv::fill_nops(&mut buf[range]),
+                Arch::Ppc64 => ppc64::fill_nops(&mut buf[range]),
                 Arch::S390x => {
-                    for w in buf[range.clone()].chunks_mut(4) {
+                    for w in buf[range].chunks_mut(4) {
                         w.copy_from_slice(&s390x::NOPR.to_be_bytes()[..w.len()]);
                     }
                 }

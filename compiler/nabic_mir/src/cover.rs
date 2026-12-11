@@ -312,7 +312,7 @@ mod tests {
             functions: vec![func(0, 1, FnRole::Plain, vec![at(1, 3)])],
             ..MirModule::default()
         };
-        assert!(instrument(&mut m, |_| true).is_empty());
+        assert_eq!(instrument(&mut m, |_| true), [] as [(u32, u32); 0]);
         assert!(m.statics.is_empty());
     }
 }

@@ -7,6 +7,7 @@ use nabic_ast::{
 };
 use nabic_core::Visibility;
 use nabic_diagnostic::Span;
+use std::fmt::Write as _;
 
 /// What ends a header as written.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -249,7 +250,7 @@ pub(crate) fn fn_sig(f: &FnDef, full: bool) -> String {
             s.push_str(" throws");
         } else {
             let e: Vec<String> = tys.iter().map(ty).collect();
-            s.push_str(&format!(" throws ({})", e.join(" | ")));
+            let _ = write!(s, " throws ({})", e.join(" | "));
         }
     } else if matches!(f.throws, ThrowsKind::Untyped) {
         s.push_str(" throws");

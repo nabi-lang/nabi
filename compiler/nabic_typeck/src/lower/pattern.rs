@@ -7,6 +7,7 @@ pub(crate) use crate::lower::pattern::exhaust::*;
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
 use nabic_diagnostic::Code;
+use std::fmt::Write as _;
 
 pub(crate) fn lower_match(
     ctx: &mut LowerCtx<'_>,
@@ -45,16 +46,15 @@ pub(crate) fn lower_match(
             .flatten()
             .or_else(|| inner_layer_binding(ctx, &arm.pat, &scrut_ty, &arm_h))
             .unwrap_or_else(|| lower_pattern(ctx, &arm.pat, &scrut_ty));
-        if crate::lower::mono::writable_place(ctx, &scrut_h) {
-            if let HirPattern::Binding { local, .. }
+        if crate::lower::mono::writable_place(ctx, &scrut_h)
+            && let HirPattern::Binding { local, .. }
             | HirPattern::At { local, .. }
             | HirPattern::SumVariant {
                 binder: Some(local),
                 ..
             } = &pat
-            {
-                ctx.arm_bound.insert(*local, scrut_h.clone());
-            }
+        {
+            ctx.arm_bound.insert(*local, scrut_h.clone());
         }
         bad_pattern |= ctx.env.sink.diagnostics.borrow()[since..]
             .iter()
@@ -419,17 +419,15 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
         HirTy::AnyTrait(bounds),
         AstPatternKind::Struct { .. } | AstPatternKind::EnumVariant { .. },
     ) = (scrut_ty, &pat.kind)
-    {
-        if let Some(t) = crate::lower::throws::arm_filter(ctx, pat)
+        && let Some(t) = crate::lower::throws::arm_filter(ctx, pat)
             .filter(|t| bounds.iter().all(|b| ctx.implements_trait(t, b, 0)))
-        {
-            return HirPattern::SumMember {
-                sum_ty: scrut_ty.clone(),
-                variant_index: ctx.any_tag(&t),
-                sub: Box::new(lower_pattern_inner(ctx, pat, &t)),
-                payload_ty: t,
-            };
-        }
+    {
+        return HirPattern::SumMember {
+            sum_ty: scrut_ty.clone(),
+            variant_index: ctx.any_tag(&t),
+            sub: Box::new(lower_pattern_inner(ctx, pat, &t)),
+            payload_ty: t,
+        };
     }
     match &pat.kind {
         AstPatternKind::Wildcard => HirPattern::Wildcard,
@@ -496,15 +494,15 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
         }
         AstPatternKind::Literal(AstLit::None) => {
             // `none` against a sum scrutinee -> match the none variant.
-            if let HirTy::Sum(variants) = scrut_ty {
-                if let Some(idx) = variants.iter().position(HirTy::is_none) {
-                    return HirPattern::SumVariant {
-                        sum_ty: scrut_ty.clone(),
-                        variant_index: u32::try_from(idx).expect("variant overflow"),
-                        binder: None,
-                        payload_ty: None,
-                    };
-                }
+            if let HirTy::Sum(variants) = scrut_ty
+                && let Some(idx) = variants.iter().position(HirTy::is_none)
+            {
+                return HirPattern::SumVariant {
+                    sum_ty: scrut_ty.clone(),
+                    variant_index: u32::try_from(idx).expect("variant overflow"),
+                    binder: None,
+                    payload_ty: None,
+                };
             }
             mismatch(ctx, "a `none` pattern".to_owned())
         }
@@ -799,10 +797,10 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     let extra = names(set.difference(&bound_names).collect());
                     let mut detail = String::new();
                     if !missing.is_empty() {
-                        detail.push_str(&format!(" missing {missing}"));
+                        let _ = write!(detail, " missing {missing}");
                     }
                     if !extra.is_empty() {
-                        detail.push_str(&format!(" extra {extra}"));
+                        let _ = write!(detail, " extra {extra}");
                     }
                     ctx.emit_error_at(
                         Code::OR_PATTERN_BINDINGS,
@@ -1021,15 +1019,14 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                 };
                 ctx.check_field_visible(struct_id, &fp.name);
                 let field_ty = def.fields[idx].ty.clone();
-                let sub = match &fp.pat {
-                    Some(p) => lower_pattern(ctx, p, &field_ty),
+                let sub = if let Some(p) = &fp.pat {
+                    lower_pattern(ctx, p, &field_ty)
+                } else {
                     // Shorthand `Foo { x }`: bind a local of the field's name.
-                    None => {
-                        let local = ctx.declare_bound(&fp.name, field_ty.clone(), pat.span);
-                        HirPattern::Binding {
-                            local,
-                            ty: field_ty,
-                        }
+                    let local = ctx.declare_bound(&fp.name, field_ty.clone(), pat.span);
+                    HirPattern::Binding {
+                        local,
+                        ty: field_ty,
                     }
                 };
                 lowered.push((u32::try_from(idx).expect("field index overflow"), sub));

@@ -1,6 +1,7 @@
 //! Terminal output for nabi, nabic and nabils: colour, status
 //! lines, labels and lists. Colour is decided once per stream.
 
+use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -281,7 +282,7 @@ pub fn list_in(d: Depth, rows: &[(String, String)], current: Option<usize>, mark
         if detail.is_empty() {
             out.push_str(name);
         } else {
-            out.push_str(&format!("{name:<width$} {detail}"));
+            let _ = write!(out, "{name:<width$} {detail}");
         }
         if here && !mark.is_empty() {
             out.push(' ');

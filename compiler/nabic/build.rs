@@ -19,10 +19,10 @@ fn main() {
     // file would rerun every build).
     let branch = git(&["symbolic-ref", "-q", "HEAD"]);
     for p in ["HEAD", "packed-refs"].into_iter().chain(branch.as_deref()) {
-        if let Some(f) = git(&["rev-parse", "--git-path", p]) {
-            if std::path::Path::new(&f).exists() {
-                println!("cargo:rerun-if-changed={f}");
-            }
+        if let Some(f) = git(&["rev-parse", "--git-path", p])
+            && std::path::Path::new(&f).exists()
+        {
+            println!("cargo:rerun-if-changed={f}");
         }
     }
     let hash = env("NABI_COMMIT_HASH").or_else(|| git(&["rev-parse", "--short=9", "HEAD"]));

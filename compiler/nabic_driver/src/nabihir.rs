@@ -28,6 +28,7 @@ use nabic_ast::{FnDef, ImplItem, Item, Ty};
 use nabic_diagnostic::SourceMap;
 use nabic_ir_common::Summary;
 use nabic_lexer::TokenKind as K;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Bumped on any change to the layout or to what the body holds.
@@ -320,7 +321,7 @@ impl Nabihir {
             self.features.join(", ")
         );
         for (path, text) in &self.files {
-            s.push_str(&format!("\n--- {path}\n{text}"));
+            let _ = write!(s, "\n--- {path}\n{text}");
             if !text.ends_with('\n') {
                 s.push('\n');
             }
@@ -329,9 +330,9 @@ impl Nabihir {
             s.push_str("\n--- summaries\n");
         }
         for (f, sum) in &self.summaries {
-            s.push_str(&format!("{f}\n"));
+            let _ = writeln!(s, "{f}");
             for line in sum.lines() {
-                s.push_str(&format!("    {}\n", line.replace('\t', " ")));
+                let _ = writeln!(s, "    {}", line.replace('\t', " "));
             }
         }
         if !self.facts.is_empty() {
@@ -345,14 +346,14 @@ impl Nabihir {
                 (Summary::COLD, "cold"),
             ] {
                 if x.has(flag) {
-                    s.push_str(&format!(" {name}"));
+                    let _ = write!(s, " {name}");
                 }
             }
             if x.keeps_none != 0 {
-                s.push_str(&format!(" keeps-none:{:#x}", x.keeps_none));
+                let _ = write!(s, " keeps-none:{:#x}", x.keeps_none);
             }
             if x.returns != 0 {
-                s.push_str(&format!(" returns:{:#x}", x.returns));
+                let _ = write!(s, " returns:{:#x}", x.returns);
             }
             s.push('\n');
         }
@@ -427,10 +428,10 @@ fn cut_spans(items: &[Item], out: &mut Vec<(nabic_diagnostic::Span, nabic_diagno
             }
             Item::Impl(i) if i.generics.params.is_empty() => {
                 for it in &i.items {
-                    if let ImplItem::Method(m) = it {
-                        if cut(m, i.trait_path.is_none()) {
-                            out.push((m.span, m.body.as_ref().map_or(m.span, |b| b.span)));
-                        }
+                    if let ImplItem::Method(m) = it
+                        && cut(m, i.trait_path.is_none())
+                    {
+                        out.push((m.span, m.body.as_ref().map_or(m.span, |b| b.span)));
                     }
                 }
             }
@@ -597,17 +598,23 @@ pub fn inspect(path: &Path) -> Result<String, String> {
         signatures(text, &mut exports, &mut generic);
     }
     s.push_str("\nExports:\n");
-    exports.iter().for_each(|e| s.push_str(&format!("  {e}\n")));
+    for e in &exports {
+        let _ = writeln!(s, "  {e}");
+    }
     s.push_str("\nGeneric items (NABIHIR):\n");
-    generic.iter().for_each(|e| s.push_str(&format!("  {e}\n")));
+    for e in &generic {
+        let _ = writeln!(s, "  {e}");
+    }
     s.push_str("\nConcrete .o files:\n");
     match std::fs::read(&archive) {
         Ok(a) => {
             for (name, size) in ar_members(&a) {
-                s.push_str(&format!("  {name} ({} KB)\n", size.div_ceil(1024)));
+                let _ = writeln!(s, "  {name} ({} KB)", size.div_ceil(1024));
             }
         }
-        Err(e) => s.push_str(&format!("  ({}: {e})\n", archive.display())),
+        Err(e) => {
+            let _ = writeln!(s, "  ({}: {e})", archive.display());
+        }
     }
     Ok(s)
 }
@@ -707,8 +714,7 @@ fn ar_members(a: &[u8]) -> Vec<(String, usize)> {
         let field = |r: std::ops::Range<usize>| String::from_utf8_lossy(&h[r]).trim().to_owned();
         let size: usize = field(48..58).parse().unwrap_or(0);
         let mut name = field(0..16);
-        let mut data = size;
-        if let Some(n) = name
+        let data = if let Some(n) = name
             .strip_prefix("#1/")
             .and_then(|n| n.parse::<usize>().ok())
         {
@@ -716,8 +722,10 @@ fn ar_members(a: &[u8]) -> Vec<(String, usize)> {
             String::from_utf8_lossy(body)
                 .trim_end_matches('\0')
                 .clone_into(&mut name);
-            data = size.saturating_sub(n);
-        }
+            size.saturating_sub(n)
+        } else {
+            size
+        };
         let name = name.trim_end_matches('/').to_owned();
         if !name.is_empty() && !name.starts_with("__.SYMDEF") {
             out.push((name, data));

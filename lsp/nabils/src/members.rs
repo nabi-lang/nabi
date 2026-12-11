@@ -89,8 +89,7 @@ pub(crate) fn stubs(
         .trait_path
         .as_ref()
         .and_then(|p| p.segments.last())
-        .map(|s| s.generics.clone())
-        .unwrap_or_default();
+        .map_or_default(|s| s.generics.clone());
     let params: Vec<&str> = def
         .generics
         .params

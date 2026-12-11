@@ -168,7 +168,7 @@ pub(crate) fn assoc_const_hits<'e>(
             let (subst, have) = if let Some((t, r)) = &imp.concrete {
                 (
                     (t == ty).then(HashMap::default)?,
-                    r.as_ref().map(|r| r.args.clone()).unwrap_or_default(),
+                    r.as_ref().map_or_default(|r| r.args.clone()),
                 )
             } else {
                 let subst = ctx.generic_impl_subst(imp, ty, 0)?;
@@ -236,7 +236,7 @@ pub(crate) fn lower_assoc_const(
     // with the impl's type parameters and `Self` bound for `ty`.
     let saved_subst = std::mem::replace(&mut ctx.ty_subst, std::borrow::Cow::Owned(subst));
     let saved_module = std::mem::replace(&mut ctx.current_module, imp.module.clone());
-    let saved_self = std::mem::replace(&mut ctx.self_ty, Some(ty.clone()));
+    let saved_self = ctx.self_ty.replace(ty.clone());
     let saved_uses = std::mem::replace(&mut ctx.local_uses, vec![Vec::new()]);
     let saved_scopes = std::mem::replace(&mut ctx.scopes, vec![HashMap::default()]);
     // A trait's const may be defined by the inherent one of its name
@@ -539,19 +539,19 @@ pub(crate) fn lower_path(
         }
     }
     // A const generic parameter is a value.
-    if let [name] = segs.as_slice() {
-        if let Some((v, Some(p))) = ctx.ty_subst.get(*name).and_then(HirTy::as_const) {
-            let value = match p {
-                PrimTy::Bool => ConstVal::Bool(v != 0),
-                PrimTy::Char => ConstVal::Char(u32::try_from(v).unwrap_or_default()),
-                _ => ConstVal::Int { value: v, ty: p },
-            };
-            return HirExpr {
-                kind: HirExprKind::Const(value),
-                ty: HirTy::Prim(p),
-                span,
-            };
-        }
+    if let [name] = segs.as_slice()
+        && let Some((v, Some(p))) = ctx.ty_subst.get(*name).and_then(HirTy::as_const)
+    {
+        let value = match p {
+            PrimTy::Bool => ConstVal::Bool(v != 0),
+            PrimTy::Char => ConstVal::Char(u32::try_from(v).unwrap_or_default()),
+            _ => ConstVal::Int { value: v, ty: p },
+        };
+        return HirExpr {
+            kind: HirExprKind::Const(value),
+            ty: HirTy::Prim(p),
+            span,
+        };
     }
     // `const NAME: T = expr;` is inlined, typed by its declaration;
     // `T::N` / `Self::N` reads the concrete type's const.
@@ -703,8 +703,7 @@ pub(crate) fn lower_path(
                 .mono_sigs
                 .borrow()
                 .get(&id)
-                .map(|s| s.param_tys.clone())
-                .unwrap_or_default();
+                .map_or_default(|s| s.param_tys.clone());
             return HirExpr {
                 kind: HirExprKind::FnRef(id),
                 ty: HirTy::Fn(params, Box::new(ret), ctx.env.names.all_auto()),

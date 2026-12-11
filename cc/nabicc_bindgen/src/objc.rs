@@ -260,12 +260,11 @@ impl Gen<'_> {
                 "fn({}){}",
                 ps.join(", "),
                 // `fn() -> (T | none)`: bare, the `| none` would be the closure's.
-                r.map(|r| if r.contains(" | ") {
+                r.map_or_default(|r| if r.contains(" | ") {
                     format!(" -> ({r})")
                 } else {
                     format!(" -> {r}")
                 })
-                .unwrap_or_default()
             )));
         }
         let s = self.ty(q.ty)?;
@@ -385,7 +384,7 @@ impl Gen<'_> {
             } else {
                 String::new()
             },
-            ret.map(|r| format!(" -> {r}")).unwrap_or_default()
+            ret.map_or_default(|r| format!(" -> {r}"))
         );
         Ok(s)
     }
@@ -823,7 +822,7 @@ impl Gen<'_> {
         out.push_str(&self.objc.out);
     }
 
-    pub(crate) fn set_deployment(&mut self, v: (u32, u32, u32), ios: bool) {
+    pub(crate) const fn set_deployment(&mut self, v: (u32, u32, u32), ios: bool) {
         self.objc.deployment = v;
         self.objc.ios = ios;
     }

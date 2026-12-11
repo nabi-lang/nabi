@@ -22,6 +22,7 @@ use nabic_ast::{Expr, ExprKind, LitArg, LitCand, Literal, Path, PathSegment};
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
 use nabic_lexer::lexer::{FLOAT_SUFFIXES, INT_SUFFIXES};
 use nabic_lexer::{Lexer, Token, TokenKind};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +47,7 @@ pub enum PatElem {
     Tok(TokenKind, String),
     Cap(Cap),
     Group {
-        body: Vec<PatElem>,
+        body: Vec<Self>,
         sep: Option<(TokenKind, String)>,
         rep: Rep,
     },
@@ -288,7 +289,7 @@ fn render(elems: &[PatElem]) -> String {
             PatElem::Group { body, sep, rep } => {
                 let mut s = format!("{{{}}}", render(body));
                 if let Some((_, t)) = sep {
-                    s.push_str(&format!(" % \"{t}\""));
+                    let _ = write!(s, " % \"{t}\"");
                 }
                 s.push_str(match rep {
                     Rep::One => "",
@@ -597,10 +598,12 @@ pub struct LiteralTable {
 }
 
 /// One captured piece while matching.
+// Short-lived, so the large variant is held whole.
+#[allow(clippy::large_enum_variant)]
 enum Got {
     Val(Expr),
     Absent,
-    Rep(Vec<Vec<Got>>),
+    Rep(Vec<Vec<Self>>),
 }
 
 impl Parser<'_> {

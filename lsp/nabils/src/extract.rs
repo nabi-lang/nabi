@@ -10,6 +10,7 @@ use nabic_ast::{FnDef, ImplItem, Item, Program};
 use nabic_diagnostic::{Json, Span};
 use nabic_tools::analysis::{Analysis, ty_name};
 use nabic_tools::cursor::is_ident_char;
+use std::fmt::Write as _;
 
 /// The selection `from..to` with surrounding blanks dropped.
 fn trim(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
@@ -266,7 +267,7 @@ pub(crate) fn function(
         if line.trim().is_empty() {
             body.push('\n');
         } else {
-            body.push_str(&format!("{inner}{line}\n"));
+            let _ = writeln!(body, "{inner}{line}");
         }
     }
     let args: Vec<&str> = params
@@ -277,7 +278,7 @@ pub(crate) fn function(
     let call = match result {
         Some((bind, _)) => {
             let local = &sc.binds[bind].0;
-            body.push_str(&format!("{inner}{local}\n"));
+            let _ = writeln!(body, "{inner}{local}");
             format!("let {local} = {call};")
         }
         None => format!("{call};"),

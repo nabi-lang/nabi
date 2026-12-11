@@ -16,6 +16,7 @@ pub use print::{instance, print_hir};
 use nabic_core::DefId;
 use nabic_diagnostic::{NabiDiagnostic, Span};
 use nabic_ir_common::{ConstVal, FnFacts, FunctionId, LocalId, PrimOp, PrimTy};
+use std::fmt::Write as _;
 
 /// How many bodies were lowered and how many of them replayed; how many
 /// generic bodies were checked and how many of those checks replayed.
@@ -275,6 +276,8 @@ pub struct HirBlock {
     pub label: Option<String>,
 }
 
+// A HIR node, built once and moved: boxing would cost an allocation each.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum HirStmt {
     Let {
@@ -566,19 +569,19 @@ pub enum HirPattern {
     At {
         local: LocalId,
         ty: HirTy,
-        sub: Box<HirPattern>,
+        sub: Box<Self>,
     },
     /// `42i32`, `"foo"`, `true`: equality with the constant.
     Literal { value: ConstVal, prim: PrimTy },
     /// `a | b | c`: any sub-pattern matches.
-    Or(Vec<HirPattern>),
+    Or(Vec<Self>),
     /// `(p0, p1, ..)`: sub-patterns aligned to elements.
-    Tuple(Vec<HirPattern>),
+    Tuple(Vec<Self>),
     /// `Foo { field: pat, .. }`: fields by index into the definition;
     /// unlisted fields are wildcards.
     Struct {
         struct_id: StructId,
-        fields: Vec<(u32, HirPattern)>,
+        fields: Vec<(u32, Self)>,
     },
     /// `lo..hi` or `lo..=hi`, either bound optional, compared as the
     /// scrutinee's primitive.
@@ -592,7 +595,7 @@ pub enum HirPattern {
     EnumVariant {
         enum_id: EnumId,
         variant_index: u32,
-        args: Vec<HirPattern>,
+        args: Vec<Self>,
     },
     /// `name: T`: variant `variant_index` of a sum, optionally binding the
     /// unwrapped payload to `binder`.
@@ -608,7 +611,7 @@ pub enum HirPattern {
         sum_ty: HirTy,
         variant_index: u32,
         payload_ty: HirTy,
-        sub: Box<HirPattern>,
+        sub: Box<Self>,
     },
     /// `[a, ..rest, z]` on a list, slice or fixed array.
     Slice(Box<SlicePattern>),
@@ -686,7 +689,9 @@ impl HirPattern {
             }
             Self::At { sub, .. } | Self::SumMember { sub, .. } => sub.each_expr(f),
             Self::Or(ps) | Self::Tuple(ps) | Self::EnumVariant { args: ps, .. } => {
-                ps.iter().for_each(|p| p.each_expr(f));
+                for p in ps {
+                    p.each_expr(f);
+                }
             }
             Self::Struct { fields, .. } => fields.iter().for_each(|(_, p)| p.each_expr(f)),
             _ => {}
@@ -706,10 +711,14 @@ impl HirPattern {
             }
             Self::At { sub, .. } | Self::SumMember { sub, .. } => sub.each_expr_mut(f),
             Self::Or(ps) | Self::Tuple(ps) | Self::EnumVariant { args: ps, .. } => {
-                ps.iter_mut().for_each(|p| p.each_expr_mut(f));
+                for p in ps.iter_mut() {
+                    p.each_expr_mut(f);
+                }
             }
             Self::Struct { fields, .. } => {
-                fields.iter_mut().for_each(|(_, p)| p.each_expr_mut(f));
+                for (_, p) in fields.iter_mut() {
+                    p.each_expr_mut(f);
+                }
             }
             _ => {}
         }
@@ -839,7 +848,7 @@ impl TraitRef {
 
     /// No arguments and no bindings.
     #[must_use]
-    pub fn is_plain(&self) -> bool {
+    pub const fn is_plain(&self) -> bool {
         self.args.is_empty() && self.binds.is_empty()
     }
 
@@ -921,21 +930,21 @@ pub enum HirTy {
     /// A type parameter while its generic body is checked:
     /// opaque, with only what its bounds give.
     Param(u32),
-    Sum(Vec<HirTy>),
-    Tuple(Vec<HirTy>),
+    Sum(Vec<Self>),
+    Tuple(Vec<Self>),
     /// A resolved struct.
     Struct(StructId),
     /// Resolved enum.
     Enum(EnumId),
     /// Fixed-size array `[T; N]`.
-    Array(Box<HirTy>, u32),
+    Array(Box<Self>, u32),
     /// `fn(A, B) -> R`: a function pointer, with its bounds.
-    Fn(Vec<HirTy>, Box<HirTy>, FnBounds),
+    Fn(Vec<Self>, Box<Self>, FnBounds),
     /// `{fn_ptr, env}`; the env type is part of the closure's identity.
     Closure {
-        args: Vec<HirTy>,
-        ret: Box<HirTy>,
-        env: Box<HirTy>,
+        args: Vec<Self>,
+        ret: Box<Self>,
+        env: Box<Self>,
         /// It captures a `[ref x]` cell, which the creator keeps using:
         /// never `Send` / `Sync`.
         shares: bool,
@@ -946,13 +955,13 @@ pub enum HirTy {
     /// `throws (err) -> ok` carrier `{ is_err, ok, err }` (no unwinding);
     /// only as a return type, unpacked by `try`.
     Throws {
-        ok: Box<HirTy>,
-        err: Box<HirTy>,
+        ok: Box<Self>,
+        err: Box<Self>,
     },
     /// `bare::mem::GcBuf<T>`: a GC object holding a run of `T`s (the
     /// storage of `List` / `Dict` / `Set`), one word; the owner keeps the
     /// length.
-    GcBuf(Box<HirTy>),
+    GcBuf(Box<Self>),
     /// `!`: the type of a diverging expression (`panic(..)`, `exit(..)`,
     /// `loop {}` without `break`). Flows into any slot.
     Never,
@@ -1066,7 +1075,7 @@ impl HirTy {
                 out.push_str(&rest[..at]);
                 if let Some(name) = name {
                     let kind = if k == 0 { "Struct" } else { "Enum" };
-                    out.push_str(&format!("{kind}({name})"));
+                    let _ = write!(out, "{kind}({name})");
                     rest = &tail[n + 2..];
                 } else {
                     out.push_str(&rest[at..at + p.len() + n]);

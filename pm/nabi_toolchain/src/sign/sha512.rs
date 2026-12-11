@@ -40,8 +40,8 @@ pub const H0: [u64; 8] = [
 #[allow(clippy::many_single_char_names)]
 fn block(h: &mut [u64; 8], chunk: &[u8]) {
     let mut w = [0u64; 80];
-    for (i, word) in chunk.chunks_exact(8).enumerate() {
-        w[i] = u64::from_be_bytes(word.try_into().unwrap_or([0; 8]));
+    for (i, word) in chunk.as_chunks::<8>().0.iter().enumerate() {
+        w[i] = u64::from_be_bytes(*word);
     }
     for i in 16..80 {
         let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
@@ -103,11 +103,11 @@ pub fn sha512(parts: &[&[u8]]) -> [u8; 64] {
     tail[fill] = 0x80;
     let n = if fill < 112 { 128 } else { 256 };
     tail[n - 16..n].copy_from_slice(&(len * 8).to_be_bytes());
-    for c in tail[..n].chunks_exact(128) {
+    for c in tail[..n].as_chunks::<128>().0 {
         block(&mut h, c);
     }
     let mut out = [0u8; 64];
-    for (o, v) in out.chunks_exact_mut(8).zip(h) {
+    for (o, v) in out.as_chunks_mut::<8>().0.iter_mut().zip(h) {
         o.copy_from_slice(&v.to_be_bytes());
     }
     out

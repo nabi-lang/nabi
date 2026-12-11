@@ -269,16 +269,15 @@ impl Cx<'_> {
                     }
                 }
             }
-            if problem.is_none() {
-                if let Some((n, _)) = d
+            if problem.is_none()
+                && let Some((n, _)) = d
                     .fields
                     .iter()
                     .zip(&values)
                     .find(|(_, v)| v.is_none())
                     .map(|(f, _)| f)
-                {
-                    problem = Some(format!("`#[{name}]` needs `{n}`"));
-                }
+            {
+                problem = Some(format!("`#[{name}]` needs `{n}`"));
             }
             if let Some(msg) = problem {
                 let help = format!(

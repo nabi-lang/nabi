@@ -331,7 +331,10 @@ mod tests {
 
     #[test]
     fn host_runs_itself() {
-        assert!(runner(TargetSpec::host()).unwrap().is_empty());
+        assert_eq!(
+            runner(TargetSpec::host()).unwrap(),
+            [] as [std::ffi::OsString; 0]
+        );
     }
 
     /// The simulator runs through the target's `simrun.sh`, on the
@@ -444,7 +447,7 @@ mod tests {
             assert!(!aarch32());
         }
         if same_cpu(&arm, host) && std::env::var_os(super::RUNNER_VAR).is_none() {
-            assert!(runner(&arm).unwrap().is_empty());
+            assert_eq!(runner(&arm).unwrap(), [] as [std::ffi::OsString; 0]);
         }
     }
 }

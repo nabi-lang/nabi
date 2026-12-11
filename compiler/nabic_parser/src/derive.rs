@@ -14,6 +14,7 @@ use nabic_ast::{
 };
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
 use nabic_lexer::TokenKind as K;
+use std::fmt::Write as _;
 
 /// Traits `#[derive]` can implement, with the path the generated impl
 /// names.
@@ -148,19 +149,21 @@ pub(crate) fn derive_items(item: &Item, file: &str) -> (Vec<Item>, Vec<NabiDiagn
             ));
             continue;
         };
-        src.push_str(&format!(
+        let _ = write!(
+            src,
             "impl{} {path} for {name}{} {{\n{body}}}\n",
             impl_params(generics, path),
             self_args(generics)
-        ));
+        );
     }
     if let Some((at, body)) = display_body(item, &mut diags) {
         span = Some(at);
-        src.push_str(&format!(
+        let _ = write!(
+            src,
             "impl{} {DISPLAY} for {name}{} {{\n{body}}}\n",
             impl_params(generics, DISPLAY),
             self_args(generics)
-        ));
+        );
     }
     let Some(span) = span.filter(|_| !src.is_empty()) else {
         return (Vec::new(), diags);
@@ -352,7 +355,7 @@ fn display_body(item: &Item, diags: &mut Vec<NabiDiagnostic>) -> Option<(Span, S
                         format!("{path} {{ {} }}", names.join(", "))
                     }
                 };
-                arms.push_str(&format!("            {pat} => {{ {}; }}\n", write(&text)));
+                let _ = writeln!(arms, "            {pat} => {{ {}; }}", write(&text));
             }
             Some((
                 at,
@@ -422,22 +425,24 @@ fn lex_cmp(pairs: &[(String, String)], method: &str, last: &str) -> String {
     let strict = if method.starts_with('l') { "lt" } else { "gt" };
     let mut s = String::new();
     for (a, b) in pairs {
-        s.push_str(&format!(
+        let _ = write!(
+            s,
             "        if {a}.{strict}({b}) {{ return true; }}\n        if {a}.{rev}({b}) {{ return false; }}\n"
-        ));
+        );
     }
-    s.push_str(&format!("        return {last};\n"));
+    let _ = writeln!(s, "        return {last};");
     s
 }
 
 fn ord_cmp(pairs: &[(String, String)]) -> String {
     let mut s = String::new();
     for (i, (a, b)) in pairs.iter().enumerate() {
-        s.push_str(&format!(
+        let _ = write!(
+            s,
             "        let c{i} = {a}.cmp({b});\n        if !c{i}.is_eq() {{ return c{i}; }}\n"
-        ));
+        );
     }
-    s.push_str(&format!("        return {ORDERING}::Equal;\n"));
+    let _ = writeln!(s, "        return {ORDERING}::Equal;");
     s
 }
 
@@ -600,12 +605,13 @@ fn enum_body(tr: &str, e: &EnumDef) -> Option<String> {
             let (pa, na) = variant_pat(e, v, "a");
             let (pb, nb) = variant_pat(e, v, "b");
             let pairs: Vec<(String, String)> = na.into_iter().zip(nb).collect();
-            s.push_str(&format!(
+            let _ = write!(
+                s,
                 "            ({pa}, {pb}) => {{\n{}            }},\n",
                 body(&pairs)
-            ));
+            );
         }
-        s.push_str(&format!("            _ => {{ {other} }},\n"));
+        let _ = writeln!(s, "            _ => {{ {other} }},");
         s
     };
     Some(match tr {
@@ -735,13 +741,15 @@ fn debug_writes(name: &str, named: bool, fields: &[(Option<&str>, String)], ind:
     let mut out = format!("{ind}try f.write_str(\"{name}{open}\");\n");
     for (i, (label, value)) in fields.iter().enumerate() {
         let label = label.map_or_else(String::new, |l| format!("{l}: "));
-        out.push_str(&format!(
-            "{ind}try core::fmt::Formatter::debug_entry(ref f, \"{label}\", {value}, {}, {named});\n",
+        let _ = writeln!(
+            out,
+            "{ind}try core::fmt::Formatter::debug_entry(ref f, \"{label}\", {value}, {}, {named});",
             i == 0
-        ));
+        );
     }
-    out.push_str(&format!(
-        "{ind}try core::fmt::Formatter::debug_close(ref f, \"{close}\", false, {named});\n"
-    ));
+    let _ = writeln!(
+        out,
+        "{ind}try core::fmt::Formatter::debug_close(ref f, \"{close}\", false, {named});"
+    );
     out
 }

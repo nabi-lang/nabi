@@ -268,17 +268,21 @@ mod tests {
             edits("`std::time::X` is not in `std`: write `core::time::X`"),
             [Edit::Write("core::time::X")]
         );
-        assert!(
-            edits("Nabi has no `i128`; use `int` for integers of any size, or `i64`").is_empty()
+        assert_eq!(
+            edits("Nabi has no `i128`; use `int` for integers of any size, or `i64`"),
+            [] as [Edit<'_>; 0]
         );
-        assert!(
+        assert_eq!(
             edits(
                 "`pkg::a::f` has that name, but it is private to module `a`: write `pub` \
                  before it, so this module can reach it, and add `use pkg::a::f;`"
-            )
-            .is_empty()
+            ),
+            [] as [Edit<'_>; 0]
         );
-        assert!(edits("add `use pkg::geo::Point;` inside `mod inner`").is_empty());
+        assert_eq!(
+            edits("add `use pkg::geo::Point;` inside `mod inner`"),
+            [] as [Edit<'_>; 0]
+        );
     }
 
     #[test]

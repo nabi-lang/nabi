@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::lower::expr::*;
+use std::fmt::Write as _;
 
 /// A loop or labelled block, lowered again when a later `break` value
 /// joined the first one's type into a sum (the earlier `break`s go into
@@ -301,14 +302,13 @@ pub(crate) fn lower_if(
     } else if let (Some(lit), Some(t)) = (
         else_lit,
         then_h.trailing.as_ref().and_then(|e| int_ty(&e.ty)),
-    ) {
-        if else_h.ty != t {
-            let v = lower_expected(ctx, lit, t.clone());
-            if let HirExprKind::Block(b) = &mut else_h.kind {
-                b.trailing = Some(v);
-            }
-            else_h.ty = t;
+    ) && else_h.ty != t
+    {
+        let v = lower_expected(ctx, lit, t.clone());
+        if let HirExprKind::Block(b) = &mut else_h.kind {
+            b.trailing = Some(v);
         }
+        else_h.ty = t;
     }
     // A diverging branch (`return` / `throw` / ...) takes the other branch's
     // type.
@@ -441,7 +441,8 @@ pub(crate) fn fit_if_branch(
             "the slot is typed `{t_name}`; give the `{which}` branch a value of type `{t_name}`"
         );
         if coercible(ctx, t, other) {
-            help += &format!(
+            let _ = write!(
+                help,
                 ", or widen the slot's type to `{t_name} | {}`",
                 ctx.ty_name(&have)
             );

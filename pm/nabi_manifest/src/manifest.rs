@@ -906,7 +906,7 @@ mod tests {
         let m = parse("{ name: \"x\", toolchain: none }", "f").unwrap();
         assert_eq!(m.name.as_deref(), Some("x"));
         assert!(m.toolchain.is_none());
-        assert!(parse("{}", "f").unwrap().deps.is_empty());
+        assert_eq!(parse("{}", "f").unwrap().deps, [] as [Dep; 0]);
         for (src, want) in [
             (
                 "Package { deps: { \"a\": \"1.0.x.y\" } }",
@@ -1059,7 +1059,7 @@ mod tests {
         let t = set_dep("Package {\n    name: \"n\"\n}\n", "f", "deps", "d", &src).unwrap();
         assert_eq!(parse(&t, "f").unwrap().deps[0].name, "d");
         let t = remove_dep(APP, "f", "dev_deps", "c").unwrap().unwrap();
-        assert!(parse(&t, "f").unwrap().dev_deps.is_empty());
+        assert_eq!(parse(&t, "f").unwrap().dev_deps, [] as [Dep; 0]);
         assert!(remove_dep(APP, "f", "deps", "zz").unwrap().is_none());
         // An edit that makes a bad manifest is refused.
         assert!(set_dep(APP, "f", "deps", "My.x", &src).is_err());

@@ -407,7 +407,7 @@ fn forms_match_the_reference_assembler() {
         let mut b = Asm::new(false);
         f(&mut b);
         assert_eq!(b.code, bytes);
-        assert!(b.lines(&l).is_empty());
+        assert_eq!(b.lines(&l), [] as [(u32, std::string::String); 0]);
     }
 }
 

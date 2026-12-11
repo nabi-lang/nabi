@@ -68,7 +68,7 @@ impl Editor {
     fn with_file(file: Option<PathBuf>) -> Self {
         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
         let rewrite = !text.as_deref().is_some_and(|t| t.starts_with(HEADER));
-        let history = text.as_deref().map(decode).unwrap_or_default();
+        let history = text.as_deref().map_or_default(decode);
         Self {
             history,
             file,
@@ -983,7 +983,7 @@ impl Raw {
             // SAFETY: a std handle and an out parameter.
             let h = unsafe { GetStdHandle(which) };
             let mut m = 0;
-            (unsafe { GetConsoleMode(h, &mut m) } != 0).then_some((h, m))
+            (unsafe { GetConsoleMode(h, &raw mut m) } != 0).then_some((h, m))
         };
         let (input, output) = (mode(STD_INPUT)?, mode(STD_OUTPUT)?);
         let raw = Self {
@@ -1250,7 +1250,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&f, "1 + 1\n").unwrap();
         let mut ed = Editor::with_file(Some(f.clone()));
-        assert!(ed.history.is_empty());
+        assert_eq!(ed.history, [] as [std::string::String; 0]);
         ed.add("1 + 1");
         ed.add("let s = \"a\\nb\"");
         ed.add("fn f() {\n    1\n}");

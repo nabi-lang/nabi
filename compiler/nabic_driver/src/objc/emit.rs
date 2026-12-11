@@ -201,7 +201,7 @@ fn block_call(
     // An object a block returns is autoreleased, as a method's.
     let result = match ret.map(|r| (r, cross(r))) {
         Some((r, Cross::Obj { nullable, .. })) => {
-            let inner = obj_arg(r).map(|t| ty_text(t, "__T")).unwrap_or_default();
+            let inner = obj_arg(r).map_or_default(|t| ty_text(t, "__T"));
             let conv = format!("unsafe {{ {OBJC}::Id::<{inner}>::from_autoreleased({invoke}) }}");
             if nullable {
                 conv
@@ -658,10 +658,7 @@ impl Out {
                     if m.throws {
                         let _ = writeln!(body, "    if __r.is_null() {{ {thrown} }}");
                     }
-                    let inner = ret
-                        .and_then(obj_arg)
-                        .map(|t| ty_text(t, "__T"))
-                        .unwrap_or_default();
+                    let inner = ret.and_then(obj_arg).map_or_default(|t| ty_text(t, "__T"));
                     let take = if m.retained {
                         "from_retained"
                     } else {

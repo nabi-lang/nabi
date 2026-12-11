@@ -130,7 +130,7 @@ impl Parser<'_> {
             Some(Box::new(self.parse_expr_bp(0)?))
         };
         let dot = if inclusive { "..=" } else { ".." };
-        let text = |e: Option<&Expr>| e.map(nabic_ast::print::print_expr).unwrap_or_default();
+        let text = |e: Option<&Expr>| e.map_or_default(nabic_ast::print::print_expr);
         let (lo, hi) = (text(start.as_deref()), text(end.as_deref()));
         if let Some((op, a, b)) = start
             .as_deref()
@@ -914,17 +914,17 @@ impl Parser<'_> {
         let mut args = Vec::new();
         while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
             // `name: expr` is a named argument.
-            if let Some(name) = self.peek_name() {
-                if matches!(self.peek_next(), Some(TokenKind::Colon)) {
-                    self.bump_name(); // ident
-                    self.bump(); // `:`
-                    let value = self.parse_expr()?;
-                    args.push(CallArg::Named { name, value });
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
-                    }
-                    continue;
+            if let Some(name) = self.peek_name()
+                && matches!(self.peek_next(), Some(TokenKind::Colon))
+            {
+                self.bump_name(); // ident
+                self.bump(); // `:`
+                let value = self.parse_expr()?;
+                args.push(CallArg::Named { name, value });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
                 }
+                continue;
             }
             // `ref x` passes the binding by reference.
             if matches!(self.peek(), TokenKind::Ref) {
@@ -1011,6 +1011,8 @@ pub(crate) fn effect_free(e: &Expr) -> bool {
 
 /// `x?.a` followed by a member / index link: the link joins the `?.`
 /// tail; anything else (`Err`) ends the optional chain.
+// Err hands an expression back, as large as Ok.
+#[allow(clippy::result_large_err)]
 pub(crate) fn fold_chain(e: Expr) -> Result<Expr, Expr> {
     let span = e.span;
     let (recv, tail) = match e.kind {

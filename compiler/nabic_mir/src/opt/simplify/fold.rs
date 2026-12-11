@@ -304,14 +304,14 @@ pub(crate) fn fold_cmp(
     rhs: &Operand,
 ) -> Option<RValue> {
     let pw = cx.pw;
-    if p == PrimTy::Bool {
-        if let (Some(a), Some(b)) = (bool_of(lhs), bool_of(rhs)) {
-            return match op {
-                PrimOp::Eq => Some(konst(ConstVal::Bool(a == b))),
-                PrimOp::Ne => Some(konst(ConstVal::Bool(a != b))),
-                _ => None,
-            };
-        }
+    if p == PrimTy::Bool
+        && let (Some(a), Some(b)) = (bool_of(lhs), bool_of(rhs))
+    {
+        return match op {
+            PrimOp::Eq => Some(konst(ConstVal::Bool(a == b))),
+            PrimOp::Ne => Some(konst(ConstVal::Bool(a != b))),
+            _ => None,
+        };
     }
     if p.is_signed_int() || p.is_unsigned_int() {
         if let (Operand::Const(a), Operand::Const(b)) = (lhs, rhs) {
@@ -511,24 +511,23 @@ fn fits_sub(st: &State, p: PrimTy, a: &Operand, b: &Operand) -> bool {
             .map(|(rv, ..)| rv.clone())
     };
     // `b` is `(a / c) * c` (or `c * (a / c)`): at most `a`.
-    if let Some(m) = def(b) {
-        if let RValue::BinOp {
+    if let Some(m) = def(b)
+        && let RValue::BinOp {
             op: PrimOp::Mul | PrimOp::WrappingMul,
             op_ty: MirTy::Prim(q),
             lhs,
             rhs,
         } = &*m
-        {
-            let quot = |x: &Operand, c: &Operand| {
-                matches!(c, Operand::Const(_))
+    {
+        let quot = |x: &Operand, c: &Operand| {
+            matches!(c, Operand::Const(_))
                     && def(x).is_some_and(|d| {
                         matches!(&*d, RValue::BinOp { op: PrimOp::Div, op_ty: MirTy::Prim(r), lhs: y, rhs: z }
                             if r == q && y == a && z == c)
                     })
-            };
-            if *q == p && (quot(lhs, rhs) || quot(rhs, lhs)) {
-                return true;
-            }
+        };
+        if *q == p && (quot(lhs, rhs) || quot(rhs, lhs)) {
+            return true;
         }
     }
     let Operand::Copy(t) = a else {

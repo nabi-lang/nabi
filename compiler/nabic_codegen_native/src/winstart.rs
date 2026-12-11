@@ -142,7 +142,7 @@ impl Asm {
     }
 
     /// The offset of the next instruction.
-    fn pos(&self) -> u32 {
+    const fn pos(&self) -> u32 {
         match &self.code {
             Code::X64(x) => x.pos() as u32,
             Code::A64(a) => 4 * a.pos() as u32,
@@ -894,7 +894,7 @@ fn object(arch: &str, entry_gui: Option<bool>) -> Result<Vec<u8>, String> {
             text
         };
         let s = &mut sects[sect];
-        while s.data.len() % 16 != 0 {
+        while !s.data.len().is_multiple_of(16) {
             s.data.push(if x86 { 0xcc } else { 0 });
         }
         let at = s.data.len() as u32;
@@ -1031,7 +1031,7 @@ impl SymTab {
         at
     }
 
-    fn len(&self) -> u32 {
+    const fn len(&self) -> u32 {
         (self.recs.len() / 18) as u32
     }
 }
@@ -1050,10 +1050,11 @@ fn write(machine: u16, sects: &[Section], syms: &[Sym]) -> Vec<u8> {
     // Each section's symbol, then an any-copy COMDAT's leader.
     let mut leaders: Vec<Option<usize>> = vec![None; sects.len()];
     for (i, (_, sect, ..)) in syms.iter().enumerate() {
-        if let Some(s) = *sect {
-            if sects[s].comdat.is_some_and(|c| c.0 == SELECT_ANY) && leaders[s].is_none() {
-                leaders[s] = Some(i);
-            }
+        if let Some(s) = *sect
+            && sects[s].comdat.is_some_and(|c| c.0 == SELECT_ANY)
+            && leaders[s].is_none()
+        {
+            leaders[s] = Some(i);
         }
     }
     let ty = |func: bool| if func { DTYPE_FUNCTION } else { 0 };

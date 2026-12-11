@@ -316,9 +316,9 @@ pub(crate) fn check_bound_names(
     let mut generics = |g: &nabic_ast::Generics, w: &[nabic_ast::WherePred], module: &str| {
         for gp in &g.params {
             if let nabic_ast::GenericParam::Type { bounds, .. } = gp {
-                bounds
-                    .iter()
-                    .for_each(|b| check(b, module, "in a bound", None));
+                for b in bounds {
+                    check(b, module, "in a bound", None);
+                }
             }
         }
         for p in w {
@@ -721,10 +721,10 @@ pub(crate) fn unmet_bounds(
     rcx.current_module = module;
     let mut goals: Vec<(HirTy, &Vec<Ty>)> = Vec::new();
     for gp in &generics.params {
-        if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp {
-            if let Some(t) = subst.get(name) {
-                goals.push((t.clone(), bounds));
-            }
+        if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp
+            && let Some(t) = subst.get(name)
+        {
+            goals.push((t.clone(), bounds));
         }
     }
     for w in where_clause {

@@ -85,16 +85,10 @@ enum MatchItem {
     /// `@name: frag` - capture.
     Var { name: String, frag: Frag },
     /// `@rep[sep = ",", trailing] { sub }` - zero or more of `sub`.
-    Rep {
-        sep: Option<String>,
-        sub: Vec<MatchItem>,
-    },
+    Rep { sep: Option<String>, sub: Vec<Self> },
     /// `( .. )`, `[ .. ]` or `{ .. }`: a balanced group of the call whose
     /// inside matches `sub`.
-    Group {
-        open: TokenKind,
-        sub: Vec<MatchItem>,
-    },
+    Group { open: TokenKind, sub: Vec<Self> },
 }
 
 /// One macro rule: a matcher and the template to transcribe.
@@ -108,7 +102,7 @@ struct Rule {
 #[derive(Clone)]
 enum Binding {
     One(Vec<Token>),
-    Many(Vec<Binding>),
+    Many(Vec<Self>),
 }
 
 type Bindings = nabic_core::HashMap<String, Binding>;
@@ -518,10 +512,12 @@ fn template_binders(template: &[Token], binds: &Bindings) -> HashSet<String> {
             {
                 j += 1;
             }
-            if let Some(TokenKind::Ident(n)) = template.get(j).map(|t| &t.kind) {
-                if !binds.contains_key(n) && n != "mut" && n != "_" {
-                    names.insert(n.clone());
-                }
+            if let Some(TokenKind::Ident(n)) = template.get(j).map(|t| &t.kind)
+                && !binds.contains_key(n)
+                && n != "mut"
+                && n != "_"
+            {
+                names.insert(n.clone());
             }
         }
     }
@@ -607,10 +603,10 @@ fn emit(
 ) {
     let at = site.at;
     let get = |name: &str| -> Option<Vec<Token>> {
-        if let Some(r) = rep {
-            if let Some(Binding::One(t)) = r.get(name) {
-                return Some(t.clone());
-            }
+        if let Some(r) = rep
+            && let Some(Binding::One(t)) = r.get(name)
+        {
+            return Some(t.clone());
         }
         match binds.get(name) {
             Some(Binding::One(t)) => Some(t.clone()),

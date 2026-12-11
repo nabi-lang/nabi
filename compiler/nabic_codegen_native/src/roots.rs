@@ -62,10 +62,10 @@ pub fn frame_from(
     gone: &dyn Fn(Slot) -> bool,
     min: usize,
 ) -> Option<Runs> {
-    if f.gc_maps.is_some() {
-        if let Some(r) = crate::maps::frame(obj, f, off, word, gone) {
-            return Some(r);
-        }
+    if f.gc_maps.is_some()
+        && let Some(r) = crate::maps::frame(obj, f, off, word, gone)
+    {
+        return Some(r);
     }
     // A hot build's frame says where its `FrameInfo` is: always a
     // descriptor, the word before it pointing there (or 0).

@@ -37,13 +37,17 @@ case $magic in
     # already and keep their names. x86 spells C names `_nabi*`. No
     # CodeView either: its build info names the build machine's paths
     # (rustc's command line, the remap flags included).
-    "$bin/llvm-nm$exe" --defined-only --extern-only "$tmp"/x/*.o |
-      awk '$2 ~ /^[TDRB]$/ && $3 !~ /^_?nabi/ { print $3, "nabir." $3 }' | sort -u > "$tmp/names"
+    # One member per command: all of them overflow a Windows command
+    # line (compiler_builtins alone has hundreds).
+    for o in "$tmp"/x/*.o; do
+      "$bin/llvm-nm$exe" --defined-only --extern-only "$o"
+    done | awk '$2 ~ /^[TDRB]$/ && $3 !~ /^_?nabi/ { print $3, "nabir." $3 }' | sort -u > "$tmp/names"
+    rm -f "$out"
     for o in "$tmp"/x/*.o; do
       "$bin/llvm-objcopy$exe" --strip-debug --redefine-syms="$tmp/names" "$o"
+      "$bin/llvm-ar$exe" qc --format=coff "$out" "$o"
     done
-    rm -f "$out"
-    "$bin/llvm-ar$exe" rcs --format=coff "$out" "$tmp"/x/*.o
+    "$bin/llvm-ar$exe" s "$out"
     exit 0
     ;;
   177ELF)

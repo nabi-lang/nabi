@@ -35,15 +35,13 @@ fn root(home: &Path) -> PathBuf {
 /// Installed toolchains for this host, `(dir name, version)`, oldest first.
 fn installed(home: &Path) -> Vec<(String, String)> {
     let suffix = format!("-{HOST}");
-    let mut v: Vec<(String, String)> = std::fs::read_dir(root(home))
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.path().is_dir())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter_map(|n| Some((n.clone(), n.strip_suffix(&suffix)?.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut v: Vec<(String, String)> = std::fs::read_dir(root(home)).map_or_default(|rd| {
+        rd.flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|n| Some((n.clone(), n.strip_suffix(&suffix)?.to_owned())))
+            .collect()
+    });
     // Semver order: 0.10 after 0.9, 0.1.0-rc.1 before 0.1.0.
     v.sort_by_key(|(_, ver)| crate::semver::Version::parse(ver).ok());
     v
@@ -643,8 +641,7 @@ fn unpack(from: &str, tmp: &Path, key: Option<&Path>) -> Result<PathBuf, String>
         if sums.is_file() {
             let name = archive
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string_lossy().into_owned());
             let sig = dir.join("SHA256SUMS.minisig");
             if !sig.is_file() {
                 return Err(format!(
@@ -725,13 +722,13 @@ fn verify(top: &Path, version: &str) -> Result<String, String> {
             "the toolchain is nabic {full}, not {version} (its `bin/nabic --version`)"
         ));
     }
-    if let Some(h) = out.lines().find_map(|l| l.strip_prefix("host: ")) {
-        if h.trim() != HOST {
-            return Err(format!(
-                "the toolchain is built for {}, but this machine is {HOST}",
-                h.trim()
-            ));
-        }
+    if let Some(h) = out.lines().find_map(|l| l.strip_prefix("host: "))
+        && h.trim() != HOST
+    {
+        return Err(format!(
+            "the toolchain is built for {}, but this machine is {HOST}",
+            h.trim()
+        ));
     }
     Ok(full.to_owned())
 }
@@ -1285,22 +1282,21 @@ pub fn cmd(args: &[String], quiet: bool, verbose: bool) -> Result<i32, String> {
                 [f] if f.starts_with("--from=") => Some(&f[7..]),
                 _ => return Err(USAGE.into()),
             };
-            let name = match from {
-                Some(f) => install(&h, version, f, key)?,
+            let name = if let Some(f) = from {
+                install(&h, version, f, key)?
+            } else {
                 // A release, downloaded; the default stays.
-                None => {
-                    let dist = dist(&h)?;
-                    let full = exact(version, "nabi toolchain install")?;
-                    let name = format!("{full}-{HOST}");
-                    if root(&h).join(&name).is_dir() {
-                        if !quiet {
-                            eprintln!("toolchain {name} is already installed");
-                        }
-                        return Ok(0);
+                let dist = dist(&h)?;
+                let full = exact(version, "nabi toolchain install")?;
+                let name = format!("{full}-{HOST}");
+                if root(&h).join(&name).is_dir() {
+                    if !quiet {
+                        eprintln!("toolchain {name} is already installed");
                     }
-                    download(&h, &dist, &full, quiet, key)?;
-                    name
+                    return Ok(0);
                 }
+                download(&h, &dist, &full, quiet, key)?;
+                name
             };
             if !quiet {
                 term::status("Installed", &format!("toolchain {name}"));

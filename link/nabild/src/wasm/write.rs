@@ -219,14 +219,14 @@ pub fn write(l: &mut Link, o: &Options) -> Result<String, String> {
             continue;
         }
         for (pre, v) in [("__start_", s.start), ("__stop_", s.start + s.size)] {
-            if let Some(id) = l.syms.find(&format!("{pre}{}", s.name)) {
-                if !l.defined(id) {
-                    l.syms.get_mut(id).def = Def::Absolute(v);
-                    let x = l.ext_mut(id);
-                    x.kind = Some(SYM_DATA);
-                    x.flags = HIDDEN | ABSOLUTE;
-                    x.live = true;
-                }
+            if let Some(id) = l.syms.find(&format!("{pre}{}", s.name))
+                && !l.defined(id)
+            {
+                l.syms.get_mut(id).def = Def::Absolute(v);
+                let x = l.ext_mut(id);
+                x.kind = Some(SYM_DATA);
+                x.flags = HIDDEN | ABSOLUTE;
+                x.live = true;
             }
         }
     }
@@ -307,14 +307,14 @@ fn features(l: &Link, o: &Options, out: &mut Out) -> Result<(), String> {
     for &fi in &l.order {
         let f = &l.files[fi as usize];
         for (p, n) in &f.features {
-            if *p == b'+' {
-                if let Some(by) = disallowed.get(n.as_str()) {
-                    errs.push(format!(
-                        "Target feature '{n}' used in {} is disallowed by {by}. Use \
+            if *p == b'+'
+                && let Some(by) = disallowed.get(n.as_str())
+            {
+                errs.push(format!(
+                    "Target feature '{n}' used in {} is disallowed by {by}. Use \
                          --no-check-features to suppress.",
-                        f.name
-                    ));
-                }
+                    f.name
+                ));
             }
         }
     }
@@ -328,11 +328,11 @@ fn features(l: &Link, o: &Options, out: &mut Out) -> Result<(), String> {
 }
 
 fn set_global(l: &mut Link, id: SymId, v: u64) {
-    if let Def::Defined { atom, .. } = l.syms.get(id).def {
-        if let Chunk::Global { init, .. } = &mut l.chunks[atom as usize] {
-            init.clear();
-            i32_const(init, v as i64);
-            init.push(0x0b);
-        }
+    if let Def::Defined { atom, .. } = l.syms.get(id).def
+        && let Chunk::Global { init, .. } = &mut l.chunks[atom as usize]
+    {
+        init.clear();
+        i32_const(init, v as i64);
+        init.push(0x0b);
     }
 }

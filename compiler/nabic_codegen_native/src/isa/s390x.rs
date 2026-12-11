@@ -299,17 +299,15 @@ pub fn emit(obj: &mut Obj, f: &Func) {
         }
         // `r11` is `r15 + frame`.
         let off = |s: u32| e.slot_off[s as usize] as i32 - frame as i32;
-        let locs = track
-            .map(|t| {
-                t.finish(
-                    &e.ra,
-                    (&e.skipped, &[]),
-                    (e.a.pos() as u32, 8),
-                    &off,
-                    &debug_reg,
-                )
-            })
-            .unwrap_or_default();
+        let locs = track.map_or_default(|t| {
+            t.finish(
+                &e.ra,
+                (&e.skipped, &[]),
+                (e.a.pos() as u32, 8),
+                &off,
+                &debug_reg,
+            )
+        });
         let debug = f.debug.as_ref().map(|d| {
             let offs = d
                 .vars

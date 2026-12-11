@@ -625,28 +625,28 @@ pub(crate) fn minmax(
                     rhs,
                 },
         } = s
+            && (p.is_int() || p.is_float())
+            && ((*lhs == me) != (*rhs == me))
         {
-            if (p.is_int() || p.is_float()) && ((*lhs == me) != (*rhs == me)) {
-                if cmp.is_some() {
-                    return None;
-                }
-                // `x rel m`.
-                cmp = Some(if *lhs == me {
-                    (*target, rhs.clone(), swap(*op), *p)
-                } else {
-                    (*target, lhs.clone(), *op, *p)
-                });
+            if cmp.is_some() {
+                return None;
             }
+            // `x rel m`.
+            cmp = Some(if *lhs == me {
+                (*target, rhs.clone(), swap(*op), *p)
+            } else {
+                (*target, lhs.clone(), *op, *p)
+            });
         }
     }
     let (c, x, rel, p) = cmp?;
     if n(reads, c) != 1 || n(assigns, c) != 1 || n(assigns, m) != 1 {
         return None;
     }
-    if let Operand::Copy(l) = &x {
-        if n(assigns, *l) > 1 {
-            return None;
-        }
+    if let Operand::Copy(l) = &x
+        && n(assigns, *l) > 1
+    {
+        return None;
     }
     let (bi, then_bb, then_args, else_bb, else_args) =
         order.iter().find_map(|&b| match &f.blocks[b].terminator {

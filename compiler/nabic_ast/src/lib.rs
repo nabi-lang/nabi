@@ -61,8 +61,8 @@ pub enum AttrArg {
     },
     /// `lo..hi` / `lo..=hi`, either end optional (`#[niche(I32_MIN..=-1)]`).
     Range {
-        lo: Option<Box<AttrArg>>,
-        hi: Option<Box<AttrArg>>,
+        lo: Option<Box<Self>>,
+        hi: Option<Box<Self>>,
         inclusive: bool,
     },
 }

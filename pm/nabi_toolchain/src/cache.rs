@@ -71,9 +71,8 @@ fn prune(dir: &std::path::Path, args: &[String], quiet: bool) -> Result<(), Stri
 
 /// `clean`: everything in the cache; the next build fills it again.
 fn clean(dir: &std::path::Path, quiet: bool) -> Result<(), String> {
-    let entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|d| d.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
+    let entries: Vec<PathBuf> =
+        std::fs::read_dir(dir).map_or_default(|d| d.flatten().map(|e| e.path()).collect());
     for p in entries {
         let r = if p.is_dir() {
             std::fs::remove_dir_all(&p)

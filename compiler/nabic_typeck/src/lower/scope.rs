@@ -202,18 +202,18 @@ impl LowerCtx<'_> {
     pub(crate) fn sig_of_key(&self, key: &str) -> FnSig {
         let mut sig = self.env.sig(key).expect("a signature").clone();
         // Named `some` types of other modules: seen through their bounds.
-        if !self.env.names.some_types.is_empty() {
-            if let Some(decl) = self.env.decl(sig.id) {
-                let xs = mono::sig_some_types(self.env, decl.def());
-                let sink = &self.env.sink;
-                if sink.opaque_check.get() {
-                    let view = sink.some_view.borrow().clone();
-                    if view.is_some_and(|v| xs.iter().any(|x| !mono::sees_some(&v, x))) {
-                        sig = mono::decl_sig(self.env, sig.id.0 as usize, &sig);
-                    }
-                } else if xs.iter().any(|x| !mono::sees_some(&self.current_module, x)) {
-                    sink.opaque_called.set(true);
+        if !self.env.names.some_types.is_empty()
+            && let Some(decl) = self.env.decl(sig.id)
+        {
+            let xs = mono::sig_some_types(self.env, decl.def());
+            let sink = &self.env.sink;
+            if sink.opaque_check.get() {
+                let view = sink.some_view.borrow().clone();
+                if view.is_some_and(|v| xs.iter().any(|x| !mono::sees_some(&v, x))) {
+                    sig = mono::decl_sig(self.env, sig.id.0 as usize, &sig);
                 }
+            } else if xs.iter().any(|x| !mono::sees_some(&self.current_module, x)) {
+                sink.opaque_called.set(true);
             }
         }
         if self.env.infers_ret(sig.id) {
@@ -264,10 +264,10 @@ impl LowerCtx<'_> {
 
     pub(crate) fn declare(&mut self, name: Option<String>, ty: HirTy) -> LocalId {
         let id = LocalId(u32::try_from(self.locals.len()).expect("LocalId overflow"));
-        if let Some(n) = &name {
-            if let Some(scope) = self.scopes.last_mut() {
-                scope.insert(n.clone(), id);
-            }
+        if let Some(n) = &name
+            && let Some(scope) = self.scopes.last_mut()
+        {
+            scope.insert(n.clone(), id);
         }
         self.locals.push(HirLocal {
             id,

@@ -531,7 +531,7 @@ pub(crate) fn rebuild_claims(h: &mut Heap, how: Rebuild) {
 pub(crate) fn free_lines(lines: &[u8; LINES]) -> usize {
     const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
     let mut used = 0;
-    for w in lines.chunks_exact(8) {
+    for w in lines.as_chunks::<8>().0 {
         let w = u64::from_ne_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]);
         // The top bit of each nonzero byte.
         used += ((((w & LOW) + LOW) | w) & !LOW).count_ones() as usize;
@@ -584,7 +584,7 @@ pub(crate) fn before_alloc(want: usize) {
     configure(h);
     h.allocs += 1;
     h.since_full = h.since_full.saturating_add(want);
-    let stressed = h.stress != 0 && h.allocs % h.stress == 0;
+    let stressed = h.stress != 0 && h.allocs.is_multiple_of(h.stress);
     collect_if(stressed, want);
 }
 
@@ -610,7 +610,9 @@ fn collect_if(stressed: bool, want: usize) {
         let full = h.old_bytes >= h.full_at
             || h.old_lines * LINE_SIZE >= h.full_lines_at
             || (over && limited)
-            || (stressed && (h.allocs / h.stress) % 8 == 0 && h.since_full >= h.old_bytes / 16)
+            || (stressed
+                && (h.allocs / h.stress).is_multiple_of(8)
+                && h.since_full >= h.old_bytes / 16)
             || (stressed && h.evac_poison);
         if full {
             h.since_full = 0;

@@ -73,9 +73,7 @@ impl Gen<'_> {
             .zip(&cparams)
             .map(|(n, f)| format!("{n}: {}", f.nabi()))
             .collect();
-        let ret = cret
-            .map(|f| format!(" -> {}", f.nabi()))
-            .unwrap_or_default();
+        let ret = cret.map_or_default(|f| format!(" -> {}", f.nabi()));
         let text = format!(
             "#[export_name(\"{export}\")]\nextern \"C\" fn {id}({}){ret} {{\n    unsafe {{\n{body}        {tail}\n    }}\n}}\n",
             ps.join(", ")

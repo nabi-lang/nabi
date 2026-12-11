@@ -202,10 +202,11 @@ pub fn may_alias(a: &View<'_>, b: &View<'_>, fresh: &HashSet<LocalId>) -> bool {
         let own = |v: &View<'_>| !raw(v) && matches!(v.base, Operand::Copy(x) if fresh.contains(x));
         return !own(a) && !own(b);
     }
-    if let (Operand::Copy(x), Operand::Copy(y)) = (a.base, b.base) {
-        if x != y && (fresh.contains(x) || fresh.contains(y)) {
-            return false;
-        }
+    if let (Operand::Copy(x), Operand::Copy(y)) = (a.base, b.base)
+        && x != y
+        && (fresh.contains(x) || fresh.contains(y))
+    {
+        return false;
     }
     if a.ty != b.ty {
         return erased(a.ty) || erased(b.ty);

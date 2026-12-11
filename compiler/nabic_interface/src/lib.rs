@@ -25,6 +25,7 @@ pub use package::{
 };
 
 use nabic_driver::{CompiledModule, CompilerConfig, compile_file, compile_source};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -251,7 +252,7 @@ pub struct CompileResult {
 
 impl CompileResult {
     #[must_use]
-    pub fn has_errors(&self) -> bool {
+    pub const fn has_errors(&self) -> bool {
         !self.errors.is_empty()
     }
 
@@ -341,7 +342,7 @@ impl CompileResult {
             } else {
                 f.module.join("::")
             };
-            out.push_str(&format!("// {} ({module})\n", f.path.display()));
+            let _ = writeln!(out, "// {} ({module})", f.path.display());
             out.push_str(&nabic_ast::print::print_file(&f.attrs, &f.items, &f.stmts));
             out.push('\n');
         }

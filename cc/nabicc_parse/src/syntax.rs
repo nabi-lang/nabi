@@ -21,15 +21,15 @@ impl Parser<'_, '_> {
     pub fn tree_assign(&mut self) -> R<Expr> {
         let l = self.tree_cond()?;
         let t = self.peek()?;
-        if t.kind == Kind::Punct {
-            if let Some(op) = BinOp::assign(self.name(t.sym)) {
-                self.bump()?;
-                let r = self.tree_assign()?;
-                return Ok(Expr::new(
-                    ExprKind::Assign(op, Box::new(l), Box::new(r)),
-                    t.loc,
-                ));
-            }
+        if t.kind == Kind::Punct
+            && let Some(op) = BinOp::assign(self.name(t.sym))
+        {
+            self.bump()?;
+            let r = self.tree_assign()?;
+            return Ok(Expr::new(
+                ExprKind::Assign(op, Box::new(l), Box::new(r)),
+                t.loc,
+            ));
         }
         Ok(l)
     }

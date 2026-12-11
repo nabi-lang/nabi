@@ -236,7 +236,7 @@ impl Gen<'_> {
                 format!(
                     " throws ({}){}",
                     self.rty(err)?,
-                    ok.map(|t| format!(" -> {t}")).unwrap_or_default()
+                    ok.map_or_default(|t| format!(" -> {t}"))
                 )
             }
             (None, Some(t)) => format!(" -> {}", self.rty(t)?),

@@ -344,10 +344,10 @@ fn bind_open_literals(ctx: &LowerCtx<'_>, t: &HirTy, w: &HirTy) {
     match t {
         HirTy::Var(_) => {
             let same_kind = |a: PrimTy, b: &HirTy| matches!(b, HirTy::Prim(b) if a.is_int() && b.is_int() || a.is_float() && b.is_float());
-            if let Some((_, p)) = crate::lower::infer::open_literal(ctx, t) {
-                if same_kind(p, w) {
-                    crate::lower::infer::unify(ctx, t, w);
-                }
+            if let Some((_, p)) = crate::lower::infer::open_literal(ctx, t)
+                && same_kind(p, w)
+            {
+                crate::lower::infer::unify(ctx, t, w);
             }
         }
         HirTy::Struct(id) => ctx.struct_def(*id).generic_args.iter().for_each(rec),

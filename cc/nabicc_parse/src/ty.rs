@@ -805,7 +805,7 @@ impl Types {
                 }
             }
             Type::Array { elem, len } => {
-                let n = len.map(|n| n.to_string()).unwrap_or_default();
+                let n = len.map_or_default(|n| n.to_string());
                 self.spell_with(*elem, &format!("{inner}[{n}]"))
             }
             Type::Func(f) => {

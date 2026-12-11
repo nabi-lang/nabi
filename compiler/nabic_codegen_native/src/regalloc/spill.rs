@@ -61,10 +61,10 @@ pub(crate) fn cacheable(f: &Func, regs: &Regs) -> Vec<((Slot, u32), u32)> {
     }
     let mut out = Vec::new();
     for s in roots {
-        if ok.get(s) == Some(&true) {
-            if let Some(p) = parts.get(s) {
-                out.extend(p.iter().map(|(o, z)| ((*s, *o), *z)));
-            }
+        if ok.get(s) == Some(&true)
+            && let Some(p) = parts.get(s)
+        {
+            out.extend(p.iter().map(|(o, z)| ((*s, *o), *z)));
         }
     }
     out
@@ -228,10 +228,10 @@ fn write_back(
         ops.clear();
         operands(i, regs.ptr, &mut ops);
         for (m, _, _, acc) in &ops {
-            if let (Mem::Frame(s, o), Acc::Write) = (m, acc) {
-                if let Some(&n) = index.get(&(*s, *o)) {
-                    writes[at].push((n, false));
-                }
+            if let (Mem::Frame(s, o), Acc::Write) = (m, acc)
+                && let Some(&n) = index.get(&(*s, *o))
+            {
+                writes[at].push((n, false));
             }
         }
     }
@@ -791,20 +791,21 @@ pub(crate) fn worth_caching(
         ops.clear();
         operands(i, regs.ptr, &mut ops);
         for (m, _, _, acc) in &ops {
-            if let Some(t) = tmp(m) {
-                if *acc != Acc::Write || matches!(m, Mem::Ind(..)) {
-                    gain[t] += w;
-                }
+            if let Some(t) = tmp(m)
+                && (*acc != Acc::Write || matches!(m, Mem::Ind(..)))
+            {
+                gain[t] += w;
             }
         }
     }
     if gain.iter().all(|&x| x > 0) {
-        let mut same = None;
-        if let Some(lv) = lv {
+        let same = if let Some(lv) = lv {
             let a = own_conds(&mut g, &lv);
             let b = coalesce(&mut g, &lv);
-            same = (!a && !b).then_some(lv);
-        }
+            (!a && !b).then_some(lv)
+        } else {
+            None
+        };
         return (cache, Some((g, same)));
     }
     let mut n = 0;

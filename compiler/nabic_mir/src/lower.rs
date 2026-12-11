@@ -743,10 +743,10 @@ fn lower_fn(
         .collect();
     let params: Vec<LocalId> = f.params.iter().map(|p| p.local).collect();
 
-    if f.body.is_some() {
+    if let Some(body) = &f.body {
         let entry = builder.new_block();
         builder.current = entry;
-        let returned = builder.lower_block(f.body.as_ref().unwrap(), true);
+        let returned = builder.lower_block(body, true);
         if !returned {
             let term = if matches!(builder.ty(&f.ret_ty), MirTy::Unit) {
                 Terminator::Return(None)
@@ -997,11 +997,11 @@ impl<'a> FnBuilder<'a> {
         let scope = self.scope;
         let stmts = &mut self.current_block().stmts;
         // Another scope keeps its own `Loc` (it names that scope).
-        if let Some(Statement::Loc(prev, s)) = stmts.last_mut() {
-            if *s == scope {
-                *prev = span;
-                return;
-            }
+        if let Some(Statement::Loc(prev, s)) = stmts.last_mut()
+            && *s == scope
+        {
+            *prev = span;
+            return;
         }
         stmts.push(Statement::Loc(span, scope));
     }

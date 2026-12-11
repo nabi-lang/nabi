@@ -475,11 +475,10 @@ pub fn apply(
         TLS_GOTIE12 | TLS_GOTIE20 | TLS_GOTIE32 | TLS_GOTIE64 => {
             field(name, b, at, s.ty, tg.wrapping_sub(gb))?;
         }
-        TLS_LE32 | TLS_LE64 => field(name, b, at, s.ty, tp)?,
         // The literal of a general dynamic sequence: the offset from
         // the thread pointer, else the TLS GOT slot's from the GOT.
         TLS_GD32 | TLS_GD64 if dso => field(name, b, at, s.ty, tg.wrapping_sub(gb))?,
-        TLS_GD32 | TLS_GD64 => field(name, b, at, s.ty, tp)?,
+        TLS_LE32 | TLS_LE64 | TLS_GD32 | TLS_GD64 => field(name, b, at, s.ty, tp)?,
         // Local dynamic: the module's offset is 0, each variable's its
         // offset from the thread pointer; in debug info, from the block.
         TLS_LDM32 | TLS_LDM64 => field(name, b, at, s.ty, 0)?,

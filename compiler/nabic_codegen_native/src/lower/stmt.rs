@@ -289,10 +289,11 @@ impl FnLower<'_, '_> {
                     self.store(Val::M(tmp), &ty, d);
                     return;
                 }
-                if let (Some(d), RValue::ArrayInit { elem_ty, elements }) = (dst, rvalue) {
-                    if self.c.opt && self.simd_build(*target, elem_ty, elements, d) {
-                        return;
-                    }
+                if let (Some(d), RValue::ArrayInit { elem_ty, elements }) = (dst, rvalue)
+                    && self.c.opt
+                    && self.simd_build(*target, elem_ty, elements, d)
+                {
+                    return;
                 }
                 self.rvalue(&ty, rvalue, dst);
             }
@@ -544,10 +545,10 @@ impl FnLower<'_, '_> {
                             // A root's slot is written still (`own`): one
                             // never written would be shared, and its clear
                             // would hit another root.
-                            if let (Operand::Copy(l), false) = (o, at.is_empty()) {
-                                if let Some(&(e, _, _)) = field.get(l) {
-                                    *per_elem.entry(e).or_default() += 1;
-                                }
+                            if let (Operand::Copy(l), false) = (o, at.is_empty())
+                                && let Some(&(e, _, _)) = field.get(l)
+                            {
+                                *per_elem.entry(e).or_default() += 1;
                             }
                             skip.extend(at);
                         }

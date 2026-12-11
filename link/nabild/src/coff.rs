@@ -14,6 +14,7 @@ use crate::symtab::{Atom, AtomId, Def, Fetch, SymId, SymbolTable, Target};
 use nabic_core::{HashMap, HashSet};
 use object::{InSect, ObjFile};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub const MACHINE_AMD64: u16 = 0x8664;
@@ -140,7 +141,8 @@ fn parse_num(s: &str) -> Option<u64> {
 /// A library name as `/defaultlib` and `/nodefaultlib` compare it.
 fn lib_key(name: &str) -> String {
     let n = name.to_ascii_lowercase();
-    n.strip_suffix(".lib").map_or(n.clone(), str::to_owned)
+    n.strip_suffix(".lib")
+        .map_or_else(|| n.clone(), str::to_owned)
 }
 
 /// Parse lld-link arguments (the subset nabic passes). Flags start with
@@ -681,7 +683,7 @@ pub fn link_with(
             continue;
         }
         let file = if Path::new(&lib).extension().is_some() {
-            lib.clone()
+            lib
         } else {
             format!("{lib}.lib")
         };
@@ -892,10 +894,10 @@ fn resolve_aliases(l: &mut Link) -> Result<(), String> {
         for (_, a) in &pending {
             if let Target::Sym(t) = a.target {
                 let s = l.syms.get(t);
-                if matches!(s.def, Def::Lazy { .. }) || !s.referenced {
-                    if let Some(f) = l.syms.reference(t, u32::MAX, false) {
-                        work.push(f);
-                    }
+                if (matches!(s.def, Def::Lazy { .. }) || !s.referenced)
+                    && let Some(f) = l.syms.reference(t, u32::MAX, false)
+                {
+                    work.push(f);
                 }
             }
         }
@@ -978,13 +980,14 @@ fn check_undefined(l: &Link, entry: SymId) -> Result<(), String> {
         } else {
             l.file_name(*fi)
         };
-        msg.push_str(&format!(
+        let _ = write!(
+            msg,
             "undefined symbol: {}\n>>> referenced by {by}",
             l.syms.get(*id).name
-        ));
+        );
     }
     if bad.len() > 20 {
-        msg.push_str(&format!("\n>>> and {} more", bad.len() - 20));
+        let _ = write!(msg, "\n>>> and {} more", bad.len() - 20);
     }
     Err(msg)
 }

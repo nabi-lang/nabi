@@ -57,8 +57,8 @@ x86_64-unknown-freebsd"
 GLIBC=2.36-9+deb12u14
 GLIBC_URL=https://snapshot.debian.org/archive/debian/20260504T025922Z/pool/main/g/glibc
 LINUX=6.1.159-1
-WASI_SYSROOT=25.0
-WASI_SYSROOT_SHA256=d09c62c18efcddffe4b2fdd8c5830109cc8e36130cdbc9acdc0bd1b204c942bb
+WASI_SYSROOT=34.0
+WASI_SYSROOT_SHA256=9d813544eeebe38b7b8f2244ed591de46b6db812c6dd1a257ff9f0d2a905a2be
 LINUX_URL=https://snapshot.debian.org/archive/debian/20260504T025922Z/pool/main/l/linux
 # <package>_<arch> <sha256>
 DEB_SHA256="

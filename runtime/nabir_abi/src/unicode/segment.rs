@@ -69,7 +69,7 @@ fn grapheme_bits(c: u32, table: &mut Table) -> u32 {
         };
     }
     let v = table.get(c);
-    if v & 15 == G_LV && (c.wrapping_sub(0xAC00)) % 28 != 0 {
+    if v & 15 == G_LV && !(c.wrapping_sub(0xAC00)).is_multiple_of(28) {
         return v - G_LV + G_LVT;
     }
     v

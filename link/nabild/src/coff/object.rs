@@ -457,10 +457,10 @@ pub fn parse(
                         .next_power_of_two()
                         .trailing_zeros();
                     l.syms.common(id, u64::from(value), align as u8, fi, false);
-                } else if sn == 0 {
-                    if let Some(f) = l.syms.reference(id, fi, false) {
-                        fetch.push(f);
-                    }
+                } else if sn == 0
+                    && let Some(f) = l.syms.reference(id, fi, false)
+                {
+                    fetch.push(f);
                 }
             }
             CLASS_WEAK_EXTERNAL if sn == 0 && naux > 0 => {

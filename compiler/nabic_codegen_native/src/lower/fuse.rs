@@ -405,11 +405,10 @@ fn init_ok<'d>(
         r
     };
     // A reader further on is not looked for.
-    for k in i + 1..b.stmts.len().min(i + 1 + SCAN) {
+    for (k, s) in b.stmts.iter().enumerate().take(i + 1 + SCAN).skip(i + 1) {
         if dead(k - 1).iter().any(|y| ops.contains(y)) {
             return false;
         }
-        let s = &b.stmts[k];
         if reads_l(s) {
             let Statement::Assign {
                 rvalue: RValue::Call { callee, args, .. },

@@ -268,8 +268,7 @@ fn payload(m: &[u8], id: u8) -> Vec<u8> {
     sections(m)
         .into_iter()
         .find(|s| s.0 == id)
-        .map(|s| s.2)
-        .unwrap_or_default()
+        .map_or_default(|s| s.2)
 }
 
 /// (name, kind, index) of each export.
@@ -667,7 +666,7 @@ fn wasi_command_exits_with_main() {
             .all(|i| i.0 == "wasi_snapshot_preview1" || i.0 == "wasi")
     );
     // Passive segments, set up by `__wasm_init_memory` at start.
-    assert!(!payload(&m, 8).is_empty());
+    assert_ne!(payload(&m, 8), [] as [u8; 0]);
     if let Some(runner) = std::env::var_os("NABI_TEST_WASM_RUNNER") {
         let s = Command::new(runner)
             .args(["run", "-W", "threads=y,shared-memory=y", "-S", "threads=y"])

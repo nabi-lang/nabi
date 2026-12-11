@@ -56,10 +56,10 @@ fn resolve_in(file: &str, lit: &str, confined: bool) -> Result<PathBuf, String> 
         return Err(outside());
     }
     // Then by what is there: a link inside may point out.
-    if let (Ok(real), Ok(real_root)) = (path.canonicalize(), root.canonicalize()) {
-        if !real.starts_with(&real_root) {
-            return Err(outside());
-        }
+    if let (Ok(real), Ok(real_root)) = (path.canonicalize(), root.canonicalize())
+        && !real.starts_with(&real_root)
+    {
+        return Err(outside());
     }
     Ok(path)
 }

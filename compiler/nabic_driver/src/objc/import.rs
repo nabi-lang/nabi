@@ -7,6 +7,7 @@ use crate::{MetaCtx, ModItem, UseEntry};
 use nabic_ast::Item;
 use nabic_diagnostic::{NabiDiagnostic, SourceMap, Span};
 use nabic_parser::ExtOps;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Bump when the bindings change for the same headers.
@@ -16,15 +17,14 @@ const FORMAT: u32 = 2;
 fn key(target: &nabic_mir::TargetSpec, sdk: &Path, version: &str, headers: &[String]) -> u64 {
     let exe = nabic_core::current_exe()
         .and_then(|e| std::fs::metadata(e).ok())
-        .map(|m| {
+        .map_or_default(|m| {
             let t = m
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
             format!("{}:{t}", m.len())
-        })
-        .unwrap_or_default();
+        });
     let text = format!(
         "{FORMAT}|{exe}|{}|{}|{}|{version}|{}",
         target.name,
@@ -83,9 +83,9 @@ fn bindings(
         };
         let local = src_dir.join(h);
         if local.is_file() {
-            umbrella.push_str(&format!("#import \"{}\"\n", local.display()));
+            let _ = writeln!(umbrella, "#import \"{}\"", local.display());
         } else {
-            umbrella.push_str(&format!("#import <{h}>\n"));
+            let _ = writeln!(umbrella, "#import <{h}>");
         }
         roots.push(r);
     }

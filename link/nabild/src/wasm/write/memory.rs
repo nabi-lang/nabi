@@ -301,7 +301,7 @@ pub(crate) fn layout(l: &mut Link, o: &Options, out: &mut Out) -> Result<(), Str
     let heap_base = at;
     let max_setting = 1u64 << 32;
     if o.initial_memory != 0 {
-        if o.initial_memory % PAGE != 0 {
+        if !o.initial_memory.is_multiple_of(PAGE) {
             return Err(format!(
                 "initial memory must be aligned to the page size ({PAGE} bytes)"
             ));
@@ -320,7 +320,7 @@ pub(crate) fn layout(l: &mut Link, o: &Options, out: &mut Out) -> Result<(), Str
     out.pages = at / PAGE;
     let heap_end = at;
     if o.max_memory != 0 {
-        if o.max_memory % PAGE != 0 {
+        if !o.max_memory.is_multiple_of(PAGE) {
             return Err(format!(
                 "maximum memory must be aligned to the page size ({PAGE} bytes)"
             ));

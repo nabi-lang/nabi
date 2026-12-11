@@ -308,14 +308,13 @@ impl Em<'_> {
             }
         };
         // A branch right after, its only reader, tests the bit itself.
-        if let Mem::Frame(s, o) = dst {
-            if matches!(next, Some(Inst::Br { c: V::M(m), .. }) if *m == dst)
-                && self.waits.get(&(s, o)) == Some(&(1, 1))
-            {
-                self.flags = Some(if neg { Cond::f(bit) } else { Cond::t(bit) });
-                self.skipped.insert((s, o), (1, 1));
-                return;
-            }
+        if let Mem::Frame(s, o) = dst
+            && matches!(next, Some(Inst::Br { c: V::M(m), .. }) if *m == dst)
+            && self.waits.get(&(s, o)) == Some(&(1, 1))
+        {
+            self.flags = Some(if neg { Cond::f(bit) } else { Cond::t(bit) });
+            self.skipped.insert((s, o), (1, 1));
+            return;
         }
         let d = self.dst_r(dst).unwrap_or(R11);
         self.cr_bit(d, bit);

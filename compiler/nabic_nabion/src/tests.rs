@@ -210,9 +210,9 @@ fn typed_decoding() {
     assert!(e.contains("unknown argument `tag` (expected rev)"), "{e}");
     // A shared file skips what a newer writer added.
     assert_eq!(d.fields.known(&["rev"]), ["tag"]);
-    assert!(
-        r.known(&["name", "n", "ratio", "tags", "pair", "map", "proxy", "dep"])
-            .is_empty()
+    assert_eq!(
+        r.known(&["name", "n", "ratio", "tags", "pair", "map", "proxy", "dep"]),
+        [] as [&str; 0]
     );
     assert_eq!(
         r.known(&["dep", "name"]),

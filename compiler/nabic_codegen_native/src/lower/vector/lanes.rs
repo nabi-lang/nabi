@@ -125,10 +125,10 @@ impl Builder<'_, '_, '_> {
             if x == b {
                 return true;
             }
-            if seen.insert(x) {
-                if let Some(n) = self.succ.get(&x) {
-                    work.extend(n.iter().copied());
-                }
+            if seen.insert(x)
+                && let Some(n) = self.succ.get(&x)
+            {
+                work.extend(n.iter().copied());
             }
         }
         false

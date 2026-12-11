@@ -69,16 +69,16 @@ pub enum TypeKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Prim(Prim),
-    List(Box<Type>),
-    FixedList(Box<Type>, u32),
-    Option(Box<Type>),
-    Result(Option<Box<Type>>, Option<Box<Type>>),
-    Tuple(Vec<Type>),
+    List(Box<Self>),
+    FixedList(Box<Self>, u32),
+    Option(Box<Self>),
+    Result(Option<Box<Self>>, Option<Box<Self>>),
+    Tuple(Vec<Self>),
     Own(TypeId),
     Borrow(TypeId),
     Id(TypeId),
-    Future(Option<Box<Type>>),
-    Stream(Option<Box<Type>>),
+    Future(Option<Box<Self>>),
+    Stream(Option<Box<Self>>),
     ErrorContext,
 }
 
@@ -683,12 +683,11 @@ impl Cx {
             return Ok(t);
         }
         // An inline interface sees its world's types.
-        if let Owner::Iface(i) = owner {
-            if let Some(w) = r.interfaces[i].inline {
-                if let Some(&t) = self.world_scope[w].get(n) {
-                    return Ok(t);
-                }
-            }
+        if let Owner::Iface(i) = owner
+            && let Some(w) = r.interfaces[i].inline
+            && let Some(&t) = self.world_scope[w].get(n)
+        {
+            return Ok(t);
         }
         Err(r.err(file, pos, format!("no type `{n}`")))
     }

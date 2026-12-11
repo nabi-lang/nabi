@@ -57,7 +57,7 @@ pub(crate) struct Impl {
 }
 
 impl Impl {
-    pub(crate) fn is_generic(&self) -> bool {
+    pub(crate) const fn is_generic(&self) -> bool {
         !self.generics.params.is_empty()
     }
 }

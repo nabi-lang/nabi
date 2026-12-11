@@ -190,9 +190,9 @@ impl Fx<'_, '_> {
         match self.g.view(t) {
             View::Variant(id, cs) => {
                 let c = format!("{}::{}", self.g.type_path(id), pascal(&cs[i].0));
-                payload.map_or(c.clone(), |p| format!("{c}({p})"))
+                payload.map_or_else(|| c.clone(), |p| format!("{c}({p})"))
             }
-            View::Option(_) => payload.map_or("none".into(), str::to_owned),
+            View::Option(_) => payload.map_or_else(|| "none".into(), str::to_owned),
             View::Result(..) => format!(
                 "{RESULT}::{}({})",
                 if i == 0 { "Ok" } else { "Err" },
@@ -508,7 +508,7 @@ impl Fx<'_, '_> {
                 self.store(&e, &x, &format!("{a} + ({i} as i32) * {size}i32"))?;
                 self.line("}");
             }
-            View::Future | View::Stream | View::ErrorContext => {
+            View::Future | View::Stream | View::ErrorContext | View::Own(_) | View::Borrow(_) => {
                 let h = self.lower(t, v)?.remove(0);
                 self.line(&format!("{W}::store_i32({a}, {h});"));
             }
@@ -536,10 +536,6 @@ impl Fx<'_, '_> {
                     self.line("}");
                 }
                 self.line("}");
-            }
-            View::Own(_) | View::Borrow(_) => {
-                let h = self.lower(t, v)?.remove(0);
-                self.line(&format!("{W}::store_i32({a}, {h});"));
             }
         }
         Ok(())
@@ -606,7 +602,7 @@ impl Fx<'_, '_> {
                 self.line("}");
                 arr
             }
-            View::Future | View::Stream | View::ErrorContext => {
+            View::Future | View::Stream | View::ErrorContext | View::Own(_) | View::Borrow(_) => {
                 let h = self.let_("i32", &format!("{W}::load_i32({a})"));
                 self.lift(t, &mut vec![h].into_iter())?
             }
@@ -643,10 +639,6 @@ impl Fx<'_, '_> {
                 self.line(&format!("_ => {W}::bad_case(),"));
                 self.line("};");
                 res
-            }
-            View::Own(_) | View::Borrow(_) => {
-                let h = self.let_("i32", &format!("{W}::load_i32({a})"));
-                self.lift(t, &mut vec![h].into_iter())?
             }
         })
     }
@@ -735,11 +727,7 @@ pub(crate) fn core_sig(r: &Resolve, f: &Function) -> (Vec<Flat>, Vec<Flat>, bool
         .iter()
         .flat_map(|(_, t)| abi::flatten(r, t))
         .collect();
-    let rflat = f
-        .result
-        .as_ref()
-        .map(|t| abi::flatten(r, t))
-        .unwrap_or_default();
+    let rflat = f.result.as_ref().map_or_default(|t| abi::flatten(r, t));
     let pmem = pflat.len() > MAX_FLAT_PARAMS;
     let rmem = rflat.len() > MAX_FLAT_RESULTS;
     (pflat, rflat, pmem, rmem)

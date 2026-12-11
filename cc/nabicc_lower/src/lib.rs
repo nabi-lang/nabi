@@ -376,7 +376,9 @@ fn refs_expr(e: &nabicc_sema::TExpr, w: &mut Vec<Ref>) {
         }
         TK::Call(f, args, _) => {
             refs_expr(f, w);
-            args.iter().for_each(|a| refs_expr(a, w));
+            for a in args {
+                refs_expr(a, w);
+            }
         }
         TK::Compound(o, init) => {
             refs_expr(o, w);
@@ -388,7 +390,9 @@ fn refs_expr(e: &nabicc_sema::TExpr, w: &mut Vec<Ref>) {
             }
         }
         TK::StmtExpr(ss, last) => {
-            ss.iter().for_each(|s| refs_stmt(s, w));
+            for s in ss {
+                refs_stmt(s, w);
+            }
             if let Some(l) = last {
                 refs_expr(l, w);
             }

@@ -682,7 +682,7 @@ mod tests {
 
     #[repr(C)]
     struct Frame {
-        prev: *mut Frame,
+        prev: *mut Self,
         count: usize,
     }
 
@@ -720,8 +720,8 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 2,
                 },
-                &mut root,
-                &mut junk,
+                &raw mut root,
+                &raw mut junk,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -781,7 +781,7 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 1,
                 },
-                &mut root,
+                &raw mut root,
             );
             let stack = nabir_common::tls::shadow_stack_top();
             *stack = (&raw mut frame).cast();
@@ -892,9 +892,9 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 3,
                 },
-                &mut rb,
-                &mut rn,
-                &mut rs,
+                &raw mut rb,
+                &raw mut rn,
+                &raw mut rs,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -1024,8 +1024,8 @@ mod tests {
                 prev: ptr::null_mut(),
                 count: 2,
             },
-            &mut root,
-            &mut tmp,
+            &raw mut root,
+            &raw mut tmp,
         );
         let stack = nabir_common::tls::shadow_stack_top();
         // SAFETY: the frame is unlinked before it dies.
@@ -1077,7 +1077,7 @@ mod tests {
             world::enter_native();
             std::thread::sleep(std::time::Duration::from_micros(500));
             world::leave_native();
-            if cycles % 8 == 0 {
+            if cycles.is_multiple_of(8) {
                 collect();
             }
         }
@@ -1129,8 +1129,8 @@ mod tests {
                 prev: ptr::null_mut(),
                 count: 2,
             },
-            &mut root,
-            &mut tmp,
+            &raw mut root,
+            &raw mut tmp,
         );
         let stack = nabir_common::tls::shadow_stack_top();
         // SAFETY: the frame is unlinked before it dies.
@@ -1296,7 +1296,7 @@ mod tests {
                 },
                 (3 << 1) | 1,
                 w,
-                &mut lone,
+                &raw mut lone,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -1388,7 +1388,7 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 1,
                 },
-                &mut root,
+                &raw mut root,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -1430,9 +1430,9 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 3,
                 },
-                &mut ra,
-                &mut rx,
-                &mut ry,
+                &raw mut ra,
+                &raw mut rx,
+                &raw mut ry,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -1594,9 +1594,9 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 3,
                 },
-                &mut ra,
-                &mut ra2,
-                &mut rw,
+                &raw mut ra,
+                &raw mut ra2,
+                &raw mut rw,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -1682,6 +1682,9 @@ mod tests {
             let top = nabir_common::tls::shadow_stack_top();
             *top = frame.as_mut_ptr().cast();
             collect();
+            // A copy of the whole frame the collector rewrote; no device
+            // memory, so no width or order is asked of the read.
+            #[allow(clippy::volatile_composites)]
             let f = core::ptr::read_volatile(&raw const frame);
             // The exact word moved, its old copy poisoned (or its
             // pages given back).
@@ -1697,6 +1700,7 @@ mod tests {
             core::ptr::write_volatile(&raw mut frame[1], !1);
             core::ptr::write_volatile(&raw mut frame[7], f[4]);
             collect();
+            #[allow(clippy::volatile_composites)]
             let g = core::ptr::read_volatile(&raw const frame);
             assert_ne!(g[7], f[4]);
             assert_eq!(word(g[7] as *mut u8, 16), 0x100);
@@ -1730,8 +1734,8 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 2,
                 },
-                &mut ra,
-                &mut rc,
+                &raw mut ra,
+                &raw mut rc,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -1862,9 +1866,9 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 3,
                 },
-                &mut ra,
-                &mut rb,
-                &mut rc,
+                &raw mut ra,
+                &raw mut rb,
+                &raw mut rc,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -1914,7 +1918,7 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 1,
                 },
-                &mut root,
+                &raw mut root,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -1960,7 +1964,7 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 1,
                 },
-                &mut root,
+                &raw mut root,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -2005,7 +2009,7 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 1,
                 },
-                &mut root,
+                &raw mut root,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -2057,7 +2061,7 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 1,
                 },
-                &mut root,
+                &raw mut root,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
@@ -2089,8 +2093,8 @@ mod tests {
                     prev: ptr::null_mut(),
                     count: 2,
                 },
-                &mut r1,
-                &mut r2,
+                &raw mut r1,
+                &raw mut r2,
             );
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();

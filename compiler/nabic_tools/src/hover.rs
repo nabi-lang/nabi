@@ -6,6 +6,7 @@ use nabic_diagnostic::Span;
 use nabic_hir::{HirExprKind, HirTy};
 use nabic_lexer::{Lexer, TokenKind};
 use nabic_parser::MetaKind;
+use std::fmt::Write as _;
 
 /// Hover markdown: the code in a `nabi` fence, then a function's doc
 /// text from its `#[doc]` attributes.
@@ -32,11 +33,11 @@ pub fn hover(a: &Analysis, key: &str, text: &str, off: usize) -> Option<String> 
             sig = with_param_ty(&sig, &name, &some);
         }
         // `-> some Tr`: the body's type stays hidden.
-        if let Some(some) = a.opaque_ret(f.span) {
-            if let Some(i) = sig.rfind(" -> ") {
-                sig.truncate(i);
-                sig = format!("{sig} -> {some}");
-            }
+        if let Some(some) = a.opaque_ret(f.span)
+            && let Some(i) = sig.rfind(" -> ")
+        {
+            sig.truncate(i);
+            sig = format!("{sig} -> {some}");
         }
         let code = fenced(sig);
         if doc.is_empty() {
@@ -152,7 +153,7 @@ pub fn with_param_ty(sig: &str, name: &str, ty: &str) -> String {
             match part.trim_start().strip_prefix(&label) {
                 Some(_) => {
                     let lead = &part[..part.len() - part.trim_start().len()];
-                    out.push_str(&format!("{lead}{label}{ty}"));
+                    let _ = write!(out, "{lead}{label}{ty}");
                 }
                 None => out.push_str(part),
             }
@@ -261,11 +262,11 @@ pub fn indexed_member(
         true,
     )?;
     let ty = ty_name(a.hir.as_ref()?, &e.ty);
-    let found = crate::members::Members::of(a)
+
+    crate::members::Members::of(a)
         .get(&ty)
         .find(|m| m.name == name)
-        .cloned();
-    found
+        .cloned()
 }
 
 /// What `.name` names: a struct field or a method.
@@ -333,10 +334,10 @@ pub fn member_at<'a>(
                 } => {
                     let s = hir.structs.iter().find(|s| s.id == *struct_id);
                     let field = s.and_then(|s| s.fields.get(*field_index as usize));
-                    if let (Some(s), Some(fd)) = (s, field) {
-                        if fd.name == name {
-                            found = Some(Member::Field(s, fd.name.as_str()));
-                        }
+                    if let (Some(s), Some(fd)) = (s, field)
+                        && fd.name == name
+                    {
+                        found = Some(Member::Field(s, fd.name.as_str()));
                     }
                 }
                 HirExprKind::Call { callee, .. } => {

@@ -264,7 +264,7 @@ fn ios_executables_name_their_platform() {
         std::fs::write(&mac_o, object(&code, &syms, &[(4, 1, 2, true)])).unwrap();
         let mut mac_args = args(&sdk);
         let at = mac_args.iter().position(|x| *x == o.as_os_str()).unwrap();
-        mac_args[at] = mac_o.clone().into();
+        mac_args[at] = mac_o.into();
         let e = nabild::macho::link_with(&nabild::macho::parse_args(&mac_args).unwrap(), None)
             .unwrap_err();
         assert!(
