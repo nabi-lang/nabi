@@ -55,8 +55,8 @@ fn prime(blocks: usize) {
     const BLOCK: usize = 30 << 20;
     unsafe extern "C" {
         fn mallopt(param: i32, value: i32) -> i32;
-        fn malloc(size: usize) -> *mut u8;
-        fn free(p: *mut u8);
+        fn malloc(size: usize) -> *mut std::ffi::c_void;
+        fn free(p: *mut std::ffi::c_void);
     }
     static SET: std::sync::Once = std::sync::Once::new();
     // SAFETY: a documented parameter, set before any block it changes
@@ -67,7 +67,7 @@ fn prime(blocks: usize) {
     // SAFETY: blocks of our own, untouched, freed at once (null when
     // the arena cannot grow: then nothing changes).
     unsafe {
-        let held: Vec<*mut u8> = (0..blocks).map(|_| malloc(BLOCK)).collect();
+        let held: Vec<*mut std::ffi::c_void> = (0..blocks).map(|_| malloc(BLOCK)).collect();
         for p in held {
             free(std::hint::black_box(p));
         }
