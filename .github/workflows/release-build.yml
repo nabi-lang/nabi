@@ -1,7 +1,8 @@
 name: Release / Build archives
 
-# Build the host archives of one commit and verify the set
-# (scripts/release/publish.sh --dir dist); publishes nothing. macOS/Windows run
+# Build the host archives and the other assets (the browser language
+# server) of one commit and verify the set (scripts/release/publish.sh
+# --dir dist); publishes nothing. macOS/Windows run
 # dist/native.sh; Linux gnu/musl run the container scripts; FreeBSD runs
 # dist/freebsd.sh, dist/native.sh in a FreeBSD VM on a Linux runner (KVM).
 # release-ready dispatches it as the release dry run; release.yml reuses
@@ -42,6 +43,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
+      assets: ${{ steps.targets.outputs.assets }}
       sha: ${{ steps.targets.outputs.sha }}
     steps:
       - name: Check out the repository
@@ -52,8 +54,11 @@ jobs:
       - name: Read release-targets.json
         id: targets
         run: |
-          echo "targets=$(jq -c '.targets' release-targets.json)" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          {
+            echo "targets=$(jq -c '.targets' release-targets.json)"
+            echo "assets=$(jq -c '.assets // []' release-targets.json)"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     needs: plan
@@ -122,9 +127,51 @@ jobs:
           path: dist
           if-no-files-found: error
 
+  # The other assets: each its script (release-targets.json's assets).
+  build-asset:
+    needs: plan
+    if: needs.plan.outputs.assets != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.assets) }}
+    name: Build asset (${{ matrix.name }})
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 120
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - name: Install wasm-opt
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends binaryen
+      - name: Build the asset
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: '"./$SCRIPT" --out "$PWD/dist"'
+      # As build's: the commit, and the packages asked for (an asset carries
+      # none, but the set is checked as one).
+      - name: Record the built commit
+        env:
+          PACKAGES: ${{ inputs.packages || 'bundled' }}
+        run: |
+          git rev-parse HEAD > "dist/commit-${{ matrix.name }}"
+          echo "$PACKAGES" > "dist/packages-${{ matrix.name }}"
+      - name: Upload the dist artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist
+          if-no-files-found: error
+
   verify:
     name: Verify the archive set
-    needs: [plan, build]
+    needs: [plan, build, build-asset]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

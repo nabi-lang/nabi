@@ -2,12 +2,13 @@
 # The dist-* artifacts of a release commit.
 #
 #   scripts/release/dist.sh check <dir> <sha> [<packages>]
-#       every target's commit-<name> file names <sha> and its
+#       every build's (each target's and asset's) commit-<name> file
+#       names <sha> and its
 #       packages-<name> file says <packages> (bundled, the default, or
 #       none); the files are removed
 #   scripts/release/dist.sh find <sha> [<packages>]
 #       print the newest run of release-build.yml or release.yml on <sha>
-#       that still holds a dist-* artifact for every target, built with
+#       that still holds a dist-* artifact for every build, built with
 #       <packages> (its run name says "(no packages)" for none), or nothing
 #   scripts/release/dist.sh assets <dir>
 #       the assets as JSON lines {name, size, sha256}
@@ -22,13 +23,18 @@ die() {
   exit 1
 }
 
+# The builds: every target's and asset's name (dist-<name>).
+builds() {
+  jq -r '.targets[].name, (.assets // [])[].name' "$root/release-targets.json"
+}
+
 sha256_of() {
   { sha256sum "$1" 2> /dev/null || shasum -a 256 "$1"; } | awk '{ print $1 }'
 }
 
 check() {
   dir=$1 sha=$2 packages=${3:-bundled}
-  want=$(jq '.targets | length' "$root/release-targets.json")
+  want=$(builds | wc -l | tr -d ' ')
   n=$(find "$dir" -maxdepth 1 -name 'commit-*' | wc -l | tr -d ' ')
   got=$(cat "$dir"/commit-* 2> /dev/null | sort -u)
   if [ "$n" -ne "$want" ] || [ "$got" != "$sha" ]; then
@@ -36,7 +42,7 @@ check() {
   fi
   rm "$dir"/commit-*
   # A build from before packages-<name> files bundled its packages.
-  got=$(for f in $(jq -r '.targets[].name' "$root/release-targets.json"); do
+  got=$(for f in $(builds); do
     cat "$dir/packages-$f" 2> /dev/null || echo bundled
   done | sort -u)
   [ "$got" = "$packages" ] ||
@@ -50,7 +56,7 @@ find_run() {
   none=false
   [ "$packages" != none ] || none=true
   : "${GH_REPO:?release/dist.sh: set GH_REPO}"
-  names=$(jq -r '.targets[] | "dist-\(.name)"' "$root/release-targets.json" | sort)
+  names=$(builds | sed 's/^/dist-/' | sort)
   for wf in release-build.yml release.yml; do
     gh api "repos/$GH_REPO/actions/workflows/$wf/runs?head_sha=$sha&per_page=20" \
       --jq ".workflow_runs[] | select(.status == \"completed\")

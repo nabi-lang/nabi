@@ -87,8 +87,12 @@ bad=$(echo "$targets" | awk '$2 != "unix" && $2 != "win"')
 # The release's signed files (release.yml's tag job makes them).
 signed="nabi-$version.cdx.json SHA256SUMS SHA256SUMS.minisig"
 
-# Every asset the release carries, one per line: each archive, its .sha256,
-# nabi-version, the SBOM, SHA256SUMS and its signature.
+# The other assets (release-targets.json's assets), one file each.
+assets=$(jq -r --arg v "$version" '(.assets // [])[].file | gsub("\\{version\\}"; $v)' \
+  "$(dirname "$0")/../../release-targets.json")
+
+# Every asset the release carries, one per line: each archive and other
+# asset, its .sha256, nabi-version, the SBOM, SHA256SUMS and its signature.
 plan() {
   echo "$targets" | while read -r t kind; do
     [ -n "$t" ] || continue
@@ -100,6 +104,10 @@ plan() {
       echo "$a"
       echo "$a.sha256"
     done
+  done
+  for a in $assets; do
+    echo "$a"
+    echo "$a.sha256"
   done
   echo nabi-version
   for a in $signed; do echo "$a"; done

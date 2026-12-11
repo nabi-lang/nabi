@@ -3,7 +3,8 @@
 #
 #   scripts/release/sign.sh sums <dir>
 #       write <dir>/SHA256SUMS: `<sha256>  <name>` for every archive
-#       (nabi-*.tar.gz, .tar.xz, .zip) and the SBOM (nabi-*.cdx.json),
+#       (nabi-*.tar.gz, .tar.xz, .zip), the browser language server
+#       (nabils-*.tar.gz) and the SBOM (nabi-*.cdx.json),
 #       sorted, the form `sha256sum -c` reads
 #   scripts/release/sign.sh sign <dir> <secret-key-file>
 #       write <dir>/SHA256SUMS.minisig with minisign, trusted comment
@@ -39,7 +40,8 @@ sums() {
   [ -f "$dir/nabi-version" ] || die "no $dir/nabi-version; build the archives into $dir first"
   n=0
   : > "$dir/SHA256SUMS.new"
-  for f in "$dir"/nabi-*.tar.gz "$dir"/nabi-*.tar.xz "$dir"/nabi-*.zip "$dir"/nabi-*.cdx.json; do
+  for f in "$dir"/nabi-*.tar.gz "$dir"/nabi-*.tar.xz "$dir"/nabi-*.zip "$dir"/nabils-*.tar.gz \
+    "$dir"/nabi-*.cdx.json; do
     [ -f "$f" ] || continue
     printf '%s  %s\n' "$(sha256_of "$f")" "${f##*/}" >> "$dir/SHA256SUMS.new"
     n=$((n + 1))
