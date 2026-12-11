@@ -204,7 +204,7 @@ Summary: A debugger, faster parallel builds, a collector that moves objects whil
 - NABIR_GC_EVAC=poison, which evacuates every movable object at each stress collection and poisons the old copies (#286)
 - Nabi run --watch rebuilds and restarts the program on each saved change (#292)
 - Nabi run --release --hot hot-reloads an optimized build under the hot-reload rules (#292)
-- Nabi run --bin <name> (#292)
+- `nabi run --bin <name>` (#292)
 
 ### Changed
 
