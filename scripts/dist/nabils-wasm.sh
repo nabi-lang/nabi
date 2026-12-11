@@ -52,8 +52,11 @@ built=$target/wasm32-wasip1/wasm/nabils_wasm.wasm
 rm -rf "$stage" "$out/$name".tar.*
 mkdir -p "$stage/licenses"
 if command -v wasm-opt > /dev/null 2>&1; then
-  # The features are the module's own (its target_features section).
-  wasm-opt -Os "$built" -o "$stage/nabils.wasm"
+  # What rustc's wasm32 targets turn on, and wasi-libc's bulk memory: the
+  # stripped module names no features for wasm-opt to detect.
+  wasm-opt -Os --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+    --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types \
+    "$built" -o "$stage/nabils.wasm"
 else
   echo "dist/nabils-wasm.sh: no wasm-opt on PATH; the module is as rustc wrote it" >&2
   cp "$built" "$stage/nabils.wasm"
