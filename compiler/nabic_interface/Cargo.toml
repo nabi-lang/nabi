@@ -12,6 +12,7 @@ nabic_core = { workspace = true }
 nabic_diagnostic = { workspace = true }
 nabic_driver = { workspace = true }
 nabic_nabion = { workspace = true }
+nabic_parser = { workspace = true }
 nabic_target = { workspace = true }
 
 [lints]

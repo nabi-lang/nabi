@@ -520,6 +520,47 @@ fn direct_nabi_execs_pinned_toolchain() {
     );
 }
 
+/// `doc --sandbox` runs no other toolchain: a pin naming an installed
+/// one is refused (its nabi never runs), one naming none says to use
+/// this one; `+<this version>` documents it here.
+#[cfg(unix)]
+#[test]
+fn doc_sandbox_refuses_handoff() {
+    let root = scratch("toolchain-doc-sandbox");
+    let home = root.join("home");
+    let app = root.join("app");
+    write(&app.join("src/lib.nabi"), "pub fn f() {}\n");
+    write(&app.join("nabi.nabion"), "Package { toolchain: \"9.9\" }\n");
+    fake_toolchain_nabi(&root.join("fake1"), "9.9.1");
+    ok(&nabi(
+        &home,
+        &root,
+        &["toolchain", "install", "9.9.1", "--from", "fake1"],
+    ));
+    let me = env!("CARGO_PKG_VERSION");
+    let out = nabi(&home, &app, &["doc", "--sandbox", "--format", "json"]);
+    fails(&out, "`--sandbox` runs no other toolchain");
+    fails(&out, &format!("`nabi +{me} doc --sandbox`"));
+    assert!(
+        !text(&out.stdout).contains("nabi 9.9.1"),
+        "{}",
+        text(&out.stdout)
+    );
+    // Without it the pinned toolchain runs, as before.
+    assert!(ok(&nabi(&home, &app, &["doc"])).starts_with("nabi 9.9.1: doc"));
+    write(&app.join("nabi.nabion"), "Package { toolchain: \"9.7\" }\n");
+    let out = nabi(&home, &app, &["doc", "--sandbox"]);
+    fails(&out, "is not installed");
+    fails(&out, &format!("`nabi +{me} doc --sandbox`"));
+    let plus = format!("+{me}");
+    let out = ok(&nabi(
+        &home,
+        &app,
+        &[&plus, "doc", "--sandbox", "--format", "json"],
+    ));
+    assert!(out.trim_end().ends_with("app.api.json"), "{out}");
+}
+
 /// The handoff compares toolchain directories, never the pin's text: a
 /// pin naming a directory runs that toolchain's nabi once, and a nabi that
 /// hands the command back is an error, not a loop.

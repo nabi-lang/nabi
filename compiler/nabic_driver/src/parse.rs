@@ -917,10 +917,14 @@ pub(crate) fn included(path: &Path, includes: &[String]) -> Vec<(PathBuf, Vec<u8
         .iter()
         .map(|lit| {
             let p = nabic_parser::include_path(&file, lit);
-            let data = std::fs::read(&p).map_or_else(
-                |_| b"-".to_vec(),
-                |d| format!("+{:016x}", incr::key(&[&d])).into_bytes(),
-            );
+            // A refused include is read by no one, here neither.
+            let data = nabic_parser::include::resolve(&file, lit)
+                .ok()
+                .and_then(|p| std::fs::read(p).ok())
+                .map_or_else(
+                    || b"-".to_vec(),
+                    |d| format!("+{:016x}", incr::key(&[&d])).into_bytes(),
+                );
             (p, data)
         })
         .collect()

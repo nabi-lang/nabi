@@ -21,6 +21,11 @@ pub(crate) struct Member {
     pub(crate) name: String,
     pub(crate) sig: String,
     pub(crate) doc: String,
+    /// 1-based line of its declaration; 0 when not known.
+    pub(crate) line: usize,
+    /// Its source file when not its item's (an impl elsewhere); else
+    /// empty.
+    pub(crate) file: String,
 }
 
 #[derive(Clone)]
@@ -43,6 +48,11 @@ pub(crate) struct Item {
     pub(crate) skip: Vec<String>,
     /// Shown inline: the module that declares it and its name there.
     pub(crate) origin: Option<(String, String)>,
+    /// 1-based line of its declaration; 0 for an impl of a type
+    /// declared elsewhere.
+    pub(crate) line: usize,
+    /// Its source file when not its module's (shown inline); else empty.
+    pub(crate) file: String,
 }
 
 #[derive(Clone)]
@@ -64,6 +74,9 @@ pub(crate) struct Module {
     /// Every `use` of the module, public or not: (path, name). Names in
     /// its signatures resolve through them.
     pub(crate) imports: Vec<(String, String)>,
+    /// Its source file, relative to the package directory
+    /// (`src/factor.nabi`); an inline module's is its parent's.
+    pub(crate) file: String,
 }
 
 impl Item {
@@ -78,6 +91,8 @@ impl Item {
             paths: Vec::new(),
             skip: Vec::new(),
             origin: None,
+            line: 0,
+            file: String::new(),
         }
     }
 }
@@ -117,6 +132,8 @@ pub(crate) struct File<'a> {
     pub(crate) dir: String,
     pub(crate) rel: Vec<String>,
     pub(crate) file: &'a SourceFile,
+    /// The file relative to its package directory, `/`-separated.
+    pub(crate) src: String,
 }
 
 /// Every module of `files` (inline ones too), DFS from each package
@@ -135,7 +152,7 @@ pub(crate) fn collect(files: &[File<'_>], texts: &Texts<'_>) -> Vec<Module> {
             &mut found,
             &mut decls,
             texts,
-            (&f.root, &f.dir),
+            (&f.root, &f.dir, &f.src),
             &f.rel,
             &path,
             doc_text(&f.file.attrs),
@@ -154,7 +171,7 @@ fn scan(
     found: &mut HashMap<String, Module>,
     decls: &mut HashMap<String, (bool, String)>,
     texts: &Texts<'_>,
-    (root, dir): (&str, &str),
+    (root, dir, src): (&str, &str, &str),
     rel: &[String],
     path: &str,
     inner_doc: String,
@@ -170,6 +187,7 @@ fn scan(
         children: Vec::new(),
         public: false,
         imports: Vec::new(),
+        file: src.to_owned(),
     });
     if !inner_doc.is_empty() {
         m.doc = if m.doc.is_empty() {
@@ -209,6 +227,7 @@ fn scan(
                     let mut it =
                         Item::new("use", &tree, format!("pub use {tree}"), doc_text(&u.attrs));
                     it.paths = paths;
+                    it.line = texts.line(u.span);
                     m.items.push(it);
                 }
             }
@@ -229,7 +248,7 @@ fn scan(
             found,
             decls,
             texts,
-            (root, dir),
+            (root, dir, src),
             &child,
             &cpath,
             String::new(),
@@ -282,7 +301,7 @@ fn entry(item: &Ast, texts: &Texts<'_>) -> Option<Item> {
     let doc = doc_text(attrs);
     let span = item.span();
     let head = |kw: &str| texts.header(span, &[kw, name], End::Body);
-    let it = match item {
+    let mut it = match item {
         Ast::Fn(f) => Item::new(
             "fn",
             name,
@@ -339,6 +358,8 @@ fn entry(item: &Ast, texts: &Texts<'_>) -> Option<Item> {
                     name: v.name.clone(),
                     sig: written.unwrap_or_else(|| format!("{}{shape}", v.name)),
                     doc: doc_text(&v.attrs),
+                    line: texts.line(v.span),
+                    file: String::new(),
                 });
             }
             it
@@ -361,6 +382,8 @@ fn entry(item: &Ast, texts: &Texts<'_>) -> Option<Item> {
                             .header(m.span, &["fn", &m.name], End::Body)
                             .unwrap_or_else(|| sig::fn_sig(m, true)),
                         doc: doc_text(&m.attrs),
+                        line: texts.line(m.span),
+                        file: String::new(),
                     },
                     TraitItem::AssocType {
                         name: n,
@@ -379,12 +402,16 @@ fn entry(item: &Ast, texts: &Texts<'_>) -> Option<Item> {
                             name: n.clone(),
                             sig: s,
                             doc: String::new(),
+                            line: 0,
+                            file: String::new(),
                         }
                     }
                     TraitItem::Const { name: n, ty, .. } => Member {
                         name: n.clone(),
                         sig: format!("const {n}: {}", sig::ty(ty)),
                         doc: String::new(),
+                        line: 0,
+                        file: String::new(),
                     },
                 };
                 it.members.push(m);
@@ -423,6 +450,7 @@ fn entry(item: &Ast, texts: &Texts<'_>) -> Option<Item> {
         ),
         _ => return None,
     };
+    it.line = texts.line(span);
     Some(it)
 }
 
@@ -435,6 +463,8 @@ fn fields(fs: &[nabic_ast::NamedField], texts: &Texts<'_>) -> Vec<Member> {
                 .header(f.span, &[&f.name], End::Semi)
                 .unwrap_or_else(|| format!("pub {}: {}", f.name, sig::ty(&f.ty))),
             doc: doc_text(&f.attrs),
+            line: texts.line(f.span),
+            file: String::new(),
         })
         .collect()
 }
@@ -478,6 +508,8 @@ fn impls(m: &mut Module, items: &[Ast], texts: &Texts<'_>) {
                             .header(f.span, &["fn", &f.name], End::Body)
                             .unwrap_or_else(|| sig::fn_sig(f, true)),
                         doc: doc_text(&f.attrs),
+                        line: texts.line(f.span),
+                        file: String::new(),
                     });
                 }
                 ImplItem::Const(c) if c.vis == Visibility::Pub && !hidden(&c.attrs) => {
@@ -487,6 +519,8 @@ fn impls(m: &mut Module, items: &[Ast], texts: &Texts<'_>) {
                             .header(c.span, &["const", &c.name], End::Semi)
                             .unwrap_or_else(|| format!("pub const {}: {}", c.name, sig::ty(&c.ty))),
                         doc: doc_text(&c.attrs),
+                        line: texts.line(c.span),
+                        file: String::new(),
                     });
                 }
                 _ => {}
@@ -742,6 +776,9 @@ fn shown_as(x: &Item, name: &str, q: &Module, doc: &str) -> Item {
     if it.origin.is_none() {
         it.origin = Some((q.path.clone(), x.name.clone()));
     }
+    if it.file.is_empty() {
+        it.file.clone_from(&q.file);
+    }
     it
 }
 
@@ -822,11 +859,17 @@ pub(crate) fn pages(all: &[Module]) -> Vec<Module> {
                 Some(i) => Some(&mut v.items[i]),
                 None => v.impls.iter_mut().find(|x| x.name == ii.name),
             };
+            let mut ii = ii.clone();
+            for m in &mut ii.members {
+                if m.file.is_empty() {
+                    m.file.clone_from(&p.file);
+                }
+            }
             if let Some(t) = target {
-                t.members.extend(ii.members.iter().cloned());
-                t.traits.extend(ii.traits.iter().cloned());
+                t.members.extend(ii.members);
+                t.traits.extend(ii.traits);
             } else {
-                v.impls.push(ii.clone());
+                v.impls.push(ii);
             }
         }
     }

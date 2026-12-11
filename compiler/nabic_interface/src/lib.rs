@@ -18,6 +18,7 @@ pub use nabic_driver::{
     TempDir, TestCase, attr_lines_pass, bootstrap_tiers, cache, cache_dir, demangle, feature_of,
     fncache, keep_partial, link_host, nabihir, repl_host, take_partial, target_env,
 };
+pub use nabic_parser::include::confine as confine_includes;
 pub use nabic_target::{available as available_targets, cpu as target_cpu};
 pub use package::{
     Package, STDIN, code_name, discover, package_root, root_file, source_files, source_files_with,

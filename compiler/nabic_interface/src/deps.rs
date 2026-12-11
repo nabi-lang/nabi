@@ -102,6 +102,10 @@ impl DepBuild<'_> {
             name.to_owned(),
         ];
         words.extend(self.cfg_of(name));
+        // A build that read outside its package is not one that may not.
+        if nabic_parser::include::confined() {
+            words.push("includes confined".to_owned());
+        }
         if !self.deps.is_empty() {
             words.push("deps".to_owned());
             words.extend(
