@@ -191,6 +191,12 @@ impl Names {
     fn update(&mut self, env: &Env<'_>) {
         let mut add = |k: u8, id: u32, name: String| {
             let name = if k == 0 { stable_name(&name) } else { name };
+            // Not a name across builds (`record::numbered`), whatever
+            // an older unit holds.
+            if record::numbered(&name) {
+                self.by_id.insert((k, id), name);
+                return;
+            }
             self.by_name
                 .entry((k, name.clone()))
                 .and_modify(|v| *v = None)

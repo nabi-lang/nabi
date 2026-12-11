@@ -372,9 +372,25 @@ impl Incr<'_> {
             };
             let k = (kind_tag(kind), id);
             if id != NO_ID && !(from..to).contains(&id) && seen.insert(k) {
-                out.push((k.0, id, names.name_of(k.0, id)?.to_owned()));
+                let name = names.name_of(k.0, id)?;
+                // `__closure_12` names id 12 of the build that made it: in
+                // another build it may be another function. A replay
+                // learns such an id from the lookup that found it, or
+                // misses.
+                if !numbered(name) {
+                    out.push((k.0, id, name.to_owned()));
+                }
             }
         }
         Some(out)
     }
+}
+
+/// A name made of the id it was given (`__closure_12`, `__coro_3`,
+/// `__any_len_40`): no name of the same function in another build.
+pub(crate) fn numbered(name: &str) -> bool {
+    name.starts_with("__")
+        && name
+            .rsplit_once('_')
+            .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }

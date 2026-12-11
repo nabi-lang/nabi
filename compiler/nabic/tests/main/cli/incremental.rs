@@ -929,6 +929,53 @@ fn incremental_const_follows_plain_body() {
     assert_eq!(build(), "20 c\n");
 }
 
+/// A body lowered early, for its caller to infer its return type, names
+/// the closure made then. After an edit of the caller shifts the ids, a
+/// replay of that body still calls its own closure, not the one that has
+/// its old id now.
+#[test]
+fn incremental_inferred_body_keeps_its_closure() {
+    let env = setup();
+    let dir = scratch("incr-inferred-closure");
+    let app = dir.join("app");
+    put(
+        app.join("src/main.nabi"),
+        "mod c;\nmod m;\n\nfn main() {\n    c::run();\n}\n",
+    )
+    .unwrap();
+    // No `->`, a value at the end: callers infer the return type.
+    put(
+        app.join("src/m.nabi"),
+        "pub fn a() {\n    let k = || { println(\"a\"); };\n    k()\n}\n\n\
+         pub fn b() {\n    let k = || { println(\"b\"); };\n    k()\n}\n",
+    )
+    .unwrap();
+    let run =
+        |z: &str| format!("use pkg::m;\n\npub fn run() {{\n    {z}m::a();\n    m::b();\n}}\n");
+    let build = || {
+        let out = Command::new(NABIC)
+            .current_dir(&app)
+            .env("NABI_HOME", workspace())
+            .env("NABI_INCREMENTAL_VERIFY", "1")
+            .args(["build", "-q", "--nabir"])
+            .arg(&env.nabir)
+            .output()
+            .unwrap();
+        assert_exit(&out, 0);
+        let exe = app.join("target/debug").join(exe_name("app"));
+        text(&Command::new(exe).output().unwrap().stdout)
+    };
+    put(app.join("src/c.nabi"), run("")).unwrap();
+    assert_eq!(build(), "a\nb\n");
+    // A closure before the calls takes the id `a`'s had.
+    put(
+        app.join("src/c.nabi"),
+        run("let z = || { println(\"z\"); };\n    z();\n    "),
+    )
+    .unwrap();
+    assert_eq!(build(), "z\na\nb\n");
+}
+
 /// A mark added to or removed from an item in another file reaches the
 /// uses in bodies kept from the last build.
 #[test]
