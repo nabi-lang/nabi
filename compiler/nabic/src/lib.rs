@@ -98,6 +98,13 @@ pub struct Args {
     pub empty: bool,
     /// `doc --open`.
     pub open: bool,
+    /// `doc --format`: HTML pages (none), or one file of the package's
+    /// API.
+    pub doc_format: Option<nabic_tools::doc::Format>,
+    /// `doc --sandbox`: for a package nobody vetted (includes stay in
+    /// their package; `nabi` also fetches nothing and runs no other
+    /// toolchain).
+    pub sandbox: bool,
     /// `--emit-harness <file>`: write the test / bench harness manifest
     /// (built executables and their cases) to `<file>` for the `nabi`
     /// runner.

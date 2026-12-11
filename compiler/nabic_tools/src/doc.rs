@@ -24,14 +24,21 @@
 //! header, a breadcrumb, the package's module tree, the page's items and
 //! the package's dependencies in the sidebar. There is no page above the
 //! packages': the dependency links and search reach the whole doc set.
+//!
+//! `--format nabion` / `--format json` write the user package's API as
+//! one file instead, `<pkg>.api.nabion` / `<pkg>.api.json`: the same
+//! modules and items, as data (api.rs has the layout).
 
 pub(crate) mod sig;
 
+mod api;
 mod highlight;
 mod kit;
 mod model;
 mod nav;
 mod page;
+
+pub use crate::doc::api::FORMAT_VERSION;
 
 use crate::doc::model::File;
 use crate::doc::page::{Package, Site};
@@ -42,6 +49,31 @@ use nabic_diagnostic::Json;
 use nabic_interface::CompileResult;
 use nabic_lexer::escape::{EscapeMode, unescape};
 use std::path::{Path, PathBuf};
+
+/// What `nabi doc` writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Format {
+    /// The pages (`generate`).
+    #[default]
+    Html,
+    /// The package's API as NABION (`api`).
+    Nabion,
+    /// The package's API as JSON (`api`).
+    Json,
+}
+
+impl Format {
+    /// `--format`'s value.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "html" => Some(Self::Html),
+            "nabion" => Some(Self::Nabion),
+            "json" => Some(Self::Json),
+            _ => None,
+        }
+    }
+}
 
 /// Which packages `generate` documents.
 #[derive(Clone)]
@@ -63,32 +95,7 @@ pub fn generate(
     out: &Path,
     scope: &Scope,
 ) -> std::io::Result<PathBuf> {
-    let files: Vec<File<'_>> = result
-        .sources
-        .iter()
-        .filter(|f| {
-            if nabic_core::in_toolchain(&f.package) {
-                scope.std
-            } else {
-                scope.user
-            }
-        })
-        .map(|f| {
-            let (root, rel) = if f.package.is_empty() {
-                (name.to_owned(), f.module.clone())
-            } else {
-                // The module path past the package's mount prefix.
-                let skip = f.package.split("::").count().min(f.module.len());
-                (f.package.clone(), f.module[skip..].to_vec())
-            };
-            File {
-                dir: root.replace("::", "-"),
-                root,
-                rel,
-                file: f,
-            }
-        })
-        .collect();
+    let files = files_of(result, name, scope);
     let texts = Texts(result.source_map.files());
     let all = model::collect(&files, &texts);
     let pages = model::pages(&all);
@@ -145,6 +152,100 @@ pub fn generate(
         std::fs::write(file, data)?;
     }
     Ok(main)
+}
+
+/// Write the API of the user package `name` of `result` as `format`
+/// (not `Html`) into `out/<name>.api.<nabion|json>`; returns that file.
+pub fn api(
+    result: &CompileResult,
+    name: &str,
+    out: &Path,
+    scope: &Scope,
+    format: Format,
+) -> std::io::Result<PathBuf> {
+    let scope = Scope {
+        user: true,
+        std: false,
+        ..scope.clone()
+    };
+    // Module paths as code spells them: `my_pkg::io` of `my-pkg`.
+    let code = nabic_interface::code_name(name);
+    let files = files_of(result, &code, &scope);
+    let texts = Texts(result.source_map.files());
+    let all = model::collect(&files, &texts);
+    let pages = model::pages(&all);
+    let v = api::value(&pages, &all, (name, &code), &scope.version);
+    let (ext, text) = match format {
+        Format::Json => ("json", format!("{}\n", api::json(&v))),
+        _ => ("nabion", format!("{}\n", nabic_nabion::to_string(&v))),
+    };
+    std::fs::create_dir_all(out)?;
+    let file = out.join(format!("{name}.api.{ext}"));
+    std::fs::write(&file, text)?;
+    Ok(file)
+}
+
+/// The source files of `result` that `scope` documents.
+fn files_of<'a>(result: &'a CompileResult, name: &str, scope: &Scope) -> Vec<File<'a>> {
+    // Each package's directory: above the `src/` of its root file.
+    let mut bases: Vec<(String, PathBuf)> = Vec::new();
+    let mount = |p: &str| {
+        if p.is_empty() {
+            0
+        } else {
+            p.split("::").count()
+        }
+    };
+    for f in result
+        .sources
+        .iter()
+        .filter(|f| f.module.len() <= mount(&f.package))
+    {
+        let dir = f.path.parent().unwrap_or_else(|| Path::new(""));
+        let dir = if dir.ends_with("src") {
+            dir.parent().unwrap_or(dir)
+        } else {
+            dir
+        };
+        if !bases.iter().any(|(p, _)| *p == f.package) {
+            bases.push((f.package.clone(), dir.to_path_buf()));
+        }
+    }
+    result
+        .sources
+        .iter()
+        .filter(|f| {
+            if nabic_core::in_toolchain(&f.package) {
+                scope.std
+            } else {
+                scope.user
+            }
+        })
+        .map(|f| {
+            let (root, rel) = if f.package.is_empty() {
+                (name.to_owned(), f.module.clone())
+            } else {
+                // The module path past the package's mount prefix.
+                let skip = f.package.split("::").count().min(f.module.len());
+                (f.package.clone(), f.module[skip..].to_vec())
+            };
+            let base = bases.iter().find(|(p, _)| *p == f.package).map(|b| &b.1);
+            let src = base
+                .and_then(|b| f.path.strip_prefix(b).ok())
+                .unwrap_or_else(|| Path::new(f.path.file_name().unwrap_or_default()));
+            let src: Vec<String> = src
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            File {
+                dir: root.replace("::", "-"),
+                root,
+                rel,
+                file: f,
+                src: src.join("/"),
+            }
+        })
+        .collect()
 }
 
 /// The documented packages `root` depends on: for the user package
@@ -332,6 +433,7 @@ mod tests {
                 dir: "k".to_owned(),
                 rel: f.module.clone(),
                 file: f,
+                src: f.path.display().to_string(),
             })
             .collect();
         let all = model::collect(&files, &Texts(&[]));
@@ -552,6 +654,40 @@ mod tests {
             ]),
             "<li><a href=\"#struct\">Structs</a></li><li class=\"grp\"><details open><summary><code>Qr</code><span class=\"ct\">2</span></summary><ul><li class=\"m\"><a href=\"#Qr.det\"><code>det</code></a></li><li class=\"m\"><a href=\"#Qr.solve\"><code>solve</code></a></li></ul></details></li><li><a href=\"#fn\">Functions</a></li>"
         );
+    }
+
+    /// The API value: the pages' modules of the package, inline
+    /// re-exports with their origin, `use` entries resolved; JSON drops
+    /// the struct names.
+    #[test]
+    fn api_value() {
+        let (all, ps) = pages_of(&[
+            (
+                "",
+                "pub mod open;\nmod buffer;\npub use buffer::Buf as B;\npub use pkg::open::S;\n\
+                 /// F.\npub fn f<T>(x: T) {}\n",
+            ),
+            ("buffer", "/// Buf.\npub struct Buf<T> {}\n"),
+            ("open", "pub struct S {}\n"),
+        ]);
+        let v = api::value(&ps, &all, ("k", "k"), "1.0.0");
+        let n = nabic_nabion::to_string(&v);
+        assert!(
+            n.starts_with("Api {\n    format_version: 1,\n    package: \"k\",\n"),
+            "{n}"
+        );
+        let j = api::json(&v).to_string();
+        assert_eq!(j.matches("\"children\":").count(), 2, "{j}");
+        assert!(j.contains("\"modules\":[{\"path\":\"k\","), "{j}");
+        for want in [
+            "\"kind\":\"struct\",\"name\":\"B\",\"sig\":\"pub struct B<T>\",\"doc\":\"Buf.\"",
+            "\"origin\":\"k::buffer::Buf\"",
+            "\"uses\":[{\"path\":\"k::open::S\",\"name\":\"S\"}]",
+            "\"name\":\"f\",\"sig\":\"pub fn f<T>(x: T)\",\"doc\":\"F.\"",
+            "\"children\":[\"open\"]",
+        ] {
+            assert!(j.contains(want), "missing {want}:\n{j}");
+        }
     }
 
     /// A dependency's version comes from the top level of its manifest.

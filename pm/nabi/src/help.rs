@@ -893,12 +893,31 @@ is in).",
         usage: &["doc [path] [options]"],
         about: "\
 HTML docs of the package's library (else of its executable) and of its
-dependencies, in target/doc/.",
+dependencies, in target/doc/.
+With `--format nabion` or `--format json`, one file instead:
+target/doc/<name>.api.nabion (or .json), the package's public API as the
+pages show it, its path printed on stdout. It is `Api { format_version:
+1, package, version, toolchain, modules }`; each module `{ path, file,
+doc, items, impls, children }`, each item `{ kind, name, sig, doc, line,
+file, origin, members, traits, uses, skip }`, each member `{ name, sig,
+doc, line, file }`. An item a `pub use` brings in from a private module
+is shown in the module that re-exports it, under the name it gets there,
+with `origin` naming where it is declared. In JSON a struct is an object.
+`--sandbox` is for a package nobody vetted (a registry building docs):
+`include_str!` and `include_bytes!` read only files inside their own
+package, nothing is fetched (as `--offline`: dependencies must be
+vendored or in the cache), no other toolchain runs for a pin, and no
+incremental data is used. `nabi doc` never compiles a package's C
+sources, builds `plugin: true` dependencies or runs anything it builds.",
         examples: &[
             ("{tool} doc", "docs of the package here"),
             ("{tool} doc . --std", "with the standard library"),
             ("{tool} doc --std", "the standard library alone"),
             ("{tool} doc --open", "then open them in a browser"),
+            (
+                "{tool} doc --format json --sandbox",
+                "the API as JSON, of an unvetted package",
+            ),
         ],
         flags: &[
             (
@@ -908,6 +927,14 @@ dependencies, in target/doc/.",
             (
                 "--open",
                 "open the package's root page in $BROWSER or the system's\nbrowser",
+            ),
+            (
+                "--format <html|nabion|json>",
+                "the HTML pages (the default), or the package's API as one\nNABION or JSON file",
+            ),
+            (
+                "--sandbox",
+                "for a package nobody vetted: includes stay inside it,\nnothing is fetched, no other toolchain runs",
             ),
         ],
         ..CmdHelp::EMPTY

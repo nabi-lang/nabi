@@ -82,6 +82,30 @@ impl Texts<'_> {
     }
 }
 
+impl Texts<'_> {
+    /// The 1-based line of the declaration at `span`, past its
+    /// attributes and doc comments; 0 when its text is not known.
+    pub(crate) fn line(&self, span: Span) -> usize {
+        let Some(text) = usize::try_from(span.file)
+            .ok()
+            .and_then(|f| f.checked_sub(1))
+            .and_then(|id| self.0.get(id))
+            .map(|f| &f.1)
+        else {
+            return 0;
+        };
+        let Some(start) = usize::try_from(span.start)
+            .ok()
+            .filter(|s| *s <= text.len() && text.is_char_boundary(*s))
+        else {
+            return 0;
+        };
+        let at = start + skip_attrs(&text.as_bytes()[start..], 0);
+        let at = at.min(text.len());
+        text.get(..at).map_or(0, |t| t.matches('\n').count()) + 1
+    }
+}
+
 fn is_modifier(w: &str) -> bool {
     w == "pub"
         || (w.starts_with("pub(") && w.ends_with(')'))

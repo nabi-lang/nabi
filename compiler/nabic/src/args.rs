@@ -353,6 +353,8 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
                     Some((shown.display().to_string(), a.lint_levels.flags.len()));
             }
             "--open" => a.open = true,
+            "--sandbox" => a.sandbox = true,
+            "--format" => a.doc_format = Some(doc_format(&a.cmd, &value(&name, inline, &mut it))),
             "-h" | "--help" if a.cmd.is_empty() => "help".clone_into(&mut a.cmd),
             "-h" | "--help" => {
                 print!("{}", command_help(&a.cmd));
@@ -375,6 +377,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
     }
     tier_aliases(&a.externs);
     hot_options(&a);
+    doc_options(&a);
     set_overflow_checks(&mut a);
     // Debug builds carry debug info; `-g` adds it to release. A bench is
     // `-O2` unless a level is given.
@@ -397,6 +400,33 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
         a.verbose = a.verbose.max(1);
     }
     a
+}
+
+/// `--sandbox` is `doc`'s.
+fn doc_options(a: &Args) {
+    if a.sandbox && a.cmd != "doc" {
+        usage_error(&format!(
+            "unknown option `--sandbox`{}",
+            suggest_flag(&a.cmd, "--sandbox")
+        ));
+    }
+}
+
+/// `doc --format <v>`; no other command of nabic's takes `--format`.
+fn doc_format(cmd: &str, v: &str) -> nabic_tools::doc::Format {
+    if cmd != "doc" {
+        usage_error(&format!(
+            "unknown option `--format`{}",
+            suggest_flag(cmd, "--format")
+        ));
+    }
+    nabic_tools::doc::Format::parse(v).unwrap_or_else(|| {
+        option_error(
+            format!("unknown doc format `{v}`"),
+            "write `--format html` (the pages, the default), `--format nabion` or `--format \
+             json` (one file of the package's API)",
+        )
+    })
 }
 
 /// `--hot-base` / `--hot-dep` belong to `--hot`.

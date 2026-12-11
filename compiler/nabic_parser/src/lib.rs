@@ -4,6 +4,7 @@
 
 pub mod cfg;
 pub mod derive;
+pub mod include;
 pub mod keyword;
 pub mod lang;
 pub mod parser;

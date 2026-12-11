@@ -59,6 +59,11 @@ fn trim_paths(a: &mut Args, pkg: Option<&Package>) {
 
 /// Prebuild source `--extern`s into `<out>/deps` and use their NABIHIRs.
 pub fn prebuild(a: &mut Args, pkg: Option<&Package>) -> Result<PathBuf, String> {
+    // Before anything is parsed: `--sandbox` keeps includes inside their
+    // package, the dependencies' too.
+    if a.sandbox {
+        nabic_interface::confine_includes(true);
+    }
     trim_paths(a, pkg);
     let dir = out_dir(a, pkg).join("deps");
     let build = DepBuild {
@@ -240,6 +245,10 @@ pub fn counts(errors: usize, warnings: usize) -> String {
 /// or under `$NABI_INCREMENTAL`. A lone file gets one only there;
 /// `NABI_INCREMENTAL=0` turns it off.
 pub fn incremental_dir(a: &Args, pkg: &Package) -> Option<PathBuf> {
+    // `--sandbox`: no parse another run kept, which may hold any file.
+    if a.sandbox {
+        return None;
+    }
     let env = std::env::var_os("NABI_INCREMENTAL").filter(|v| !v.is_empty());
     let root = match env {
         Some(v) if v == "0" => return None,

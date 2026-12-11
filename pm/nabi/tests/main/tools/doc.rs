@@ -463,3 +463,229 @@ fn doc_std_documents_the_library() {
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
     assert!(read("search-index.js").contains("core::collections::list::List"));
 }
+
+/// The fixture of the API files: modules public, private and inline,
+/// re-exports inline (renamed, by glob) and as `use`, generics, an enum,
+/// a trait, impls in another module, docs.
+const API_FIXTURE: &[(&str, &str)] = &[
+    (
+        "lib.nabi",
+        "//! The k package: shapes and buffers.\n\npub mod open;\n\nmod buffer;\nmod extra;\n\
+         mod glob;\n\npub use pkg::open::Shown;\n/// From buffer.\n\
+         pub use buffer::{BufReader, LineWriter as Lines};\npub use glob::*;\n\n/// A shape.\n\
+         pub enum Shape {\n    /// A circle.\n    Circle(f64),\n    /// A square.\n    \
+         Square { side: f64 },\n    Empty,\n}\n\n/// Things that show.\npub trait Show {\n    \
+         /// Shows.\n    fn show(self) -> str;\n}\n\nimpl Show for Shape {\n    \
+         fn show(self) -> str {\n        \"shape\"\n    }\n}\n\n/// Wraps one value.\n\
+         pub fn wrap<T: Show>(x: T) -> str {\n    x.show()\n}\n\n/// A pair of anything.\n\
+         pub struct Pair<A, B> {\n    pub a: A;\n    pub b: B;\n    _hidden: i32;\n}\n\n\
+         /// Rows of cells.\npub type Grid = List<List<f64>>;\n\n/// The most.\n\
+         pub const LIMIT: i32 = 8;\n\n#[doc(hidden)]\npub fn hook() {}\n",
+    ),
+    (
+        "buffer.nabi",
+        "/// Reads in chunks.\npub struct BufReader {\n    /// Capacity.\n    pub cap: usize;\n}\n\n\
+         impl BufReader {\n    /// New.\n    pub fn new() -> BufReader {\n        \
+         BufReader { cap: 0 }\n    }\n}\n\n/// Writes lines.\npub struct LineWriter<T> {}\n\n\
+         pub struct Unused {}\n",
+    ),
+    (
+        "extra.nabi",
+        "use pkg::buffer::BufReader;\n\nimpl BufReader {\n    /// More.\n    \
+         pub fn more(self) {}\n}\n",
+    ),
+    (
+        "open.nabi",
+        "//! Open things.\n\n/// An inline public module.\npub mod deep {\n    \
+         pub fn down() {}\n}\n\n/// Shown.\npub struct Shown {}\n",
+    ),
+    ("glob.nabi", "/// Globbed.\npub fn globbed() {}\n"),
+];
+
+/// `doc --format nabion|json`: the package's API as one file, its path
+/// on stdout; the same as the golden files (`NABI_BLESS=1` rewrites
+/// them), but for the toolchain's version.
+#[test]
+fn doc_api_formats() {
+    let dir = package("doc-api", API_FIXTURE);
+    put(
+        dir.join("nabi.nabion"),
+        "Package {\n    name: \"k\",\n    version: \"0.3.1\",\n}\n",
+    )
+    .unwrap();
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/main/tools");
+    let version = env!("CARGO_PKG_VERSION");
+    for (format, want, from) in [
+        (
+            "nabion",
+            include_str!("api.nabion"),
+            format!("toolchain: \"{version}\""),
+        ),
+        (
+            "json",
+            include_str!("api.json"),
+            format!("\"toolchain\":\"{version}\""),
+        ),
+    ] {
+        let (out, _) = exit(&dir, &["doc", "-q", "--format", format], 0);
+        let file = dir.join(format!("target/doc/k.api.{format}"));
+        assert_eq!(
+            dir.join(out.trim()).canonicalize().unwrap(),
+            file.canonicalize().unwrap()
+        );
+        let got = fs::read_to_string(&file)
+            .unwrap()
+            .replace(&from, &from.replace(version, "VERSION"));
+        if std::env::var_os("NABI_BLESS").is_some() {
+            fs::write(golden.join(format!("api.{format}")), &got).unwrap();
+            continue;
+        }
+        assert_eq!(got, want, "{format} differs (NABI_BLESS=1 rewrites it)");
+    }
+    // No pages beside them.
+    assert!(!dir.join("target/doc/k/index.html").exists());
+    let (_, err) = exit(&dir, &["doc", "--format", "xml"], 2);
+    assert!(err.contains("write `--format html`"), "{err}");
+    let (_, err) = exit(&dir, &["doc", "--format", "json", "--std"], 2);
+    assert!(err.contains("drop `--std`"), "{err}");
+    let (_, err) = exit(&dir, &["doc", "--format", "json", "--open"], 2);
+    assert!(err.contains("`--open` opens the HTML pages"), "{err}");
+    // The manifest's name, and module paths as code spells them.
+    let dir = package(
+        "doc-api-dash",
+        &[("lib.nabi", "pub mod io;\n"), ("io.nabi", "")],
+    );
+    put(dir.join("nabi.nabion"), "Package { name: \"my-pkg\" }\n").unwrap();
+    exit(&dir, &["doc", "-q", "--format", "json"], 0);
+    let api = fs::read_to_string(dir.join("target/doc/my-pkg.api.json")).unwrap();
+    assert!(
+        api.contains("\"package\":\"my-pkg\"") && api.contains("\"path\":\"my_pkg::io\""),
+        "{api}"
+    );
+}
+
+/// `doc --sandbox`: `include_str!` / `include_bytes!` read only inside
+/// their package, the error saying what to write; without it they read
+/// what they name. Other commands take no `--sandbox`.
+#[test]
+fn doc_sandbox_confines_includes() {
+    let root = scratch("doc-sandbox-include");
+    put(root.join("secret.txt"), "secret").unwrap();
+    let abs = root.join("secret.txt").display().to_string();
+    let cases = [
+        (
+            format!(
+                "pub const A: str = include_str!({});\n",
+                nabic_nabion::quote(&abs)
+            ),
+            "refuses absolute paths",
+        ),
+        (
+            "pub fn a() -> usize {\n    include_bytes!(\"../../secret.txt\").len()\n}\n".to_owned(),
+            "it is outside the package",
+        ),
+    ];
+    for (k, (src, want)) in cases.iter().enumerate() {
+        let app = root.join(format!("app{k}"));
+        put(app.join("src/lib.nabi"), src).unwrap();
+        let (_, err) = exit(&app, &["doc", "--sandbox", "--format", "json"], 1);
+        assert!(err.contains(want) && err.contains("E0122"), "{err}");
+        // Behaviour unchanged without the flag.
+        exit(&app, &["doc", "--format", "json"], 0);
+    }
+    // Inside the package is fine, `..` included.
+    let app = root.join("inside");
+    put(app.join("README.md"), "hi").unwrap();
+    put(
+        app.join("src/lib.nabi"),
+        "/// Read me.\npub const R: str = include_str!(\"../README.md\");\n",
+    )
+    .unwrap();
+    exit(&app, &["doc", "--sandbox", "--format", "json"], 0);
+    // A link inside that points out.
+    #[cfg(unix)]
+    {
+        let app = root.join("link");
+        put(
+            app.join("src/lib.nabi"),
+            "pub const A: str = include_str!(\"data.txt\");\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(root.join("secret.txt"), app.join("src/data.txt")).unwrap();
+        let (_, err) = exit(&app, &["doc", "--sandbox", "--format", "json"], 1);
+        assert!(err.contains("it is outside the package"), "{err}");
+        exit(&app, &["doc", "--format", "json"], 0);
+    }
+    let (_, err) = exit(&app, &["build", "--sandbox"], 2);
+    assert!(err.contains("unknown option `--sandbox`"), "{err}");
+}
+
+/// `doc --sandbox` fetches nothing (a git dependency missing from the
+/// cache is an error naming `--offline`), and uses one that is there.
+#[test]
+fn doc_sandbox_is_offline() {
+    let root = scratch("doc-sandbox-offline");
+    let home = root.join("home");
+    let repo = root.join("greet");
+    crate::commit(
+        &repo,
+        &[(
+            "src/lib.nabi",
+            "/// Hi.\npub fn greet() -> str {\n    \"hi\"\n}\n",
+        )],
+    );
+    let app = root.join("app");
+    put(app.join("src/lib.nabi"), "pub use greet::greet;\n").unwrap();
+    put(
+        app.join("nabi.nabion"),
+        format!(
+            "Package {{\n    name: \"app\",\n    deps: {{ \"greet\": Dep::git({}) }},\n}}\n",
+            crate::q(repo.display())
+        ),
+    )
+    .unwrap();
+    let args = ["doc", "--sandbox", "--format", "json"];
+    crate::fails(&crate::nabi(&home, &app, &args), "--offline");
+    assert!(!home.join("cache/git").exists(), "fetched under --sandbox");
+    crate::ok(&crate::nabi(&home, &app, &["doc", "--format", "json"]));
+    crate::ok(&crate::nabi(&home, &app, &args));
+    let api = fs::read_to_string(app.join("target/doc/app.api.json")).unwrap();
+    assert!(
+        api.contains("\"uses\":[{\"path\":\"greet::greet\",\"name\":\"greet\"}]"),
+        "{api}"
+    );
+}
+
+/// `doc` (with `--sandbox` too) compiles no C sources and builds no
+/// `plugin: true` dependency.
+#[test]
+fn doc_sandbox_builds_nothing() {
+    let root = scratch("doc-sandbox-nothing");
+    let plug = root.join("plug");
+    put(plug.join("src/lib.nabi"), "pub fn p() {}\n").unwrap();
+    let app = root.join("app");
+    put(app.join("src/lib.nabi"), "/// A.\npub fn a() {}\n").unwrap();
+    put(
+        app.join("c/add.c"),
+        "int add(int a, int b) { return a + b; }\n",
+    )
+    .unwrap();
+    put(
+        app.join("nabi.nabion"),
+        "Package {\n    name: \"app\",\n    c: { sources: [\"c/add.c\"] },\n    \
+         deps: { \"plug\": Dep::path(\"../plug\", plugin: true) },\n}\n",
+    )
+    .unwrap();
+    exit(&app, &["doc", "--sandbox", "--format", "json"], 0);
+    exit(&app, &["doc", "--sandbox"], 0);
+    assert!(!app.join("target/debug/c").exists());
+    let built = fs::read_dir(app.join("target/debug"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.contains("plug"))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    assert!(built.is_empty(), "{built:?}");
+}

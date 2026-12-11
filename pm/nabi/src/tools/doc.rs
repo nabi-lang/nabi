@@ -1,14 +1,28 @@
-//! `nabi doc`: HTML API docs.
+//! `nabi doc`: HTML API docs, or the package's API as one NABION / JSON
+//! file (`--format`).
 
-use nabic::{Args, Mode, compile, discover_arg, fail, fail_on, finished, prebuild};
+use nabic::{Args, Mode, compile, discover_arg, fail, fail_on, finished, prebuild, usage_error};
 use nabic_core::cli;
 use nabic_core::term::{self, Role, Stream};
 use nabic_interface::{SourceMap, TempDir};
+use nabic_tools::doc::Format;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
-/// `nabi doc [path]`: HTML into `target/doc/` (see `nabic_tools::doc`).
+/// `nabi doc [path]`: HTML into `target/doc/` (see `nabic_tools::doc`),
+/// or with `--format nabion|json` `target/doc/<pkg>.api.<ext>`.
 pub(crate) fn cmd_doc(mut a: Args) {
+    let format = a.doc_format.unwrap_or_default();
+    let data = format != Format::Html;
+    if data && a.std {
+        usage_error(
+            "`--format nabion` and `--format json` describe the package's own API; drop `--std` \
+             (the standard library's pages: `nabi doc --std`)",
+        );
+    }
+    if data && a.open {
+        usage_error("`--open` opens the HTML pages; drop it, or `--format`");
+    }
     // `--std` alone: an empty package that only mounts the library.
     let std_only = a.std && a.positional.is_empty();
     a.std_only = std_only;
@@ -47,13 +61,22 @@ pub(crate) fn cmd_doc(mut a: Args) {
         std: a.std,
         version,
     };
-    // The package's root page: `target/doc/<pkg>/index.html`.
-    let page = nabic_tools::doc::generate(&result, &pkg.name, &out, &docs)
-        .unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", out.display())));
+    // The package's root page: `target/doc/<pkg>/index.html`; its API
+    // file `target/doc/<pkg>.api.<ext>`.
+    let page = if data {
+        nabic_tools::doc::api(&result, &pkg.name, &out, &docs, format)
+    } else {
+        nabic_tools::doc::generate(&result, &pkg.name, &out, &docs)
+    }
+    .unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", out.display())));
     drop(tmp);
     finished(&a, started);
     if !a.quiet {
         term::status("Generated", &page.display().to_string());
+    }
+    // The file to read, for scripts: stdout holds nothing else.
+    if data {
+        println!("{}", page.display());
     }
     if a.open {
         open_in_browser(&page);

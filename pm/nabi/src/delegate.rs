@@ -525,18 +525,35 @@ pub(crate) fn harness(
 
 /// When `package` (the one a command works on), `script` or `+<version>`
 /// / `NABI_TOOLCHAIN` pins another toolchain than this one, run the
-/// command with that toolchain's nabi and exit with its status.
+/// command with that toolchain's nabi and exit with its status; under
+/// `sandbox` (`doc --sandbox`), refuse to.
 pub(crate) fn hand_off_for(
     g: &Global,
     package: Option<&Path>,
     script: Option<&Path>,
+    sandbox: bool,
 ) -> Result<(), String> {
     let pin = package.and_then(manifest::find).and_then(|p| {
         let pin = manifest::toolchain_pin(&std::fs::read_to_string(&p).ok()?)?;
         Some((pin, format!("pinned by {}", p.display())))
     });
     let pin = pin.or_else(|| script.and_then(toolchain::script_pin));
-    if let Some(h) = toolchain::handoff(g.toolchain.as_deref(), pin, true)? {
+    let me = env!("CARGO_PKG_VERSION");
+    let h = toolchain::handoff(g.toolchain.as_deref(), pin, true).map_err(|e| {
+        if sandbox {
+            format!("{e}; or document it with this toolchain: `nabi +{me} doc --sandbox`")
+        } else {
+            e
+        }
+    })?;
+    if let Some(h) = h {
+        if sandbox {
+            return Err(format!(
+                "`--sandbox` runs no other toolchain, and this package's pin (or `+`, or \
+                 NABI_TOOLCHAIN) names {}; document it with this one: `nabi +{me} doc --sandbox`",
+                h.dir.display()
+            ));
+        }
         nabic_core::timing::exit(toolchain::run_handoff(&h, &g.argv, g.start.as_deref()));
     }
     Ok(())
@@ -587,6 +604,14 @@ pub(crate) fn invocation(
 ) -> Result<Invocation, String> {
     let mut opts = options(g);
     opts.dev = matches!(cmd, "test" | "bench");
+    // `doc --sandbox`, for a package nobody vetted: nothing is fetched
+    // and no other toolchain runs.
+    let sandbox = cmd == "doc"
+        && post
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--sandbox");
+    opts.offline |= sandbox;
     let resolves = !matches!(cmd, "fmt" | "clean" | "demangle" | "bindgen" | "inspect");
     let repl = matches!(cmd, "repl" | "jupyter");
     let (chosen, post) = if repl {
@@ -656,6 +681,7 @@ pub(crate) fn invocation(
             .as_deref()
             .filter(|_| in_env.is_none() && g.env.is_none()),
         Some(start).filter(|s| package.is_none() && in_env.is_none() && s.is_file()),
+        sandbox,
     )?;
     // Not in an environment, nor for code on stdin.
     official::add_used(
