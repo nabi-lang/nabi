@@ -31,6 +31,7 @@ jq -n --arg tier "$TIER" --arg event "$EVENT" --arg jobs "$JOBS" --arg filter "$
               (range(1; 4) | "Test workspace (\($h), \(.)/3)"),
               ($opts[] as $o | range(1; 5) | "Test corpus (\($h), \($o), \(.)/4)")]
         + (if any($cross[]; .host == "linux-x64") then ["Link cross targets from the sysroot (linux-x64)"] else [] end)
+        + (if any($gate[]; . == "linux-x64") then ["Build and test wasm nabils"] else [] end)
         + [$cross[] as $c | $opts[] | "Test corpus (\($c.host), \($c.target), \(.))"]
         + [$bindgen[] | "Test bindgen (\(.))"]
         + [$dist[] | "Build and install archive (\(.))"]

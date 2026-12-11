@@ -771,6 +771,38 @@ jobs:
           Must build --release
           Must test
 
+  # The browser language server (lsp/nabils_wasm): clippy for its target,
+  # then the module and archive as a release builds them, with the scripted
+  # session under node. With the linux-x64 gate.
+  nabils-wasm:
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.hosts), 'linux-x64') }}
+    name: Build and test wasm nabils
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-wasip1
+          rustc -vV
+      - name: Install wasm-opt
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends binaryen
+          wasm-opt --version
+          node --version
+      - name: Lint with cargo clippy for wasm32-wasip1
+        run: cargo clippy -p nabils_wasm --target wasm32-wasip1 --no-deps -- -D warnings
+      - name: Build and test the archive with dist/nabils-wasm.sh
+        run: scripts/dist/nabils-wasm.sh --out "$RUNNER_TEMP/dist"
+
   # A PR pushed again after it was queued must not merge its older head.
   # Each commit of the queue group must have the tree its PR's current head
   # merges to; else fail, and the PR goes back in with the new head.
@@ -891,7 +923,7 @@ jobs:
   # the merge, and a lint failure (which skips the rest) cannot pass it.
   ci-gate:
     name: CI gate
-    needs: [lint, dco, plan, check, test, corpus, queue-head]
+    needs: [lint, dco, plan, check, test, corpus, nabils-wasm, queue-head]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -899,8 +931,8 @@ jobs:
     steps:
       - name: Check the job results
         run: |
-          echo "lint=${{ needs.lint.result }} dco=${{ needs.dco.result }} plan=${{ needs.plan.result }} check=${{ needs.check.result }} test=${{ needs.test.result }} corpus=${{ needs.corpus.result }} queue-head=${{ needs['queue-head'].result }}"
-          for r in "${{ needs.lint.result }}" "${{ needs.dco.result }}" "${{ needs.plan.result }}" "${{ needs.check.result }}" "${{ needs.test.result }}" "${{ needs.corpus.result }}" "${{ needs['queue-head'].result }}"; do
+          echo "lint=${{ needs.lint.result }} dco=${{ needs.dco.result }} plan=${{ needs.plan.result }} check=${{ needs.check.result }} test=${{ needs.test.result }} corpus=${{ needs.corpus.result }} nabils-wasm=${{ needs['nabils-wasm'].result }} queue-head=${{ needs['queue-head'].result }}"
+          for r in "${{ needs.lint.result }}" "${{ needs.dco.result }}" "${{ needs.plan.result }}" "${{ needs.check.result }}" "${{ needs.test.result }}" "${{ needs.corpus.result }}" "${{ needs['nabils-wasm'].result }}" "${{ needs['queue-head'].result }}"; do
             case "$r" in
               success | skipped) ;;
               *)

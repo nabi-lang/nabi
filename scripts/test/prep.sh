@@ -328,7 +328,7 @@ full() {
 }
 full > "$tmp/exp.json"
 [ "$(jq -r .full "$tmp/exp.json")" = true ] || fail "a full plan is not full"
-[ "$(jq '.names | length' "$tmp/exp.json")" = 62 ] || fail "expected $(jq '.names | length' "$tmp/exp.json") jobs, not 62"
+[ "$(jq '.names | length' "$tmp/exp.json")" = 63 ] || fail "expected $(jq '.names | length' "$tmp/exp.json") jobs, not 63"
 [ "$(full x | jq -r .full)" = false ] || fail "a filtered plan is full"
 # Each name is a job `name:` of ci.yml, its matrix values in parentheses.
 jq -r '.names[] | sub(" \\(.*"; "")' "$tmp/exp.json" | sort -u | while IFS= read -r n; do
