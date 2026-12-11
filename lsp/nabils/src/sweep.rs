@@ -54,6 +54,11 @@ impl<W: Write> Server<W> {
             let Some(jobs) = self.package_checks(&dir) else {
                 continue;
             };
+            if self.mode == Mode::Embedded {
+                let found: Vec<Analysis> = jobs.into_iter().map(|j| j()).collect();
+                self.report_sweep(&dir, &found);
+                return;
+            }
             let (done, result) = mpsc::channel();
             self.sweeping = Some(result);
             let events = self.events.clone();
@@ -113,18 +118,23 @@ impl<W: Write> Server<W> {
             return;
         };
         self.sweeping = None;
+        self.report_sweep(&dir, &found);
+    }
+
+    /// Report sweep `found` of the package at `dir`.
+    fn report_sweep(&mut self, dir: &Path, found: &[Analysis]) {
         if !self.settings.package {
             return;
         }
         let open: Vec<PathBuf> = self.docs.keys().map(|u| uri_path(u)).collect();
         let mut files: Vec<(PathBuf, Vec<Json>)> = Vec::new();
-        for a in &found {
+        for a in found {
             for d in &a.diags {
                 let Some(p) = a.diag_path(d) else {
                     continue;
                 };
                 let path = PathBuf::from(&p);
-                if !path.starts_with(&dir) || open.contains(&path) {
+                if !path.starts_with(dir) || open.contains(&path) {
                     continue;
                 }
                 let j = diag_json(d, &path_uri(&path), a.text_of(&p).unwrap_or(""));
@@ -135,7 +145,7 @@ impl<W: Write> Server<W> {
                 }
             }
         }
-        for p in self.swept.remove(&dir).unwrap_or_default() {
+        for p in self.swept.remove(dir).unwrap_or_default() {
             if !open.contains(&p) && !files.iter().any(|(f, _)| *f == p) {
                 self.publish_wide(&p, Vec::new());
             }
@@ -144,7 +154,7 @@ impl<W: Write> Server<W> {
         for (p, js) in files {
             self.publish_wide(&p, js);
         }
-        self.swept.insert(dir, now);
+        self.swept.insert(dir.to_path_buf(), now);
     }
 
     /// Report a closed file's diagnostics when they changed.

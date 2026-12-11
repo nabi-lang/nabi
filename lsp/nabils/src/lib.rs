@@ -16,6 +16,7 @@ mod completion;
 mod definition;
 mod derive;
 mod diagnostics;
+mod embed;
 mod extract;
 mod folding;
 mod fragment;
@@ -45,6 +46,7 @@ mod tokens;
 pub(crate) use crate::definition::*;
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::diagnostics::*;
+pub use crate::embed::Embedded;
 pub use crate::registry::{Host, Index, Package, Release};
 #[allow(clippy::wildcard_imports)]
 pub(crate) use crate::tokens::*;
@@ -168,6 +170,17 @@ struct Config {
     watch: bool,
 }
 
+/// How the server runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// `serve`: checks and sweeps on threads of their own; `nabi.add`
+    /// runs `nabi`.
+    Serve,
+    /// `Embedded`, driven by its host: checks and sweeps run on the
+    /// calling thread, and no process is run.
+    Embedded,
+}
+
 struct Server<W> {
     out: W,
     bootstrap: Vec<PathBuf>,
@@ -218,6 +231,7 @@ struct Server<W> {
     sweeping: Option<mpsc::Receiver<sweep::Swept>>,
     /// The closed files each package's last sweep reported.
     swept: HashMap<PathBuf, Vec<PathBuf>>,
+    mode: Mode,
 }
 
 /// Serve `input` until `exit` or EOF, linting at `levels`; exit code 0
@@ -265,36 +279,7 @@ pub fn serve_with(
         }
         let _ = reader.send(Event::End);
     });
-    let mut server = Server {
-        out,
-        bootstrap,
-        externs,
-        deps: host.deps,
-        index: host.index,
-        resolved: HashMap::default(),
-        folders: Vec::new(),
-        client: Client::default(),
-        levels: levels.into(),
-        docs: HashMap::default(),
-        ops: HashMap::default(),
-        initialized: false,
-        shutdown: false,
-        events: tx,
-        running: None,
-        seq: 0,
-        edited: None,
-        tokens: HashMap::default(),
-        token_ids: 0,
-        commands: Vec::new(),
-        settings: settings::Settings::default(),
-        reports: HashMap::default(),
-        report_ids: 0,
-        stale: false,
-        held: None,
-        sweeps: Vec::new(),
-        sweeping: None,
-        swept: HashMap::default(),
-    };
+    let mut server = Server::new(out, bootstrap, externs, levels.into(), host, tx);
     let mut ended = false;
     loop {
         // Wait for the next event; with a check due, only until it is.
@@ -364,6 +349,47 @@ pub fn serve_with(
 }
 
 impl<W: Write> Server<W> {
+    fn new(
+        out: W,
+        bootstrap: Vec<PathBuf>,
+        externs: Vec<(String, PathBuf)>,
+        levels: Levels,
+        host: Host,
+        events: mpsc::Sender<Event>,
+    ) -> Self {
+        Self {
+            out,
+            bootstrap,
+            externs,
+            deps: host.deps,
+            index: host.index,
+            resolved: HashMap::default(),
+            folders: Vec::new(),
+            client: Client::default(),
+            levels,
+            docs: HashMap::default(),
+            ops: HashMap::default(),
+            initialized: false,
+            shutdown: false,
+            events,
+            running: None,
+            seq: 0,
+            edited: None,
+            tokens: HashMap::default(),
+            token_ids: 0,
+            commands: Vec::new(),
+            settings: settings::Settings::default(),
+            reports: HashMap::default(),
+            report_ids: 0,
+            stale: false,
+            held: None,
+            sweeps: Vec::new(),
+            sweeping: None,
+            swept: HashMap::default(),
+            mode: Mode::Serve,
+        }
+    }
+
     fn send(&mut self, msg: &Json) {
         write_message(&mut self.out, msg);
     }
@@ -566,6 +592,11 @@ impl<W: Write> Server<W> {
                     self.error(id, -32602, "unknown command".to_owned());
                     return None;
                 }
+                if self.mode == Mode::Embedded {
+                    let why = "this server cannot run `nabi`; run `nabi add` in a terminal";
+                    self.error(id, -32603, why.to_owned());
+                    return None;
+                }
                 if let Err(why) = actions::nabi_add(&args[0], &args[1..]) {
                     self.error(id, -32603, why);
                     return None;
@@ -583,7 +614,14 @@ impl<W: Write> Server<W> {
                     let (ctx, at) = (params.get("context"), params.get("range"));
                     actions::code_actions(&uri, d, ctx, at)
                 });
-                Json::Arr(found.unwrap_or_default())
+                let mut found = found.unwrap_or_default();
+                if self.mode == Mode::Embedded {
+                    // `nabi.add` runs `nabi`.
+                    found.retain(|a| {
+                        a.get("command").get("command").as_str() != Some(actions::NABI_ADD)
+                    });
+                }
+                Json::Arr(found)
             }
             "textDocument/inlayHint" => {
                 self.wait_check(&uri);
@@ -737,10 +775,6 @@ impl<W: Write> Server<W> {
                     Json::Arr(vec![Json::str("("), Json::str(",")]),
                 )]),
             ),
-            (
-                "executeCommandProvider",
-                Json::obj([("commands", Json::Arr(vec![Json::str(actions::NABI_ADD)]))]),
-            ),
             ("documentSymbolProvider", Json::Bool(true)),
             ("documentFormattingProvider", Json::Bool(true)),
             ("documentRangeFormattingProvider", Json::Bool(true)),
@@ -770,6 +804,12 @@ impl<W: Write> Server<W> {
             ),
         ]);
         if let Json::Obj(fields) = &mut caps {
+            if self.mode == Mode::Serve {
+                fields.push((
+                    "executeCommandProvider".to_owned(),
+                    Json::obj([("commands", Json::Arr(vec![Json::str(actions::NABI_ADD)]))]),
+                ));
+            }
             // Lenses only for a client that runs their commands.
             if !self.commands.is_empty() {
                 fields.push((
@@ -1311,6 +1351,11 @@ impl<W: Write> Server<W> {
         let Some((seq, job)) = self.snapshot(&uri) else {
             return;
         };
+        if self.mode == Mode::Embedded {
+            let a = job();
+            self.apply(&uri, seq, a);
+            return;
+        }
         let (done, result) = mpsc::channel();
         self.running = Some(result);
         let events = self.events.clone();
