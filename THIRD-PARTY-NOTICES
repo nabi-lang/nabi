@@ -14,8 +14,8 @@ carry a linking exception and need no notice in a linked program.
 
 Unicode Character Database 18.0.0
   Where:   compiler/nabic_lexer/ucd/ in the source; tables built from it are
-           compiled into bin/nabic and bin/nabils (identifier, width and
-           normalization data) and into lib/libnabir.a (char properties
+           compiled into bin/nabic, bin/nabils and nabils.wasm (identifier,
+           width and normalization data) and into lib/libnabir.a (char properties
            and case mappings).
   License: Unicode License V3
   Text:    licenses/unicode.txt
@@ -34,8 +34,9 @@ Geist and Geist Mono (Vercel, with basement.studio)
   Text:    licenses/geist.txt
 
 The Rust standard library 1.85.1 and the libc crate 0.2.191
-  Where:   bin/nabi, bin/nabic, bin/nabils; core in lib/libnabir.a and in
-           each target's runtime under lib/nabi/targets/.
+  Where:   bin/nabi, bin/nabic, bin/nabils, nabils.wasm; core in
+           lib/libnabir.a and in each target's runtime under
+           lib/nabi/targets/.
   License: MIT OR Apache-2.0
   Text:    licenses/rust.txt, LICENSE-APACHE
 
@@ -72,7 +73,8 @@ The GNU C Library 2.36 (Debian 12)
 
 wasi-libc
   Where:   lib/nabi/targets/wasm32-*/ (crt objects and libc.a) from the
-           Rust 1.85.1 toolchain's self-contained wasi-libc.
+           Rust 1.85.1 toolchain's self-contained wasi-libc, which
+           nabils.wasm links too.
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with
            parts under MIT (musl), BSD-2-Clause (cloudlibc),
            BSD-3-Clause (musl-fts) and CC0 (dlmalloc)

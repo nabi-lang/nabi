@@ -445,6 +445,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nabils_wasm"
+version = "0.2.0"
+dependencies = [
+ "nabils",
+]
+
+[[package]]
 name = "nabir"
 version = "0.2.0"
 dependencies = [

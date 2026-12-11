@@ -111,6 +111,13 @@ strip = "debuginfo"
 # nabir is no_std + staticlib; abort panics avoid eh_personality.
 panic = "abort"
 
+# The browser language server (scripts/dist/nabils-wasm.sh): small over fast.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+strip = "symbols"
+
 [profile.dev]
 opt-level = 0
 debug = true

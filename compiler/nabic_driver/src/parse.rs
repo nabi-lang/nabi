@@ -101,6 +101,10 @@ pub(crate) fn on_cores<T: Send>(
     stack: usize,
     job: impl Fn(usize) -> T + Sync,
 ) -> std::io::Result<Vec<Option<T>>> {
+    // No threads on wasm: the stack is the module's.
+    if cfg!(target_family = "wasm") {
+        return Ok((0..n).map(|i| Some(job(i))).collect());
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let cores = nabic_core::jobs();
     let results: Vec<std::sync::Mutex<Option<T>>> =

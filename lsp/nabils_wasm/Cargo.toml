@@ -1,0 +1,19 @@
+[package]
+name = "nabils_wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The language server as a wasm32-wasip1 module for the browser, with
+# the library sources inside: scripts/dist/nabils-wasm.sh builds it,
+# nabils.mjs runs it. Empty on other targets.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nabils = { workspace = true }
+
+[lints]
+workspace = true

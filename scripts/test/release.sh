@@ -2,7 +2,7 @@
 # Dry runs of release/publish.sh --publish against a stubbed gh (and git): an
 # -rc.N version is created as a prerelease, a final one is not, the body
 # is notes.md, the release stays a draft until it holds every planned
-# asset, and a missing notes.md or archive, a tag that names another
+# asset, and a missing notes.md, archive or other asset, a tag that names another
 # version or sits on another commit, or an archive that breaks the
 # installer contract or lacks a build target's runtime, or a set whose
 # SHA256SUMS is missing, altered or signed with another key, stops the
@@ -127,6 +127,11 @@ release_set() {
         sum "$d" "$n.tar.xz"
         ;;
     esac
+  done
+  # The other assets: one file each.
+  for a in $(jq -r --arg v "$v" '(.assets // [])[].file | gsub("\\{version\\}"; $v)' release-targets.json); do
+    printf 'asset\n' | gzip -n > "$d/$a"
+    sum "$d" "$a"
   done
   SOURCE_DATE_EPOCH=0 scripts/release/sbom.sh "$v" > "$d/nabi-$v.cdx.json"
   scripts/release/sign.sh sums "$d" > /dev/null
@@ -259,6 +264,16 @@ grep -q '^missing   nabi-0.1.0-x86_64-pc-windows-msvc.zip' "$tmp/out" ||
   fail "release/publish.sh did not name the missing archive: $(cat "$tmp/out")"
 [ ! -s "$tmp/gh.log" ] || fail "gh ran without the windows archive"
 echo "ok        a missing archive stops the release"
+release_set 0.1.0
+
+rm "$tmp/dist-0.1.0/nabils-0.1.0-wasm32.tar.gz"
+if publish 0.1.0; then
+  fail "release/publish.sh --publish ran without the wasm language server"
+fi
+grep -q '^missing   nabils-0.1.0-wasm32.tar.gz' "$tmp/out" ||
+  fail "release/publish.sh did not name the missing asset: $(cat "$tmp/out")"
+[ ! -s "$tmp/gh.log" ] || fail "gh ran without the wasm language server"
+echo "ok        a missing asset stops the release"
 release_set 0.1.0
 
 if publish 0.1.0 v0.1.1; then

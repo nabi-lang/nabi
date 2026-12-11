@@ -326,6 +326,10 @@ pub fn parse_expr_file(
 /// `MAX_DEPTH` recursion needs more than a default 1-2 MiB stack, so
 /// parse on a thread sized for the cap (only address space until used).
 fn on_parser_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    // No threads on wasm: the stack is the module's.
+    if cfg!(target_family = "wasm") {
+        return run();
+    }
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .stack_size(PARSER_STACK)

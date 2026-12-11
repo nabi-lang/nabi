@@ -1,5 +1,5 @@
 {
-  "_comment": "The eight release targets, the single source read by release-build.yml (build matrix), release/publish.sh (archives to verify), and check/targets.sh (install-script lists). Fields: runs-on (the runner image); kind (native=dist/native.sh, gnu/musl=the container scripts, freebsd=dist/freebsd.sh, a FreeBSD VM on a Linux runner with KVM); archive (file set: unix, win). build-targets: the Supported build targets, whose runtime every archive ships under lib/nabi/targets/<triple>/ (its own triple's may be lib/'s); Apple ones only the Apple hosts' archives (scripts/check/archive.sh).",
+  "_comment": "The eight release targets, the single source read by release-build.yml (build matrix), release/publish.sh (archives to verify), and check/targets.sh (install-script lists). Fields: runs-on (the runner image); kind (native=dist/native.sh, gnu/musl=the container scripts, freebsd=dist/freebsd.sh, a FreeBSD VM on a Linux runner with KVM); archive (file set: unix, win). build-targets: the Supported build targets, whose runtime every archive ships under lib/nabi/targets/<triple>/ (its own triple's may be lib/'s); Apple ones only the Apple hosts' archives (scripts/check/archive.sh). assets: the other release assets, each one file (with its .sha256) a script builds on a runner: name (the dist-<name> artifact), file ({version} for the version), runs-on, script (run with --out <dir>).",
   "targets": [
     { "name": "macos",            "triple": "aarch64-apple-darwin",       "runs-on": "macos-26",         "kind": "native",  "archive": "unix" },
     { "name": "windows",          "triple": "x86_64-pc-windows-msvc",     "runs-on": "windows-2022",     "kind": "native",  "archive": "win"  },
@@ -9,6 +9,9 @@
     { "name": "linux-musl-x64",   "triple": "x86_64-unknown-linux-musl",  "runs-on": "ubuntu-24.04",     "kind": "musl",    "archive": "unix" },
     { "name": "linux-musl-arm64", "triple": "aarch64-unknown-linux-musl", "runs-on": "ubuntu-24.04-arm", "kind": "musl",    "archive": "unix" },
     { "name": "freebsd-x64",      "triple": "x86_64-unknown-freebsd",     "runs-on": "ubuntu-24.04",     "kind": "freebsd", "archive": "unix" }
+  ],
+  "assets": [
+    { "name": "nabils-wasm", "file": "nabils-{version}-wasm32.tar.gz", "runs-on": "ubuntu-24.04", "script": "scripts/dist/nabils-wasm.sh" }
   ],
   "build-targets": [
     "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl",

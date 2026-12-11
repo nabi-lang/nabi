@@ -97,6 +97,13 @@ pub fn isolate_or_stop<T: Send + 'static>(
     fn lock<V>(m: &Mutex<V>) -> std::sync::MutexGuard<'_, V> {
         m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+    // No threads on wasm, and a panic traps: the compile runs here.
+    if cfg!(target_family = "wasm") {
+        if stop.load(Ordering::Relaxed) {
+            return Err(INTERRUPTED.to_owned());
+        }
+        return Ok(f());
+    }
     HOOK.call_once(|| {
         let fatal = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {

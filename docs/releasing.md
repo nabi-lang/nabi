@@ -210,6 +210,13 @@ script (`kind`: `native` is `dist/native.sh`, `gnu` / `musl` the container
 scripts, `freebsd` `dist/freebsd.sh`) and the archive set (`archive`: `unix`
 or `win`). Adding or dropping a host is an edit there, not here.
 
+Its `assets` are the release's other files, one each, with a `.sha256`:
+`nabils-<version>-wasm32.tar.gz`, the language server for the browser
+(`lsp/nabils_wasm/README.md`: `nabils.wasm`, its host `nabils.mjs`, the
+licenses), built by `scripts/dist/nabils-wasm.sh`. Each entry names the
+`dist-<name>` artifact, the file (`{version}` for the version), the runner
+and the script.
+
 Its `build-targets` are the Supported build targets. Every archive ships
 the runtime of each under `lib/nabi/targets/<triple>/` (`libnabir.a`,
 Windows targets `nabir.lib`; the archive's own triple's is `lib/`'s), so
@@ -252,7 +259,12 @@ dry run and `release.yml` reuses its artifacts:
      `.tar.xz`; Windows a `.zip`), a `.sha256` beside each, a
      `nabi-version` file, the commit it built and how (`packages-<name>`:
      `bundled` or `none`).
-3. `verify`: gathers every archive, checks every build ran on the commit
+3. `build-asset`, one job per asset: its script, then the commit and
+   `packages-<name>` as `build` records them. `dist/nabils-wasm.sh` builds
+   `lsp/nabils_wasm` for `wasm32-wasip1` (profile `wasm`), shrinks it with
+   `wasm-opt` and runs `lsp/nabils_wasm/smoke.mjs` under node before it
+   packs the archive.
+4. `verify`: gathers every archive, checks every build ran on the commit
    the same way (`scripts/release/dist.sh check`) and runs
    `release/publish.sh --dir dist`: every target's archives and checksums
    are present and match, and every toolchain archive keeps the installer
@@ -281,8 +293,9 @@ from `releases/latest/`.
 
 Every release carries:
 
-- `SHA256SUMS`: `<sha256>  <file>` for every archive and the SBOM, the
-  form `sha256sum -c` reads;
+- `SHA256SUMS`: `<sha256>  <file>` for every archive (the
+  `nabils-<version>-wasm32.tar.gz` asset too) and the SBOM, the form
+  `sha256sum -c` reads;
 - `SHA256SUMS.minisig`: its [minisign](https://jedisct1.github.io/minisign/)
   signature (Ed25519, minisign's default prehashed form), trusted comment
   `nabi <version> SHA256SUMS`;
@@ -587,12 +600,14 @@ The table follows `release-targets.json`; the file wins if they differ.
 `dist/gnu.sh` and `dist/musl.sh` run in a container, so one
 x86_64 and one arm64 Linux box build every Linux target, and the x86_64
 one the FreeBSD archive too. Intel macOS is not a target. Gather the output
-of every host into one `dist/` directory and check it with:
+of every host into one `dist/` directory, with
+`scripts/dist/nabils-wasm.sh --out dist` (any host with node), and check it
+with:
 
 ```sh
 scripts/release/publish.sh --dir dist
 ```
 
-It verifies that the archives and checksums of every triple in
+It verifies that the archives and checksums of every triple and asset in
 `release-targets.json` are present and that every `.sha256` matches, and
 changes nothing without `--publish`.

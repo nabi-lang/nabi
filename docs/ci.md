@@ -45,6 +45,11 @@ arm64, `windows-2022` x86_64, `windows-11-arm` aarch64 (nightly and manual runs 
   fails the job. Without a filter, fewer than `MIN_CASES / n` cases run in shard `i/n` (`MIN_CASES / 1`
   unsharded; a case skipped on the target does not count) fail it too, so a lost corpus or an over-eager skip
   cannot pass.
+- `nabils-wasm` (with the linux-x64 gate): clippy on `lsp/nabils_wasm` for `wasm32-wasip1`, then
+  `scripts/dist/nabils-wasm.sh`: the browser language server built as a release builds it (apt's `wasm-opt`),
+  its size raw, gzip and brotli, and `lsp/nabils_wasm/smoke.mjs` under node: initialize, a type error's
+  diagnostics, hover, definition (into the library too), completion, document symbols, a package added with
+  `addPackage`, shutdown.
 - rustc runs through sccache (`.github/actions/setup-sccache`), cached in the `nabi-lang-artifacts` bucket under
   `sccache/<os>-<arch>/` (expired after 14 days). Pull requests read it; other events write it through the
   role whose ARN is the repository variable `NABI_SCCACHE_ROLE`. Unset, every event only reads it. A cache

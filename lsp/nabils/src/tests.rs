@@ -5,6 +5,7 @@
 mod actions;
 mod calls;
 mod completion;
+mod embed;
 mod folding;
 mod fragment;
 mod highlight;
