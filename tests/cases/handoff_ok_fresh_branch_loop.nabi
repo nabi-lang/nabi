@@ -1,0 +1,62 @@
+// A value made on each pass and sent is new on the next pass too when it
+// comes out of a branch, a `catch` or an `await`: what a branch that did
+// not run left of its locals on an earlier pass is not this pass's value.
+// expect-exit: 0
+// expect-stdout:
+// 9
+
+struct F { p: List<u8>; }
+
+fn get(i: i32) throws (IoError) -> F | none {
+    if i > 3 { return none; }
+    F { p: [1u8] }
+}
+
+async fn fetch(i: i32) throws (IoError) -> F | none {
+    if i > 3 { return none; }
+    F { p: [2u8] }
+}
+
+fn branched(out: Sender<F>) {
+    let i = 0;
+    while i < 3 {
+        i = i + 1;
+        let r = if i % 2 == 0 { let a = F { p: [1u8] }; a } else { F { p: [2u8] } };
+        try! out.send(r);
+    }
+}
+
+fn caught(out: Sender<F | IoError>) {
+    let i = 0;
+    while i < 3 {
+        i = i + 1;
+        let r: F | IoError = try get(i) ?? { break; } catch e: IoError { e };
+        let more = r is F;
+        try! out.send(r);
+        if !more { break; }
+    }
+}
+
+async fn awaited(want: Receiver<i32>, out: Sender<F | IoError>) {
+    while await want.recv_async() is i32 {
+        let r: F | IoError = try await fetch(1) ?? { break; } catch e: IoError { e };
+        let more = r is F;
+        let _ = try? out.send(r);
+        if !more { break; }
+    }
+}
+
+fn main() {
+    let (tx, rx) = channel::<F>();
+    branched(tx);
+    let (et, er) = channel::<F | IoError>();
+    caught(et);
+    let (wt, wr) = channel::<i32>();
+    for i in 0..3 { try! wt.send(i); }
+    wt.close();
+    task::block_on(awaited(wr, et));
+    let n = 0;
+    for _ in 0..3 { if rx.recv() is F { n += 1; } }
+    for _ in 0..6 { if er.recv() is F { n += 1; } }
+    println(f"{n}");
+}

@@ -379,6 +379,10 @@ impl<'h> Walk<'_, 'h> {
         body: &'h HirBlock,
         k: Option<&Place>,
     ) {
+        // A local the body declares is new on each pass: what an earlier
+        // pass (of this loop or an outer one) left of it is not its value
+        // in the body. The exits keep it (ties of what it held).
+        let fresh = body_locals(body);
         let mut head = std::mem::take(&mut self.cur);
         for pass in 0.. {
             self.frames.push(Frame {
@@ -395,6 +399,7 @@ impl<'h> Walk<'_, 'h> {
                 self.cur = yes;
                 exit = no;
             }
+            self.forget(&fresh);
             self.block(body);
             let f = self.frames.pop().expect("loop frame");
             let cur = std::mem::take(&mut self.cur);
@@ -408,6 +413,14 @@ impl<'h> Walk<'_, 'h> {
             }
             head = next;
         }
+    }
+
+    /// Locals `ls` hold no value: not gone, aliasing nothing.
+    fn forget(&mut self, ls: &[LocalId]) {
+        for &l in ls {
+            self.assign(&(l, Vec::new()));
+        }
+        self.cur.norm();
     }
 
     pub(crate) fn expr(&mut self, e: &'h HirExpr) {
@@ -633,4 +646,32 @@ impl<'h> Walk<'_, 'h> {
             _ => {}
         }
     }
+}
+
+/// The locals `b` declares (`let`s and `match` bindings), outside closures.
+fn body_locals(b: &HirBlock) -> Vec<LocalId> {
+    fn lets(b: &HirBlock, out: &mut Vec<LocalId>) {
+        for s in &b.stmts {
+            if let HirStmt::Let { local, .. } = s {
+                out.push(*local);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    lets(b, &mut out);
+    nabic_hir::each_block(b, &mut |e| match &e.kind {
+        HirExprKind::Block(b)
+        | HirExprKind::While { body: b, .. }
+        | HirExprKind::Loop { body: b, .. }
+        | HirExprKind::If { then_block: b, .. } => lets(b, &mut out),
+        HirExprKind::Match { arms, .. } => {
+            for a in arms {
+                a.pat.each_binding(&mut |l| out.push(l));
+            }
+        }
+        _ => {}
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
 }

@@ -1,0 +1,42 @@
+// expect-error: error[E0105]: `x` shares `r`, which was sent through a channel at line 25
+// expect-error: handoff_loop_branch_errors.nabi:24:41: `x` shares `r`, which was sent through a channel at line 25
+// expect-error: handoff_loop_branch_errors.nabi:24:44: `a` shares `r`, which was sent through a channel at line 25
+// expect-error: handoff_loop_branch_errors.nabi:25:23: `r` was already sent through a channel by this call, on an earlier pass of the loop
+// expect-error: handoff_loop_branch_errors.nabi:38:44: `x` shares `r`, which was sent through a channel at line 39
+// expect-error: handoff_loop_branch_errors.nabi:39:27: `r` was already sent through a channel by this call, on an earlier pass of the loop
+
+// A value from before the loop that a branch hands over on each pass is
+// sent again on the next one, however the branch names it.
+
+struct F { p: List<u8>; }
+
+fn main() {
+    let (tx, _rx) = channel::<F>();
+    once(tx);
+    nested(tx);
+}
+
+fn once(out: Sender<F>) {
+    let x = F { p: [1u8] };
+    let i = 0;
+    while i < 3 {
+        i = i + 1;
+        let r = if i % 2 == 0 { let a = x; a } else { F { p: [2u8] } };
+        try! out.send(r);
+    }
+}
+
+fn nested(out: Sender<F>) {
+    let x = F { p: [1u8] };
+    let i = 0;
+    while i < 3 {
+        i = i + 1;
+        let j = 0;
+        while j < 2 {
+            j = j + 1;
+            let a = F { p: [2u8] };
+            let r = if j == 1 { a } else { x };
+            try! out.send(r);
+        }
+    }
+}
