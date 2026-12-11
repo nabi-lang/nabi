@@ -751,7 +751,7 @@ pub fn link_with(
         fold_code(&mut l, &roots);
     }
     let r = write::write(&mut l, o);
-    let _ = std::thread::Builder::new().spawn(move || drop(l));
+    nabic_core::pool::detach(move || drop(l));
     r
 }
 

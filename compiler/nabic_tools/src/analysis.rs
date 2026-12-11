@@ -141,7 +141,12 @@ pub fn isolate_or_stop<T: Send + 'static>(
         std::thread::Builder::new()
             .name("compile".into())
             .stack_size(1 << 30)
-            .spawn(move || next.into_iter().for_each(|job| job()))
+            .spawn(move || {
+                nabic_core::pool::started_with(1 << 30);
+                for job in next {
+                    job();
+                }
+            })
             .expect("spawn the compile thread");
         jobs
     });

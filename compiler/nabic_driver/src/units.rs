@@ -269,24 +269,13 @@ fn rehash(mut object: Vec<u8>, placeholder: &str, real: &str) -> Vec<u8> {
     object
 }
 
-/// Runs `job` for each index below `n` on a thread per core (each with
-/// a deep stack, as the compile thread has).
+/// Runs `job` for each index below `n` on the pool (each with a deep
+/// stack, as the compile thread has).
 fn in_parallel<T: Send>(
     n: usize,
     job: impl Fn(usize) -> Result<T, NabiDiagnostic> + Sync,
 ) -> Result<Vec<T>, NabiDiagnostic> {
-    crate::on_cores(n, 256 << 20, job)
-        .map_err(|e| {
-            err(
-                Code::INTERNAL,
-                format!("cannot start a codegen thread: {e}"),
-            )
-        })?
-        .into_iter()
-        .map(|r| {
-            r.unwrap_or_else(|| Err(err(Code::INTERNAL, "a codegen thread failed".to_owned())))
-        })
-        .collect()
+    crate::on_cores(n, 256 << 20, job).into_iter().collect()
 }
 
 type Built = (Vec<Vec<u8>>, UnitCounts, Vec<PathBuf>);

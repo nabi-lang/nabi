@@ -402,35 +402,18 @@ pub fn plan(module: &MirModule, opts: &PlanOptions<'_>) -> Plan {
         salt: opts.salt,
         debug: opts.debug,
     };
-    // Each unit's key, on `NABI_JOBS` threads.
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let keys: Vec<std::sync::Mutex<String>> =
-        units.iter().map(|_| std::sync::Mutex::default()).collect();
-    let cores = nabic_core::jobs();
-    std::thread::scope(|s| {
-        for _ in 0..cores.min(units.len()) {
-            s.spawn(|| {
-                loop {
-                    let u = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(unit) = units.get(u) else { break };
-                    let mut k = Key {
-                        b: String::new(),
-                        s: &shared,
-                        structs: BTreeSet::new(),
-                    };
-                    k.unit(u, unit);
-                    let key = hex(&sha256(k.b.as_bytes()));
-                    *keys[u]
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = key;
-                }
-            });
-        }
+    // Each unit's key, on `NABI_JOBS` pool workers.
+    let keys = nabic_core::pool::each(units.len(), nabic_core::jobs(), 2 << 20, |u| {
+        let mut k = Key {
+            b: String::new(),
+            s: &shared,
+            structs: BTreeSet::new(),
+        };
+        k.unit(u, &units[u]);
+        hex(&sha256(k.b.as_bytes()))
     });
     for (unit, key) in units.iter_mut().zip(keys) {
-        unit.key = key
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unit.key = key;
     }
     Plan {
         units,

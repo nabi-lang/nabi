@@ -1,4 +1,4 @@
-//! Lowering work run ahead on worker threads. Each worker takes a copy
+//! Lowering work run ahead on pool workers. Each worker takes a copy
 //! of the environment and of this thread's lowering state, and gives
 //! back incremental units; the compile thread then goes through the
 //! work in its order and replays a unit where it holds (`Incr::checked`),
@@ -7,10 +7,11 @@
 use crate::lower::incr::Incr;
 use crate::lower::{Env, EnvIn};
 use nabic_core::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The stack of a worker: bodies nest as deep as on the compile thread.
-const STACK: usize = 1 << 30;
+const STACK: usize = nabic_core::pool::STACK;
 
 /// Items per worker below which a worker costs more than it saves (it
 /// copies the environment first).
@@ -74,41 +75,36 @@ pub(crate) fn ahead<'a, T: Sync, R: Send>(
     }
     let locals = Locals::take();
     let forks: Vec<_> = (0..workers)
-        .map(|_| (env.t.clone(), incr.fork(), locals.clone()))
+        .map(|_| Mutex::new(Some((env.t.clone(), incr.fork(), locals.clone()))))
         .collect();
     let (sources, prec) = (env.sources, env.prec);
     let next = AtomicUsize::new(0);
-    let (next, job) = (&next, &job);
-    let done: Vec<(usize, R)> = std::thread::scope(|s| {
-        // Collect first so every worker is spawned before any join.
-        #[allow(clippy::needless_collect)]
-        let handles: Vec<_> = forks
-            .into_iter()
-            .map(|(t, incr, locals)| {
-                std::thread::Builder::new()
-                    .stack_size(STACK)
-                    .spawn_scoped(s, move || {
-                        locals.install();
-                        let env = EnvIn { sources, prec, t };
-                        let mut out = Vec::new();
-                        loop {
-                            let i = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(item) = items.get(i) else { break };
-                            if let Some(r) = job(&env, &incr, item) {
-                                out.push((i, r));
-                            }
-                        }
-                        out
-                    })
-                    .expect("start a type-check thread")
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
+    let done = nabic_core::pool::each(workers, workers, STACK, |w| {
+        let (t, incr, locals) = forks[w]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        // The worker's own state, put back after: the next job on it
+        // starts as on a new thread.
+        let kept = (
+            Locals::take(),
+            crate::lower::reflect::desc::swap(crate::lower::reflect::desc::Table::default()),
+        );
+        locals.install();
+        let env = EnvIn { sources, prec, t };
+        let mut out = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else { break };
+            if let Some(r) = job(&env, &incr, item) {
+                out.push((i, r));
+            }
+        }
+        kept.0.install();
+        crate::lower::reflect::desc::swap(kept.1);
+        Some(out)
     });
-    for (i, r) in done {
+    for (i, r) in done.into_iter().flatten().flatten() {
         out[i] = Some(r);
     }
     out

@@ -8,6 +8,7 @@ pub mod hash;
 pub mod leb;
 pub mod lint;
 pub mod local;
+pub mod pool;
 pub mod suggest;
 pub mod term;
 pub mod timing;

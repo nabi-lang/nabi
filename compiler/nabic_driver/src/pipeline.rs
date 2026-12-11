@@ -584,11 +584,9 @@ pub(crate) fn compile_unit_in(
     }
     drop(parse_libs);
     // Parses not taken (cached library, cfg'd-out modules), dropped on
-    // another thread.
+    // a worker (`AST_STACK` deep at most).
     let rest = PARSED.with(std::cell::RefCell::take);
-    let _ = std::thread::Builder::new()
-        .stack_size(AST_STACK)
-        .spawn(move || drop(rest));
+    nabic_core::pool::detach(move || drop(rest));
     all_items.append(&mut items);
     all_uses.append(&mut uses);
     diags.append(&mut d);

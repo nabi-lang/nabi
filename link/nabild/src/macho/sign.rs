@@ -19,23 +19,16 @@ pub const fn size(code_limit: u64, ident: &str) -> u64 {
     (12 + 8 + CD_HEADER + ident.len() as u64 + 1 + 32 * slots).next_multiple_of(16)
 }
 
-/// SHA-256 of each 4 KiB page of `file`, on all cores.
+/// SHA-256 of each 4 KiB page of `file`, on `NABI_JOBS` pool workers.
 #[must_use]
 pub fn page_hashes(file: &[u8]) -> Vec<[u8; 32]> {
     let pages: Vec<&[u8]> = file.chunks(PAGE as usize).collect();
-    let mut out = vec![[0u8; 32]; pages.len()];
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let per = pages.len().div_ceil(threads).max(16);
-    std::thread::scope(|s| {
-        for (o, p) in out.chunks_mut(per).zip(pages.chunks(per)) {
-            s.spawn(move || {
-                for (h, page) in o.iter_mut().zip(p) {
-                    *h = sha256(page);
-                }
-            });
-        }
-    });
-    out
+    let per = pages.len().div_ceil(nabic_core::jobs()).max(16);
+    let parts: Vec<&[&[u8]]> = pages.chunks(per).collect();
+    nabic_core::pool::each(parts.len(), parts.len(), 1 << 20, |k| {
+        parts[k].iter().map(|p| sha256(p)).collect::<Vec<_>>()
+    })
+    .concat()
 }
 
 /// The hash of page `k` of `file`, again (after a patch).
