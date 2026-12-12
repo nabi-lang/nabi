@@ -6,7 +6,7 @@
 //!
 //! `CStr` and `CString` keep their bytes, NUL included, in one `str`
 //! object, so `as_ptr` holds as `str::as_ptr` does.
-//! `CStr::from_ptr` copies.
+//! `CStr::from_ptr` and `CStr::from_cptr` copy.
 
 pub mod errno;
 pub mod handle;
@@ -23,7 +23,7 @@ pub use library::{Library, LoadError, SymbolError};
 pub use wide::{WideCStr, WideCString};
 
 use bare::mem::{GcBuf, buf_new};
-use bare::ptr::ConstPtr;
+use bare::ptr::{CPtr, ConstPtr};
 
 extern "nabi" {
     fn nabi_str_from_buf(buf: GcBuf<u8>, off: usize, len: usize) -> str;
@@ -220,6 +220,16 @@ impl CStr {
         CStr { s: with_nul(bytes[0:n]) }
     }
 
+    /// `from_ptr` of a pointer as bindings type it (C `const char *`).
+    ///
+    /// Safety: as `from_ptr`.
+    pub unsafe fn from_cptr(p: CPtr<c_char>) -> CStr | none {
+        if p.is_null() {
+            return none;
+        }
+        unsafe { CStr::from_ptr(ConstPtr::<c_char>::dangling().with_addr(p.addr())) }
+    }
+
     /// `bytes` when the last one is the only NUL.
     pub const fn from_bytes_with_nul<B: AsBytes>(bytes: B) throws (FromBytesWithNulError) -> CStr {
         let b = bytes.byte_slice();
@@ -245,6 +255,9 @@ impl CStr {
     pub fn as_ptr(self) -> ConstPtr<c_char> {
         ConstPtr::<c_char>::dangling().with_addr(self.s.as_ptr().addr())
     }
+
+    /// `as_ptr` as bindings type it (C `const char *`).
+    pub fn as_cptr(self) -> CPtr<c_char> { CPtr::from_const(self.as_ptr()) }
 
     /// The bytes without the NUL.
     pub fn as_bytes(self) -> Slice<u8> { self.s.as_bytes()[0:self.len()] }
@@ -301,6 +314,8 @@ impl CString {
     pub const fn as_c_str(self) -> CStr { self.c }
     /// A pointer to the first byte, for C; valid while `self` is alive.
     pub fn as_ptr(self) -> ConstPtr<c_char> { self.c.as_ptr() }
+    /// `as_ptr` as bindings type it (C `const char *`).
+    pub fn as_cptr(self) -> CPtr<c_char> { self.c.as_cptr() }
 
     /// The bytes without the NUL.
     pub fn into_bytes(self) -> List<u8> { self.c.as_bytes().to_list() }
