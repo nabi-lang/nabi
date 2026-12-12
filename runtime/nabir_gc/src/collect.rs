@@ -178,9 +178,10 @@ impl Pause {
             h.full_cpu_ns += cpu;
             h.full_cpu_max_ns = h.full_cpu_max_ns.max(cpu);
         }
-        record(h, kind, dt, ttsp);
+        record(h, kind, self.t0, dt, ttsp);
         if matches!(kind, Kind::Minor) {
-            note_minor(h, self.young, dt - ttsp);
+            note_minor(h, self.young, dt - ttsp, h.minor_sweep_ns);
+            h.minor_sweep_ns = 0;
         }
         h.region_room = 0;
         let how = match kind {
@@ -260,7 +261,10 @@ pub(crate) fn mark_sweep(full: bool) {
         });
     }
     free_logs(log);
-    let survived = sweep_blocks(full) + sweep_los(full, false);
+    let t = now_ns();
+    let survived = sweep_blocks(full);
+    heap().minor_sweep_ns = now_ns().saturating_sub(t);
+    let survived = survived + sweep_los(full, false);
     lap(Phase::Sweep);
     if mark().evacuating {
         if select_candidates() {

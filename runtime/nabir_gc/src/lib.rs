@@ -104,7 +104,7 @@ pub use crate::relocate::{ACTIVE as EVACUATING, load_ref, lvb, note_module};
 pub(crate) use crate::stats::{
     Hist, Kind, Phase, Phases, Stderr, heap_dump, lap, now_ns, print_stats, record,
 };
-pub use crate::stats::{STATS_WORDS, stats};
+pub use crate::stats::{RECENT_PAUSES, STATS_WORDS, counter, last_pauses, pause_max_since, stats};
 pub(crate) use crate::sweep::{
     SWEEPING, adopt_sweep, begin_lazy, finish_sweep, release_free_blocks, set_full_lines_at,
     sweep_blocks, sweep_los, sweep_some,
@@ -401,9 +401,14 @@ struct Heap {
     young_len: usize,
     young_cap: usize,
     /// [`set_pause_goal`] (0: none), and what a minor collection costs
-    /// per young byte, in picoseconds (a moving average; 0: unknown).
+    /// ([`MinorCost`]); `minor_sweep_ns`: the running one's young
+    /// sweep.
     pause_goal_ns: u64,
-    minor_ps_per_byte: u64,
+    minor: MinorCost,
+    minor_sweep_ns: u64,
+    /// Open frames ([`frame_begin`]): the minor collection a frame's
+    /// allocation would start waits until half the young budget more.
+    frames: usize,
     /// Open no-collect regions ([`no_collect`]); bytes they grew the
     /// heap by since the last pause, and in all.
     no_collect: usize,
@@ -492,7 +497,9 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     young_len: 0,
     young_cap: 0,
     pause_goal_ns: 0,
-    minor_ps_per_byte: 0,
+    minor: MinorCost::NEW,
+    minor_sweep_ns: 0,
+    frames: 0,
     no_collect: 0,
     region_room: 0,
     grown_bytes: 0,
@@ -753,6 +760,10 @@ mod tests {
         free_lines_count_free_bytes();
         pins_count_per_object();
         pause_histogram_percentiles();
+        allocation_counts_are_exact();
+        pause_ring_keeps_the_last();
+        minor_cost_fits_floor_and_slope();
+        frames_hold_the_minor_back_until_their_end();
         parallel_mark_keeps_every_object();
         mutators_keep_graphs_through_parallel_concurrent_marks();
         mutators_keep_graphs_through_concurrent_evacuation();
@@ -1265,6 +1276,87 @@ mod tests {
             assert!(got >= want && got <= want + want / 8, "p{p}: {got}");
         }
         assert_eq!(h.percentile(100), 1_000_000);
+    }
+
+    /// This thread's allocated bytes: every object, the unused tail of
+    /// a range taken back by a pause left out; the total keeps up.
+    fn allocation_counts_are_exact() {
+        let (own, all) = (thread_allocated(), allocated());
+        for _ in 0..1000 {
+            alloc(24, 8, USER_TYPE_BASE + 1);
+        }
+        alloc(200, 8, USER_TYPE_BASE + 1);
+        alloc(LOS_THRESHOLD, 8, USER_TYPE_BASE + 1);
+        let want = 1000 * 24 + 200 + LOS_THRESHOLD as u64;
+        assert_eq!(thread_allocated() - own, want);
+        collect_young();
+        assert_eq!(thread_allocated() - own, want);
+        assert_eq!(allocated() - all, want);
+    }
+
+    /// The ring of pauses: the last `RECENT_PAUSES`, oldest first,
+    /// numbered without gaps; the counters follow.
+    fn pause_ring_keeps_the_last() {
+        let before = counter(0);
+        for _ in 0..RECENT_PAUSES + 5 {
+            collect_young();
+        }
+        let n = counter(0);
+        assert_eq!(n, before + RECENT_PAUSES as u64 + 5);
+        let mut rows = [[0; 5]; RECENT_PAUSES];
+        assert_eq!(last_pauses(&mut rows), RECENT_PAUSES);
+        for (i, r) in rows.iter().enumerate() {
+            assert_eq!(r[0], n - RECENT_PAUSES as u64 + i as u64);
+            assert_eq!(r[1], Kind::Minor as u64);
+            assert!(r[4] <= r[3] && r[3] <= counter(2));
+        }
+        let mut two = [[0; 5]; 2];
+        assert_eq!(last_pauses(&mut two), 2);
+        assert_eq!(two[1][0], n - 1);
+        assert_eq!(pause_max_since(n), 0);
+        assert_eq!(pause_max_since(n - 1), two[1][3]);
+    }
+
+    /// Minor collections of spread sizes give the floor and the cost per
+    /// byte; one size alone takes the slope from the sweep.
+    fn minor_cost_fits_floor_and_slope() {
+        let mut c = MinorCost::NEW;
+        for i in 0..40u64 {
+            let young = (1 + i % 4) << 20;
+            c.note(young as usize, 300_000 + young / 10, 1000);
+        }
+        let p = c.predict(8 << 20);
+        assert!(p.abs_diff(300_000 + (8 << 20) / 10) < 5000, "{p}");
+        assert_eq!(c.fit(300_000 + (2 << 20) / 10).map(|n| n >> 18), Some(8));
+        assert_eq!(c.fit(100_000), Some(0));
+        let mut c = MinorCost::NEW;
+        assert_eq!(c.fit(1_000_000), None);
+        for _ in 0..10 {
+            c.note(4 << 20, 700_000, 400_000);
+        }
+        assert!(c.predict(4 << 20).abs_diff(700_000) < 1000);
+        assert!(c.predict(8 << 20).abs_diff(1_100_000) < 1000);
+    }
+
+    /// An open frame moves the allocation trigger by half the young
+    /// budget; its end collects when the next frame would.
+    fn frames_hold_the_minor_back_until_their_end() {
+        collect_young();
+        let room0 = CLAIMS.room.load(Ordering::Relaxed);
+        frame(true);
+        let h = heap();
+        let half = h.next_gc.saturating_sub(h.old_bytes) / 2;
+        assert_eq!(CLAIMS.room.load(Ordering::Relaxed), room0 + half);
+        let minors = heap().minors;
+        assert_eq!(frame_end(u64::MAX, 0), 0);
+        assert_eq!(heap().minors, minors);
+        assert_eq!(CLAIMS.room.load(Ordering::Relaxed), room0);
+        frame(true);
+        assert_eq!(frame_end(u64::MAX, u64::MAX), FRAME_COLLECTED);
+        assert_eq!(heap().minors, minors + 1);
+        frame(true);
+        frame(false);
+        assert_eq!(heap().frames, 0);
     }
 
     /// A line table's `FREE` lines, counted a word at a time.

@@ -62,6 +62,13 @@ pub const LAST_ERROR: Slot = at(18, 20);
 pub const FOREIGN: Slot = at(18, 24);
 /// The innermost `#[on_panic]` entry's recovery record, or null.
 pub const CATCH: Slot = at(18, 32);
+/// Bytes of GC objects this thread allocated (`u64`, 4-aligned on 32-bit
+/// targets).
+///
+/// The bump ranges and large objects handed to it, less the unused tails
+/// of the ranges a pause took back; only its owner writes it while it
+/// runs.
+pub const ALLOCATED: Slot = at(19, 32);
 /// Size of the block; it is aligned to 8.
-pub const SIZE: Slot = at(19, 32);
+pub const SIZE: Slot = at(19, 40);
 pub const ALIGN: u32 = 8;

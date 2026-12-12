@@ -1,5 +1,6 @@
 //! What a program asks of the collector: a pause goal, minor
-//! collections on demand, regions that never collect, a heap limit.
+//! collections on demand, regions that never collect, a heap limit,
+//! frames.
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
@@ -61,22 +62,158 @@ pub fn collect_young_within(ns: u64) -> bool {
 }
 
 /// The pause a minor collection of `young` bytes is expected to take.
-const fn predict_minor(h: &Heap, young: usize) -> u64 {
-    MINOR_FLOOR_NS + (h.minor_ps_per_byte.saturating_mul(young as u64) / 1000)
+fn predict_minor(h: &Heap, young: usize) -> u64 {
+    h.minor.predict(young)
 }
 
-/// After a minor collection of `young` bytes that took `ns`: learn its
-/// cost per byte (a moving average).
-pub(crate) const fn note_minor(h: &mut Heap, young: usize, ns: u64) {
-    if young < GOAL_YOUNG_MIN {
-        return;
-    }
-    let rate = ns.saturating_sub(MINOR_FLOOR_NS).saturating_mul(1000) / young as u64;
-    h.minor_ps_per_byte = if h.minor_ps_per_byte == 0 {
-        rate
-    } else {
-        (h.minor_ps_per_byte * 3 + rate) / 4
+/// Young bytes below which a minor collection's sweep says little about
+/// the cost per byte.
+const RATE_MIN: usize = 256 << 10;
+
+/// How much each minor collection's weight in [`MinorCost`] decays per
+/// collection: about the last ten count.
+const DECAY: f64 = 0.9;
+
+/// What a minor collection costs: a floor whatever its size (roots,
+/// the remembered set, cards, large objects: they grow with the old
+/// heap) plus a cost per young byte, fit online to the last ones by
+/// exponentially weighted least squares. While the young sizes hardly
+/// vary, the cost per byte is that of sweeping the young blocks.
+#[derive(Clone, Copy)]
+pub(crate) struct MinorCost {
+    /// Weight of the collections seen; means of their young bytes and
+    /// pauses (ns); their covariances.
+    w: f64,
+    mx: f64,
+    my: f64,
+    cxx: f64,
+    cxy: f64,
+    /// The fit: ns, and ns per young byte (0: unknown).
+    floor: f64,
+    per_byte: f64,
+}
+
+// `mul_add` is not in `core`.
+#[allow(clippy::suboptimal_flops)]
+impl MinorCost {
+    pub(crate) const NEW: Self = Self {
+        w: 0.0,
+        mx: 0.0,
+        my: 0.0,
+        cxx: 0.0,
+        cxy: 0.0,
+        floor: 0.0,
+        per_byte: 0.0,
     };
+
+    /// The pause expected for `young` bytes.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(crate) fn predict(&self, young: usize) -> u64 {
+        (self.floor.max(MINOR_FLOOR_NS as f64) + self.per_byte * young as f64) as u64
+    }
+
+    /// Young bytes a pause of `ns` has room for, `None` while unknown.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(crate) fn fit(&self, ns: u64) -> Option<usize> {
+        if self.per_byte <= 0.0 {
+            return None;
+        }
+        Some(
+            ((ns as f64 - self.floor.max(MINOR_FLOOR_NS as f64)).max(0.0) / self.per_byte) as usize,
+        )
+    }
+
+    /// A minor collection of `young` bytes took `ns`, `sweep_ns` of it
+    /// sweeping the young blocks.
+    pub(crate) fn note(&mut self, young: usize, ns: u64, sweep_ns: u64) {
+        let (x, y) = (young as f64, ns as f64);
+        self.w = self.w * DECAY + 1.0;
+        let a = 1.0 / self.w;
+        let (dx, dy) = (x - self.mx, y - self.my);
+        self.mx += a * dx;
+        self.my += a * dy;
+        self.cxx = (1.0 - a) * (self.cxx + a * dx * dx);
+        self.cxy = (1.0 - a) * (self.cxy + a * dx * dy);
+        // The young sizes spread by a tenth of their mean: the slope says
+        // what a byte costs, the sweep alone would miss marking.
+        let spread = self.mx * 0.1;
+        if self.cxx > spread * spread && self.cxy > 0.0 {
+            self.per_byte = self.cxy / self.cxx;
+        } else if young >= RATE_MIN {
+            let rate = sweep_ns as f64 / x;
+            self.per_byte = if self.per_byte == 0.0 {
+                rate
+            } else {
+                (self.per_byte * 3.0 + rate) / 4.0
+            };
+        }
+        self.floor = (self.my - self.per_byte * self.mx).max(0.0);
+    }
+}
+
+/// After a minor collection of `young` bytes that took `ns`, `sweep_ns`
+/// of it sweeping the young blocks: learn what minor collections cost.
+pub(crate) fn note_minor(h: &mut Heap, young: usize, ns: u64, sweep_ns: u64) {
+    h.minor.note(young, ns, sweep_ns);
+}
+
+/// A frame opens (`true`, `bare::gc::Frame::begin`) or closes unended.
+///
+/// While one is open, the minor collection allocation would start waits
+/// until half the young budget more is handed out, so it comes at
+/// [`frame_end`] instead. Never longer: memory stays bounded. A
+/// concurrent mark still finishes on its own.
+pub fn frame(open: bool) {
+    world::lock();
+    let h = heap();
+    configure(h);
+    if open {
+        h.frames += 1;
+    } else {
+        h.frames = h.frames.saturating_sub(1);
+    }
+    CLAIMS.room.store(room(h), Ordering::Relaxed);
+    world::unlock();
+}
+
+/// [`frame_end`] ran a minor collection.
+pub const FRAME_COLLECTED: u32 = 1;
+/// It did though the collection was not expected to fit `idle_ns`: the
+/// young generation was full.
+pub const FRAME_FORCED: u32 = 2;
+
+/// An open frame ends (`bare::gc::Frame::end`) with `idle_ns` to spare;
+/// [`FRAME_COLLECTED`] and [`FRAME_FORCED`].
+///
+/// The frame allocated `alloc` bytes. Sweep what a concurrent mark left
+/// (a pause would finish it), then run a minor collection if the next
+/// frame would start one and it is expected to fit what is left of
+/// `idle_ns`, or if the young generation is full whatever it costs.
+pub fn frame_end(idle_ns: u64, alloc: u64) -> u32 {
+    let deadline = now_ns().saturating_add(idle_ns);
+    world::lock();
+    let h = heap();
+    configure(h);
+    h.frames = h.frames.saturating_sub(1);
+    CLAIMS.room.store(room(h), Ordering::Relaxed);
+    let reserve = predict_minor(h, h.next_gc.saturating_sub(h.old_bytes));
+    world::unlock();
+    // Sweep, keeping time for a collection.
+    while now_ns().saturating_add(reserve) < deadline && sweep_some() {}
+    world::lock();
+    let h = heap();
+    let young = young_bytes() + h.live_bytes.saturating_sub(h.old_bytes);
+    let room = h.next_gc.saturating_sub(h.old_bytes);
+    let mut done = 0;
+    if !h.marking && young.saturating_add(alloc as usize) > room {
+        let fits = now_ns().saturating_add(predict_minor(h, young)) <= deadline;
+        if fits || young >= room {
+            collect_locked(false, false);
+            done = FRAME_COLLECTED | if fits { 0 } else { FRAME_FORCED };
+        }
+    }
+    world::unlock();
+    done
 }
 
 /// Into (`true`) or out of a no-collect region (`nabi_gc_no_collect`).
@@ -134,9 +271,9 @@ const YOUNG_OLD_MAX: usize = 512 << 20;
 /// collections say fits in it.
 pub(crate) fn young_room(h: &Heap, live: usize) -> usize {
     let yb = young_budget(h);
-    if h.pause_goal_ns != 0 && h.minor_ps_per_byte != 0 {
-        let fit =
-            (h.pause_goal_ns.saturating_sub(MINOR_FLOOR_NS) * 1000 / h.minor_ps_per_byte) as usize;
+    if h.pause_goal_ns != 0
+        && let Some(fit) = h.minor.fit(h.pause_goal_ns)
+    {
         return (fit / 4 * 3).clamp(GOAL_YOUNG_MIN, yb.max(GOAL_YOUNG_MIN));
     }
     if h.young != 0 {

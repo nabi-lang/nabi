@@ -39,6 +39,9 @@ pub struct Mutator {
     /// unused tails are reclaimed by the sweep).
     tlab: [*mut usize; 2],
     medium: [*mut usize; 2],
+    /// Its count of allocated bytes: emptying a range takes its unused
+    /// tail off.
+    allocated: *mut u64,
     /// `nabi_tls_wb_log_cursor` / `_limit`: a collection retires every
     /// thread's remembered-set chunk.
     wb_log: [*mut usize; 2],
@@ -383,6 +386,7 @@ pub fn register(root: *mut u8, worker_id: u64) -> *mut Mutator {
             stack_top: ptr::null(),
             tlab: [ptr::null_mut(); 2],
             medium: [ptr::null_mut(); 2],
+            allocated: ptr::null_mut(),
             wb_log: [ptr::null_mut(); 2],
             satb: [ptr::null_mut(); 2],
             root,
@@ -422,6 +426,7 @@ pub unsafe fn attach(m: *mut Mutator) {
         (*m).stack_top = tls::shadow_stack_top();
         (*m).tlab = tls::tlab();
         (*m).medium = tls::medium();
+        (*m).allocated = tls::allocated();
         (*m).wb_log = tls::wb_log();
         (*m).satb = tls::satb_log();
         (*m).held = tls::held_locks();
@@ -623,31 +628,45 @@ pub fn reset_tlabs() -> usize {
         let own = tls::tlab();
         while !m.is_null() {
             if (*m).tlab[1] != own[1] {
-                n += usize::from(empty([(*m).tlab, (*m).medium]));
+                n += usize::from(empty([(*m).tlab, (*m).medium], (*m).allocated));
             }
             m = (*m).next;
         }
-        n += usize::from(empty([own, tls::medium()]));
+        n += usize::from(empty([own, tls::medium()], tls::allocated()));
     }
     n
 }
 
-/// Zero the bump-range slots `ranges` (unset ones are null); whether a
-/// limit was set.
+/// Zero the bump-range slots `ranges` (unset ones are null) and take
+/// their unused tails off the allocation counts (`allocated`, null: not
+/// published yet); whether a limit was set.
 ///
 /// # Safety
 /// The slots must be a stopped (or the calling) thread's.
-unsafe fn empty(ranges: [[*mut usize; 2]; 2]) -> bool {
-    let mut used = false;
+unsafe fn empty(ranges: [[*mut usize; 2]; 2], allocated: *mut u64) -> bool {
+    let (mut used, mut tails) = (false, 0);
     for [cursor, limit] in ranges {
         if !limit.is_null() {
             // SAFETY: caller contract.
             unsafe {
-                used |= limit.read() != 0;
+                let l = limit.read();
+                if l != 0 {
+                    used = true;
+                    tails += l - cursor.read();
+                }
                 cursor.write(0);
                 limit.write(0);
             }
         }
+    }
+    if tails != 0 {
+        if !allocated.is_null() {
+            // SAFETY: caller contract; the owner is stopped.
+            unsafe {
+                allocated.write_unaligned(allocated.read_unaligned().wrapping_sub(tails as u64));
+            }
+        }
+        crate::blocks::ALLOCATED.fetch_sub(tails as u64, Ordering::Relaxed);
     }
     used
 }

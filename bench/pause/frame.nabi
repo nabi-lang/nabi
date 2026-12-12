@@ -1,21 +1,27 @@
 // A 60 fps game-loop shape: a static asset heap, entities updated per
 // frame, per-frame garbage (particles, a debug line), a 120-frame
-// history ring (middle lifetime). Prints the frame-time distribution.
+// history ring (middle lifetime). Prints the frame-time distribution
+// and the pauses of the loop.
 //
-//     frame <frames> <asset MiB> <garbage KiB/frame> <busy|paced> [none|full|young]
+//     frame <frames> <asset MiB> <garbage KiB/frame> <busy|paced> [none|full|young|frame] [budget ms]
 //
 // busy: frames back to back (frame time = work + GC); paced: sleep to
-// the next 16.67 ms tick (the marker gets idle time). The last argument
-// collects explicitly at the end of every frame (`gc::collect`, or the
-// runtime's minor-collection entry).
-use std::env;
-use std::thread;
+// the next 16.67 ms tick (the marker gets idle time). The fifth
+// argument: `full` / `young` collect at the end of every frame
+// (`gc::collect`, `gc::collect_young`); `frame` paces the collector
+// with `gc::Frame` (budget 1 ms unless given), `end` getting the time
+// left to the next tick less 0.5 ms (busy: the budget). `young` and
+// `frame` also collect the young generation once before the loop, as a
+// game does at the end of a level load.
+//
+// Output: `frame <ns>` per frame, its work only (an explicit
+// collection at its end is not in it), then `pause <ns> <work>` per
+// pause of the loop, `work` 1 when it stopped the frame's work, 0 when
+// it ran at its end or between frames.
 use bare::gc;
 use core::time::{Duration, Instant};
-
-extern "nabi" {
-    fn nabi_gc_collect_young();
-}
+use std::env;
+use std::thread;
 
 trait Weigh { fn w(self) -> i64; }
 struct Particle { x: f64; y: f64; vx: f64; vy: f64; }
@@ -30,6 +36,7 @@ fn main() -> i32 {
     let garbage_kb = try! args[3].parse::<i64>();
     let paced = args[4] == "paced";
     let gcmode = if args.len() > 5 { args[5] } else { "none" };
+    let budget = if args.len() > 6 { try! args[6].parse::<f64>() } else { 1.0 };
 
     // Static asset: pointer-rich (strings in lists), never changes.
     let asset: List<List<str>> = [];
@@ -53,11 +60,18 @@ fn main() -> i32 {
     let per_frame = garbage_kb * 1024 / 48;
     let times: List<i64> = [];
     let tick: i64 = 16666667;
+    let pause_ns: List<u64> = [];
+    let pause_work: List<bool> = [];
+    let pacer: gc::Frame | none = if gcmode == "frame" { gc::Frame::new(budget) } else { none };
+    if gcmode == "young" || gcmode == "frame" { gc::collect_young(); }
+    let seen = gc::counters().pauses;
     let start = Instant::now();
     let sum: i64 = 0;
     let f: i64 = 0;
     while f < frames {
         let t0 = Instant::now();
+        let n0 = gc::counters().pauses;
+        if let fr: gc::Frame = pacer { fr.begin(); }
         // Update: every entity moves; a few respawn (new name string).
         let k: usize = 0;
         while k < ents.len() {
@@ -86,10 +100,24 @@ fn main() -> i32 {
         k = 0;
         while k < 2000 { snap.push(ents[k].x); snap.push(ents[k].y); k += 1; }
         if history.len() < 120 { history.push(snap); } else { history[(f % 120) as usize] = snap; }
-        if gcmode == "full" { gc::collect(); }
-        if gcmode == "young" { unsafe { nabi_gc_collect_young() }; }
         let dt = t0.elapsed().as_ns();
         times.push(dt);
+        let n1 = gc::counters().pauses;
+        if gcmode == "full" { gc::collect(); }
+        if gcmode == "young" { gc::collect_young(); }
+        if let fr: gc::Frame = pacer {
+            let idle = if paced { ((f + 1) * tick - start.elapsed().as_ns()) as f64 / 1000000.0 - 0.5 } else { budget };
+            let _ = fr.end(idle);
+        }
+        if gc::counters().pauses > seen {
+            for p in gc::last_pauses() {
+                if p.number >= seen {
+                    pause_ns.push(p.ns);
+                    pause_work.push(p.number >= n0 && p.number < n1);
+                    seen = p.number + 1;
+                }
+            }
+        }
         if paced {
             let next = (f + 1) * tick;
             let now = start.elapsed().as_ns();
@@ -101,5 +129,6 @@ fn main() -> i32 {
     sum += history[0].len() as i64;
     println(f"sum {sum}");
     for t in times { println(f"frame {t}"); }
+    for i in 0..pause_ns.len() { println(f"pause {pause_ns[i]} {if pause_work[i] { 1 } else { 0 }}"); }
     return 0;
 }
