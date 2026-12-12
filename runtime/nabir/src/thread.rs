@@ -752,6 +752,22 @@ pub fn forget_waiters(gone: impl Fn(u64) -> bool) {
     }
 }
 
+/// Take every wait queue lock (a REPL hold, `session`), released by
+/// [`unlock_waiters`].
+#[cfg(not(any(target_family = "wasm", target_os = "none")))]
+pub fn lock_waiters() {
+    for b in &BUCKETS {
+        b.lock.lock();
+    }
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "none")))]
+pub fn unlock_waiters() {
+    for b in &BUCKETS {
+        b.lock.unlock();
+    }
+}
+
 /// Wake every thread blocked in [`wait_on`] (a wait may end spuriously:
 /// each checks its word again). After a failed REPL cell, for threads
 /// waiting on a lock the restore released.
