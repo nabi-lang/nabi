@@ -345,7 +345,6 @@ pub struct MEMORY_BASIC_INFORMATION {
     pub Type: DWORD,
 }
 
-pub const CREATE_SUSPENDED: DWORD = 0x0000_0004;
 pub const STACK_SIZE_PARAM_IS_A_RESERVATION: DWORD = 0x0001_0000;
 pub const WAIT_OBJECT_0: DWORD = 0;
 pub const WAIT_TIMEOUT: DWORD = 258;
@@ -562,7 +561,6 @@ unsafe extern "system" {
         flags: DWORD,
         id: *mut DWORD,
     ) -> HANDLE;
-    pub fn ResumeThread(h: HANDLE) -> DWORD;
     pub fn WaitForSingleObject(h: HANDLE, ms: DWORD) -> DWORD;
     pub fn WaitForMultipleObjects(n: DWORD, hs: *const HANDLE, all: BOOL, ms: DWORD) -> DWORD;
     pub fn Sleep(ms: DWORD);

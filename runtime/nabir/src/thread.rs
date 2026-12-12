@@ -361,26 +361,17 @@ fn spawn_os(start: *mut Start, stack_size: usize) -> usize {
     } else {
         stack_size
     };
-    // Created suspended: its record gets the OS id before it runs, so a
-    // REPL checkpoint taken before it attaches (it waits out the stop in
-    // `attach`) counts it as a runtime thread, ended if it moves on.
-    let mut id = 0;
     // SAFETY: plain thread creation; `start` stays valid until `run`
-    // takes it, and its record until the thread ends.
+    // takes it.
     unsafe {
-        let h = win::CreateThread(
+        win::CreateThread(
             ptr::null_mut(),
             size,
             thread_main,
             start.cast(),
-            win::CREATE_SUSPENDED | win::STACK_SIZE_PARAM_IS_A_RESERVATION,
-            &raw mut id,
-        );
-        if h != 0 {
-            world::spawned((*start).me, u64::from(id));
-            win::ResumeThread(h);
-        }
-        h as usize
+            win::STACK_SIZE_PARAM_IS_A_RESERVATION,
+            ptr::null_mut(),
+        ) as usize
     }
 }
 
