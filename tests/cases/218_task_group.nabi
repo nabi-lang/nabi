@@ -2,6 +2,7 @@
 // expect-stdout:
 // join_next: 3 1 2
 // then: none, empty: true
+// both finished: 1 2
 // join_all: [10, 20, 30, 40]
 // local: 6
 // cancelled: 2 results, 2 cancelled
@@ -10,24 +11,40 @@
 // many: 500 joined, sum 125250
 // registrations left: 0
 
-// `TaskGroup`: `join_next` yields results as tasks finish, `join_all` in
-// spawn order; `cancel_all` and the group's drop cancel what still runs.
+// `TaskGroup`: `join_next` yields results as tasks finish (the earliest
+// spawned of those finished), `join_all` in spawn order; `cancel_all`
+// and the group's drop cancel what still runs.
 async fn after(ms: i64, v: i32) -> i32 {
     await task::sleep(Duration::ms(ms));
     v
 }
 
+// Each task waits until `joined` reaches its gate, so the finish order
+// does not depend on timing: with plain sleeps, a main task starved past
+// both deadlines finds two finished and takes the earliest spawned.
+let joined = Atomic::new(0);
 let g: task::TaskGroup<i32> = task::TaskGroup::new();
-g.spawn(after(400, 2));
-g.spawn(after(1, 3));
-g.spawn(after(200, 1));
+g.spawn(async { while joined.load() < 2 { await task::sleep(Duration::ms(1)); } 2 });
+g.spawn(async { 3 });
+g.spawn(async { while joined.load() < 1 { await task::sleep(Duration::ms(1)); } 1 });
 let order = "";
 while let v: i32 = try! await g.join_next() {
     order = order + f" {v}";
+    joined.fetch_add(1);
 }
 println(f"join_next:{order}");
 let more = try! await g.join_next();
 println(f"then: {if more is none { "none" } else { "some" }}, empty: {g.is_empty()}");
+
+// Several finished: the earliest spawned comes first.
+let fg: task::TaskGroup<i32> = task::TaskGroup::new();
+let f1 = fg.spawn(after(20, 1));
+let f2 = fg.spawn(async { 2 });
+_ = await f2;
+_ = await f1;
+let a1 = try! await fg.join_next();
+let a2 = try! await fg.join_next();
+println(f"both finished: {a1 ?? 0} {a2 ?? 0}");
 
 let h: task::TaskGroup<i32> = task::TaskGroup::new();
 for i in 0..4 {
