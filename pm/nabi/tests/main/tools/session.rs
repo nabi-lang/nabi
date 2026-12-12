@@ -657,6 +657,50 @@ once.call_once(|| { println(\"ran again\"); });
     );
 }
 
+/// A blocking job queued while the host waits for a safe point (its
+/// thread waits at the hold's gate) runs after a failed cell, though the
+/// thread that ran it during the cell is gone afterwards.
+#[test]
+#[cfg_attr(
+    not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            not(target_env = "musl"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        windows
+    )),
+    ignore = "the REPL host runs on arm64 macOS, Linux glibc and Windows (arm64, x86_64)"
+)]
+pub(crate) fn repl_failed_cell_keeps_a_job_queued_at_the_hold() {
+    let env = setup();
+    let nabir = env.nabir.display().to_string();
+    // The task outlasts the next cell's build, so the hold before it
+    // waits for the task, which then queues the job: its thread stops at
+    // the gate. The failed cell sleeps while that thread runs the job.
+    let input = "\
+use core::task;
+use core::time::Instant;
+use std::thread;
+static JOB: Atomic<i64> = Atomic::new(0);
+fn spin(ms: i64) { let t = Instant::now(); while t.elapsed().as_ms() < ms {} }
+let t = task::block_on(async { task::spawn(async { spin(5000); task::spawn_blocking(|| { JOB.store(1); 2 }) }) });
+thread::sleep(Duration::ms(300)); panic(\"in the cell\");
+let w = Instant::now(); while JOB.load() == 0 && w.elapsed().as_ms() < 20000 { thread::sleep(Duration::ms(10)); } JOB.load()
+if JOB.load() == 1 { task::block_on(async { await (await t) }) } else { 0 }
+";
+    let out = piped(NABI, &["repl", "--nabir", &nabir], input);
+    let stdout = text(&out.stdout);
+    let stderr = text(&out.stderr);
+    assert_eq!(stdout, "1\n2\n", "stderr: {stderr}");
+    assert_eq!(
+        stderr.matches("error: the cell panicked").count(),
+        1,
+        "{stderr}"
+    );
+}
+
 /// A compiler panic on a cell fails that cell; the session goes on.
 #[test]
 #[cfg_attr(

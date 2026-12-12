@@ -57,7 +57,8 @@ fn leak(xs: List<i64>, cls: List<bool>) -> f64 {
 /// the probe's t. `prep(class, i)` runs before each sample, untimed: it
 /// puts the class's input where `op` reads it, so `op` does the same
 /// work for both classes (choosing an input inside `op` is timed, and
-/// alone shows |t| 40). The first tenth warms caches and is dropped.
+/// alone shows |t| 40), without branching on the class (`load`). The
+/// first tenth warms caches and is dropped.
 fn probe(name: str, n: usize, prep: fn(bool, usize), op: fn(bool, usize) -> bool) {
     if !wanted(name) { return; }
     let bits = random::bytes(n);
@@ -97,12 +98,18 @@ fn arg_scale() -> usize {
     1
 }
 
-/// Copy `src` into `dst` in place, so both classes read one buffer,
-/// and read it back: the copy's stores then land here, untimed, not
-/// while the operation reads them (alone |t| 20 and more on x86_64).
-fn load(dst: List<u8>, src: List<u8>) {
-    for i in 0..src.len() { dst[i] = src[i]; }
-    for i in 0..src.len() { assert(dst[i] == src[i]); }
+/// Copy `b` (class true) or `a` (false) into `dst` in place, so both
+/// classes read one buffer, and read it back: the copy's stores then
+/// land here, untimed, not while the operation reads them (alone |t| 20
+/// and more on x86_64). Both sources are read and each byte picked with
+/// a mask: a branch on the class, or reading only the chosen source,
+/// leaves branch-predictor and cache state that differs by class, and
+/// the timed operation right after pays for it (alone |t| 20 to 40 on
+/// x86_64 for constant_time_eq).
+fn load(dst: List<u8>, a: List<u8>, b: List<u8>, c: bool) {
+    let m = 0u8.wrapping_sub(c as u8);
+    for i in 0..a.len() { dst[i] = (a[i] & !m) | (b[i] & m); }
+    for i in 0..a.len() { assert(dst[i] == ((a[i] & !m) | (b[i] & m))); }
 }
 
 /// Byte compare that stops at the first difference.
@@ -133,7 +140,7 @@ fn main() {
     for x in a { same.push(x); }
     let diff = flip(a, 0);
     let b = flip(a, 0);
-    let pick = |c: bool, _i: usize| { load(b, if c { diff } else { same }); };
+    let pick = |c: bool, _i: usize| { load(b, same, diff, c); };
     probe("control", 100000 * k, pick, |_c, _i| {
         let r = false;
         for _ in 0..reps { r = r ^ leaky_eq(a, b); }
@@ -152,7 +159,7 @@ fn main() {
     let t_first = flip(tag, 0);
     let t_last = flip(tag, 31);
     let t = flip(tag, 0);
-    probe("hmac_verify", 100000 * k, |c: bool, _i: usize| { load(t, if c { t_last } else { t_first }); }, |_c, _i| {
+    probe("hmac_verify", 100000 * k, |c: bool, _i: usize| { load(t, t_first, t_last, c); }, |_c, _i| {
         Hmac::verify(HashAlgorithm::Sha256, key, msg, t)
     });
 
@@ -163,7 +170,7 @@ fn main() {
         let c_first = flip(ct, ct.len() - 16);
         let c_last = flip(ct, ct.len() - 1);
         let x = flip(ct, 0);
-        probe(f"aead_open {alg:?}", 100000 * k, |c: bool, _i: usize| { load(x, if c { c_last } else { c_first }); }, |_c, _i| {
+        probe(f"aead_open {alg:?}", 100000 * k, |c: bool, _i: usize| { load(x, c_first, c_last, c); }, |_c, _i| {
             let r = try! ae.open(nonce, "", x);
             match r { _: List<u8> => true, none => false }
         });
@@ -178,7 +185,7 @@ fn main() {
     let pt = random::bytes(64);
     let nonce12 = random::bytes(12);
     let kk = random::bytes(32);
-    let pick_key = |c: bool, i: usize| { load(kk, if c { rand_keys[i % n_keys] } else { zero_key }); };
+    let pick_key = |c: bool, i: usize| { load(kk, zero_key, rand_keys[i % n_keys], c); };
     probe("aes256gcm_seal_key", 100000 * k, pick_key, |_c, _i| {
         let ae = try! Aead::new(AeadAlgorithm::Aes256Gcm, kk);
         (try! ae.seal(nonce12, "", pt)).len() > 0
@@ -189,7 +196,7 @@ fn main() {
     let zero16 = zero_key[0:16].to_list();
     let rand16: List<List<u8>> = [];
     for j in 0..n_keys { rand16.push(rand_keys[j][0:16].to_list()); }
-    probe("aes128gcm_seal_key", 100000 * k, |c: bool, i: usize| { load(kk16, if c { rand16[i % n_keys] } else { zero16 }); }, |_c, _i| {
+    probe("aes128gcm_seal_key", 100000 * k, |c: bool, i: usize| { load(kk16, zero16, rand16[i % n_keys], c); }, |_c, _i| {
         let ae = try! Aead::new(AeadAlgorithm::Aes128Gcm, kk16);
         (try! ae.seal(nonce12, "", pt)).len() > 0
     });
@@ -202,7 +209,7 @@ fn main() {
     let rand_data: List<List<u8>> = [];
     for _ in 0..n_keys { rand_data.push(random::bytes(1024)); }
     let data = random::bytes(1024);
-    let pick_data = |c: bool, i: usize| { load(data, if c { rand_data[i % n_keys] } else { zero_data }); };
+    let pick_data = |c: bool, i: usize| { load(data, zero_data, rand_data[i % n_keys], c); };
     let ae_fixed = try! Aead::new(AeadAlgorithm::Aes128Gcm, random::bytes(16));
     probe("aes128gcm_seal_data", 50000 * k, pick_data, |_c, _i| {
         (try! ae_fixed.seal(nonce12, "", data)).len() > 0
@@ -213,8 +220,8 @@ fn main() {
     // through power-dependent clocking: fewer bits flip.
     let fixed_data = random::bytes(1024);
     let fixed_key = random::bytes(32);
-    let pick_data_fixed = |c: bool, i: usize| { load(data, if c { rand_data[i % n_keys] } else { fixed_data }); };
-    let pick_key_fixed = |c: bool, i: usize| { load(kk, if c { rand_keys[i % n_keys] } else { fixed_key }); };
+    let pick_data_fixed = |c: bool, i: usize| { load(data, fixed_data, rand_data[i % n_keys], c); };
+    let pick_key_fixed = |c: bool, i: usize| { load(kk, fixed_key, rand_keys[i % n_keys], c); };
     probe("sha256_data", 50000 * k, pick_data_fixed, |_c, _i| {
         HashAlgorithm::Sha256.digest(data)[0] == 0u8
     });
@@ -275,7 +282,7 @@ fn main() {
     let (_, good) = try! dk.encapsulation_key().encapsulate(random::bytes(32));
     let bad = flip(good, 100);
     let m = flip(good, 0);
-    probe("mlkem768_decapsulate", 10000 * k, |c: bool, _i: usize| { load(m, if c { bad } else { good }); }, |_c, _i| {
+    probe("mlkem768_decapsulate", 10000 * k, |c: bool, _i: usize| { load(m, good, bad, c); }, |_c, _i| {
         (try! dk.decapsulate(m)).len() > 0
     });
 }
