@@ -360,32 +360,47 @@ pub(crate) fn set_full_lines_at(h: &mut Heap) {
 }
 
 /// Sweep the LOS list: free dead objects (minor: old ones stay
-/// unexamined). Bytes of the swept survivors. `concurrent`: after a
-/// concurrent mark, whose younger objects (in front of `los_mark_head`)
-/// stay unexamined and whose survivors keep their dirty cards (they may
-/// reference objects allocated during the mark, which are young).
+/// unexamined, the run of them that ends the list unwalked). Bytes of
+/// the swept survivors. `concurrent`: after a concurrent mark, whose
+/// younger objects (in front of `los_mark_head`) stay unexamined and
+/// whose survivors keep their dirty cards (they may reference objects
+/// allocated during the mark, which are young). Refills or extends
+/// [`LosOld`].
 pub(crate) fn sweep_los(full: bool, concurrent: bool) -> usize {
     let h = heap();
     let mut live = 0;
     let mut link: *mut *mut u8 = &raw mut h.los;
     let mut young = concurrent;
+    let stop = if full || !h.los_old.ok {
+        ptr::null_mut()
+    } else {
+        h.los_old.head
+    };
+    if stop.is_null() {
+        h.los_old.clear();
+    }
+    let from = h.los_old.len();
+    // The first of the old objects kept since the last young one.
+    let mut run: *mut u8 = ptr::null_mut();
+    // A young object kept behind old ones: the run is not known.
+    let mut lost = false;
     // SAFETY: walks the LOS list; freed objects are unlinked before their
     // memory is released.
     unsafe {
-        while !(*link).is_null() {
+        while !(*link).is_null() && *link != stop {
             let o = *link;
             let p = prefix(o);
             young &= o != h.los_mark_head;
             let old = (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_STICKY != 0;
-            if young || (!full && old) {
-                link = &raw mut (*p).next;
+            let kept = if young || (!full && old) {
+                true
             } else if survives(o) {
                 live += (*p).size;
                 if !concurrent {
                     // Clean: everything it references is old now.
                     ptr::write_bytes((*p).cards, 0, (*p).size.div_ceil(CARD_SIZE));
                 }
-                link = &raw mut (*p).next;
+                true
             } else {
                 *link = (*p).next;
                 h.los_count -= 1;
@@ -400,9 +415,27 @@ pub(crate) fn sweep_los(full: bool, concurrent: bool) -> usize {
                 } else {
                     sys::free_aligned(base);
                 }
+                false
+            };
+            if kept {
+                if (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_STICKY != 0 {
+                    if run.is_null() {
+                        run = o;
+                    }
+                    h.los_old.push(o);
+                } else {
+                    // Young objects come first: only a whole walk meets one.
+                    lost |= !stop.is_null();
+                    run = ptr::null_mut();
+                    h.los_old.clear();
+                }
+                link = &raw mut (*p).next;
             }
         }
     }
+    let head = if run.is_null() { stop } else { run };
+    h.los_old.seal(head, from);
+    h.los_old.ok &= !lost;
     live
 }
 

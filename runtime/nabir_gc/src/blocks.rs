@@ -659,8 +659,7 @@ fn collect_if(stressed: bool, want: usize) {
         if over && limited {
             h.limit_collections += 1;
         }
-        let full = h.old_bytes >= h.full_at
-            || h.old_lines * LINE_SIZE >= h.full_lines_at
+        let full = full_due(h)
             || (over && limited)
             || (stressed
                 && (h.allocs / h.stress).is_multiple_of(8)
@@ -671,6 +670,12 @@ fn collect_if(stressed: bool, want: usize) {
         }
         collect_locked(full, true);
     }
+}
+
+/// The old generation outgrew what the last full collection left: the
+/// next collection should be full (or start a concurrent mark).
+pub(crate) const fn full_due(h: &Heap) -> bool {
+    h.old_bytes >= h.full_at || h.old_lines * LINE_SIZE >= h.full_lines_at
 }
 
 /// The young budget: `NABIR_GC_YOUNG`, else [`YOUNG_PER_THREAD`] for

@@ -46,19 +46,42 @@ pub fn set_heap_limit(bytes: usize) {
 }
 
 /// A minor collection when the last ones say it takes at most `ns`
-/// (`nabi_gc_collect_young_within`); whether it ran. None runs while a
-/// concurrent mark does (it would finish the mark in a pause).
+/// (`nabi_gc_collect_young_within`); whether it ran.
+///
+/// None runs while a concurrent mark does (it would finish the mark in
+/// a pause). When the old generation is due a full collection, the minor one starts a
+/// concurrent mark; with no concurrent mark, none runs (allocation
+/// starts the full one).
 pub fn collect_young_within(ns: u64) -> bool {
     world::lock();
     let h = heap();
     configure(h);
     let young = young_bytes() + h.live_bytes.saturating_sub(h.old_bytes);
-    let ok = !h.marking && predict_minor(h, young) <= ns;
+    let (full, stw) = due(h);
+    let ok = !h.marking && !stw && predict_minor(h, young) <= ns;
     if ok {
-        collect_locked(false, false);
+        collect_due(full);
     }
     world::unlock();
     ok
+}
+
+/// Whether the next collection should be full, and whether that would
+/// stop the world for the whole mark. Minor collections on request
+/// must not skip the full ones: old garbage (large objects above all)
+/// would pile up without bound.
+fn due(h: &Heap) -> (bool, bool) {
+    let full = full_due(h);
+    (full, full && !wants_concurrent())
+}
+
+/// With the world lock held: a minor collection, or with `full` a full
+/// one (a concurrent mark's start where one may run).
+fn collect_due(full: bool) {
+    if full {
+        heap().since_full = 0;
+    }
+    collect_locked(full, true);
 }
 
 /// The pause a minor collection of `young` bytes is expected to take.
@@ -212,6 +235,9 @@ pub const FRAME_FORCED: u32 = 2;
 /// (a pause would finish it), then run a minor collection if the next
 /// frame would start one and it is expected to fit what is left of
 /// `idle_ns`, or if the young generation is full whatever it costs.
+/// When the old generation is due a full collection, the minor one
+/// starts a concurrent mark instead; with no concurrent mark, a full
+/// collection runs only once the young generation is full.
 pub fn frame_end(idle_ns: u64, alloc: u64) -> u32 {
     let deadline = now_ns().saturating_add(idle_ns);
     world::lock();
@@ -229,9 +255,10 @@ pub fn frame_end(idle_ns: u64, alloc: u64) -> u32 {
     let room = h.next_gc.saturating_sub(h.old_bytes);
     let mut done = 0;
     if !h.marking && young.saturating_add(alloc as usize) > room {
-        let fits = now_ns().saturating_add(predict_minor(h, young)) <= deadline;
+        let (full, stw) = due(h);
+        let fits = !stw && now_ns().saturating_add(predict_minor(h, young)) <= deadline;
         if fits || young >= room {
-            collect_locked(false, false);
+            collect_due(full);
             done = FRAME_COLLECTED | if fits { 0 } else { FRAME_FORCED };
         }
     }

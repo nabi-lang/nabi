@@ -84,6 +84,7 @@ mod control;
 mod evacuate;
 mod handles;
 mod index;
+mod los;
 mod mark;
 mod parallel;
 mod pins;
@@ -98,6 +99,7 @@ pub use crate::control::*;
 pub(crate) use crate::evacuate::{evacuate, select_candidates};
 pub use crate::handles::*;
 pub use crate::index::*;
+pub(crate) use crate::los::LosOld;
 pub use crate::mark::*;
 pub use crate::pins::*;
 pub use crate::relocate::{ACTIVE as EVACUATING, load_ref, lvb, note_module};
@@ -339,6 +341,8 @@ struct Heap {
     /// LOS objects, linked through their prefixes (newest first).
     los: *mut u8,
     los_count: usize,
+    /// The old objects that end the LOS list, for minor collections.
+    los_old: LosOld,
     /// `NABIR_GC_EVAC=always`: every full collection evacuates every block
     /// it may (tests); otherwise only when fragmented.
     evac_always: bool,
@@ -471,6 +475,7 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     meta: ptr::null_mut(),
     los: ptr::null_mut(),
     los_count: 0,
+    los_old: LosOld::EMPTY,
     evac_always: false,
     evac_poison: false,
     concurrent: Concurrent::Auto,
@@ -764,6 +769,7 @@ mod tests {
         pause_ring_keeps_the_last();
         minor_cost_fits_floor_and_slope();
         frames_hold_the_minor_back_until_their_end();
+        frame_ends_reclaim_old_large_garbage();
         parallel_mark_keeps_every_object();
         mutators_keep_graphs_through_parallel_concurrent_marks();
         mutators_keep_graphs_through_concurrent_evacuation();
@@ -1369,6 +1375,110 @@ mod tests {
         frame(true);
         frame(false);
         assert_eq!(heap().frames, 0);
+    }
+
+    /// Under a pause goal, frame ends collecting every frame still start
+    /// the full collections the old generation is due: large buffers
+    /// that outlive one frame (promoted, then dropped) stay bounded.
+    fn frame_ends_reclaim_old_large_garbage() {
+        const FRAMES: usize = 400;
+        const BUF: usize = 256 << 10;
+        set_pause_goal(1_000_000);
+        collect();
+        let base = heap().old_bytes;
+        let marks = heap().cycles;
+        let mut peak = 0;
+        // SAFETY: the frame is unlinked before it dies.
+        unsafe {
+            let mut root = 0usize;
+            let mut roots: (Frame, *mut usize) = (
+                Frame {
+                    prev: ptr::null_mut(),
+                    count: 1,
+                },
+                &raw mut root,
+            );
+            let top = nabir_common::tls::shadow_stack_top();
+            *top = (&raw mut roots).cast();
+            for _ in 0..FRAMES {
+                frame(true);
+                *roots.1 = alloc(BUF, 8, USER_TYPE_BASE + 1) as usize;
+                frame_end(u64::MAX, u64::MAX);
+                peak = peak.max(heap().old_bytes);
+            }
+            *top = ptr::null_mut();
+        }
+        world::lock();
+        if heap().marking {
+            concurrent::finish(false);
+        }
+        world::unlock();
+        set_pause_goal(0);
+        assert!(
+            peak < base + 64 * BUF,
+            "old bytes grew from {base} to {peak}"
+        );
+        assert!(heap().cycles > marks);
+        los_index_matches_the_list();
+    }
+
+    /// Old LOS objects survive, then young ones come in front: the
+    /// kept old run ([`LosOld`]) and the index merged from it match a
+    /// walk of the whole list.
+    fn los_index_matches_the_list() {
+        collect();
+        let base = live_bytes();
+        let keep: [*mut u8; 3] = core::array::from_fn(|i| {
+            let ty = if i == 1 {
+                SCAN_WORDS_TYPE_ID
+            } else {
+                PLAIN_TYPE_ID
+            };
+            alloc(LOS_THRESHOLD + 8 * i, 8, ty)
+        });
+        // SAFETY: the frame is unlinked before it dies.
+        unsafe {
+            let mut words = keep.map(|o| o as usize);
+            let w = words.as_mut_ptr();
+            let mut roots: (Frame, [*mut usize; 3]) = (
+                Frame {
+                    prev: ptr::null_mut(),
+                    count: 3,
+                },
+                [w, w.add(1), w.add(2)],
+            );
+            let top = nabir_common::tls::shadow_stack_top();
+            *top = (&raw mut roots).cast();
+            collect_young();
+            for _ in 0..3 {
+                alloc(LOS_THRESHOLD, 8, PLAIN_TYPE_ID);
+            }
+            world::lock();
+            let h = heap();
+            assert!(h.los_old.ok);
+            let mut all = std::vec::Vec::new();
+            let mut o = h.los;
+            while !o.is_null() {
+                all.push(o as usize);
+                o = (*prefix(o)).next;
+            }
+            let at = all.iter().position(|&o| o == h.los_old.head as usize);
+            let mut old = all[at.unwrap()..].to_vec();
+            old.sort_unstable();
+            assert_eq!(h.los_old.sorted(), &old[..]);
+            assert!(h.los_old.refs().contains(&(keep[1] as usize)));
+            assert!(!h.los_old.refs().contains(&(keep[0] as usize)));
+            concurrent::lock_mark();
+            build_index();
+            all.sort_unstable();
+            let m = mark();
+            assert_eq!(core::slice::from_raw_parts(m.index, m.los_count), &all[..]);
+            concurrent::unlock_mark();
+            world::unlock();
+            *top = ptr::null_mut();
+        }
+        collect();
+        assert_eq!(live_bytes(), base);
     }
 
     /// A line table's `FREE` lines, counted a word at a time.

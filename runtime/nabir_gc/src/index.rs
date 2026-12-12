@@ -157,7 +157,8 @@ pub(crate) fn for_each_start(
 
 /// Before marking: the sorted LOS index and the block heap view lookups
 /// use ([`Mark`]); new block lines are parsed lazily by [`object_in`].
-/// With the world stopped and the mark lock held.
+/// With the world stopped and the mark lock held. Only the objects in
+/// front of the old ones ([`LosOld`]) are walked when those are known.
 pub(crate) fn build_index() {
     let (h, m) = (heap(), mark());
     (m.base, m.nblocks, m.meta, m.reserved) = (h.base, h.nblocks, h.meta, h.reserved);
@@ -175,6 +176,9 @@ pub(crate) fn build_index() {
         m.index = p.cast();
         m.index_cap = cap;
     }
+    if h.los_old.ok && merge_index(h, m) {
+        return;
+    }
     // SAFETY: the list holds exactly `los_count` objects; `index` has
     // room.
     unsafe {
@@ -185,6 +189,46 @@ pub(crate) fn build_index() {
         }
         core::slice::from_raw_parts_mut(m.index, h.los_count).sort_unstable();
     }
+}
+
+/// The LOS index from the young objects in front of the old ones, sorted
+/// and merged with the old ones' array; false (nothing done) when the
+/// list does not match it.
+fn merge_index(heap: &Heap, m: &mut Mark) -> bool {
+    let old = heap.los_old.sorted();
+    let n = old.len();
+    let Some(young_n) = heap.los_count.checked_sub(n) else {
+        return false;
+    };
+    // SAFETY: `index` has room for `los_count` entries: the young ones go
+    // after the first `old.len()`, then both merge.
+    unsafe {
+        let mut obj = heap.los;
+        for at in 0..young_n {
+            if obj.is_null() || obj == heap.los_old.head {
+                return false;
+            }
+            *m.index.add(n + at) = obj as usize;
+            obj = (*prefix(obj)).next;
+        }
+        if obj != heap.los_old.head {
+            return false;
+        }
+        let young = core::slice::from_raw_parts_mut(m.index.add(n), young_n);
+        young.sort_unstable();
+        // From the front: a write never passes the next young entry.
+        let (mut i, mut j) = (0, 0);
+        while i < n {
+            if j < young_n && *m.index.add(n + j) < old[i] {
+                *m.index.add(i + j) = *m.index.add(n + j);
+                j += 1;
+            } else {
+                *m.index.add(i + j) = old[i];
+                i += 1;
+            }
+        }
+    }
+    true
 }
 
 /// The object whose header address is `word` or whose memory contains
