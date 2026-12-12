@@ -1334,7 +1334,11 @@ mod tests {
         let calm = c.fit(1_000_000).unwrap();
         for i in 0..40u64 {
             let young = (1 + i % 4) << 20;
-            c.note(young as usize, 300_000 + young / 10 + (i % 2) * 100_000, 1000);
+            c.note(
+                young as usize,
+                300_000 + young / 10 + (i % 2) * 100_000,
+                1000,
+            );
         }
         assert!(c.fit(1_000_000).unwrap() < calm);
         let mut c = MinorCost::NEW;
