@@ -18,6 +18,8 @@
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::ptr;
+#[cfg(windows)]
+use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use nabir_common::gc_abi::{MAP_FLAGS, MAP_MOVE, MAP_RUN_SHIFT, MAP_VERSION, STACK_MAP};
 use nabir_common::sys;
@@ -52,9 +54,11 @@ pub struct Mutator {
     /// `nabi_tls_worker_id` the spawner chose, written by [`attach`]
     /// (`u64::MAX`: keep the one `thread_init` allocated, then record it).
     worker_id: u64,
-    /// The OS thread id, written by [`attach`] (0 before).
+    /// The OS thread id: written by the spawner before the thread runs
+    /// ([`spawned`]), else by [`attach`] (0 before). A REPL checkpoint
+    /// taken before the thread attaches must count it as a runtime thread.
     #[cfg(windows)]
-    os_id: u64,
+    os_id: AtomicU64,
     /// The owner's `nabi_tls_held_locks` slot (null before [`attach`]).
     held: *mut usize,
 }
@@ -388,7 +392,7 @@ pub fn register(root: *mut u8, worker_id: u64) -> *mut Mutator {
             root,
             worker_id,
             #[cfg(windows)]
-            os_id: 0,
+            os_id: AtomicU64::new(0),
             held: ptr::null_mut(),
         });
         *WORLD.threads.get() = m;
@@ -427,7 +431,10 @@ pub unsafe fn attach(m: *mut Mutator) {
         (*m).held = tls::held_locks();
         #[cfg(windows)]
         {
-            (*m).os_id = u64::from(nabir_common::win::GetCurrentThreadId());
+            (*m).os_id.store(
+                u64::from(nabir_common::win::GetCurrentThreadId()),
+                Ordering::Relaxed,
+            );
         }
         if (*m).worker_id == u64::MAX {
             (*m).worker_id = tls::worker_id().read();
@@ -494,8 +501,19 @@ pub fn detach() {
     }
 }
 
+/// The OS id of `m`'s thread, which its spawner created suspended: set
+/// before it runs, it cannot have ended and freed `m`.
+///
+/// # Safety
+/// `m` must come from [`register`], its thread not yet resumed.
+#[cfg(windows)]
+pub unsafe fn spawned(m: *mut Mutator, os_id: u64) {
+    // SAFETY: caller contract; the field is atomic.
+    unsafe { (*m).os_id.store(os_id, Ordering::Relaxed) };
+}
+
 /// With the world stopped by the caller: the OS ids of the other
-/// attached threads into `out` (as many as fit); how many there are.
+/// registered threads into `out` (as many as fit); how many there are.
 #[cfg(windows)]
 pub fn other_thread_ids(out: &mut [u64]) -> usize {
     let me = tls::shadow_stack_top().cast_const();
@@ -504,9 +522,10 @@ pub fn other_thread_ids(out: &mut [u64]) -> usize {
     unsafe {
         let mut m = *WORLD.threads.get();
         while !m.is_null() {
-            if (*m).os_id != 0 && (*m).stack_top != me {
+            let id = (*m).os_id.load(Ordering::Relaxed);
+            if id != 0 && (*m).stack_top != me {
                 if let Some(o) = out.get_mut(n) {
-                    *o = (*m).os_id;
+                    *o = id;
                 }
                 n += 1;
             }
@@ -531,7 +550,8 @@ pub fn forget(lost: Option<&[u64]>, mut gone: impl FnMut(u64, &[(usize, usize)])
         while !(*link).is_null() {
             let m = *link;
             #[cfg(windows)]
-            let dead = m != me && lost.is_none_or(|l| l.contains(&(*m).os_id));
+            let dead =
+                m != me && lost.is_none_or(|l| l.contains(&(*m).os_id.load(Ordering::Relaxed)));
             #[cfg(not(windows))]
             let dead = m != me;
             if dead {
