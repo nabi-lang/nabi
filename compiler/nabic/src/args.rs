@@ -223,6 +223,38 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             "--target-dir" => a.target_dir = Some(value(&name, inline, &mut it).into()),
             "--emit-harness" => a.emit_harness = Some(value(&name, inline, &mut it).into()),
             "--c-shim" => a.c_shim = Some(value(&name, inline, &mut it).into()),
+            "--allow" if a.cmd == "bindgen" => a.bind_allow.push(value(&name, inline, &mut it)),
+            "--block" => a.bind_block.push(value(&name, inline, &mut it)),
+            "--allow-header" => a.bind_allow_headers.push(value(&name, inline, &mut it)),
+            "--block-header" => a.bind_block_headers.push(value(&name, inline, &mut it)),
+            "--use" => {
+                let v = value(&name, inline, &mut it);
+                let Some((m, h)) = v
+                    .split_once('=')
+                    .filter(|(m, h)| !m.is_empty() && !h.is_empty())
+                else {
+                    option_error(
+                        format!("`--use {v}`: expected <module>=<header>"),
+                        "name the module that binds the header, as the bindings `use` it: \
+                         `--use pkg::webgpu=webgpu.h`",
+                    );
+                };
+                a.bind_uses.push((m.to_owned(), h.to_owned()));
+            }
+            "--const-type" => {
+                let v = value(&name, inline, &mut it);
+                let Some((n, t)) = v
+                    .split_once('=')
+                    .filter(|(n, t)| !n.is_empty() && !t.is_empty())
+                else {
+                    option_error(
+                        format!("`--const-type {v}`: expected <name>=<type>"),
+                        "name the macro (`*` matches any run) and the Nabi type it gets: \
+                         `--const-type SDL_WINDOWPOS_*=c_int`",
+                    );
+                };
+                a.const_types.push((n.to_owned(), t.to_owned()));
+            }
             "-x" | "--language" => match value(&name, inline, &mut it).as_str() {
                 "c" => a.objc = false,
                 "objective-c" | "objc" => a.objc = true,

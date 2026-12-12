@@ -198,7 +198,12 @@ harness:        --emit-harness <file> (write the built harness and its cases
                 to <file> for `nabi` to run, instead of naming it)
 bindgen:        --c-shim <file> (C wrappers of the header's `static inline`
                 functions to <file>, for the manifest's `c.sources`; the
-                bindings call them)
+                bindings call them), --allow <glob>, --block <glob> (names
+                to bind only, or never), --allow-header <glob>,
+                --block-header <glob> (headers to bind only, or not),
+                --use <module>=<header> (that module binds the header:
+                `use` it, not its declarations), --const-type
+                <glob>=<type> (the type of matching macro constants)
 test options:   --doc (only the doc tests: ```nabi blocks in the library's
                 docs and README.md), --no-doc (none of them), --coverage
                 (count the package's lines the tests run; the map goes to

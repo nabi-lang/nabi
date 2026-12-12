@@ -84,6 +84,8 @@ pub struct MacroDef {
     pub name: Sym,
     pub loc: Loc,
     pub function_like: bool,
+    /// A function-like macro's parameters (`__VA_ARGS__` for `...`).
+    pub params: Vec<Sym>,
     pub body: Vec<Tok>,
 }
 

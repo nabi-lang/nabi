@@ -282,6 +282,7 @@ impl Pp<'_> {
             name: name.sym,
             loc: name.loc,
             function_like: params.is_some(),
+            params: params.clone().unwrap_or_default(),
             body: body.clone(),
         });
         self.macros.insert(

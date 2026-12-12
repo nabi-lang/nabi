@@ -428,3 +428,236 @@ fn bindgen_binds_system_headers() {
     }
     assert!(bound >= 3, "found only {bound} of the headers in {dirs:?}");
 }
+
+/// A header shaped like webgpu.h and SDL3's: flag constants as `static
+/// const`, `*_INIT` compound-literal macros, function-like macros, and a
+/// `static inline` function.
+pub(crate) const BINDGEN_GAME_H: &str = r"#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define _game_COMMA ,
+#define _game_MAKE_INIT(type, value) ((type) value)
+#define _game_ZERO {0}
+#define GAME_STRLEN SIZE_MAX
+#define GAME_POS_CENTERED 0x2FFF0000u
+#define GAME_POS_CENTERED_DISPLAY(x) (GAME_POS_CENTERED | (x))
+#define GAME_MIN(a, b) ((a) < (b) ? (a) : (b))
+#define GAME_LOG(...) game_log(__VA_ARGS__)
+
+typedef uint64_t game_flags;
+typedef game_flags game_usage;
+static const game_usage GAME_USAGE_NONE = 0x0;
+static const game_usage GAME_USAGE_VERTEX = 0x20;
+static const game_usage GAME_USAGE_INDEX = GAME_USAGE_VERTEX << 1;
+static const float GAME_SCALE = 1.5f;
+static int game_hidden;
+
+typedef struct game_view { const char *data; size_t length; } game_view;
+typedef struct game_inner { const void *next; uint32_t kind; } game_inner;
+typedef void (*game_cb)(int status, void *ud);
+typedef struct game_desc {
+    const void *next;
+    game_view label;
+    game_usage usage;
+    uint32_t limits[3];
+    game_inner inner;
+    game_cb cb;
+    float clear;
+    int32_t layer;
+} game_desc;
+
+#define GAME_VIEW_INIT _game_MAKE_INIT(game_view, { NULL _game_COMMA GAME_STRLEN _game_COMMA })
+#define GAME_DESC_INIT _game_MAKE_INIT(game_desc, { \
+    .label = GAME_VIEW_INIT _game_COMMA \
+    .usage = GAME_USAGE_VERTEX | GAME_USAGE_INDEX _game_COMMA \
+    .limits = { 7 _game_COMMA 8 } _game_COMMA \
+    .inner = _game_ZERO _game_COMMA \
+    .clear = NAN _game_COMMA \
+    -1 _game_COMMA \
+})
+#define GAME_ZERO_INIT ((game_desc){0})
+#define GAME_BAD_INIT ((game_view){ game_name(), 0 })
+
+const char *game_name(void);
+void game_log(const char *fmt, ...);
+static inline int game_twice(int x) { return 2 * x; }
+";
+
+pub(crate) const BINDGEN_GAME_NABI: &str = r#"mod game;
+use game::*;
+
+fn main() {
+    let d = GAME_DESC_INIT;
+    println(f"{GAME_USAGE_NONE} {GAME_USAGE_VERTEX} {GAME_USAGE_INDEX} {GAME_SCALE} {d.usage}");
+    println(f"{d.label.data.is_null()} {d.label.length == GAME_STRLEN} {d.limits[0]} {d.limits[1]} {d.limits[2]}");
+    println(f"{d.inner.next.is_null()} {d.inner.kind} {d.cb is none} {d.clear != d.clear} {d.layer}");
+    let z = GAME_ZERO_INIT;
+    println(f"{z.usage} {z.label.length} {z.clear} {GAME_POS_CENTERED}");
+}
+"#;
+
+/// Constants with a C initializer (`static const` scalars, compound
+/// literal macros) bind as `const`s; function-like macros get a comment;
+/// `--const-type` types macro constants; the shim includes the header as
+/// its `-I` directory reaches it.
+#[test]
+fn bindgen_binds_constants_and_initializers() {
+    let env = setup();
+    if crate::tools::test_target().is_some() {
+        return;
+    }
+    let dir = scratch("bindgen_game");
+    put(dir.join("inc/game/game.h"), BINDGEN_GAME_H).unwrap();
+    put(dir.join("app/src/main.nabi"), BINDGEN_GAME_NABI).unwrap();
+    let args = [
+        "inc/game/game.h",
+        "-o",
+        "app/src/game.nabi",
+        "--c-shim",
+        "shim.c",
+        "--const-type",
+        "GAME_POS_*=c_int",
+        "--const-type",
+        "GAME_STRLEN=usize",
+        "--",
+        "-I",
+        "inc",
+    ];
+    let out = bindgen(&dir, &args);
+    assert_exit(&out, 0);
+    let b = fs::read_to_string(dir.join("app/src/game.nabi")).unwrap();
+    for want in [
+        "pub const GAME_USAGE_NONE: game_usage = 0;\n",
+        "pub const GAME_USAGE_VERTEX: game_usage = 32;\n",
+        "pub const GAME_USAGE_INDEX: game_usage = 64;\n",
+        "pub const GAME_SCALE: f32 = 1.5;\n",
+        "// skipped static `game_hidden`: `static` has no symbol to link",
+        "pub const GAME_POS_CENTERED: c_int = 805240832;\n",
+        "pub const GAME_STRLEN: usize = 18446744073709551615;\n",
+        "pub const GAME_VIEW_INIT: game_view = game_view {\n    data: CPtr::null(),\n    \
+         length: 18446744073709551615,\n};\n",
+        "    limits: [7, 8, 0],\n",
+        "    inner: game_inner { next: CPtr::null(), kind: 0 },\n",
+        "    cb: none,\n",
+        "    clear: f32::NAN,\n",
+        "    layer: -1,\n",
+        "// skipped macro `GAME_POS_CENTERED_DISPLAY(x)`: function-like; write it as a Nabi fn\n",
+        "// skipped macro `GAME_MIN(a, b)`: function-like",
+        "// skipped macro `GAME_LOG(...)`: function-like",
+        "// skipped macro `GAME_BAD_INIT`: `game_name ( )` is not a constant\n",
+        "#[link_name = \"nabi_shim_game_twice\"]",
+    ] {
+        assert!(b.contains(want), "lacks {want:?}:\n{b}");
+    }
+    // The header's own helpers (`_` names) are not its API.
+    assert!(!b.contains("`_game_"), "{b}");
+    assert!(
+        text(&out.stderr)
+            .contains("note: skipped 4 macros, 1 static: the `// skipped` comments say why"),
+        "{}",
+        text(&out.stderr)
+    );
+    let shim = fs::read_to_string(dir.join("shim.c")).unwrap();
+    assert!(shim.contains("#include \"game/game.h\"\n"), "{shim}");
+    assert_exit(&nabi_in(Some(&env), &dir.join("app"), &["-q", "build"]), 0);
+    let run = Command::new(dir.join("app/target/debug").join(exe_name("app")))
+        .output()
+        .unwrap();
+    assert_exit(&run, 0);
+    assert_eq!(
+        text(&run.stdout),
+        "0 32 64 1.5 96\ntrue true 7 8 0\ntrue 0 true true -1\n0 0 0 805240832\n"
+    );
+}
+
+/// A header that includes another bound as its own module: `--use`
+/// names that module's declarations rather than writing them again;
+/// `--allow`, `--block` and the header filters narrow what is bound.
+#[test]
+fn bindgen_filters_and_reuses_modules() {
+    if crate::tools::test_target().is_some() {
+        return;
+    }
+    let dir = scratch("bindgen_use");
+    put(
+        dir.join("inc/base.h"),
+        "#include <stdint.h>\ntypedef struct base_impl *base_handle;\n\
+         typedef struct base_size { uint32_t w, h; } base_size;\ntypedef uint32_t base_flags;\n\
+         static const base_flags BASE_ONE = 1;\nenum base_mode { BASE_A, BASE_B };\n\
+         base_handle base_open(void);\n",
+    )
+    .unwrap();
+    put(
+        dir.join("inc/ext.h"),
+        "#include \"base.h\"\n#define EXT_ALL (BASE_ONE | 2)\n\
+         typedef struct ext_info { base_size size; enum base_mode mode; } ext_info;\n\
+         void ext_resize(base_handle h, base_size s, base_flags f);\n\
+         int ext_secret(void);\nint other_fn(void);\n",
+    )
+    .unwrap();
+    put(
+        dir.join("app/src/main.nabi"),
+        "mod base;\nmod ext;\n\nfn main() {}\n",
+    )
+    .unwrap();
+    let base = bindgen(&dir, &["inc/base.h", "-o", "app/src/base.nabi"]);
+    assert_exit(&base, 0);
+    let args = [
+        "inc/ext.h",
+        "--use",
+        "pkg::base=base.h",
+        "--block",
+        "ext_secret",
+        "-o",
+        "app/src/ext.nabi",
+    ];
+    let ext = bindgen(&dir, &args);
+    assert_exit(&ext, 0);
+    let b = fs::read_to_string(dir.join("app/src/ext.nabi")).unwrap();
+    for want in [
+        "use pkg::base::*;\n",
+        "pub const EXT_ALL: u32 = 3;\n",
+        "    pub size: base_size;\n",
+        "    pub mode: base_mode;\n",
+        "    pub fn ext_resize(h: base_handle, s: base_size, f: base_flags);\n",
+        "    pub fn other_fn() -> c_int;\n",
+    ] {
+        assert!(b.contains(want), "lacks {want:?}:\n{b}");
+    }
+    for not in [
+        "struct base_size",
+        "base_impl",
+        "base_open",
+        "BASE_ONE",
+        "BASE_A",
+        "ext_secret",
+    ] {
+        assert!(!b.contains(not), "has {not:?}:\n{b}");
+    }
+    assert_exit(&nabi_in(None, &dir.join("app"), &["-q", "check"]), 0);
+
+    // Only some names; another header's declarations left out (the types
+    // the bound ones use still come along).
+    let args = ["inc/ext.h", "--allow", "ext_*", "--block-header", "base.h"];
+    let out = bindgen(&dir, &args);
+    assert_exit(&out, 0);
+    let b = text(&out.stdout);
+    assert!(
+        b.contains("pub fn ext_resize(") && b.contains("pub fn ext_secret("),
+        "{b}"
+    );
+    assert!(b.contains("pub struct base_size {"), "{b}");
+    assert!(
+        !b.contains("other_fn") && !b.contains("base_open") && !b.contains("EXT_ALL"),
+        "{b}"
+    );
+    let args = ["inc/ext.h", "--allow-header", "base.h"];
+    let out = bindgen(&dir, &args);
+    assert_exit(&out, 0);
+    let b = text(&out.stdout);
+    assert!(
+        b.contains("pub fn base_open(") && !b.contains("ext_resize"),
+        "{b}"
+    );
+}

@@ -114,6 +114,19 @@ pub struct Args {
     pub c_shim: Option<PathBuf>,
     /// `bindgen -x objective-c`: read the header as Objective-C.
     pub objc: bool,
+    /// `bindgen --allow <glob>`: only declarations and macros of these
+    /// names are bound.
+    pub bind_allow: Vec<String>,
+    /// `bindgen --block <glob>`: names never written.
+    pub bind_block: Vec<String>,
+    /// `bindgen --allow-header <glob>`: only these headers are bound.
+    pub bind_allow_headers: Vec<String>,
+    /// `bindgen --block-header <glob>`: headers not bound.
+    pub bind_block_headers: Vec<String>,
+    /// `bindgen --use <module>=<header>`: the header is that module's.
+    pub bind_uses: Vec<(String, String)>,
+    /// `bindgen --const-type <glob>=<type>`: macro constants' types.
+    pub const_types: Vec<(String, String)>,
     /// `test --doc` (`Some(true)`: only the doc tests) / `--no-doc`
     /// (`Some(false)`: none); `None`: both kinds.
     pub doc_tests: Option<bool>,
