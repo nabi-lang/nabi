@@ -91,6 +91,9 @@ pub(crate) struct MinorCost {
     /// The fit: ns, and ns per young byte (0: unknown).
     floor: f64,
     per_byte: f64,
+    /// Mean square of how far pauses ran past the fit (ns²): a goal
+    /// leaves room for twice its root.
+    over: f64,
 }
 
 // `mul_add` is not in `core`.
@@ -104,6 +107,7 @@ impl MinorCost {
         cxy: 0.0,
         floor: 0.0,
         per_byte: 0.0,
+        over: 0.0,
     };
 
     /// The pause expected for `young` bytes.
@@ -118,15 +122,18 @@ impl MinorCost {
         if self.per_byte <= 0.0 {
             return None;
         }
-        Some(
-            ((ns as f64 - self.floor.max(MINOR_FLOOR_NS as f64)).max(0.0) / self.per_byte) as usize,
-        )
+        let floor = self.floor.max(MINOR_FLOOR_NS as f64) + 2.0 * sqrt(self.over);
+        Some(((ns as f64 - floor).max(0.0) / self.per_byte) as usize)
     }
 
     /// A minor collection of `young` bytes took `ns`, `sweep_ns` of it
     /// sweeping the young blocks.
     pub(crate) fn note(&mut self, young: usize, ns: u64, sweep_ns: u64) {
         let (x, y) = (young as f64, ns as f64);
+        if self.per_byte > 0.0 {
+            let past = (y - self.floor - self.per_byte * x).max(0.0);
+            self.over = self.over * DECAY + past * past * (1.0 - DECAY);
+        }
         self.w = self.w * DECAY + 1.0;
         let a = 1.0 / self.w;
         let (dx, dy) = (x - self.mx, y - self.my);
@@ -149,6 +156,22 @@ impl MinorCost {
         }
         self.floor = (self.my - self.per_byte * self.mx).max(0.0);
     }
+}
+
+/// The square root of `x >= 0` (`core` has none): Newton's method.
+fn sqrt(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut r = if x > 1.0 { x / 2.0 } else { 1.0 };
+    for _ in 0..64 {
+        let next = r.midpoint(x / r);
+        if next >= r {
+            break;
+        }
+        r = next;
+    }
+    r
 }
 
 /// After a minor collection of `young` bytes that took `ns`, `sweep_ns`

@@ -1318,17 +1318,25 @@ mod tests {
     }
 
     /// Minor collections of spread sizes give the floor and the cost per
-    /// byte; one size alone takes the slope from the sweep.
+    /// byte; one size alone takes the slope from the sweep. Pauses past
+    /// the fit leave room in what a goal fits.
     fn minor_cost_fits_floor_and_slope() {
         let mut c = MinorCost::NEW;
-        for i in 0..40u64 {
+        for i in 0..400u64 {
             let young = (1 + i % 4) << 20;
             c.note(young as usize, 300_000 + young / 10, 1000);
         }
         let p = c.predict(8 << 20);
         assert!(p.abs_diff(300_000 + (8 << 20) / 10) < 5000, "{p}");
-        assert_eq!(c.fit(300_000 + (2 << 20) / 10).map(|n| n >> 18), Some(8));
+        let fit = c.fit(300_000 + (2 << 20) / 10).unwrap();
+        assert!(fit.abs_diff(2 << 20) < 1 << 10, "{fit}");
         assert_eq!(c.fit(100_000), Some(0));
+        let calm = c.fit(1_000_000).unwrap();
+        for i in 0..40u64 {
+            let young = (1 + i % 4) << 20;
+            c.note(young as usize, 300_000 + young / 10 + (i % 2) * 100_000, 1000);
+        }
+        assert!(c.fit(1_000_000).unwrap() < calm);
         let mut c = MinorCost::NEW;
         assert_eq!(c.fit(1_000_000), None);
         for _ in 0..10 {
