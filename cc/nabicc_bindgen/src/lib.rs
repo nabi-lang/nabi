@@ -22,7 +22,6 @@ pub use crate::select::Select;
 pub use nabicc_target::TargetInfo;
 
 use crate::init::{CInit, literal};
-
 use nabic_core::{HashMap, HashSet};
 use nabicc_lex::{Kind, Loc, Tok, is_keyword};
 use nabicc_parse::ty::{CallConv, QualType, RecordId, Type, TypeId, TypedefId, Types};
