@@ -152,6 +152,15 @@ fn hold_locks() {
     crate::thread::lock_waiters();
 }
 
+/// In the forked copy of a held session, before [`nabi_session_resume`]:
+/// the threads waiting on the gate and the world are gone.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_session_forked() {
+    GATE.cond.forget_waiters();
+    world::forked();
+}
+
 /// End [`nabi_session_hold`]'s stop and the hold.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_session_resume() {

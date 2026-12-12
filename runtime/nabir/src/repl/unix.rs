@@ -429,6 +429,9 @@ pub(crate) unsafe fn host_main(argc: i32, argv: *const *const u8) -> i32 {
             }
             let host = libc::getpid();
             let snap = libc::fork();
+            if snap == 0 {
+                crate::session::nabi_session_forked();
+            }
             crate::session::nabi_session_resume();
             if snap == 0 {
                 libc::close(verdict[1]);

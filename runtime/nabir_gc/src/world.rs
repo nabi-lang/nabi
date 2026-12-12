@@ -563,6 +563,13 @@ pub fn forget(lost: Option<&[u64]>, mut gone: impl FnMut(u64, &[(usize, usize)])
     unlock();
 }
 
+/// In a forked child, before anything waits or wakes: the waiters on the
+/// world condvar are gone with their threads.
+#[cfg(unix)]
+pub fn forked() {
+    WORLD.cond.forget_waiters();
+}
+
 /// Unregister a record whose thread never started (spawn failed).
 ///
 /// # Safety
