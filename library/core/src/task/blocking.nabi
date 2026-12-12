@@ -78,25 +78,32 @@ impl BlockingPool {
                 nabi_sync_wake(w, 0);
             }
             if spawn {
-                let lane = self;
-                let h = nabi_thread_spawn(|| lane.work(BLOCKING_KEEP_ALIVE_NS, id), 0, id);
-                if h == 0 {
-                    using g = self.lock.lock() {
-                        self.threads[0] -= 1;
-                        self.arrived();
-                        self.forget(id);
-                    }
-                    // No thread to be had (always without threads): drain
-                    // the queue here, outside any task.
-                    let w = current();
-                    nabi_task_worker_clear();
-                    self.work(0, 0);
-                    if let k: Worker = w {
-                        set_current(k);
-                    }
-                } else {
-                    _ = nabi_thread_detach(h);
+                self.start(id);
+            }
+        }
+    }
+
+    /// Start lane thread `id`, counted as coming already.
+    fn start(self, id: u64) {
+        unsafe {
+            let lane = self;
+            let h = nabi_thread_spawn(|| lane.work(BLOCKING_KEEP_ALIVE_NS, id), 0, id);
+            if h == 0 {
+                using g = self.lock.lock() {
+                    self.threads[0] -= 1;
+                    self.arrived();
+                    self.forget(id);
                 }
+                // No thread to be had (always without threads): drain
+                // the queue here, outside any task.
+                let w = current();
+                nabi_task_worker_clear();
+                self.work(0, 0);
+                if let k: Worker = w {
+                    set_current(k);
+                }
+            } else {
+                _ = nabi_thread_detach(h);
             }
         }
     }
@@ -123,9 +130,15 @@ impl BlockingPool {
 
     /// After a failed REPL cell (`hook_restart`): threads that are gone
     /// no longer count (none was running a job then: their jobs are still
-    /// queued), nor do the coming ones (a gone one never comes).
+    /// queued), nor do the coming ones (a gone one never comes). Then
+    /// threads are woken or started for the queued jobs: one queued at
+    /// the checkpoint had a thread coming (started, or woken into the
+    /// hold's gate), which ran it during the cell and is gone now; else
+    /// it waits for the next submit, and its awaiter forever.
     pub(pkg) fn forget_lost(self) {
         unsafe {
+            let wakes: List<GcBuf<i32>> = List::new();
+            let starts: List<u64> = List::new();
             using g = self.lock.lock() {
                 let i = self.idle.len();
                 while i > 0 {
@@ -144,6 +157,27 @@ impl BlockingPool {
                     }
                 }
                 self.threads[1] = 0;
+                while self.jobs.len() > self.threads[1] {
+                    if let w: GcBuf<i32> = self.idle.pop() {
+                        self.idle_ids.pop();
+                        w[0] = 1;
+                        wakes.push(w);
+                    } else if self.threads[0] < BLOCKING_MAX_THREADS {
+                        let id = nabi_thread_new_id();
+                        self.threads[0] += 1;
+                        self.ids.push(id);
+                        starts.push(id);
+                    } else {
+                        break;
+                    }
+                    self.threads[1] += 1;
+                }
+            }
+            for w in wakes {
+                nabi_sync_wake(w, 0);
+            }
+            for id in starts {
+                self.start(id);
             }
         }
     }
