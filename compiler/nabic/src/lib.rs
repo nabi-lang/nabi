@@ -199,7 +199,10 @@ pub fn in_compiler(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .name("main".into())
         .stack_size(COMPILER_STACK)
-        .spawn(f)
+        .spawn(|| {
+            nabic_core::pool::started_with(COMPILER_STACK);
+            f();
+        })
         .expect("spawn compiler thread")
         .join()
         .unwrap_or_else(|e| std::panic::resume_unwind(e));

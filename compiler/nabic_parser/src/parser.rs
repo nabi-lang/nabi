@@ -323,21 +323,10 @@ pub fn parse_expr_file(
     })
 }
 
-/// `MAX_DEPTH` recursion needs more than a default 1-2 MiB stack, so
-/// parse on a thread sized for the cap (only address space until used).
+/// `MAX_DEPTH` recursion needs more than a default 1-2 MiB stack: parse
+/// here when this thread has the stack, else on a pool worker.
 fn on_parser_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
-    // No threads on wasm: the stack is the module's.
-    if cfg!(target_family = "wasm") {
-        return run();
-    }
-    std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .stack_size(PARSER_STACK)
-            .spawn_scoped(s, run)
-            .expect("spawn parser thread")
-            .join()
-            .unwrap_or_else(|e| std::panic::resume_unwind(e))
-    })
+    nabic_core::pool::deep(PARSER_STACK, run)
 }
 
 impl<'a> Parser<'a> {

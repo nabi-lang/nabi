@@ -42,7 +42,7 @@ const LIST: &str = "core::collections::list::List";
 const DICT: &str = "core::collections::dict::Dict";
 
 #[derive(Default)]
-struct Table {
+pub(crate) struct Table {
     descs: Vec<TypeDesc<HirTy>>,
     by_key: HashMap<String, u32>,
 }
@@ -87,6 +87,11 @@ pub(crate) fn take() -> Vec<TypeDesc<HirTy>> {
 /// Forget an earlier lowering's table.
 pub(crate) fn reset() {
     TABLE.with(|t| *t.borrow_mut() = Table::default());
+}
+
+/// This thread's table, swapped for `t`.
+pub(crate) fn swap(t: Table) -> Table {
+    TABLE.with(|cur| std::mem::replace(&mut *cur.borrow_mut(), t))
 }
 
 /// The entry of `ty`, made with the entries it needs.

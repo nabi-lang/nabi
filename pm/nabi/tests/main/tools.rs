@@ -121,5 +121,62 @@ fn piped_env(exe: &str, args: &[&str], input: &str, env: &[(&str, &str)]) -> Out
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    child.wait_with_output().unwrap()
+    // Read on threads, so a run that never ends fails here with what it
+    // wrote so far, before the harness kills the test with nothing.
+    let out = drain(child.stdout.take().unwrap());
+    let err = drain(child.stderr.take().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut status = None;
+    while status.is_none() || !out.1.is_finished() || !err.1.is_finished() {
+        status = status.or_else(|| child.try_wait().unwrap());
+        if Instant::now() > deadline {
+            // Exited: what it started still holds its output open.
+            let state = status.map_or_else(|| "still runs".to_owned(), |s| format!("{s}"));
+            let _ = child.kill();
+            let _ = child.wait();
+            let got = |b: &std::sync::Mutex<Vec<u8>>| {
+                String::from_utf8_lossy(&b.lock().unwrap()).into_owned()
+            };
+            panic!(
+                "{exe} {args:?} not done after 300 s ({state})\nstdout so far:\n{}\nstderr so far:\n{}",
+                got(&out.0),
+                got(&err.0)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = child.wait().unwrap();
+    Output {
+        status,
+        stdout: out.finish(),
+        stderr: err.finish(),
+    }
+}
+
+/// A pipe read to its end on a thread of its own.
+struct Drained(
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    std::thread::JoinHandle<()>,
+);
+
+impl Drained {
+    fn finish(self) -> Vec<u8> {
+        let _ = self.1.join();
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+fn drain(mut pipe: impl Read + Send + 'static) -> Drained {
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let to = std::sync::Arc::clone(&buf);
+    let t = std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            to.lock().unwrap().extend_from_slice(&chunk[..n]);
+        }
+    });
+    Drained(buf, t)
 }

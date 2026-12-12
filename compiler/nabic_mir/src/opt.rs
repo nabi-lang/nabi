@@ -248,51 +248,27 @@ pub(crate) fn each<T: Send>(
     fs: &mut [MirFunction],
     job: impl Fn(usize, &mut MirFunction) -> T + Sync,
 ) -> Vec<T> {
-    // Below this many functions threads cost more than they save.
+    // Below this many functions workers cost more than they save.
     const MIN: usize = 64;
     const CHUNK: usize = 4;
-    let cores = nabic_core::jobs();
     let n = fs.len();
-    if n < MIN || cores < 2 {
+    if n < MIN || nabic_core::jobs() < 2 {
         return fs.iter_mut().enumerate().map(|(i, f)| job(i, f)).collect();
     }
-    // A few at a time, each taken by one thread: no lock is waited on.
+    // A few at a time, each taken by one worker: no lock is waited on.
     let chunks: Vec<std::sync::Mutex<&mut [MirFunction]>> =
         fs.chunks_mut(CHUNK).map(std::sync::Mutex::new).collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let passes = nabic_core::timing::passes();
-    let mut done: Vec<(usize, T)> = std::thread::scope(|s| {
-        let mut workers = Vec::new();
-        for _ in 0..cores.min(n / (MIN / 2)) {
-            let w = std::thread::Builder::new()
-                // Passes recurse over the MIR as the compile thread does.
-                .stack_size(256 << 20)
-                .spawn_scoped(s, || {
-                    nabic_core::timing::adopt(passes.clone());
-                    let mut out = Vec::new();
-                    loop {
-                        let c = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(chunk) = chunks.get(c) else { break };
-                        let mut fs = chunk
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        for (k, f) in fs.iter_mut().enumerate() {
-                            let i = c * CHUNK + k;
-                            out.push((i, job(i, f)));
-                        }
-                    }
-                    out
-                })
-                .expect("start an optimizer thread");
-            workers.push(w);
-        }
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
+    // Passes recurse over the MIR as the compile thread does.
+    let done = nabic_core::pool::each(chunks.len(), n / (MIN / 2), 256 << 20, |c| {
+        let mut fs = chunks[c]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        fs.iter_mut()
+            .enumerate()
+            .map(|(k, f)| job(c * CHUNK + k, f))
+            .collect::<Vec<T>>()
     });
-    done.sort_unstable_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, r)| r).collect()
+    done.into_iter().flatten().collect()
 }
 
 /// `f` has a local of a short array type, which `sroa` may split.

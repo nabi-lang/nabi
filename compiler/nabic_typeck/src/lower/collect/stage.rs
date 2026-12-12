@@ -72,35 +72,37 @@ impl LibraryStage {
         let type_names = Codec::dec(d)?;
         let (fns, infos, plain) = (d.bytes()?, d.bytes()?, d.bytes()?);
         let files = d.files;
-        let (items, all, index, methods, c) = std::thread::scope(|s| {
-            let index = spawn(s, move || dec_blob::<ImplIndex>(index, files, keep));
-            let fns = spawn(s, move || dec_blob(fns, files, keep));
-            let infos = spawn(s, move || dec_blob(infos, files, keep));
-            let c = spawn(s, move || {
+        let (index_out, fns_out, infos_out, plain_out) = (slot(), slot(), slot(), slot());
+        let items_out: Vec<_> = items.iter().map(|_| slot()).collect();
+        let all_out: Vec<_> = impls.iter().map(|_| slot()).collect();
+        let methods_out: Vec<_> = methods.iter().map(|_| slot()).collect();
+        let mut jobs: Vec<Box<dyn Fn() + Sync + '_>> = vec![
+            Box::new(|| put(&index_out, dec_blob::<ImplIndex>(index, files, keep))),
+            Box::new(|| put(&fns_out, dec_blob(fns, files, keep))),
+            Box::new(|| put(&infos_out, dec_blob(infos, files, keep))),
+            Box::new(|| {
                 let mut d = Dec::new(plain);
                 d.files = files;
                 d.keep = Some(keep.clone());
-                let mut c = dec_plain(&mut d).filter(|_| d.done())?;
-                c.t.fn_table = join(fns)?;
-                c.t.method_info = join(infos)?;
-                Some(c)
-            });
-            let items = dec_groups::<Item>(s, items, files, keep);
-            let all = dec_groups(s, impls, files, keep);
-            let methods = dec_groups(s, methods, files, keep);
-            (
-                join_all(items),
-                join_all(all),
-                join(index),
-                join_all(methods),
-                join(c),
-            )
-        });
+                put(&plain_out, dec_plain(&mut d).filter(|_| d.done()));
+            }),
+        ];
+        dec_groups::<Item>(&mut jobs, &items, &items_out, files, keep);
+        dec_groups(&mut jobs, &impls, &all_out, files, keep);
+        dec_groups(&mut jobs, &methods, &methods_out, files, keep);
+        nabic_core::pool::each(jobs.len(), nabic_core::jobs(), STACK, |i| jobs[i]());
+        drop(jobs);
+        let mut c = take(plain_out)?;
+        c.t.fn_table = take(fns_out)?;
+        c.t.method_info = take(infos_out)?;
+        let items = take_all(items_out);
+        let all = take_all(all_out);
+        let index = take(index_out);
+        let methods = take_all(methods_out);
         let lib: &'static Program = Box::leak(Box::new(Program {
             items: items?,
             ..Program::default()
         }));
-        let mut c = c?;
         dec_borrows(lib, d, &mut c)?;
         let (by_target, by_trait, generic_of, generic_with) = index?;
         c.t.impls = Impls {
@@ -122,35 +124,24 @@ type ImplIndex = (
     HashMap<String, Vec<usize>>,
 );
 
-/// The stack of a decoding thread: the parse threads' (items nest as
-/// deep as they parsed).
-const STACK: usize = 1 << 30;
+/// The stack of a decoding job: the parse jobs' (items nest as deep as
+/// they parsed).
+const STACK: usize = nabic_core::pool::STACK;
 
-enum Job<'s, T> {
-    Running(std::thread::ScopedJoinHandle<'s, Option<T>>),
-    Done(Option<T>),
+/// Where a decoding job leaves its value.
+type Slot<T> = std::sync::Mutex<Option<T>>;
+
+const fn slot<T>() -> Slot<T> {
+    std::sync::Mutex::new(None)
 }
 
-/// `f` on a thread of its own; with `NABI_JOBS=1` done before the next.
-fn spawn<'s, T: Send + 's>(
-    s: &'s std::thread::Scope<'s, '_>,
-    f: impl FnOnce() -> Option<T> + Send + 's,
-) -> Job<'s, T> {
-    let j = std::thread::Builder::new()
-        .stack_size(STACK)
-        .spawn_scoped(s, f);
-    match j {
-        Ok(j) if nabic_core::jobs() > 1 => Job::Running(j),
-        Ok(j) => Job::Done(j.join().ok().flatten()),
-        Err(_) => Job::Done(None),
-    }
+fn put<T>(s: &Slot<T>, v: Option<T>) {
+    *s.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = v;
 }
 
-fn join<T>(j: Job<'_, T>) -> Option<T> {
-    match j {
-        Job::Running(j) => j.join().ok().flatten(),
-        Job::Done(v) => v,
-    }
+fn take<T>(s: Slot<T>) -> Option<T> {
+    s.into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What `write` writes, as bytes of its own (decoded apart, `dec_blob`).
@@ -234,32 +225,30 @@ fn groups<'a>(d: &mut Dec<'a>) -> Option<Vec<(usize, &'a [u8])>> {
         .collect()
 }
 
-/// The values of `groups`, each group on a thread of its own.
-fn dec_groups<'s, T: Codec + Send + 's>(
-    s: &'s std::thread::Scope<'s, '_>,
-    groups: Vec<(usize, &'s [u8])>,
-    files: Option<&'s [u32]>,
-    keep: &'s Keep,
-) -> Vec<Job<'s, Vec<T>>> {
-    groups
-        .into_iter()
-        .map(|(n, bytes)| {
-            spawn(s, move || {
-                let mut d = Dec::new(bytes);
-                d.files = files;
-                d.keep = Some(keep.clone());
-                let items: Option<Vec<T>> = (0..n).map(|_| T::dec(&mut d)).collect();
-                items.filter(|_| d.done())
-            })
-        })
-        .collect()
+/// A job decoding each of `groups` into its slot of `out`.
+fn dec_groups<'a, T: Codec + Send>(
+    jobs: &mut Vec<Box<dyn Fn() + Sync + 'a>>,
+    groups: &'a [(usize, &'a [u8])],
+    out: &'a [Slot<Vec<T>>],
+    files: Option<&'a [u32]>,
+    keep: &'a Keep,
+) {
+    for (&(n, bytes), out) in groups.iter().zip(out) {
+        jobs.push(Box::new(move || {
+            let mut d = Dec::new(bytes);
+            d.files = files;
+            d.keep = Some(keep.clone());
+            let items: Option<Vec<T>> = (0..n).map(|_| T::dec(&mut d)).collect();
+            put(out, items.filter(|_| d.done()));
+        }));
+    }
 }
 
-/// The values of `jobs`, in order.
-fn join_all<T>(jobs: Vec<Job<'_, Vec<T>>>) -> Option<Vec<T>> {
+/// The values of `slots`, in order.
+fn take_all<T>(slots: Vec<Slot<Vec<T>>>) -> Option<Vec<T>> {
     let mut items = Vec::new();
-    for j in jobs {
-        items.extend(join(j)?);
+    for s in slots {
+        items.extend(take(s)?);
     }
     Some(items)
 }

@@ -1078,8 +1078,8 @@ pub fn link(o: &Options) -> Result<String, String> {
     }
     let text = write::write(&mut l, o).map_err(|e| warned(&l, e))?;
     // Freeing every atom and name takes as long as some links: let a
-    // thread do it.
-    let _ = std::thread::Builder::new().spawn(move || drop(l));
+    // worker do it.
+    nabic_core::pool::detach(move || drop(l));
     Ok(text)
 }
 

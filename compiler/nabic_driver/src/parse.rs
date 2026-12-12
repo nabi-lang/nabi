@@ -94,63 +94,10 @@ pub(crate) fn template_refs(defs: &[MetaDef], deps: &[String]) -> Vec<nabic_type
 /// Pre-pass parses by path, with their file ids.
 pub(crate) type PreFiles = nabic_core::HashMap<PathBuf, (u32, Prepassed)>;
 
-/// `job(i)` for each `i < n` on `NABI_JOBS` threads (`stack` bytes each);
-/// `None` where no thread got to it.
-pub(crate) fn on_cores<T: Send>(
-    n: usize,
-    stack: usize,
-    job: impl Fn(usize) -> T + Sync,
-) -> std::io::Result<Vec<Option<T>>> {
-    // No threads on wasm: the stack is the module's.
-    if cfg!(target_family = "wasm") {
-        return Ok((0..n).map(|i| Some(job(i))).collect());
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let cores = nabic_core::jobs();
-    let results: Vec<std::sync::Mutex<Option<T>>> =
-        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
-    // Workers' passes nest under the caller's.
-    let passes = nabic_core::timing::passes();
-    std::thread::scope(|s| {
-        for _ in 0..cores.min(n) {
-            std::thread::Builder::new()
-                .stack_size(stack)
-                .spawn_scoped(s, || {
-                    nabic_core::timing::adopt(passes.clone());
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= n {
-                            break;
-                        }
-                        let r = job(i);
-                        *results[i]
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
-                    }
-                })?;
-        }
-        Ok::<(), std::io::Error>(())
-    })?;
-    Ok(results
-        .into_iter()
-        .map(|r| {
-            r.into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        })
-        .collect())
-}
-
-/// `on_cores`, each job run (or the compile stops).
-pub(crate) fn on_cores_all<T: Send>(
-    n: usize,
-    stack: usize,
-    job: impl Fn(usize) -> T + Sync,
-) -> Vec<T> {
-    on_cores(n, stack, job)
-        .expect("start a worker thread")
-        .into_iter()
-        .map(|r| r.expect("a worker ran every job"))
-        .collect()
+/// `job(i)` for each `i < n` on `NABI_JOBS` pool workers, on a stack of
+/// `stack` bytes or more.
+pub(crate) fn on_cores<T: Send>(n: usize, stack: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    nabic_core::pool::each(n, nabic_core::jobs(), stack, job)
 }
 
 pub(crate) fn prepass_parse(
@@ -172,7 +119,7 @@ pub(crate) fn prepass_parse(
             })
             .collect();
         let ids = store.is_some().then(|| incr::Ids::of(sources));
-        let parsed: Vec<Prepassed> = on_cores_all(jobs.len(), 2 << 20, |i| {
+        let parsed: Vec<Prepassed> = on_cores(jobs.len(), 2 << 20, |i| {
             let (path, _, source, id) = &jobs[i];
             prepass_file(path, source, *id, store.zip(ids.as_ref()))
         });
@@ -751,7 +698,7 @@ pub(crate) fn real_parse(
         .into_iter()
         .map(|f| std::sync::Mutex::new(Some(f)))
         .collect();
-    let parsed: Vec<(PathBuf, Parsed)> = on_cores_all(files.len(), AST_STACK, |i| {
+    let parsed: Vec<(PathBuf, Parsed)> = on_cores(files.len(), AST_STACK, |i| {
         let (path, (file_id, pre)) = files[i]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
