@@ -1244,7 +1244,7 @@ mod tests {
         assert_eq!(c.std.as_deref(), Some("c17"));
         let c = m.c_for(&mac).unwrap().unwrap();
         assert_eq!(c.sources, ["c/shim.c", "c/mac.m.c"]);
-        assert!(c.define.is_empty());
+        assert_eq!(c.define, []);
         // One block, with a target: no C for other targets.
         let m = parse(
             "Package { c: { sources: [\"a.c\"], target: \"cfg(target_os = \\\"linux\\\")\" } }",
