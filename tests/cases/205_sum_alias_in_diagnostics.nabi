@@ -1,0 +1,15 @@
+// expect-error: 13:20: mismatched types: `let e` expects `Event`, found `i64`
+// expect-error: note: `Event` is `Key | Quit`
+// expect-error: 14:14: mismatched types: argument `e` of `code` expects `Event`, found `str`
+
+// A sum named by a plain alias shows in a mismatch by the alias's name,
+// with what it stands for.
+struct Key { code: i32; }
+struct Quit;
+type Event = Key | Quit;
+fn code(e: Event) -> i32 { match e { k: Key => k.code, _: Quit => 0 } }
+
+fn main() {
+    let e: Event = 3;
+    _ = code("q");
+}

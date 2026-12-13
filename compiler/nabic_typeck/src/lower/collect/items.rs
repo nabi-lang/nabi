@@ -113,10 +113,9 @@ pub(crate) fn collect<'a>(
     }
     early.extend(lang_diags);
     let all_items: Vec<&Item> = lib.iter().chain(&owned.items).collect();
-    let (mut stage_reexports, glob_diags) =
-        crate::uses::glob_reexports(raw_uses, &all_items, uses, reexports);
     // A `pub` function of an `extern` block in module `m` is
-    // also `m::f` (its symbol stays `f`).
+    // also `m::f` (its symbol stays `f`), so a `pub use m::*` reaches it.
+    let mut local = reexports.to_vec();
     for (item, module) in owned.items.iter().zip(item_modules) {
         let Item::Extern(b) = item else { continue };
         for ei in &b.items {
@@ -124,7 +123,7 @@ pub(crate) fn collect<'a>(
                 nabic_ast::ExternItem::Fn(f)
                     if !module.is_empty() && f.vis != Visibility::Private =>
                 {
-                    stage_reexports.push(crate::uses::ReExport {
+                    local.push(crate::uses::ReExport {
                         module_path: module.clone(),
                         short_name: f.name.clone(),
                         full_path: f.name.clone(),
@@ -135,6 +134,8 @@ pub(crate) fn collect<'a>(
             }
         }
     }
+    let (stage_reexports, glob_diags) =
+        crate::uses::glob_reexports(raw_uses, &all_items, uses, &local);
     early.extend(glob_diags);
     let mut reexports = base_reexports;
     reexports.extend(stage_reexports);
@@ -739,7 +740,9 @@ pub(crate) fn collect<'a>(
         }
     }
     // Each plain type alias resolved once, for its diagnostics (a use
-    // expands the alias where it is resolved).
+    // expands the alias where it is resolved); one naming a sum is kept
+    // so diagnostics can show the sum by its name.
+    let mut sum_aliases = Vec::new();
     for item in &program.items {
         if let Item::TypeAlias(a) = item {
             if !a.generics.params.is_empty() || matches!(a.ty.kind, AstTyKind::Some(_)) {
@@ -751,7 +754,10 @@ pub(crate) fn collect<'a>(
                 module: &module,
                 at: item.span(),
             };
-            resolve_ty_with_structs(&a.ty, &defs, None, sc);
+            let t = resolve_ty_with_structs(&a.ty, &defs, None, sc);
+            if matches!(t, HirTy::Sum(_)) {
+                sum_aliases.push((t, a.name.clone()));
+            }
         }
     }
     // An alias naming itself, directly or through other aliases and
@@ -823,6 +829,10 @@ pub(crate) fn collect<'a>(
             );
         }
     }
+    let broken = names.broken_aliases.borrow().clone();
+    names
+        .sum_aliases
+        .extend(sum_aliases.into_iter().filter(|(_, n)| !broken.contains(n)));
 
     // Functions, then `impl` methods. Generic functions stay AST templates,
     // monomorphized per call, outside `decls` / `fn_table`.

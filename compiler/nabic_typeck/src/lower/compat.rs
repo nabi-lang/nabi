@@ -335,16 +335,22 @@ pub(crate) fn coerce(
         } else {
             here
         };
+        let (want, found) = (ctx.ty_shown(slot), ctx.ty_shown(&v.ty));
         ctx.emit_error_at(
             Code::MISMATCHED_TYPES,
             at,
             format!(
-                "mismatched types: {} expects `{}`, found `{}`{hint}",
-                what(),
-                ctx.ty_name(slot),
-                ctx.ty_name(&v.ty)
+                "mismatched types: {} expects `{want}`, found `{found}`{hint}",
+                what()
             ),
         );
+        // An alias shown by its name: what it stands for.
+        let full = ctx.ty_name(slot);
+        if want != full
+            && let Some(d) = ctx.env.sink.diagnostics.borrow_mut().last_mut()
+        {
+            d.notes.push(format!("`{want}` is `{full}`"));
+        }
         convert_help(ctx, slot, &v, ann, &what());
         let slot_name = ctx.ty_name(slot);
         // `let fs = []; fs.push(|x| x + k); fs` into `List<fn(..)>`: the
@@ -551,6 +557,27 @@ pub(crate) fn try_is_split(s: &str) -> Option<(&str, &str)> {
 /// optional where its value is wanted, or a collection of other elements.
 pub(crate) fn mismatch_help(ctx: &LowerCtx<'_>, slot: &HirTy, v: &HirExpr) {
     let src = suggest::short_src(ctx, v.span);
+    // `let d: Dict<K, V> = {};`: `{}` is always an empty block.
+    let empty = |s: &str| {
+        s.strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .is_some_and(|s| s.trim().is_empty())
+    };
+    if src.is_some_and(empty) {
+        let name = ctx.ty_shown(slot);
+        let base = name.split('<').next().unwrap_or_default();
+        if matches!(base, "Dict" | "Set") {
+            ctx.fix_last(
+                v.span,
+                format!("{base}::new()"),
+                format!("write `{base}::new()`"),
+            );
+            ctx.help_last(Some(format!(
+                "`{{}}` is an empty block, not an empty `{base}`: write `{base}::new()`"
+            )));
+            return;
+        }
+    }
     // `let x: i32 = fetch();` of an `async fn`: its future, not its value.
     let future = |t: &HirTy| {
         matches!(t, HirTy::Struct(_))
