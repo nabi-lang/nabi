@@ -330,6 +330,11 @@ fn is_std(module: &str) -> bool {
 }
 
 impl Bodies for CtxBodies<'_, '_> {
+    fn enum_tag(&mut self, e: EnumId, variant: u32) -> Option<i128> {
+        let d = self.ctx.enum_def(e);
+        d.variants.get(variant as usize).map(|v| v.tag)
+    }
+
     fn callee(&mut self, id: FunctionId) -> Callee {
         if let Some((f, std)) = self.cache.get(&id) {
             return Callee::Body(Rc::clone(f), *std);

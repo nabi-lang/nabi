@@ -1,0 +1,18 @@
+// expect-exit: 0
+// expect-stdout:
+// 404 1 255 -1
+
+// A fieldless enum cast to an integer in a `const` is its value (a
+// value variant) or its tag (a unit variant), as at run time.
+#[repr(u32)]
+enum Status { Ok = 200, NotFound = 404, All = 4294967295 }
+enum Color { Red, Green }
+const FOUND: Status = Status::NotFound;
+const CODE: i32 = FOUND as i32;
+const GREEN: u8 = Color::Green as u8;
+const LOW: u8 = Status::All as u8;
+const NEG: i32 = Status::All as i32;
+
+fn main() {
+    println(f"{CODE} {GREEN} {LOW} {NEG}");
+}

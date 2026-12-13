@@ -203,7 +203,8 @@ bindgen:        --c-shim <file> (C wrappers of the header's `static inline`
                 --block-header <glob> (headers to bind only, or not),
                 --use <module>=<header> (that module binds the header:
                 `use` it, not its declarations), --const-type
-                <glob>=<type> (the type of matching macro constants)
+                <glob>=<type> (the type of matching macro constants),
+                --int-enum <glob> (enums bound as their integer type)
 test options:   --doc (only the doc tests: ```nabi blocks in the library's
                 docs and README.md), --no-doc (none of them), --coverage
                 (count the package's lines the tests run; the map goes to

@@ -123,6 +123,8 @@ pub struct Args {
     pub bind_allow_headers: Vec<String>,
     /// `bindgen --block-header <glob>`: headers not bound.
     pub bind_block_headers: Vec<String>,
+    /// `bindgen --int-enum <glob>`: enums bound as their integer type.
+    pub bind_int_enums: Vec<String>,
     /// `bindgen --use <module>=<header>`: the header is that module's.
     pub bind_uses: Vec<(String, String)>,
     /// `bindgen --const-type <glob>=<type>`: macro constants' types.

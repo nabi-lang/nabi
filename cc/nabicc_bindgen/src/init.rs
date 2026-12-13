@@ -272,6 +272,24 @@ impl Gen<'_> {
             }
             return self.constant(t, Some(inner));
         }
+        // A Nabi enum's value is its variant.
+        if let Type::Enum(e) = *self.t.get(canon)
+            && let Some((repr, vs)) = self.enum_variants(e)
+        {
+            let name = self.ty(canon)?;
+            let at = match v {
+                None => 0,
+                Some(CInit::Scalar(Val::Int(n))) => *n,
+                _ => return Err(format!("a value of enum `{name}` that is not an integer")),
+            };
+            let bits = self.size_align(canon).0 * 8;
+            let at = crate::enum_value(at, bits, repr.starts_with('u'));
+            return vs
+                .iter()
+                .find(|(x, _)| *x == at)
+                .map(|(_, var)| format!("{name}::{var}"))
+                .ok_or_else(|| format!("{at} is no value of enum `{name}`"));
+        }
         if let Some(s) = self.scalar_of(canon) {
             return match v {
                 None => Ok(literal(s, &Val::Int(0)).unwrap_or_default()),

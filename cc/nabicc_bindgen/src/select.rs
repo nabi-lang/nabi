@@ -23,6 +23,9 @@ pub struct Select<'a> {
     pub uses: &'a [(String, String)],
     /// `(name glob, type)`: macro constants of that Nabi type.
     pub const_types: &'a [(String, String)],
+    /// Name globs: enums bound as their integer type and constants, not
+    /// as a Nabi enum (flags combined with `|`, values C may add).
+    pub int_enums: &'a [String],
 }
 
 impl<'a> Select<'a> {
@@ -33,6 +36,11 @@ impl<'a> Select<'a> {
 
     pub(crate) fn blocked(&self, name: &str) -> bool {
         self.block.iter().any(|p| glob(p, name))
+    }
+
+    /// Is enum `name` bound as its integer type (`--int-enum`)?
+    pub(crate) fn int_enum(&self, name: &str) -> bool {
+        self.int_enums.iter().any(|p| glob(p, name))
     }
 
     /// The type `--const-type` gives macro `name`.

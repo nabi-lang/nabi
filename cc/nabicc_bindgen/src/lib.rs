@@ -4,8 +4,9 @@
 //! Binds what the header and its non-system includes declare (a system
 //! header: with its own tree), plus the types they use, in the target's C
 //! layout: typedefs as `type`, structs / unions `#[repr(C)]` (bitfields as
-//! bytes; inexpressible layouts as opaque blobs), enums as an integer alias
-//! with `const`s, functions and globals `extern "C"` (`"system"` for
+//! bytes; inexpressible layouts as opaque blobs), named enums as a Nabi
+//! enum of their integer `repr` with `const`s (unnamed ones, and those
+//! `--int-enum` names, as integers), functions and globals `extern "C"` (`"system"` for
 //! stdcall), object pointers `CPtr<T>`, function pointers
 //! `unsafe extern "C" fn(..) | none`, and number / string macros,
 //! `static const` scalars and macros that expand to a constant compound
@@ -24,7 +25,7 @@ pub use nabicc_target::TargetInfo;
 use crate::init::{CInit, literal};
 use nabic_core::{HashMap, HashSet};
 use nabicc_lex::{Kind, Loc, Tok, is_keyword};
-use nabicc_parse::ty::{CallConv, QualType, RecordId, Type, TypeId, TypedefId, Types};
+use nabicc_parse::ty::{CallConv, EnumId, QualType, RecordId, Type, TypeId, TypedefId, Types};
 use nabicc_parse::{DeclKind, Parser, Tag, Typed, Val};
 use nabicc_pp::File;
 use nabicc_target::{Arch, Os, Prim};
@@ -446,6 +447,28 @@ fn macro_value(t: &Types, e: &Typed) -> Option<(String, String)> {
     value.map(|v| (nabi.to_owned(), v))
 }
 
+/// C enum value `v` as its `bits`-wide integer reads it.
+pub(crate) const fn enum_value(v: i128, bits: i64, unsigned: bool) -> i128 {
+    if bits <= 0 || bits >= 128 {
+        return v;
+    }
+    let low = v & ((1i128 << bits) - 1);
+    if !unsigned && (low >> (bits - 1)) & 1 == 1 {
+        low - (1i128 << bits)
+    } else {
+        low
+    }
+}
+
+/// A value of `enum_value` as a variant's literal.
+fn enum_literal(v: i128, unsigned: bool) -> String {
+    if unsigned {
+        (v as u64).to_string()
+    } else {
+        int_literal(v as i64)
+    }
+}
+
 fn int_literal(v: i64) -> String {
     if v == i64::MIN {
         // The positive literal would not fit.
@@ -681,6 +704,20 @@ impl Gen<'_> {
             let _ = writeln!(self.items, "pub const {id}: {ty} = {value};");
             return;
         };
+        // A typedef of an enum bound as one: the value is its variant.
+        let td = self.t.typedefs.iter().find(|d| ident(&d.name) == want);
+        if let Some(t) = td.map(|d| d.ty.ty)
+            && let Type::Enum(e) = *self.t.get(self.t.canon(t))
+            && self.enum_variants(e).is_some()
+        {
+            match self.constant(t, Some(&CInit::Scalar(v.clone()))) {
+                Ok(lit) => {
+                    let _ = writeln!(self.items, "pub const {id}: {want} = {lit};");
+                }
+                Err(why) => self.skip("macro", name, &why),
+            }
+            return;
+        }
         let Some(lit) = self.scalar_named(want).and_then(|s| literal(s, v)) else {
             return self.skip(
                 "macro",
@@ -1074,8 +1111,9 @@ impl Gen<'_> {
         }
     }
 
-    /// An enum as its integer type `name` and one constant per value;
-    /// without a name, the constants alone.
+    /// A named enum as a Nabi enum of its integer `repr` with one variant
+    /// per value, plus one constant per enumerator; an unnamed one is its
+    /// integer constants alone.
     fn enumeration(&mut self, d: Tag, name: Option<&str>) {
         let Tag::Enum(e) = d else { return };
         let en = &self.t.enums[e as usize];
@@ -1090,9 +1128,21 @@ impl Gen<'_> {
             Err(why) => return self.skip("enum", name.unwrap_or("(unnamed)"), &why),
         };
         let kind = self.oc.and_then(|o| o.enums.get(&e).copied());
-        match (name, kind) {
-            (Some(name), Some(k)) => self.objc_enum(k, name, &int),
-            (Some(name), None) => {
+        let variants = name.and_then(|_| self.enum_variants(e));
+        match (name, kind, &variants) {
+            (Some(name), Some(k), _) => self.objc_enum(k, name, &int),
+            (Some(name), None, Some((repr, vs))) => {
+                let _ = writeln!(
+                    self.items,
+                    "#[repr({repr})]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]\n\
+                     pub enum {name} {{"
+                );
+                for (v, id) in vs {
+                    let _ = writeln!(self.items, "    {id} = {},", enum_literal(*v, unsigned));
+                }
+                self.items.push_str("}\n");
+            }
+            (Some(name), None, None) => {
                 let _ = writeln!(self.items, "pub type {name} = {int};");
             }
             _ => {}
@@ -1121,12 +1171,50 @@ impl Gen<'_> {
             } else {
                 int_literal(v.value as i64)
             };
-            if wrap {
+            if let Some((_, vs)) = &variants {
+                // An alias of an earlier value names that value's variant.
+                let at = enum_value(v.value, bits, unsigned);
+                if let Some((_, var)) = vs.iter().find(|(x, _)| *x == at) {
+                    let _ = writeln!(self.items, "pub const {id}: {ty} = {ty}::{var};");
+                }
+            } else if wrap {
                 let _ = writeln!(self.items, "pub const {id}: {ty} = {ty}({value});");
             } else {
                 let _ = writeln!(self.items, "pub const {id}: {ty} = {value};");
             }
         }
+    }
+
+    /// The `repr` and variants (value, name) a C enum is bound with: one
+    /// variant per value, named by its first enumerator. `None` keeps it
+    /// its integer type: unnamed, Objective-C, without enumerators, of no
+    /// integer `repr`, or named by `--int-enum`.
+    fn enum_variants(&self, e: EnumId) -> Option<(&'static str, Vec<(i128, String)>)> {
+        let en = &self.t.enums[e as usize];
+        let int = en.int.filter(|_| en.complete && !en.values.is_empty())?;
+        if self.oc.is_some_and(|o| o.enums.contains_key(&e)) {
+            return None;
+        }
+        let name = self.tag_name(Tag::Enum(e))?;
+        let c_names = [en.name.as_deref(), en.typedef_name.as_deref(), Some(&name)];
+        if c_names
+            .into_iter()
+            .flatten()
+            .any(|n| self.select.int_enum(n))
+        {
+            return None;
+        }
+        let canon = self.t.canon(int);
+        let repr = self.prim(canon).filter(|p| p.starts_with(['i', 'u']))?;
+        let (bits, unsigned) = (self.size_align(canon).0 * 8, repr.starts_with('u'));
+        let mut vs: Vec<(i128, String)> = Vec::new();
+        for v in &en.values {
+            let at = enum_value(v.value, bits, unsigned);
+            if !vs.iter().any(|(x, _)| *x == at) {
+                vs.push((at, ident(&v.name)));
+            }
+        }
+        Some((repr, vs))
     }
 
     fn record(&mut self, d: Tag, name: &str) {
