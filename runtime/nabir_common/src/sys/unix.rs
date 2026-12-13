@@ -210,6 +210,15 @@ impl Cond {
         // SAFETY: a statically initialized condvar.
         unsafe { libc::pthread_cond_broadcast(self.0.get()) };
     }
+
+    /// Start afresh, with no waiters: in a forked child, where the
+    /// threads that waited are gone. glibc before 2.41 would make a
+    /// broadcast wait for them to wake.
+    #[cfg(unix)]
+    pub const fn forget_waiters(&self) {
+        // SAFETY: no thread of this process waits on it.
+        unsafe { self.0.get().write(COND_INIT) };
+    }
 }
 
 #[allow(clippy::unnecessary_cast)] // `time_t` / `c_long` widths vary by target

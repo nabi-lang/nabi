@@ -113,6 +113,7 @@ pub extern "C" fn nabi_session_hold(timeout_ns: i64) -> i32 {
             world::lock();
             world::stop();
             if world::quiet() {
+                hold_locks();
                 return 1;
             }
             world::resume();
@@ -140,9 +141,31 @@ pub extern "C" fn nabi_session_unhold() {
     gate_broadcast();
 }
 
+/// With the world stopped: take the locks a parked thread may hold
+/// briefly (the gate's, the wait queue's), so none is held by another
+/// thread in the saved session. A thread gone after a failed cell (all
+/// but the caller in a forked copy) would hold it for good there, and
+/// the restart would wait for it. No thread waits for the world while
+/// it holds one of them.
+fn hold_locks() {
+    GATE.lock.lock();
+    crate::thread::lock_waiters();
+}
+
+/// In the forked copy of a held session, before [`nabi_session_resume`]:
+/// the threads waiting on the gate and the world are gone.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_session_forked() {
+    GATE.cond.forget_waiters();
+    world::forked();
+}
+
 /// End [`nabi_session_hold`]'s stop and the hold.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_session_resume() {
+    crate::thread::unlock_waiters();
+    GATE.lock.unlock();
     world::resume();
     world::unlock();
     nabi_session_unhold();
