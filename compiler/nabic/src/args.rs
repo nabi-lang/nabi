@@ -227,6 +227,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             "--block" => a.bind_block.push(value(&name, inline, &mut it)),
             "--allow-header" => a.bind_allow_headers.push(value(&name, inline, &mut it)),
             "--block-header" => a.bind_block_headers.push(value(&name, inline, &mut it)),
+            "--int-enum" => a.bind_int_enums.push(value(&name, inline, &mut it)),
             "--use" => {
                 let v = value(&name, inline, &mut it);
                 let Some((m, h)) = v

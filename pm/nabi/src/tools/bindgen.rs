@@ -75,6 +75,7 @@ pub(crate) fn cmd_bindgen(a: &Args) {
             block_headers: &a.bind_block_headers,
             uses: &a.bind_uses,
             const_types: &a.const_types,
+            int_enums: &a.bind_int_enums,
         },
     };
     let (out, shim) = nabicc_bindgen::generate_with_shim(&opts).unwrap_or_else(|e| fail(&e));

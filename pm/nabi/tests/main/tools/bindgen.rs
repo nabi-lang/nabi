@@ -172,7 +172,8 @@ fn main() {
     println(f"open {h.is_null()} {unsafe { tiny_close(h) }}");
     unsafe { tiny_on(seen) };
     println(f"match {unsafe { match_(4, 2) }}");
-    println(f"next {unsafe { tiny_next(TINY_RED, TINY_B) }} {TINY_GREEN} {TINY_A} {TINY_ANON_X}");
+    let next = unsafe { tiny_next(TINY_RED, tiny_mode::TINY_B) };
+    println(f"next {next:?} {TINY_GREEN as i64} {TINY_A as i32} {TINY_ANON_X}");
     println(f"counter {unsafe { tiny_counter }}");
     let nabi = [size_of::<tiny_flags>(), size_of::<tiny_nested>(), size_of::<tiny_packed>(), size_of::<tiny_aligned>(), size_of::<tiny_value>(), size_of::<tiny_size>()];
     let same = 0;
@@ -226,12 +227,23 @@ fn bindgen_binds_a_c_library() {
         assert!(nabi.contains(want), "missing {want:?} in:\n{nabi}");
     }
     // An enum of small values is `int` under MSVC, `unsigned int` elsewhere.
-    let color = if cfg!(target_env = "msvc") {
-        "pub type tiny_color = c_int;"
+    let repr = if cfg!(target_env = "msvc") {
+        "i32"
     } else {
-        "pub type tiny_color = c_uint;"
+        "u32"
     };
-    assert!(nabi.contains(color), "missing {color:?} in:\n{nabi}");
+    for want in [
+        format!(
+            "#[repr({repr})]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]\n\
+             pub enum tiny_color {{\n    TINY_RED = 0,\n    TINY_GREEN = 5,\n    TINY_BLUE = 6,\n}}\n"
+        ),
+        "pub const TINY_GREEN: tiny_color = tiny_color::TINY_GREEN;".to_owned(),
+        "#[repr(i32)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]\n\
+         pub enum tiny_mode {\n    TINY_A = -1,\n    TINY_B = 7,\n}\n"
+            .to_owned(),
+    ] {
+        assert!(nabi.contains(&want), "missing {want:?} in:\n{nabi}");
+    }
     // `FILE` comes along from <stdio.h>, the rest of it does not.
     assert!(
         nabi.contains("pub type FILE = ") || nabi.contains("pub struct FILE"),
@@ -269,7 +281,7 @@ fn bindgen_binds_a_c_library() {
     assert_eq!(
         text(&run.stdout),
         "3 tiny 16 18446744073709551615 7 -2 3.25\nadd 11 22\napply 42\nlen 5 sum 6\n\
-         open false 9\nseen 7\nmatch 42\nnext 6 5 -1 100\ncounter 41\n\
+         open false 9\nseen 7\nmatch 42\nnext TINY_BLUE 5 -1 100\ncounter 41\n\
          sizes 6 of 6\n"
     );
 
@@ -660,6 +672,71 @@ fn bindgen_filters_and_reuses_modules() {
         b.contains("pub fn base_open(") && !b.contains("ext_resize"),
         "{b}"
     );
+}
+
+/// A named C enum is a Nabi enum of its integer `repr`: one variant per
+/// value, an alias a `const` of the first; constants of its type name a
+/// variant (`--const-type` ones too). `--int-enum` keeps one an integer,
+/// for flags.
+#[test]
+fn bindgen_binds_enums() {
+    if crate::tools::test_target().is_some() {
+        return;
+    }
+    let dir = scratch("bindgen_enum");
+    put(
+        dir.join("e.h"),
+        "typedef enum { MODE_A, MODE_B = 5, MODE_SAME = 5, MODE_NEG = -1 } mode;\n\
+         enum flags { F_ONE = 1, F_TWO = 2 };\n\
+         typedef struct cfg { mode m; int n; } cfg;\n\
+         #define CFG_INIT ((cfg){ .m = MODE_B, .n = 1 })\n\
+         static const mode DEFAULT_MODE = MODE_SAME;\nstatic const mode BAD_MODE = 3;\n\
+         #define LAST_MODE 5\n\
+         mode get_mode(cfg c);\nvoid set_flags(enum flags f);\n",
+    )
+    .unwrap();
+    put(
+        dir.join("app/src/main.nabi"),
+        "mod e;\nuse e::*;\n\nfn main() {\n    let m: mode = CFG_INIT.m;\n    \
+         println(f\"{m == MODE_SAME} {m as i32} {DEFAULT_MODE:?}\");\n    \
+         println(match m { mode::MODE_B => F_ONE | F_TWO, _ => 0 });\n}\n",
+    )
+    .unwrap();
+    let out = bindgen(
+        &dir,
+        &[
+            "e.h",
+            "--int-enum",
+            "flags",
+            "--const-type",
+            "LAST_*=mode",
+            "-o",
+            "app/src/e.nabi",
+        ],
+    );
+    assert_exit(&out, 0);
+    let b = fs::read_to_string(dir.join("app/src/e.nabi")).unwrap();
+    for want in [
+        "#[repr(i32)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]\npub enum mode {\n    \
+         MODE_A = 0,\n    MODE_B = 5,\n    MODE_NEG = -1,\n}\n",
+        "pub const MODE_B: mode = mode::MODE_B;\n",
+        "pub const MODE_SAME: mode = mode::MODE_B;\n",
+        "pub const CFG_INIT: cfg = cfg {\n    m: mode::MODE_B,\n    n: 1,\n};\n",
+        "pub const DEFAULT_MODE: mode = mode::MODE_B;\n",
+        "pub const LAST_MODE: mode = mode::MODE_B;\n",
+        "// skipped static `BAD_MODE`: 3 is no value of enum `mode`\n",
+        "pub const F_TWO: flags = 2;\n",
+        "    pub fn get_mode(c: cfg) -> mode;\n",
+    ] {
+        assert!(b.contains(want), "lacks {want:?}:\n{b}");
+    }
+    assert!(
+        b.contains("pub type flags = c_") && !b.contains("enum flags"),
+        "{b}"
+    );
+    let run = nabi_in(None, &dir.join("app"), &["-q", "run"]);
+    assert_exit(&run, 0);
+    assert_eq!(text(&run.stdout), "true 5 MODE_B\n3\n");
 }
 
 /// Generated bindings open with a `//!` doc, so a library that makes

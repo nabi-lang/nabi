@@ -130,6 +130,13 @@ pub enum Callee {
 
 pub trait Bodies {
     fn callee(&mut self, id: FunctionId) -> Callee;
+
+    /// The stored tag of `variant` of enum `e` (its value, for a value
+    /// variant); `None` when unknown.
+    fn enum_tag(&mut self, e: EnumId, variant: u32) -> Option<i128> {
+        let _ = (e, variant);
+        None
+    }
 }
 
 /// No bodies at all (pre-pass).
@@ -466,7 +473,16 @@ impl<'b> Interp<'b> {
                 from_ty,
                 to_ty,
             } => {
-                let v = self.expr(operand, f)?;
+                let v = match self.expr(operand, f)? {
+                    // A fieldless variant as an integer is its tag.
+                    Value::Enum(e, i, fs) if fs.is_empty() && prim_of(to_ty).is_some() => {
+                        match self.bodies.enum_tag(e, i) {
+                            Some(t) => Value::Int(t, PrimTy::I64),
+                            None => Value::Enum(e, i, fs),
+                        }
+                    }
+                    v => v,
+                };
                 cast(v, from_ty, to_ty, span)
             }
             K::ClosureValue { fn_id, env, .. } => {

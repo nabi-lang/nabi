@@ -990,8 +990,9 @@ name some.
 
 Number and string macros, `static const` scalars and macros that are a
 constant compound literal (`#define FOO_INIT ((Foo){ .. })`) become
-`const`s. What cannot be bound, function-like macros included, gets a
-`// skipped` comment saying why. Globs take `*` (any run) and `?` (any
+`const`s. A named enum becomes a Nabi enum of its integer `repr`, one
+variant per value, with a `const` per enumerator. What cannot be bound,
+function-like macros included, gets a `// skipped` comment saying why. Globs take `*` (any run) and `?` (any
 one character); a header glob matches the path or its last components
 (`webgpu.h`, `SDL3/*`).",
         examples: &[
@@ -1057,6 +1058,11 @@ one character); a header glob matches the path or its last components
                 "matching macro constants get <type> (a Nabi integer, float or bool type, \
                  or a typedef of the header), their value converted as C does \
                  (repeatable)",
+            ),
+            (
+                "--int-enum <glob>",
+                "bind matching enums as their integer type and constants, not as a Nabi \
+                 enum: flags combined with `|`, or values the library may add (repeatable)",
             ),
         ],
         ..CmdHelp::EMPTY
