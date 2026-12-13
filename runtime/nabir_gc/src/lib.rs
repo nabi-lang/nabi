@@ -21,8 +21,9 @@
 //! blocks handed out since the last collection (the claim lists carry
 //! over, [`rebuild_claims`]). The write barrier tests
 //! `UNLOGGED` on an old object; the slow path ([`write_barrier_slow`])
-//! records it. An old LOS object is `CARDED` instead: the barrier dirties
-//! a 512-byte card and a minor collection scans only dirty cards. A
+//! records it. An old LOS object is `CARDED` too: the barrier logs it on
+//! the first store and dirties a 512-byte card, and a minor collection
+//! scans only the dirty cards of the logged ones. A
 //! minor collection runs once the young budget ([`young_budget`]) is
 //! handed out, a full one when old bytes exceed `max(4 MiB, 2 x live)`; past
 //! [`CONCURRENT_MIN`] it marks concurrently (no evacuation then), its
@@ -108,8 +109,8 @@ pub(crate) use crate::stats::{
 };
 pub use crate::stats::{RECENT_PAUSES, STATS_WORDS, counter, last_pauses, pause_max_since, stats};
 pub(crate) use crate::sweep::{
-    SWEEPING, adopt_sweep, begin_lazy, finish_sweep, release_free_blocks, set_full_lines_at,
-    sweep_blocks, sweep_los, sweep_some,
+    SWEEPING, adopt_sweep, begin_lazy, finish_sweep, free_dead_los, release_free_blocks,
+    set_full_lines_at, sweep_blocks, sweep_los, sweep_some,
 };
 pub use nabir_common::gc_abi::{ANY_BOXED, SCAN_WORDS_TYPE_ID};
 
@@ -343,6 +344,12 @@ struct Heap {
     los_count: usize,
     /// The old objects that end the LOS list, for minor collections.
     los_old: LosOld,
+    /// A concurrent mark left dirty cards on objects it did not log: the
+    /// next minor collection walks every LOS object's cards.
+    los_cards_all: bool,
+    /// LOS objects the running pause's sweep unlinked, linked through
+    /// their prefixes ([`free_dead_los`]).
+    los_dead: *mut u8,
     /// `NABIR_GC_EVAC=always`: every full collection evacuates every block
     /// it may (tests); otherwise only when fragmented.
     evac_always: bool,
@@ -405,11 +412,11 @@ struct Heap {
     young_len: usize,
     young_cap: usize,
     /// [`set_pause_goal`] (0: none), and what a minor collection costs
-    /// ([`MinorCost`]); `minor_sweep_ns`: the running one's young
-    /// sweep.
+    /// ([`MinorCost`]); `minor_young_ns`: the part of the running one
+    /// that grows with the young objects (their mark and sweep).
     pause_goal_ns: u64,
     minor: MinorCost,
-    minor_sweep_ns: u64,
+    minor_young_ns: u64,
     /// Open frames ([`frame_begin`]): the minor collection a frame's
     /// allocation would start waits until half the young budget more.
     frames: usize,
@@ -476,6 +483,8 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     los: ptr::null_mut(),
     los_count: 0,
     los_old: LosOld::EMPTY,
+    los_cards_all: false,
+    los_dead: ptr::null_mut(),
     evac_always: false,
     evac_poison: false,
     concurrent: Concurrent::Auto,
@@ -503,7 +512,7 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     young_cap: 0,
     pause_goal_ns: 0,
     minor: MinorCost::NEW,
-    minor_sweep_ns: 0,
+    minor_young_ns: 0,
     frames: 0,
     no_collect: 0,
     region_room: 0,
@@ -757,6 +766,7 @@ mod tests {
         stack_map_words_move_or_pin();
         sum_payloads_scan_the_active_variant();
         concurrent_mark_keeps_the_snapshot();
+        concurrent_mark_leaves_large_dirty_cards();
         concurrent_allocation_is_not_fragmentation();
         evacuation_defragments_sparse_blocks();
         weak_cells_clear_and_follow_moves();
@@ -1323,32 +1333,30 @@ mod tests {
         assert_eq!(pause_max_since(n - 1), two[1][3]);
     }
 
-    /// Minor collections of spread sizes give the floor and the cost per
-    /// byte; one size alone takes the slope from the sweep. Pauses past
-    /// the fit leave room in what a goal fits.
+    /// The floor and the cost per byte come from the timed parts of each
+    /// minor collection, whatever the young sizes. A slow collection
+    /// raises them at once, fast ones lower them slowly. A goal's room
+    /// stays within twice the young bytes seen.
     fn minor_cost_fits_floor_and_slope() {
         let mut c = MinorCost::NEW;
+        assert_eq!(c.fit(1_000_000), None);
         for i in 0..400u64 {
             let young = (1 + i % 4) << 20;
-            c.note(young as usize, 300_000 + young / 10, 1000);
+            c.note(young as usize, 300_000 + young / 10, young / 10);
         }
         let p = c.predict(8 << 20);
         assert!(p.abs_diff(300_000 + (8 << 20) / 10) < 5000, "{p}");
         let fit = c.fit(300_000 + (2 << 20) / 10).unwrap();
-        assert!(fit.abs_diff(2 << 20) < 1 << 10, "{fit}");
+        assert!(fit.abs_diff(2 << 20) < 16 << 10, "{fit}");
         assert_eq!(c.fit(100_000), Some(0));
+        assert!(c.fit(u64::MAX >> 8).unwrap() <= 8 << 20);
         let calm = c.fit(1_000_000).unwrap();
-        for i in 0..40u64 {
-            let young = (1 + i % 4) << 20;
-            c.note(
-                young as usize,
-                300_000 + young / 10 + (i % 2) * 100_000,
-                1000,
-            );
-        }
+        c.note(2 << 20, 600_000 + (2 << 20) / 10, (2 << 20) / 10);
+        let slow = c.fit(1_000_000).unwrap();
+        assert!(slow < calm, "{slow} {calm}");
+        c.note(2 << 20, 300_000 + (2 << 20) / 10, (2 << 20) / 10);
         assert!(c.fit(1_000_000).unwrap() < calm);
         let mut c = MinorCost::NEW;
-        assert_eq!(c.fit(1_000_000), None);
         for _ in 0..10 {
             c.note(4 << 20, 700_000, 400_000);
         }
@@ -1466,8 +1474,6 @@ mod tests {
             let mut old = all[at.unwrap()..].to_vec();
             old.sort_unstable();
             assert_eq!(h.los_old.sorted(), &old[..]);
-            assert!(h.los_old.refs().contains(&(keep[1] as usize)));
-            assert!(!h.los_old.refs().contains(&(keep[0] as usize)));
             concurrent::lock_mark();
             build_index();
             all.sort_unstable();
@@ -1999,6 +2005,61 @@ mod tests {
         }
     }
 
+    /// A store into an old LOS object during a concurrent mark dirties a
+    /// card without logging the object: the next minor collection still
+    /// finds the young object the card holds.
+    fn concurrent_mark_leaves_large_dirty_cards() {
+        let base = live_bytes();
+        let size = 64 << 10;
+        let buf = alloc(size, 8, SCAN_WORDS_TYPE_ID);
+        // SAFETY: frame layout matches `Frame` + one slot, unlinked
+        // before it dies.
+        unsafe {
+            let mut root = buf as usize;
+            let mut frame: (Frame, *mut usize) = (
+                Frame {
+                    prev: ptr::null_mut(),
+                    count: 1,
+                },
+                &raw mut root,
+            );
+            let top = nabir_common::tls::shadow_stack_top();
+            *top = (&raw mut frame).cast();
+            collect();
+            concurrent::HOLD.store(true, Ordering::Relaxed);
+            world::lock();
+            heap().concurrent = Concurrent::Always;
+            collect_locked(true, true);
+            assert!(heap().marking);
+            world::unlock();
+            concurrent::lock_mark();
+            let young = alloc(24, 8, USER_TYPE_BASE + 1);
+            let slot = buf.add(40_000);
+            write_barrier(buf, slot);
+            *slot.cast::<*mut u8>() = young;
+            concurrent::unlock_mark();
+            concurrent::HOLD.store(false, Ordering::Relaxed);
+            world::lock();
+            if heap().marking {
+                concurrent::finish(false);
+            }
+            finish_sweep(heap());
+            heap().concurrent = Concurrent::Auto;
+            world::unlock();
+            let f = (*header(buf)).gc_flags.load(Ordering::Relaxed);
+            assert_ne!(f & FLAG_UNLOGGED, 0);
+            assert_eq!(*(*prefix(buf)).cards.add(40_000 / CARD_SIZE), 1);
+            collect_young();
+            assert_eq!(*(*prefix(buf)).cards.add(40_000 / CARD_SIZE), 0);
+            assert_eq!((*header(young)).type_id, USER_TYPE_BASE + 1);
+            assert_eq!(live_bytes(), base + size + 24);
+            *frame.1 = 0;
+            collect();
+            assert_eq!(live_bytes(), base);
+            *top = ptr::null_mut();
+        }
+    }
+
     /// Blocks filled during a concurrent mark hold young objects, not
     /// holes: the finish must not take them for fragmentation and make
     /// the next full collection stop the world.
@@ -2228,17 +2289,19 @@ mod tests {
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut frame).cast();
             collect();
-            let flags = (*header(buf)).gc_flags.load(Ordering::Relaxed);
-            assert_eq!(
-                flags & (FLAG_STICKY | FLAG_CARDED),
-                FLAG_STICKY | FLAG_CARDED
-            );
+            let flags = || (*header(buf)).gc_flags.load(Ordering::Relaxed);
+            let all = FLAG_STICKY | FLAG_UNLOGGED | FLAG_CARDED;
+            assert_eq!(flags() & all, all);
             let young = alloc(24, 8, USER_TYPE_BASE + 1);
             let slot = buf.add(40_000);
+            // The first store logs it, every store dirties its card.
             write_barrier(buf, slot);
             *slot.cast::<*mut u8>() = young;
+            assert_eq!(flags() & all, FLAG_STICKY | FLAG_CARDED);
             assert_eq!(*(*prefix(buf)).cards.add(40_000 / CARD_SIZE), 1);
             collect_young();
+            assert_eq!(flags() & all, all);
+            assert_eq!(*(*prefix(buf)).cards.add(40_000 / CARD_SIZE), 0);
             assert_eq!((*header(young)).type_id, USER_TYPE_BASE + 1);
             assert_eq!(live_bytes(), base + size + 24);
             let young2 = alloc(24, 8, USER_TYPE_BASE + 1);

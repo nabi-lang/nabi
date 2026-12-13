@@ -320,6 +320,8 @@ pub fn finish(forced: bool) {
     let h = heap();
     h.marking = false;
     sweep_los(true, true);
+    // Its survivors keep dirty cards the mark did not log.
+    heap().los_cards_all = true;
     for_each_logged(log, |o| {
         // SAFETY: a survivor (its lazy sweep sets `UNLOGGED` again,
         // which at worst logs it twice).

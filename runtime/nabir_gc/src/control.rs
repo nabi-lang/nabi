@@ -89,48 +89,50 @@ fn predict_minor(h: &Heap, young: usize) -> u64 {
     h.minor.predict(young)
 }
 
-/// Young bytes below which a minor collection's sweep says little about
-/// the cost per byte.
+/// How fast [`MinorCost`] follows a minor collection that took longer
+/// than it said, and one that took less: it tracks the slow ones (a
+/// thread moved to a slower core, a cold cache), not the mean.
+const RISE: f64 = 0.25;
+const FALL: f64 = 0.025;
+/// Young bytes below which a minor collection says little about the
+/// cost per byte.
 const RATE_MIN: usize = 256 << 10;
-
-/// How much each minor collection's weight in [`MinorCost`] decays per
-/// collection: about the last ten count.
+/// How much the most young bytes seen decays per minor collection.
 const DECAY: f64 = 0.9;
 
-/// What a minor collection costs: a floor whatever its size (roots,
-/// the remembered set, cards, large objects: they grow with the old
-/// heap) plus a cost per young byte, fit online to the last ones by
-/// exponentially weighted least squares. While the young sizes hardly
-/// vary, the cost per byte is that of sweeping the young blocks.
+/// What a minor collection costs: a floor whatever its size (stopping,
+/// roots, the remembered set, dirty cards, the LOS index: they grow
+/// with the old heap and with what was stored into it) plus a cost per
+/// young byte (marking the survivors, sweeping). Both parts are timed
+/// in each collection and followed online, quickly upwards and slowly
+/// downwards ([`RISE`], [`FALL`]): an estimate near the slow end of the
+/// last ones, so a pause goal holds for most pauses, not half of them.
 #[derive(Clone, Copy)]
 pub(crate) struct MinorCost {
-    /// Weight of the collections seen; means of their young bytes and
-    /// pauses (ns); their covariances.
-    w: f64,
-    mx: f64,
-    my: f64,
-    cxx: f64,
-    cxy: f64,
+    /// Minor collections seen.
+    n: u64,
     /// The fit: ns, and ns per young byte (0: unknown).
     floor: f64,
     per_byte: f64,
-    /// Mean square of how far pauses ran past the fit (ns²): a goal
-    /// leaves room for twice its root.
-    over: f64,
+    /// The most young bytes collected lately, decaying: a goal's room
+    /// is at most twice that, as the fit says little past what it saw.
+    seen: f64,
 }
 
+/// `est` moved towards the sample `x`.
 // `mul_add` is not in `core`.
+#[allow(clippy::suboptimal_flops)]
+fn follow(est: f64, x: f64) -> f64 {
+    est + (x - est) * if x > est { RISE } else { FALL }
+}
+
 #[allow(clippy::suboptimal_flops)]
 impl MinorCost {
     pub(crate) const NEW: Self = Self {
-        w: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        cxx: 0.0,
-        cxy: 0.0,
+        n: 0,
         floor: 0.0,
         per_byte: 0.0,
-        over: 0.0,
+        seen: 0.0,
     };
 
     /// The pause expected for `young` bytes.
@@ -142,65 +144,40 @@ impl MinorCost {
     /// Young bytes a pause of `ns` has room for, `None` while unknown.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(crate) fn fit(&self, ns: u64) -> Option<usize> {
-        if self.per_byte <= 0.0 {
+        if self.n == 0 || self.per_byte <= 0.0 {
             return None;
         }
-        let floor = self.floor.max(MINOR_FLOOR_NS as f64) + 2.0 * sqrt(self.over);
-        Some(((ns as f64 - floor).max(0.0) / self.per_byte) as usize)
+        let fit = (ns as f64 - self.floor.max(MINOR_FLOOR_NS as f64)).max(0.0) / self.per_byte;
+        Some(fit.min(2.0 * self.seen) as usize)
     }
 
-    /// A minor collection of `young` bytes took `ns`, `sweep_ns` of it
-    /// sweeping the young blocks.
-    pub(crate) fn note(&mut self, young: usize, ns: u64, sweep_ns: u64) {
-        let (x, y) = (young as f64, ns as f64);
-        if self.per_byte > 0.0 {
-            let past = (y - self.floor - self.per_byte * x).max(0.0);
-            self.over = self.over * DECAY + past * past * (1.0 - DECAY);
-        }
-        self.w = self.w * DECAY + 1.0;
-        let a = 1.0 / self.w;
-        let (dx, dy) = (x - self.mx, y - self.my);
-        self.mx += a * dx;
-        self.my += a * dy;
-        self.cxx = (1.0 - a) * (self.cxx + a * dx * dx);
-        self.cxy = (1.0 - a) * (self.cxy + a * dx * dy);
-        // The young sizes spread by a tenth of their mean: the slope says
-        // what a byte costs, the sweep alone would miss marking.
-        let spread = self.mx * 0.1;
-        if self.cxx > spread * spread && self.cxy > 0.0 {
-            self.per_byte = self.cxy / self.cxx;
-        } else if young >= RATE_MIN {
-            let rate = sweep_ns as f64 / x;
+    /// A minor collection of `young` bytes took `ns`, `young_ns` of it
+    /// on the young objects.
+    pub(crate) fn note(&mut self, young: usize, ns: u64, young_ns: u64) {
+        let y = young_ns.min(ns);
+        let (fixed, x) = ((ns - y) as f64, young as f64);
+        self.floor = if self.n == 0 {
+            fixed
+        } else {
+            follow(self.floor, fixed)
+        };
+        if young >= RATE_MIN {
+            let rate = y as f64 / x;
             self.per_byte = if self.per_byte == 0.0 {
                 rate
             } else {
-                (self.per_byte * 3.0 + rate) / 4.0
+                follow(self.per_byte, rate)
             };
         }
-        self.floor = (self.my - self.per_byte * self.mx).max(0.0);
+        self.seen = x.max(self.seen * DECAY);
+        self.n += 1;
     }
 }
 
-/// The square root of `x >= 0` (`core` has none): Newton's method.
-fn sqrt(x: f64) -> f64 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let mut r = if x > 1.0 { x / 2.0 } else { 1.0 };
-    for _ in 0..64 {
-        let next = r.midpoint(x / r);
-        if next >= r {
-            break;
-        }
-        r = next;
-    }
-    r
-}
-
-/// After a minor collection of `young` bytes that took `ns`, `sweep_ns`
-/// of it sweeping the young blocks: learn what minor collections cost.
-pub(crate) fn note_minor(h: &mut Heap, young: usize, ns: u64, sweep_ns: u64) {
-    h.minor.note(young, ns, sweep_ns);
+/// After a minor collection of `young` bytes that took `ns`, `young_ns`
+/// of it on the young objects: learn what minor collections cost.
+pub(crate) fn note_minor(h: &mut Heap, young: usize, ns: u64, young_ns: u64) {
+    h.minor.note(young, ns, young_ns);
 }
 
 /// A frame opens (`true`, `bare::gc::Frame::begin`) or closes unended.
@@ -318,13 +295,13 @@ const YOUNG_OLD_MAX: usize = 512 << 20;
 /// The young part of the next budget over `live` old bytes: as many
 /// young bytes as old ones (within the young budget and
 /// [`YOUNG_OLD_MAX`]), or with a pause goal what the last minor
-/// collections say fits in it.
+/// collections say fits in it (the least until they say).
 pub(crate) fn young_room(h: &Heap, live: usize) -> usize {
     let yb = young_budget(h);
-    if h.pause_goal_ns != 0
-        && let Some(fit) = h.minor.fit(h.pause_goal_ns)
-    {
-        return (fit / 4 * 3).clamp(GOAL_YOUNG_MIN, yb.max(GOAL_YOUNG_MIN));
+    if h.pause_goal_ns != 0 {
+        // Three quarters of the goal: the rest for pauses past the fit.
+        let fit = h.minor.fit(h.pause_goal_ns / 4 * 3).unwrap_or(0);
+        return fit.clamp(GOAL_YOUNG_MIN, yb.max(GOAL_YOUNG_MIN));
     }
     if h.young != 0 {
         return yb;

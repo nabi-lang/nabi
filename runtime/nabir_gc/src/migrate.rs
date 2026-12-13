@@ -482,7 +482,12 @@ fn new_large(size: usize, to: u32) -> *mut u8 {
             offset,
             cards: obj.add(size),
         });
-        init_header(obj, to, size, FLAG_LARGE | FLAG_STICKY | FLAG_CARDED);
+        init_header(
+            obj,
+            to,
+            size,
+            FLAG_LARGE | FLAG_STICKY | FLAG_UNLOGGED | FLAG_CARDED,
+        );
         h.los = obj;
         h.los_count += 1;
         h.live_bytes += size;
