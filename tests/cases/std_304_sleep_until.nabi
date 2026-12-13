@@ -1,0 +1,31 @@
+// expect-exit: 0
+// expect-stdout:
+// true
+// true
+// true
+
+// std::thread::sleep_until: blocks until the deadline (never returns
+// before it), returns at once for one that has passed, and fixed
+// deadlines keep a loop's period.
+use std::thread;
+use core::time::{Duration, Instant};
+
+fn main() {
+    let start = Instant::now();
+    let at = start + Duration::ms(20);
+    thread::sleep_until(at);
+    println(Instant::now() >= at);
+
+    let t = Instant::now();
+    thread::sleep_until(start);
+    println(t.elapsed() < Duration::secs(1));
+
+    let next = Instant::now();
+    let late = false;
+    for _ in 0..5 {
+        next = next + Duration::ms(5);
+        thread::sleep_until(next);
+        late = late || Instant::now() < next;
+    }
+    println(!late && start.elapsed() >= Duration::ms(45));
+}
