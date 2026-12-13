@@ -3,18 +3,135 @@
 use nabic::{Args, fail, usage_error};
 use nabic_core::term;
 use nabic_interface::TargetSpec;
+use nabicc_bindgen::merge;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// `nabi bindgen <header>`: one block per symbol.
+/// `nabi bindgen <header>`: one block per symbol; with `--target a,b`,
+/// the targets' bindings merged into one file under `#[cfg(..)]`.
 pub(crate) fn cmd_bindgen(a: &Args) {
-    let [header] = a.positional.as_slice() else {
-        usage_error(
-            "usage: nabi bindgen <header> [-x objective-c] [--target <t>] [-o <file>] [-- <C \
-             compiler args>]",
-        );
+    let header = match a.positional.as_slice() {
+        [h] if !a.bind_merge => h.as_str(),
+        [_, ..] if a.bind_merge => "",
+        _ => usage_error(
+            "usage: nabi bindgen <header> [-x objective-c] [--target <t>[,<t>...]] [-o <file>] \
+             [-- <C compiler args>], or nabi bindgen --merge <file>... [-o <file>] \
+             [--c-shim <file>]",
+        ),
     };
-    let spec = a.spec();
+    let names: Vec<&str> = a
+        .target
+        .as_deref()
+        .filter(|t| t.contains(','))
+        .map_or_else(Vec::new, |t| t.split(',').map(str::trim).collect());
+    let (out, shim) = if a.bind_merge {
+        merge_files(a)
+    } else if names.is_empty() {
+        bind(a, header, a.spec())
+    } else {
+        merged(a, header, &names)
+    };
+    if let Some(p) = &a.c_shim {
+        std::fs::write(p, shim).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+    }
+    match &a.output {
+        Some(p) => {
+            std::fs::write(p, &out).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+        }
+        None => print!("{out}"),
+    }
+    if !a.quiet
+        && let Some(s) = skipped(&out)
+    {
+        term::note(&format!("skipped {s}: the `// skipped` comments say why"));
+    }
+}
+
+/// `--merge`: the files of single-target runs, bindings to `-o` and C
+/// wrappers (`.c`) to `--c-shim`.
+fn merge_files(a: &Args) -> (String, String) {
+    if a.target.is_some() {
+        usage_error(
+            "`--merge` takes the targets from the files' first lines: leave out `--target`",
+        );
+    }
+    let mut sets: [(Vec<TargetSpec>, Vec<String>); 2] = Default::default();
+    for p in &a.positional {
+        let text = std::fs::read_to_string(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+        let Some(name) = merge::target_of(&text) else {
+            fail(&format!(
+                "{p}: not the output of `nabi bindgen` for one target (its first line names \
+                 the target)"
+            ));
+        };
+        let spec = TargetSpec::resolve(Some(name)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+        let set = &mut sets[usize::from(Path::new(p).extension().is_some_and(|x| x == "c"))];
+        if set.0.iter().any(|s| s.name == spec.name) {
+            usage_error(&format!("`--merge`: two files for {}", spec.name));
+        }
+        set.0.push(spec);
+        set.1.push(text);
+    }
+    let [(specs, outs), (shim_specs, shims)] = sets;
+    if !shims.is_empty() && a.c_shim.is_none() {
+        usage_error("`--merge` of C wrappers (`.c`) writes them to `--c-shim <file>`: give one");
+    }
+    if outs.is_empty() && a.output.is_some() {
+        usage_error("`--merge` has no bindings (`.nabi`) to write to `-o`");
+    }
+    let out = if outs.is_empty() {
+        String::new()
+    } else {
+        merge::bindings(&cfgs(&specs), &outs).unwrap_or_else(|e| fail(&e))
+    };
+    let shim = if shims.is_empty() {
+        String::new()
+    } else {
+        merge::shims(&cfgs(&shim_specs), &shims).unwrap_or_else(|e| fail(&e))
+    };
+    (out, shim)
+}
+
+fn cfgs(specs: &[TargetSpec]) -> Vec<merge::Target<'_>> {
+    specs
+        .iter()
+        .map(|s| merge::Target {
+            name: &s.name,
+            os: &s.os,
+            arch: &s.arch,
+            env: &s.env,
+            abi: &s.abi,
+        })
+        .collect()
+}
+
+/// Each of `names` bound, then merged.
+fn merged(a: &Args, header: &str, names: &[&str]) -> (String, String) {
+    let mut specs: Vec<TargetSpec> = Vec::new();
+    for n in names {
+        if n.is_empty() {
+            usage_error("`--target` lists an empty target: write `--target a,b`");
+        }
+        let spec = TargetSpec::resolve(Some(n)).unwrap_or_else(|e| fail(&e));
+        if specs.iter().any(|s| s.name == spec.name) {
+            usage_error(&format!("`--target` lists {} twice", spec.name));
+        }
+        specs.push(spec);
+    }
+    let (outs, shims): (Vec<String>, Vec<String>) =
+        specs.iter().map(|s| bind(a, header, s)).unzip();
+    let targets = cfgs(&specs);
+    let out = merge::bindings(&targets, &outs).unwrap_or_else(|e| fail(&e));
+    let shim = if a.c_shim.is_some() {
+        merge::shims(&targets, &shims).unwrap_or_else(|e| fail(&e))
+    } else {
+        String::new()
+    };
+    (out, shim)
+}
+
+/// `header`'s bindings and C wrappers for `spec`.
+fn bind(a: &Args, header: &str, spec: &TargetSpec) -> (String, String) {
     if a.objc && spec.vendor != "apple" {
         usage_error(&format!(
             "`-x objective-c` reads Apple SDK headers, and {} is not an Apple target: \
@@ -78,21 +195,7 @@ pub(crate) fn cmd_bindgen(a: &Args) {
             int_enums: &a.bind_int_enums,
         },
     };
-    let (out, shim) = nabicc_bindgen::generate_with_shim(&opts).unwrap_or_else(|e| fail(&e));
-    if let Some(p) = &a.c_shim {
-        std::fs::write(p, shim).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
-    }
-    match &a.output {
-        Some(p) => {
-            std::fs::write(p, &out).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
-        }
-        None => print!("{out}"),
-    }
-    if !a.quiet
-        && let Some(s) = skipped(&out)
-    {
-        term::note(&format!("skipped {s}: the `// skipped` comments say why"));
-    }
+    nabicc_bindgen::generate_with_shim(&opts).unwrap_or_else(|e| fail(&e))
 }
 
 /// The toolchain's C headers for a cross target
