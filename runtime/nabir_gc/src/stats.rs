@@ -2,6 +2,8 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use core::sync::atomic::fence;
+use nabir_common::AtomicU64;
 
 /// `core::fmt` to stderr.
 pub(crate) struct Stderr;
@@ -172,11 +174,124 @@ pub(crate) fn lap(phase: Phase) {
     p.at = t;
 }
 
-/// End of a pause of `kind`: `ns` long, `ttsp` of it until the world
-/// stood still. Takes the caller's `h`: a second `heap()` would
-/// invalidate it.
-pub(crate) fn record(h: &mut Heap, kind: Kind, ns: u64, ttsp: u64) {
+/// End of a pause of `kind` that started at `t0`: `ns` long, `ttsp` of
+/// it until the world stood still. Takes the caller's `h`: a second
+/// `heap()` would invalidate it.
+pub(crate) fn record(h: &mut Heap, kind: Kind, t0: u64, ns: u64, ttsp: u64) {
     h.pauses[kind as usize].add(ns, ttsp);
+    RECENT.push([kind as u64, t0, ns, ttsp]);
+}
+
+/// Pauses [`RECENT`] keeps.
+pub const RECENT_PAUSES: usize = 64;
+
+/// One pause of [`RECENT`]: `stamp` is `2n + 2` once pause `n` is
+/// written in `words`, odd while it is being written.
+struct Entry {
+    stamp: AtomicU64,
+    /// Kind, start (monotonic ns), length, time to safepoint.
+    words: [AtomicU64; 4],
+}
+
+/// The last pauses and running totals, written by the pausing thread
+/// (world lock held) and read without any lock (`bare::gc::last_pauses`,
+/// `bare::gc::counters`): each entry is a seqlock.
+pub(crate) struct Recent {
+    /// Pauses so far: pause `n` is in entry `n % RECENT_PAUSES`.
+    count: AtomicU64,
+    total_ns: AtomicU64,
+    max_ns: AtomicU64,
+    entries: [Entry; RECENT_PAUSES],
+}
+
+pub(crate) static RECENT: Recent = Recent {
+    count: AtomicU64::new(0),
+    total_ns: AtomicU64::new(0),
+    max_ns: AtomicU64::new(0),
+    entries: [const {
+        Entry {
+            stamp: AtomicU64::new(0),
+            words: [const { AtomicU64::new(0) }; 4],
+        }
+    }; RECENT_PAUSES],
+};
+
+impl Recent {
+    /// With the world lock held: one more pause.
+    fn push(&self, words: [u64; 4]) {
+        let n = self.count.load(Ordering::Relaxed);
+        let e = &self.entries[n as usize % RECENT_PAUSES];
+        e.stamp.store(2 * n + 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        for (w, v) in e.words.iter().zip(words) {
+            w.store(v, Ordering::Relaxed);
+        }
+        e.stamp.store(2 * n + 2, Ordering::Release);
+        self.total_ns.fetch_add(words[2], Ordering::Relaxed);
+        if words[2] > self.max_ns.load(Ordering::Relaxed) {
+            self.max_ns.store(words[2], Ordering::Relaxed);
+        }
+        self.count.store(n + 1, Ordering::Release);
+    }
+}
+
+/// The last pauses, oldest first, into `out`; how many were written.
+///
+/// As many as fit, at most [`RECENT_PAUSES`]: `[number, kind, start,
+/// ns, ttsp]` each, kind as [`Kind`] counts them, start on the
+/// monotonic clock. No lock: a pause recorded meanwhile may push out one
+/// being read, which is then skipped.
+pub fn last_pauses(out: &mut [[u64; 5]]) -> usize {
+    let n = RECENT.count.load(Ordering::Acquire);
+    let first = n.saturating_sub(out.len().min(RECENT_PAUSES) as u64);
+    let mut len = 0;
+    for i in first..n {
+        let e = &RECENT.entries[i as usize % RECENT_PAUSES];
+        let stamp = e.stamp.load(Ordering::Acquire);
+        let words = [
+            e.words[0].load(Ordering::Relaxed),
+            e.words[1].load(Ordering::Relaxed),
+            e.words[2].load(Ordering::Relaxed),
+            e.words[3].load(Ordering::Relaxed),
+        ];
+        fence(Ordering::Acquire);
+        if stamp != 2 * i + 2 || e.stamp.load(Ordering::Relaxed) != stamp {
+            continue;
+        }
+        out[len] = [i, words[0], words[1], words[2], words[3]];
+        len += 1;
+    }
+    len
+}
+
+/// The longest of the remembered pauses numbered `from` on (0: none).
+/// No lock.
+pub fn pause_max_since(from: u64) -> u64 {
+    let mut rows = [[0; 5]; RECENT_PAUSES];
+    let n = last_pauses(&mut rows);
+    rows[..n]
+        .iter()
+        .filter(|r| r[0] >= from)
+        .map(|r| r[3])
+        .max()
+        .unwrap_or(0)
+}
+
+/// Counter `which` of `bare::gc::counters`, without the world lock.
+///
+/// 0: pauses so far, 1: their total and 2: the longest (ns), 3: bytes
+/// every thread allocated, 4: bytes handed out since the last pause, 5:
+/// how many may be before the next collection; 0 for any other.
+pub fn counter(which: u32) -> u64 {
+    match which {
+        0 => RECENT.count.load(Ordering::Acquire),
+        1 => RECENT.total_ns.load(Ordering::Relaxed),
+        2 => RECENT.max_ns.load(Ordering::Relaxed),
+        3 => allocated(),
+        4 => young_bytes() as u64,
+        5 => CLAIMS.room.load(Ordering::Relaxed) as u64,
+        _ => 0,
+    }
 }
 
 /// `ns` as `ms.us` for the stats lines.

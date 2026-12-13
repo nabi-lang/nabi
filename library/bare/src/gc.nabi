@@ -1,7 +1,8 @@
 //! bare::gc - the collector's controls, and keeping GC objects in place
 //! for raw pointers.
-//! `collect_young`, `set_pause_goal`, `no_collect`, `set_heap_limit` and
-//! `Arena` keep pauses out of a frame or a request. A `Pinned<T>` from
+//! `collect_young`, `set_pause_goal`, `no_collect`, `set_heap_limit`,
+//! `Frame` and `Arena` keep pauses out of a frame or a request;
+//! `counters`, `last_pauses` and `allocated` watch them without a lock. A `Pinned<T>` from
 //! `pin` keeps the object holding `T`'s data where it is (`nabi_gc_pin`,
 //! counted) until it is released, where its owner leaves scope.
 //! `GcPtr<T>` is a managed reference to one `T` on the GC heap; `Weak<T>`
@@ -26,6 +27,13 @@ extern "nabi" {
     fn nabi_gc_unpin(obj: GcBuf<u8>);
     fn nabi_gc_weak_new(obj: GcBuf<u8>) -> GcBuf<u8>;
     fn nabi_gc_weak_get(cell: GcBuf<u8>) -> GcBuf<u8>;
+    fn nabi_gc_allocated() -> u64;
+    fn nabi_gc_thread_allocated() -> u64;
+    fn nabi_gc_counter(which: u32) -> u64;
+    fn nabi_gc_pause_max_since(from: u64) -> u64;
+    fn nabi_gc_last_pauses(out: GcBuf<u64>, max: usize) -> usize;
+    fn nabi_gc_frame(open: u32);
+    fn nabi_gc_frame_end(idle_ns: u64, alloc: u64) -> u32;
 }
 
 /// Whether `T` holds no GC reference (its bytes are all plain data).
@@ -154,6 +162,270 @@ pub fn stats() -> GcStats {
         grown_bytes: at(10),
         limit_collections: at(11),
         young_budget: at(12),
+    }
+}
+
+/// Counters `counters` reads without the collector's lock.
+pub struct GcCounters {
+    /// Pauses of every kind since the program started (a concurrent
+    /// full collection has two, plus one or two for its evacuation).
+    pub pauses: u64;
+    /// Their total and the longest, in nanoseconds.
+    pub pause_total_ns: u64;
+    pub pause_max_ns: u64;
+    /// Bytes of GC objects every thread allocated (`allocated`).
+    pub allocated: u64;
+    /// Bytes handed out for young objects since the last pause, and how
+    /// many may be before the next collection: their ratio is how full
+    /// the young generation is.
+    pub young_used: u64;
+    pub young_room: u64;
+}
+
+/// The collector's running counters, cheap enough for every frame: a
+/// few atomic loads, no lock, no allocation (`stats` takes the lock and
+/// walks the heap). Each is read on its own, so a pause meanwhile may
+/// make them disagree a little.
+pub fn counters() -> GcCounters {
+    GcCounters {
+        pauses: unsafe { nabi_gc_counter(0) },
+        pause_total_ns: unsafe { nabi_gc_counter(1) },
+        pause_max_ns: unsafe { nabi_gc_counter(2) },
+        allocated: unsafe { nabi_gc_counter(3) },
+        young_used: unsafe { nabi_gc_counter(4) },
+        young_room: unsafe { nabi_gc_counter(5) },
+    }
+}
+
+/// Bytes of GC objects (headers included) every thread allocated since
+/// the program started. No lock: what other threads are allocating
+/// counts early, by up to a 32 KiB block each, until their next pause
+/// (which may then step the count back by what they left unused).
+pub fn allocated() -> u64 { unsafe { nabi_gc_allocated() } }
+
+/// Bytes of GC objects (headers included) this thread allocated since
+/// it started, exact. No lock: as cheap as reading a field.
+pub fn thread_allocated() -> u64 { unsafe { nabi_gc_thread_allocated() } }
+
+/// What stopped the world (`Pause::kind`).
+pub enum PauseKind {
+    /// A minor collection.
+    Minor,
+    /// A full collection that stopped the world throughout.
+    Full,
+    /// A concurrent full collection's first pause (a minor collection).
+    MarkStart,
+    /// A concurrent full collection's last pause.
+    MarkFinish,
+    /// A concurrent evacuation's first pause (a minor collection).
+    EvacStart,
+    /// A concurrent evacuation's last pause.
+    EvacFinish,
+}
+
+impl Debug for PauseKind {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(match self {
+            PauseKind::Minor => "Minor",
+            PauseKind::Full => "Full",
+            PauseKind::MarkStart => "MarkStart",
+            PauseKind::MarkFinish => "MarkFinish",
+            PauseKind::EvacStart => "EvacStart",
+            PauseKind::EvacFinish => "EvacFinish",
+        })
+    }
+}
+
+impl PartialEq for PauseKind {
+    fn eq(self, rhs: PauseKind) -> bool { kind_index(self) == kind_index(rhs) }
+}
+
+const fn kind_index(k: PauseKind) -> u64 {
+    match k {
+        PauseKind::Minor => 0,
+        PauseKind::Full => 1,
+        PauseKind::MarkStart => 2,
+        PauseKind::MarkFinish => 3,
+        PauseKind::EvacStart => 4,
+        PauseKind::EvacFinish => 5,
+    }
+}
+
+const fn kind_of(i: u64) -> PauseKind {
+    match i {
+        0 => PauseKind::Minor,
+        1 => PauseKind::Full,
+        2 => PauseKind::MarkStart,
+        3 => PauseKind::MarkFinish,
+        4 => PauseKind::EvacStart,
+        _ => PauseKind::EvacFinish,
+    }
+}
+
+/// One pause of the world (`last_pauses`).
+pub struct Pause {
+    /// Pauses before it since the program started: consecutive pauses
+    /// have consecutive numbers (`GcCounters::pauses` is the next one).
+    pub number: u64;
+    pub kind: PauseKind;
+    /// When it started, in nanoseconds of the monotonic clock
+    /// `time::Instant` reads.
+    pub start_ns: u64;
+    /// How long every thread stood still, in nanoseconds.
+    pub ns: u64;
+    /// The part of it until the last thread stopped (time to safepoint).
+    pub ttsp_ns: u64;
+}
+
+impl Debug for Pause {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(f"Pause(#{self.number} {self.kind:?} {self.ns} ns)")
+    }
+}
+
+/// Pauses the collector remembers for `last_pauses`.
+pub const PAUSES_KEPT: usize = 64;
+
+/// The last pauses (at most `PAUSES_KEPT`), oldest first. No lock: a
+/// ring the pausing thread writes, so a pause recorded while this reads
+/// may push out one, which is then left out.
+pub fn last_pauses() -> List<Pause> {
+    let w: GcBuf<u64> = unsafe { buf_new(PAUSES_KEPT * 5) };
+    let n = unsafe { nabi_gc_last_pauses(w, PAUSES_KEPT) };
+    let out: List<Pause> = List::with_capacity(n);
+    for i in 0..n {
+        let at = |j: usize| unsafe { buf_get(w, i * 5 + j) };
+        out.push(Pause { number: at(0), kind: kind_of(at(1)), start_ns: at(2), ns: at(3), ttsp_ns: at(4) });
+    }
+    out
+}
+
+/// Paces the collector to a frame loop. `Frame::new(1.0)` asks for
+/// pauses of about 1 ms (it sets the pause goal, `set_pause_goal`); call
+/// `begin` when a frame's work starts and `end` with the time left
+/// before the next frame is due:
+///
+/// ```nabi
+/// let frame = bare::gc::Frame::new(1.0);
+/// for _ in 0..3 {
+///     frame.begin();
+///     let particles: List<str> = [];
+///     for i in 0..1000 { particles.push(f"particle {i}"); }
+///     let done = frame.end(10.0);    // 10 ms left before the next frame
+///     if done.over_budget { println(f"a {done.max_pause_ns} ns pause"); }
+/// }
+/// ```
+///
+/// Between `begin` and `end` a minor collection that allocation would
+/// start waits until half the young generation more is handed out, so
+/// it rarely lands in the frame's work: `end` runs it in the idle time
+/// instead, when the next frame would start it and it is expected to
+/// fit. Memory stays bounded: past that half the collection runs where
+/// it falls, and once the young generation is full `end` collects even
+/// past the idle time (`FrameGc::forced`). A concurrent full mark goes
+/// on meanwhile on the collector's thread and finishes when it is done.
+/// Open frames on several threads all hold the collection back; a frame
+/// never ended holds it back until it is.
+pub struct Frame {
+    budget_ns: u64;
+    /// Shared by the copies.
+    state: GcPtr<FrameState>;
+}
+
+/// A `Frame`'s state: whether it is open; at its `begin`,
+/// `GcCounters::pauses` and `pause_total_ns`, this thread's and every
+/// thread's allocated bytes.
+struct FrameState {
+    open: bool;
+    pauses: u64;
+    pause_ns: u64;
+    own: u64;
+    all: u64;
+}
+
+impl Debug for Frame {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(f"Frame(budget {self.budget_ns} ns, {if self.state.get().open { "open" } else { "closed" }})")
+    }
+}
+
+/// What the collector did during one frame (`Frame::end`).
+pub struct FrameGc {
+    /// Pauses between `begin` and the end of `end`, `end`'s own
+    /// collection included; their total and the longest, in
+    /// nanoseconds.
+    pub pauses: u64;
+    pub pause_ns: u64;
+    pub max_pause_ns: u64;
+    /// Bytes of GC objects this thread allocated in the frame.
+    pub allocated: u64;
+    /// How full the young generation is after `end`, 0 to 1 (a little
+    /// more while frames hold a collection back).
+    pub young_used: f64;
+    /// `end` ran a minor collection in the idle time.
+    pub collected: bool;
+    /// It ran though it was not expected to fit the idle time: the
+    /// young generation was full.
+    pub forced: bool;
+    /// A pause in the frame took longer than the budget.
+    pub over_budget: bool;
+}
+
+impl Debug for FrameGc {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(f"FrameGc({self.pauses} pauses, max {self.max_pause_ns} ns, {self.allocated} bytes)")
+    }
+}
+
+impl Frame {
+    /// A frame pacer whose pauses should take about `budget_ms`
+    /// milliseconds: sets the pause goal (`set_pause_goal`) to it.
+    /// Copies share the pacer.
+    pub fn new(budget_ms: f64) -> Frame {
+        set_pause_goal(budget_ms);
+        let c = counters();
+        let state = FrameState { open: false, pauses: c.pauses, pause_ns: c.pause_total_ns, own: thread_allocated(), all: c.allocated };
+        Frame { budget_ns: ms_to_ns(budget_ms), state: GcPtr::new(state) }
+    }
+
+    /// The frame's work starts. Cheap: no collection, no allocation, one
+    /// short lock. A second `begin` restarts the frame.
+    pub fn begin(self) {
+        let c = counters();
+        let was = self.state.get().open;
+        self.state.set(FrameState { open: true, pauses: c.pauses, pause_ns: c.pause_total_ns, own: thread_allocated(), all: c.allocated });
+        if !was {
+            unsafe { nabi_gc_frame(1) };
+        }
+    }
+
+    /// The frame's work is done and `idle_ms` milliseconds are left
+    /// before the next one is due: spend at most those on the
+    /// collector (sweeping what a concurrent mark left, then a minor
+    /// collection if one is due by the next frame and fits), then report
+    /// the frame. Without `begin` it reports since `new` or the last
+    /// `end`. No allocation.
+    pub fn end(self, idle_ms: f64) -> FrameGc {
+        let s = self.state.get();
+        if !s.open {
+            unsafe { nabi_gc_frame(1) };
+        }
+        let all = allocated();
+        let done = unsafe { nabi_gc_frame_end(ms_to_ns(idle_ms), if all > s.all { all - s.all } else { 0 }) };
+        let c = counters();
+        let max = if c.pauses > s.pauses { unsafe { nabi_gc_pause_max_since(s.pauses) } } else { 0 };
+        let own = thread_allocated();
+        self.state.set(FrameState { open: false, pauses: c.pauses, pause_ns: c.pause_total_ns, own, all: c.allocated });
+        FrameGc {
+            pauses: c.pauses - s.pauses,
+            pause_ns: c.pause_total_ns - s.pause_ns,
+            max_pause_ns: max,
+            allocated: own - s.own,
+            young_used: if c.young_room == 0 { 1.0 } else { c.young_used as f64 / c.young_room as f64 },
+            collected: done & 1 != 0,
+            forced: done & 2 != 0,
+            over_budget: self.budget_ns != 0 && max > self.budget_ns,
+        }
     }
 }
 

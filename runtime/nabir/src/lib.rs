@@ -494,6 +494,74 @@ pub unsafe extern "C" fn nabi_gc_stats(out: *mut u8) {
     }
 }
 
+/// Bytes of GC objects every thread allocated so far
+/// (`bare::gc::allocated`); no lock.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_allocated() -> u64 {
+    nabir_gc::allocated()
+}
+
+/// Bytes of GC objects the calling thread allocated so far
+/// (`bare::gc::thread_allocated`); no lock.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_thread_allocated() -> u64 {
+    nabir_gc::thread_allocated()
+}
+
+/// Counter `which` of `bare::gc::counters` ([`nabir_gc::counter`]); no
+/// lock, no allocation.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_counter(which: u32) -> u64 {
+    nabir_gc::counter(which)
+}
+
+/// The longest remembered pause numbered `from` on
+/// (`bare::gc::Frame::end`); no lock, no allocation.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_pause_max_since(from: u64) -> u64 {
+    nabir_gc::pause_max_since(from)
+}
+
+/// The last pauses, oldest first, into the `GcBuf<u64>` `out`: five
+/// words each ([`nabir_gc::last_pauses`]), at most `max` of them (and
+/// `RECENT_PAUSES`). How many.
+///
+/// # Safety
+/// `out` must be a live `GcBuf<u64>` of at least `5 * max` elements.
+#[unsafe(no_mangle)]
+#[allow(clippy::cast_ptr_alignment)] // `GcBuf` elements start 8-aligned
+pub unsafe extern "C" fn nabi_gc_last_pauses(out: *mut u8, max: usize) -> usize {
+    let mut rows = [[0; 5]; nabir_gc::RECENT_PAUSES];
+    let max = max.min(rows.len());
+    let n = nabir_gc::last_pauses(&mut rows[..max]);
+    // SAFETY: caller contract; elements start after the header.
+    unsafe {
+        ptr::copy_nonoverlapping(
+            rows.as_ptr().cast::<u64>(),
+            out.add(HEADER_SIZE).cast::<u64>(),
+            n * 5,
+        );
+    }
+    n
+}
+
+/// A frame opens (1, `bare::gc::Frame::begin`) or is dropped open (0).
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_frame(open: u32) {
+    nabir_gc::frame(open != 0);
+}
+
+/// An open frame ends with `idle_ns` to spare, having allocated `alloc`
+/// bytes (`bare::gc::Frame::end`): `nabir_gc::FRAME_*` bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_frame_end(idle_ns: u64, alloc: u64) -> u32 {
+    let done = nabir_gc::frame_end(idle_ns, alloc);
+    if done != 0 {
+        cleanup::run();
+    }
+    done
+}
+
 /// Whether the CPU has the arm64 LSE atomics.
 ///
 /// Code built without them in its baseline tests this byte before each

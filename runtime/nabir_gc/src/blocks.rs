@@ -243,6 +243,46 @@ pub(crate) static CLAIMS: Claims = Claims {
 /// lines: fewer cost a claim for little room.
 pub(crate) const RECYCLE_MIN: usize = 8;
 
+/// Bytes of GC objects every thread allocated: bump ranges and large
+/// objects as they are handed out, less the unused tails a pause takes
+/// back ([`world::reset_tlabs`]).
+pub(crate) static ALLOCATED: nabir_common::AtomicU64 = nabir_common::AtomicU64::new(0);
+
+/// `n` more bytes handed to the calling thread.
+fn count_alloc(n: usize) {
+    let at = nabir_common::tls::allocated();
+    // SAFETY: this thread's own slot.
+    unsafe { at.write_unaligned(at.read_unaligned().wrapping_add(n as u64)) };
+    ALLOCATED.fetch_add(n as u64, Ordering::Relaxed);
+}
+
+/// Bytes of GC objects the calling thread allocated so far
+/// (`bare::gc::thread_allocated`), exact to the byte: its count less
+/// what its bump ranges still hold. No lock.
+pub fn thread_allocated() -> u64 {
+    // SAFETY: this thread's own slots.
+    unsafe {
+        let mut n = nabir_common::tls::allocated().read_unaligned();
+        for [cursor, limit] in [nabir_common::tls::tlab(), nabir_common::tls::medium()] {
+            let l = limit.read();
+            if l != 0 {
+                n = n.wrapping_sub((l - cursor.read()) as u64);
+            }
+        }
+        n
+    }
+}
+
+/// Bytes of GC objects every thread allocated so far
+/// (`bare::gc::allocated`). No lock; ahead by what the other threads'
+/// bump ranges still hold (at most a block each).
+pub fn allocated() -> u64 {
+    let own = nabir_common::tls::allocated();
+    // SAFETY: this thread's own slot.
+    let tails = unsafe { own.read_unaligned() }.wrapping_sub(thread_allocated());
+    ALLOCATED.load(Ordering::Relaxed).wrapping_sub(tails)
+}
+
 /// Bytes handed out since the last pause (claimed blocks count in full).
 pub(crate) fn young_bytes() -> usize {
     CLAIMS.young.load(Ordering::Relaxed)
@@ -308,6 +348,7 @@ fn refill(slots: [*mut usize; 2], size8: usize, medium: bool) -> *mut u8 {
         slots[0].write(start + size8);
         slots[1].write(if stress { start + size8 } else { run_end });
     }
+    count_alloc(if stress { size8 } else { run_end - start });
     start as *mut u8
 }
 
@@ -560,11 +601,22 @@ fn budget_of(h: &Heap) -> (usize, bool) {
     } else {
         h.next_gc
     };
-    let b = b.saturating_add(h.region_room);
+    let b = b
+        .saturating_add(h.region_room)
+        .saturating_add(frame_room(h));
     if h.heap_limit != 0 && b > limit_cap(h) {
         return (limit_cap(h), true);
     }
     (b, false)
+}
+
+/// With the lock held: what open frames add to the budget, half the
+/// young one (none while a concurrent mark runs: its assists pace it).
+const fn frame_room(h: &Heap) -> usize {
+    if h.frames == 0 || h.marking {
+        return 0;
+    }
+    h.next_gc.saturating_sub(h.old_bytes) / 2
 }
 
 /// With the lock held, during a concurrent mark: the heap size past
@@ -607,8 +659,7 @@ fn collect_if(stressed: bool, want: usize) {
         if over && limited {
             h.limit_collections += 1;
         }
-        let full = h.old_bytes >= h.full_at
-            || h.old_lines * LINE_SIZE >= h.full_lines_at
+        let full = full_due(h)
             || (over && limited)
             || (stressed
                 && (h.allocs / h.stress).is_multiple_of(8)
@@ -619,6 +670,12 @@ fn collect_if(stressed: bool, want: usize) {
         }
         collect_locked(full, true);
     }
+}
+
+/// The old generation outgrew what the last full collection left: the
+/// next collection should be full (or start a concurrent mark).
+pub(crate) const fn full_due(h: &Heap) -> bool {
+    h.old_bytes >= h.full_at || h.old_lines * LINE_SIZE >= h.full_lines_at
 }
 
 /// The young budget: `NABIR_GC_YOUNG`, else [`YOUNG_PER_THREAD`] for
@@ -872,6 +929,7 @@ pub(crate) fn alloc_large(size: usize, align: usize, type_id: u32, flags: u32) -
     if base.is_null() {
         nabir_common::oom();
     }
+    count_alloc(size);
     world::lock();
     // The new block is not on the list yet, so a collection here cannot
     // free it.

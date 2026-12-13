@@ -341,6 +341,13 @@ pub fn catch() -> *mut *mut u8 {
     at(tls_abi::CATCH).cast()
 }
 
+/// Address of this thread's count of allocated bytes (implementation-
+/// defined; `nabir_gc`); 4-aligned on 32-bit targets, so read and
+/// written unaligned.
+pub fn allocated() -> *mut u64 {
+    at(tls_abi::ALLOCATED).cast()
+}
+
 /// Address of this thread's executor lane (implementation-defined).
 #[allow(clippy::cast_ptr_alignment)] // pointer-aligned slot
 pub fn task_lane() -> *mut usize {

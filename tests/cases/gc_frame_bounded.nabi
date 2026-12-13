@@ -1,0 +1,38 @@
+// needs: os
+// run-env: NABIR_GC_YOUNG=1048576
+// expect-exit: 0
+// expect-stdout:
+// frames 600
+// bounded true
+// marked true
+
+// `gc::Frame` with a large buffer made each frame and kept to the next
+// one (promoted by the frame's minor collection, then dropped): the old
+// generation still gets its full collections, so the heap stays
+// bounded. A 1 MiB young budget makes a minor collection every few
+// frames: ~40 MiB of the ~150 MiB of buffers get promoted.
+use bare::gc;
+
+fn main() {
+    let frame = gc::Frame::new(1.0);
+    gc::collect();
+    let s0 = gc::stats();
+    let (peak, sum) = (0u64, 0.0);
+    let held: List<f32> = [];
+    for f in 0..600 {
+        frame.begin();
+        let buf: List<f32> = List::with_capacity(65536);
+        for i in 0..65536 { buf.push((f + i) as f32); }
+        sum += held.len() as f64;
+        held = buf;
+        let _ = frame.end(4.0);
+        let live = gc::stats().live_bytes;
+        if live > peak { peak = live; }
+    }
+    gc::set_pause_goal(0.0);
+    let s = gc::stats();
+    println(f"frames 600");
+    println(f"bounded {peak < s0.live_bytes + 16 * 1048576}");
+    println(f"marked {s.concurrent + s.full > s0.concurrent + s0.full}");
+    if sum < 0.0 { println("unreachable"); }
+}

@@ -41,6 +41,7 @@ PAUSES = {
     "pause/live-1000": ("live", ["ptr", "1000", "4096", "1"]),
     "pause/cache-64": ("cache", ["64", "8192", "1"]),
     "pause/frame": ("frame", ["1200", "200", "4096", "busy"]),
+    "pause/frame-goal": ("frame", ["600", "64", "512", "paced", "frame", "1"]),
     "pause/ttsp-count": ("ttsp", ["count", "2048"]),
     "pause/ttsp-find": ("ttsp", ["find", "2048"]),
     "pause/ttsp-grow": ("ttsp", ["grow", "2048"]),
@@ -213,8 +214,9 @@ def pause_metrics(err, out):
     safepoint, steady minor p50 / p99 (once the heap first reached 90% of
     its largest live size: the build-up left out), the count of
     stop-the-world full collections, and from the program's own output
-    the frame time p99.9 (`frame <ns>` lines) or the longest first store
-    after a collection (`first <ns>`)."""
+    the frame time p99.9 (`frame <ns>` lines), the pauses of its loop
+    (`pause <ns> <work>`: p99, longest, longest in a frame's work) or
+    the longest first store after a collection (`first <ns>`)."""
     events = []
     for line in err.splitlines():
         m = GC_LINE.search(line)
@@ -234,6 +236,11 @@ def pause_metrics(err, out):
     frames = [int(l.split()[1]) / 1e6 for l in out.splitlines() if l.startswith("frame ")]
     if frames:
         r["frame_p999"] = percentile(frames, 99.9)
+    loop = [(int(l.split()[1]) / 1e6, l.split()[2] == "1") for l in out.splitlines() if l.startswith("pause ")]
+    if loop:
+        r["loop_p99"] = percentile([p for p, _ in loop], 99)
+        r["loop_max"] = max(p for p, _ in loop)
+        r["work_max"] = max((p for p, w in loop if w), default=0.0)
     firsts = [int(l.split()[1]) / 1e6 for l in out.splitlines() if l.startswith("first ")]
     if firsts:
         r["first_store_max"] = max(firsts)

@@ -1,0 +1,59 @@
+// needs: os
+// expect-exit: 0
+// gc-stress: 100
+// expect-stdout:
+// thread exact true
+// all threads true
+// counters true
+// last pause true
+// frames 60 true
+// frame pauses true
+// young true
+
+// `bare::gc` without the collector's lock: this thread's allocated
+// bytes (exact), every thread's, the running counters, the ring of the
+// last pauses, and `Frame`, which runs due minor collections at a
+// frame's end and reports the frame.
+use bare::gc;
+use bare::gc::GcPtr;
+
+fn main() {
+    let keep: List<GcPtr<i64>> = List::with_capacity(2000);
+    let a0 = gc::thread_allocated();
+    keep.push(GcPtr::new(0));
+    let one = gc::thread_allocated() - a0;
+    let a1 = gc::thread_allocated();
+    for i in 0..1000 { keep.push(GcPtr::new(i)); }
+    let many = gc::thread_allocated() - a1;
+    println(f"thread exact {one > 0 && many == 1000 * one}");
+    println(f"all threads {gc::allocated() >= gc::thread_allocated()}");
+
+    let c0 = gc::counters();
+    gc::collect();
+    let c = gc::counters();
+    let last = gc::last_pauses();
+    let p = last[last.len() - 1];
+    println(f"counters {c.pauses > c0.pauses && c.pause_total_ns >= c0.pause_total_ns + p.ns && c.pause_max_ns >= p.ns}");
+    println(f"last pause {p.number == c.pauses - 1 && p.kind == gc::PauseKind::Full && p.ttsp_ns <= p.ns && last.len() <= gc::PAUSES_KEPT}");
+
+    let frame = gc::Frame::new(1.0);
+    let start = gc::counters();
+    let (frames, pauses, bytes) = (0, 0u64, true);
+    for f in 0..60 {
+        frame.begin();
+        let junk: List<str> = [];
+        for i in 0..2000 { junk.push(f"particle {f} {i}"); }
+        let g = frame.end(4.0);
+        frames += 1;
+        pauses += g.pauses;
+        if g.allocated < 2000 * 16 || g.max_pause_ns * g.pauses < g.pause_ns { bytes = false; }
+    }
+    gc::set_pause_goal(0.0);
+    println(f"frames {frames} {bytes}");
+    println(f"frame pauses {pauses == gc::counters().pauses - start.pauses}");
+    let y = gc::counters();
+    println(f"young {y.young_room > 0}");
+    let sum: i64 = 0;
+    for k in keep { sum += k.get(); }
+    if sum != 499500 { return; }
+}

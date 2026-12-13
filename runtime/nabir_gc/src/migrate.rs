@@ -599,6 +599,7 @@ fn release(moved: &MBuf<usize>) {
             }
             *link = (*p).next;
             h.los_count -= 1;
+            h.los_old.ok = false;
             h.live_bytes = h.live_bytes.saturating_sub((*p).size);
             let (base, total) = (o.sub((*p).offset), los_total(&*p));
             if total >= LOS_MAP_MIN {

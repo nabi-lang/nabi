@@ -178,9 +178,10 @@ impl Pause {
             h.full_cpu_ns += cpu;
             h.full_cpu_max_ns = h.full_cpu_max_ns.max(cpu);
         }
-        record(h, kind, dt, ttsp);
+        record(h, kind, self.t0, dt, ttsp);
         if matches!(kind, Kind::Minor) {
-            note_minor(h, self.young, dt - ttsp);
+            note_minor(h, self.young, dt - ttsp, h.minor_sweep_ns);
+            h.minor_sweep_ns = 0;
         }
         h.region_room = 0;
         let how = match kind {
@@ -260,7 +261,10 @@ pub(crate) fn mark_sweep(full: bool) {
         });
     }
     free_logs(log);
-    let survived = sweep_blocks(full) + sweep_los(full, false);
+    let t = now_ns();
+    let survived = sweep_blocks(full);
+    heap().minor_sweep_ns = now_ns().saturating_sub(t);
+    let survived = survived + sweep_los(full, false);
     lap(Phase::Sweep);
     if mark().evacuating {
         if select_candidates() {
@@ -299,33 +303,54 @@ pub(crate) fn mark_sweep(full: bool) {
 
 /// Minor collection: queue the referents in the dirty cards of every
 /// carded (old LOS) object, cleaning the cards (every survivor of this
-/// collection is old, so no old -> young reference outlives it).
+/// collection is old, so no old -> young reference outlives it). Of the
+/// old objects that end the list ([`LosOld`]) only those that may hold
+/// references.
 pub(crate) fn scan_dirty_cards() {
-    // SAFETY: walks the LOS list; each prefix's card table covers its
-    // object.
+    let h = heap();
+    let stop = if h.los_old.ok {
+        h.los_old.head
+    } else {
+        ptr::null_mut()
+    };
+    // SAFETY: walks the LOS list.
     unsafe {
-        let mut o = heap().los;
-        while !o.is_null() {
-            let p = prefix(o);
-            if (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_CARDED != 0 {
-                let n = (*p).size.div_ceil(CARD_SIZE);
-                let cards = (*p).cards;
-                let mut c = 0;
-                while c < n {
-                    // Clean runs a word at a time.
-                    if c % 8 == 0 && c + 8 <= n && cards.add(c).cast::<u64>().read_unaligned() == 0
-                    {
-                        c += 8;
-                        continue;
-                    }
-                    if *cards.add(c) != 0 {
-                        *cards.add(c) = 0;
-                        scan_range(&mut Main, o, c * CARD_SIZE, (c + 1) * CARD_SIZE);
-                    }
-                    c += 1;
-                }
+        let mut o = h.los;
+        while !o.is_null() && o != stop {
+            scan_cards(o);
+            o = (*prefix(o)).next;
+        }
+    }
+    if !stop.is_null() {
+        for &o in h.los_old.refs() {
+            scan_cards(o as *mut u8);
+        }
+    }
+}
+
+/// Queue the referents in the dirty cards of the LOS object `o`, if
+/// carded, and clean them.
+fn scan_cards(o: *mut u8) {
+    // SAFETY: a live LOS object; its prefix's card table covers it.
+    unsafe {
+        if (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_CARDED == 0 {
+            return;
+        }
+        let p = prefix(o);
+        let n = (*p).size.div_ceil(CARD_SIZE);
+        let cards = (*p).cards;
+        let mut c = 0;
+        while c < n {
+            // Clean runs a word at a time.
+            if c % 8 == 0 && c + 8 <= n && cards.add(c).cast::<u64>().read_unaligned() == 0 {
+                c += 8;
+                continue;
             }
-            o = (*p).next;
+            if *cards.add(c) != 0 {
+                *cards.add(c) = 0;
+                scan_range(&mut Main, o, c * CARD_SIZE, (c + 1) * CARD_SIZE);
+            }
+            c += 1;
         }
     }
 }
