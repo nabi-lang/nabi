@@ -228,6 +228,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             "--allow-header" => a.bind_allow_headers.push(value(&name, inline, &mut it)),
             "--block-header" => a.bind_block_headers.push(value(&name, inline, &mut it)),
             "--int-enum" => a.bind_int_enums.push(value(&name, inline, &mut it)),
+            "--merge" if a.cmd == "bindgen" => a.bind_merge = true,
             "--use" => {
                 let v = value(&name, inline, &mut it);
                 let Some((m, h)) = v
@@ -420,7 +421,12 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
     if output && !a.opts.release() {
         a.opts.debug = true;
     }
-    let mut spec = TargetSpec::resolve(a.target.as_deref()).unwrap_or_else(|e| fail(&e));
+    // `bindgen --target a,b` binds each; the first is the spec.
+    let first = a.target.as_deref().map(|t| match a.cmd.as_str() {
+        "bindgen" => t.split(',').next().unwrap_or(t),
+        _ => t,
+    });
+    let mut spec = TargetSpec::resolve(first).unwrap_or_else(|e| fail(&e));
     spec.set_cpu(a.target_cpu.as_deref(), &a.target_features)
         .unwrap_or_else(|e| {
             option_error(

@@ -125,6 +125,9 @@ pub struct Args {
     pub bind_block_headers: Vec<String>,
     /// `bindgen --int-enum <glob>`: enums bound as their integer type.
     pub bind_int_enums: Vec<String>,
+    /// `bindgen --merge <file>...`: merge bindings and C wrappers made
+    /// for one target each.
+    pub bind_merge: bool,
     /// `bindgen --use <module>=<header>`: the header is that module's.
     pub bind_uses: Vec<(String, String)>,
     /// `bindgen --const-type <glob>=<type>`: macro constants' types.
