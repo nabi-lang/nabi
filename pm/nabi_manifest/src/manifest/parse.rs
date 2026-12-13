@@ -209,7 +209,7 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
              xcframework: true }`",
         ));
     }
-    let c = pkg.opt("c").map(c_sources).transpose()?;
+    let c = pkg.opt("c").map_or(Ok(Vec::new()), c_blocks)?;
     for f in ["deps", "dev_deps", "native"] {
         for (k, _) in pkg
             .opt(f)
@@ -279,11 +279,44 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
     })
 }
 
-/// `c: { sources: [..], include: [..], define: { "N": "1" }, std: "c17",
-/// flags: [..] }`.
+/// `c`: one block, or a list of blocks (each may have a `target`).
+fn c_blocks(d: Decoder<'_>) -> Result<Vec<CSources>, String> {
+    let Ok(items) = d.list() else {
+        let b = c_sources(d)?;
+        if b.sources.is_empty() {
+            return Err(d.error("`c` needs `sources`, e.g. `sources: [\"c/shim.c\"]`"));
+        }
+        return Ok(vec![b]);
+    };
+    let mut out = Vec::new();
+    for b in &items {
+        let c = c_sources(*b)?;
+        let empty = c.sources.is_empty()
+            && c.include.is_empty()
+            && c.define.is_empty()
+            && c.flags.is_empty()
+            && c.std.is_none();
+        if empty {
+            return Err(b.error(
+                "a `c` block needs `sources`, `include`, `define`, `std` or `flags`, e.g. \
+                 `{ sources: [\"c/shim.c\"] }`",
+            ));
+        }
+        out.push(c);
+    }
+    if out.iter().all(|b| b.sources.is_empty()) {
+        return Err(
+            d.error("`c` needs `sources` in some block, e.g. `[{ sources: [\"c/shim.c\"] }]`")
+        );
+    }
+    Ok(out)
+}
+
+/// `{ sources: [..], include: [..], define: { "N": "1" }, std: "c17",
+/// flags: [..], target: "cfg(..)" }`.
 fn c_sources(d: Decoder<'_>) -> Result<CSources, String> {
     let r = d.record("C")?;
-    r.only(&["sources", "include", "define", "std", "flags"])?;
+    r.only(&["sources", "include", "define", "std", "flags", "target"])?;
     let list = |k: &str| -> Result<Vec<String>, String> {
         r.opt(k)
             .map(|d| d.list())
@@ -333,19 +366,13 @@ fn c_sources(d: Decoder<'_>) -> Result<CSources, String> {
             ),
         ));
     }
-    let sources = list("sources")?;
-    if sources.is_empty() {
-        return Err(r.field_error(
-            "sources",
-            "`c` needs `sources`, e.g. `sources: [\"c/shim.c\"]`",
-        ));
-    }
     Ok(CSources {
-        sources,
+        sources: list("sources")?,
         include: list("include")?,
         define,
         std,
         flags,
+        target: r.opt("target").map(target).transpose()?,
     })
 }
 
@@ -402,10 +429,13 @@ pub fn natives(d: Decoder<'_>) -> Result<Vec<NativeDep>, String> {
             )));
         }
         let source = if v.string().is_ok() {
-            NativeSource::Registry {
-                req: req(v)?,
-                registry: None,
-            }
+            (
+                NativeSource::Registry {
+                    req: req(v)?,
+                    registry: None,
+                },
+                None,
+            )
         } else {
             let n = v
                 .variant("Dep")
@@ -417,24 +447,29 @@ pub fn natives(d: Decoder<'_>) -> Result<Vec<NativeDep>, String> {
                          requirement",
                     )
                 })?;
+            let cfg = n.fields.opt("target").map(target).transpose()?;
+            let only = |known: &[&str]| {
+                let mut k = known.to_vec();
+                k.push("target");
+                n.fields.only(&k)
+            };
             if n.name != "native" && !n.args.is_empty() {
                 return Err(v.error(&format!(
                     "`Dep::{}` takes named arguments only, e.g. `Dep::system(pkg_config: \"zlib\")`",
                     n.name
                 )));
             }
-            match n.args.as_slice() {
+            let source = match n.args.as_slice() {
                 [] if n.name == "framework" => {
-                    if n.fields.names().next().is_some() {
+                    if n.fields.names().any(|f| f != "target") {
                         return Err(v.error(
-                            "`Dep::framework()` takes no arguments: the key names the framework",
+                            "`Dep::framework()` takes only `target:`: the key names the framework",
                         ));
                     }
                     NativeSource::Framework
                 }
                 [] if n.name == "system" => {
-                    n.fields
-                        .only(&["pkg_config", "brew", "vcpkg", "apt", "libs", "static"])?;
+                    only(&["pkg_config", "brew", "vcpkg", "apt", "libs", "static"])?;
                     let opt = |k: &str| n.fields.opt(k).map(|d| d.string()).transpose();
                     let mut libs = Vec::new();
                     for d in n
@@ -461,14 +496,14 @@ pub fn natives(d: Decoder<'_>) -> Result<Vec<NativeDep>, String> {
                     })
                 }
                 [r] => {
-                    n.fields.only(&["registry"])?;
+                    only(&["registry"])?;
                     NativeSource::Registry {
                         req: req(*r)?,
                         registry: n.fields.opt("registry").map(|r| r.string()).transpose()?,
                     }
                 }
                 [] => {
-                    n.fields.only(&["url", "sha256"])?;
+                    only(&["url", "sha256"])?;
                     let sha = n.fields.req("sha256")?;
                     let sha256 = sha.string()?;
                     if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -484,9 +519,14 @@ pub fn natives(d: Decoder<'_>) -> Result<Vec<NativeDep>, String> {
                         "`Dep::native` takes a version requirement, or `url:` and `sha256:`",
                     ));
                 }
-            }
+            };
+            (source, cfg)
         };
-        out.push(NativeDep { name, source });
+        out.push(NativeDep {
+            name,
+            source: source.0,
+            target: source.1,
+        });
     }
     Ok(out)
 }
@@ -658,9 +698,7 @@ pub(crate) fn dep(d: Decoder<'_>, flags: bool, lenient: bool) -> Result<Dep, Str
         out.package = Some(name);
     }
     if let Some(t) = v.fields.opt("target") {
-        let s = t.string()?;
-        crate::platform::check(&s).map_err(|m| t.error(&m))?;
-        out.target = Some(s);
+        out.target = Some(target(t)?);
     }
     let flag = |f: &str| v.fields.opt(f).map(|o| o.bool()).transpose();
     out.load = match (flag("plugin")? == Some(true), flag("bundle")? == Some(true)) {
@@ -675,6 +713,13 @@ pub(crate) fn dep(d: Decoder<'_>, flags: bool, lenient: bool) -> Result<Dep, Str
         }
     };
     Ok(out)
+}
+
+/// A `target:` value: a target name or a well-formed `cfg(..)`.
+fn target(d: Decoder<'_>) -> Result<String, String> {
+    let s = d.string()?;
+    crate::platform::check(&s).map_err(|m| d.error(&m))?;
+    Ok(s)
 }
 
 /// `deployment_target`: `"13.0"` (macOS), or `{ macos: "13.0", ios: "16.0" }`.

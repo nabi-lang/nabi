@@ -13,7 +13,8 @@
 //! `nabi.lock` pins the whole graph, optional deps included. Features then
 //! pick what a build has: from the root's (`--features`, `default`) along
 //! every enabled edge, one set per package. `dev_deps` count only for
-//! tests; a dependency with `target` only for a build for that target.
+//! tests; a dependency with `target` only for a build for that target,
+//! and so a native package with `target` (the lock still holds it).
 //! A renamed dependency (`package`) is the same package under another
 //! name: dependents may call one package differently, and each name is
 //! one package in a build.
@@ -145,8 +146,9 @@ enum NativeId {
 }
 
 /// (dependency, base of its relative url, requirer, requirer's key; `""`
-/// is the root).
-type NativeReq = (NativeDep, Option<String>, String, String);
+/// is the root; false when the requirer is a native package off for the
+/// build's target).
+type NativeReq = (NativeDep, Option<String>, String, String, bool);
 
 /// Where a package came from: two requirements of one name must agree.
 #[derive(PartialEq, Eq)]
@@ -205,6 +207,9 @@ struct Resolver<'a> {
     vendor: Option<Vendor>,
     /// The index entries of the registry packages placed.
     placed: Vec<registry::Entry>,
+    /// The build's target: a native package with another `target` stays
+    /// off.
+    target: nabic_target::TargetSpec,
 }
 
 pub fn resolve(home: &Path, ctx: &Context, opts: &Options) -> Result<Graph, String> {
@@ -265,12 +270,15 @@ fn resolve_workspace(
         let manifest = manifest::load(&m.dir.join(manifest::MANIFEST))?;
         let by = format!("member `{}`", m.name);
         let base = m.dir.display().to_string();
-        r.natives.extend(
-            manifest
-                .native
-                .iter()
-                .map(|d| (d.clone(), Some(base.clone()), by.clone(), String::new())),
-        );
+        r.natives.extend(manifest.native.iter().map(|d| {
+            (
+                d.clone(),
+                Some(base.clone()),
+                by.clone(),
+                String::new(),
+                true,
+            )
+        }));
         let all: Vec<Dep> = manifest
             .deps
             .iter()
@@ -311,7 +319,7 @@ fn graph_of(home: &Path, ctx: &Context, opts: &Options, old: Lock) -> Result<Gra
     let base = ctx.base.display().to_string();
     r.natives.extend(ctx.manifest.native.iter().map(|d| {
         let by = "the root package".to_owned();
-        (d.clone(), Some(base.clone()), by, String::new())
+        (d.clone(), Some(base.clone()), by, String::new(), true)
     }));
     let all: Vec<Dep> = ctx
         .manifest
@@ -752,6 +760,10 @@ impl<'a> Resolver<'a> {
             bundle: Bundle::here(),
             vendor: None,
             placed: Vec::new(),
+            target: opts
+                .target
+                .clone()
+                .unwrap_or_else(|| nabic_target::TargetSpec::host().clone()),
         })
     }
 
@@ -842,7 +854,7 @@ impl<'a> Resolver<'a> {
             self.natives.extend(
                 natives
                     .into_iter()
-                    .map(|n| (n, Some(base.clone()), me.clone(), user.clone())),
+                    .map(|n| (n, Some(base.clone()), me.clone(), user.clone(), true)),
             );
             queue.extend(next.iter().map(|d| (d.clone(), dir.clone(), me.clone())));
             let req = match &dep.source {
@@ -1123,7 +1135,7 @@ impl<'a> Resolver<'a> {
             self.natives.extend(
                 natives
                     .into_iter()
-                    .map(|n| (n, Some(base.clone()), me.clone(), key.clone())),
+                    .map(|n| (n, Some(base.clone()), me.clone(), key.clone(), true)),
             );
             let code = self
                 .codes
@@ -1441,6 +1453,7 @@ impl<'a> Resolver<'a> {
                     req: d.req.clone(),
                     registry: registry(d),
                 },
+                target: d.target.clone(),
             })
             .collect();
         Ok((
@@ -1540,13 +1553,17 @@ impl<'a> Resolver<'a> {
         let mut seen: HashMap<String, (usize, NativeId, String, String)> = HashMap::default();
         let mut i = 0;
         while i < self.natives.len() {
-            let (dep, base, by, user) = self.natives[i].clone();
+            let (dep, base, by, user, up) = self.natives[i].clone();
             i += 1;
+            // Off for this target: locked, but no user of it builds it.
+            let on = up && dep.on(&self.target);
             if matches!(
                 dep.source,
                 NativeSource::System(_) | NativeSource::Framework
             ) {
-                self.system.push((dep, user));
+                if on {
+                    self.system.push((dep, user));
+                }
                 continue;
             }
             let how = match &dep.source {
@@ -1577,9 +1594,30 @@ impl<'a> Resolver<'a> {
                         dep.name, e.version
                     ));
                 }
-                if !out[*j].users.contains(&user) {
-                    out[*j].users.push(user);
+                if !on || out[*j].users.contains(&user) {
+                    continue;
                 }
+                // First on: its dependencies were taken as off.
+                if out[*j].users.is_empty() {
+                    let registry = match &dep.source {
+                        NativeSource::Registry {
+                            registry: Some(r), ..
+                        } => r.clone(),
+                        _ => self.registry.clone(),
+                    };
+                    let me = format!("native package `{}`", dep.name);
+                    for mut d in out[*j].entry.deps.clone() {
+                        if let NativeSource::Registry {
+                            registry: r @ None, ..
+                        } = &mut d.source
+                        {
+                            *r = Some(registry.clone());
+                        }
+                        let base = out[*j].base.clone();
+                        self.natives.push((d, base, me.clone(), user.clone(), true));
+                    }
+                }
+                out[*j].users.push(user);
                 continue;
             }
             let (entry, id, base, registry) = match &dep.source {
@@ -1612,14 +1650,14 @@ impl<'a> Resolver<'a> {
                     *r = Some(registry.clone());
                 }
                 self.natives
-                    .push((d, base.clone(), me.clone(), user.clone()));
+                    .push((d, base.clone(), me.clone(), user.clone(), on));
             }
             seen.insert(manifest::key(&dep.name), (out.len(), id, by, how));
             out.push(native::Resolved {
                 name: dep.name,
                 entry,
                 base,
-                users: vec![user],
+                users: if on { vec![user] } else { Vec::new() },
             });
         }
         // A native package's dependencies serve its users too.
@@ -1899,5 +1937,63 @@ mod tests {
         );
         let e = run(&["http"], &[], opts(&["zip/x"])).unwrap_err();
         assert_eq!(e, "the root package has no dependency `zip`");
+    }
+
+    /// Native packages with `target`: a build takes those its target
+    /// matches, and their dependencies only through them; one first
+    /// required off and then on brings its dependencies in.
+    #[test]
+    fn natives_follow_the_target() {
+        let dir = std::env::temp_dir().join(format!("nabi-natives-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        // name -> its file's text, with `deps`.
+        let file = |name: &str, deps: &str| {
+            let text = format!(
+                "Native {{ name: \"{name}\", version: \"1.0.0\", deps: {{ {deps} }}, targets: {{}} }}\n"
+            );
+            std::fs::write(dir.join(format!("{name}.nabion")), &text).unwrap();
+            let sum = nabic_core::hash::hex(&nabic_core::hash::sha256(text.as_bytes()));
+            format!("Dep::native(url: \"{name}.nabion\", sha256: \"{sum}\"")
+        };
+        let linux = "target: \"cfg(target_os = \\\"linux\\\")\"";
+        let mac = "target: \"cfg(target_os = \\\"macos\\\")\"";
+        let y = file("y", "");
+        let x = file(
+            "x",
+            &format!("\"y\": {y}), \"ys\": Dep::system(pkg_config: \"ys\")"),
+        );
+        let off = file("off", &format!("\"x\": {x})"));
+        let on = file("on", &format!("\"x\": {x})"));
+        let lin = file("lin", "");
+        let manifest = format!(
+            "Package {{ native: {{ \"off\": {off}, {mac}), \"on\": {on}), \"lin\": {lin}, {linux}), \
+             \"sys\": Dep::system({linux}), \"fw\": Dep::framework({mac}) }} }}"
+        );
+        let ctx = Context {
+            manifest: manifest::parse(&manifest, "nabi.nabion").unwrap(),
+            base: dir.clone(),
+            lock_path: None,
+            script: false,
+            workspace: None,
+        };
+        let run = |t: &str| {
+            let opts = Options {
+                target: Some(nabic_target::TargetSpec::builtin(t).unwrap()),
+                ..Options::default()
+            };
+            let g = resolve(&dir.join("home"), &ctx, &opts).unwrap();
+            let mut natives: Vec<String> = g.natives.into_iter().map(|n| n.name).collect();
+            natives.sort();
+            let system: Vec<String> = g.system.into_iter().map(|n| n.name).collect();
+            (natives, system)
+        };
+        let (natives, system) = run("x86_64-unknown-linux-gnu");
+        assert_eq!(natives, ["lin", "on", "x", "y"]);
+        assert_eq!(system, ["sys", "ys"]);
+        let (natives, system) = run("aarch64-apple-darwin");
+        assert_eq!(natives, ["off", "on", "x", "y"]);
+        assert_eq!(system, ["fw", "ys"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

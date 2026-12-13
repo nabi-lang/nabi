@@ -193,7 +193,7 @@ impl Entry {
         let deps = self
             .deps
             .iter()
-            .map(|d| (Value::str(&d.name), d.source.to_value()))
+            .map(|d| (Value::str(&d.name), d.to_value()))
             .collect();
         let targets = self
             .targets

@@ -139,8 +139,17 @@ fn nested_keys_and_values() {
     assert!(keys("Package { lints: { \"|\" } }").contains(&"dead_code".to_owned()));
     assert_eq!(
         keys("Package { native: { \"z\": Dep::system(apt: \"z\", |) } }"),
-        ["pkg_config", "brew", "vcpkg", "libs", "static"]
+        ["pkg_config", "brew", "vcpkg", "libs", "static", "target"]
     );
+    assert_eq!(
+        keys("Package { native: { \"F\": Dep::framework(|) } }"),
+        ["target"]
+    );
+    assert_eq!(
+        keys("Package { c: [{ sources: [\"a.c\"] }, { std: \"c17\", | }] }"),
+        ["sources", "include", "define", "flags", "target"]
+    );
+    assert!(keys("Package { c: [{ std: \"|\" }] }").contains(&"c17".to_owned()));
     assert_eq!(keys("Workspace { | }"), ["members"]);
     // Comments and strings do not open anything.
     assert_eq!(
