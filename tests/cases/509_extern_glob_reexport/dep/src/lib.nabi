@@ -1,0 +1,4 @@
+//! A dependency that re-exports its bindings with a glob.
+
+pub mod sys;
+pub use sys::*;

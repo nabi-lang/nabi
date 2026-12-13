@@ -1,0 +1,25 @@
+// nabic-arg: --extern dep=tests/cases/509_extern_glob_reexport/dep
+// expect-exit: 0
+// expect-stdout:
+// 3 4 10
+// 3 7
+// 6 6
+
+// `pub use m::*` re-exports the `pub` functions of m's `extern` blocks
+// along with its other items, through a second glob and from a
+// dependency too.
+mod sys;
+
+mod api {
+    pub use pkg::sys::*;
+}
+
+mod prelude {
+    pub use pkg::api::*;
+}
+
+fn main() {
+    println(f"{unsafe { api::abs(-3) }} {unsafe { api::labs(-4) }} {api::twice(5)}");
+    println(f"{unsafe { prelude::abs(-3) }} {unsafe { prelude::labs(-7) }}");
+    println(f"{unsafe { dep::abs(-6) }} {unsafe { dep::sys::abs(-6) }}");
+}

@@ -57,6 +57,8 @@ pub struct TypeNames {
     /// Non-generic aliases, so generic instance arguments can name one
     /// before the alias table exists.
     pub(crate) plain_aliases: HashMap<String, Ty>,
+    /// Plain aliases of a sum: (the sum, the alias's full name).
+    pub(crate) sum_aliases: Vec<(HirTy, String)>,
     /// Plain aliases being expanded (caps a cycle).
     pub(crate) alias_depth: std::cell::Cell<u32>,
     /// Plain aliases that are cyclic or name a projection that fails.
@@ -977,6 +979,7 @@ impl TypeNames {
             diags: std::cell::RefCell::new(Vec::new()),
             generic_aliases: HashMap::default(),
             plain_aliases: HashMap::default(),
+            sum_aliases: Vec::new(),
             alias_depth: std::cell::Cell::new(0),
             broken_aliases: std::cell::RefCell::default(),
             alias_uses: std::cell::RefCell::new(Vec::new()),
