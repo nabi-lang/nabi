@@ -160,9 +160,14 @@ pub fn drop_lock(buf: usize) {
     unlock();
 }
 
-/// With the world stopped by the caller: whether no other thread is
-/// stopped at a safepoint while it holds a lock (inside its critical
-/// section). One blocked in a call while it holds one counts as quiet.
+/// With the world stopped by the caller: whether every spawned thread
+/// has attached and no other thread is stopped at a safepoint while it
+/// holds a lock.
+///
+/// One blocked in a call while it holds a lock counts as quiet. One not
+/// attached yet may be anywhere in its start-up (the loader's thread
+/// attach, say), and a REPL checkpoint would not know it as the runtime's
+/// (Windows: no OS id yet); it attaches once the stop ends.
 pub fn quiet() -> bool {
     let me = tls::mutator_state().as_ptr().cast_const();
     // SAFETY: the caller holds the lock (it stopped the world); TLS slots
@@ -171,7 +176,10 @@ pub fn quiet() -> bool {
         let mut m = *WORLD.threads.get();
         while !m.is_null() {
             let s = (*m).state;
-            if !s.is_null() && s.cast::<u8>() != me && !(*m).held.is_null() {
+            if s.is_null() {
+                return false;
+            }
+            if s.cast::<u8>() != me && !(*m).held.is_null() {
                 let h = held_at((*m).held);
                 if !h.is_null() && (*h).len > 0 && (*s).load(Ordering::SeqCst) != MUTATOR_PARKED {
                     return false;
@@ -553,6 +561,13 @@ pub fn forget(lost: Option<&[u64]>, mut gone: impl FnMut(u64, &[(usize, usize)])
         }
     }
     unlock();
+}
+
+/// In a forked child, before anything waits or wakes: the waiters on the
+/// world condvar are gone with their threads.
+#[cfg(unix)]
+pub fn forked() {
+    WORLD.cond.forget_waiters();
 }
 
 /// Unregister a record whose thread never started (spawn failed).

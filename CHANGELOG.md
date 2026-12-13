@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.1 (2026-12-12)
+
+<!-- begin summary -->
+Summary: API docs as one file for package sites, the language server for the browser, a compiler that runs about 3x faster under gVisor, and move-check and REPL fixes.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `nabi doc --format nabion|json` writes a package's API as one file, and `nabi doc --sandbox` documents unvetted packages offline with includes confined to the package (#324)
+- Each release ships the language server built for the browser, `nabils-<version>-wasm32.tar.gz` (#325)
+- Nabic reuses at most `NABI_JOBS` worker threads per process; a small compile under gVisor runs about 3x faster (#331)
+- wasm32-wasip2 programs exit with their own exit code (#328)
+<!-- end highlights -->
+
+### Added
+
+- `nabi doc --format nabion|json` writes the package's API as one file, target/doc/<name>.api.<ext> (#324)
+- `nabi doc --sandbox` for unvetted packages: includes confined to the package, offline, no toolchain handoff (#324)
+- The language server for the browser, `nabils-<version>-wasm32.tar.gz` in each release: `nabils.wasm` and its host `nabils.mjs` (lsp/nabils_wasm/README.md) (#325)
+
+### Changed
+
+- Building Nabi from source needs Rust 1.100 (was 1.85) (#328)
+- Nabic starts at most NABI_JOBS worker threads per process and reuses them, where it used to start threads for each parse and each parallel pass; on linux-gnu it grows each thread's malloc arena once, so a small compile makes about 7k syscalls instead of 28k and runs about 3x faster under gVisor (#331)
+
+### Fixed
+
+- An incremental build could link a function to another function's closure or `async` body after an edit, and crash (#326)
+- A value made inside a loop body and sent was reported as sent on an earlier pass of the loop (E0105) when it came out of a branch, `catch` or `match` (#326)
+- A fresh value from one arm of an `if` or `match` was reported as sent (E0105) when another arm sent the value it would have given (#327)
+- A wasm32-wasip2 program exits with its own exit code, not only 0 or 1 (#328)
+- A REPL cell that fails no longer loses a blocking job queued just before it; awaiting that job no longer hangs the session (#332)
+- A REPL cell that fails while a new thread is starting, or while threads wait for the cell to begin, no longer crashes the session host later (Windows) or hangs the session (Linux) (#336)
+
+<!-- silent: #322 #323 #330 #333 -->
+
 ## 0.2.0 (2026-12-10)
 
 <!-- begin summary -->
