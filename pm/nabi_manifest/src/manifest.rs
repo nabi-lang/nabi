@@ -47,10 +47,14 @@
 //!         "png": Dep::native(url: "vendor/png.nabion", sha256: "<hex>"),
 //!         "z": Dep::system(pkg_config: "zlib", apt: "zlib1g-dev"),  // installed
 //!         "Foundation": Dep::framework(),    // an Apple framework
+//!         "sdl3": Dep::native("^3.4", target: "cfg(not(target_os = \"linux\"))"),
+//!         "sdl3-system": Dep::system(pkg_config: "sdl3", target: "cfg(target_os = \"linux\")"),
 //!     },
 //!     lib: { kind: "cdylib" },               // a shared library C loads
 //!                                            // ("staticlib": one .a C links)
 //!     c: { sources: ["c/shim.c"], include: ["c"], define: { "N": "1" } },
+//!     // or a list of blocks; a build takes those whose `target` matches:
+//!     // c: [{ sources: ["c/shim.c"] }, { sources: ["c/win.c"], target: "cfg(target_os = \"windows\")" }],
 //! }
 //! ```
 
@@ -66,6 +70,7 @@ use nabic_core::lint::Level;
 use nabic_core::term::{self, Role, Stream};
 use nabic_nabion::edit::{self, Step};
 use nabic_nabion::{Decoder, Doc, Field, Kind, Value};
+use nabic_target::TargetSpec;
 use std::path::{Path, PathBuf};
 
 pub const MANIFEST: &str = "nabi.nabion";
@@ -408,8 +413,9 @@ pub struct Manifest {
     /// `lib: { kind: "staticlib", xcframework: true }`: also into an
     /// `XCFramework` (`--xcframework`).
     pub xcframework: bool,
-    /// `c`: C sources built into the package.
-    pub c: Option<CSources>,
+    /// `c`: C sources built into the package, one block or a list of
+    /// them (`c_for` picks a target's).
+    pub c: Vec<CSources>,
     /// Problems that do not stop a build: a name no file can carry on
     /// some OS, a `version` that is not semver (`load` prints them).
     pub warnings: Vec<String>,
@@ -431,9 +437,9 @@ pub enum LibKind {
     Plugin,
 }
 
-/// `c: { sources, include, define, std, flags }`: C files compiled by
-/// the built-in C compiler and linked into the package. Paths are
-/// relative to the manifest's directory.
+/// `c: { sources, include, define, std, flags, target }`: C files
+/// compiled by the built-in C compiler and linked into the package.
+/// Paths are relative to the manifest's directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CSources {
     pub sources: Vec<String>,
@@ -442,6 +448,9 @@ pub struct CSources {
     /// `-std=`: `c89` .. `c23`, `gnu17`.
     pub std: Option<String>,
     pub flags: Vec<String>,
+    /// `target: "cfg(..)"` or a target name: only builds for a target it
+    /// matches use the block (`crate::platform`).
+    pub target: Option<String>,
 }
 
 /// `Dep::system(..)`: a library installed on the machine, found at build
@@ -527,6 +536,25 @@ impl NativeSource {
 pub struct NativeDep {
     pub name: String,
     pub source: NativeSource,
+    /// `target: "cfg(..)"` or a target name: only builds for a target it
+    /// matches use it (`crate::platform`).
+    pub target: Option<String>,
+}
+
+impl NativeDep {
+    /// The `Dep::..` value, with `target` when set.
+    pub fn to_value(&self) -> Value {
+        let mut v = self.source.to_value();
+        if let (Some(t), Kind::Variant { named, .. }) = (&self.target, &mut v.kind) {
+            named.push(Field::new("target", Value::str(t)));
+        }
+        v
+    }
+
+    /// Whether a build for `t` uses it.
+    pub fn on(&self, t: &TargetSpec) -> bool {
+        crate::platform::matches(self.target.as_deref(), t)
+    }
 }
 
 /// `dir/nabi.nabion`, if present. A case variant (`Nabi.nabion`) only warns,
@@ -575,6 +603,34 @@ pub fn toolchain_pin(text: &str) -> Option<String> {
 }
 
 impl Manifest {
+    /// The `c` blocks a build for `t` uses, merged in file order; `None`
+    /// when no source is left. Two blocks may not ask for different `std`.
+    pub fn c_for(&self, t: &TargetSpec) -> Result<Option<CSources>, String> {
+        let mut out = CSources::default();
+        for b in self
+            .c
+            .iter()
+            .filter(|b| crate::platform::matches(b.target.as_deref(), t))
+        {
+            out.sources.extend(b.sources.iter().cloned());
+            out.include.extend(b.include.iter().cloned());
+            out.define.extend(b.define.iter().cloned());
+            out.flags.extend(b.flags.iter().cloned());
+            match (&out.std, &b.std) {
+                (Some(a), Some(s)) if a != s => {
+                    return Err(format!(
+                        "`c` blocks for {} ask for `std: \"{a}\"` and `std: \"{s}\"`; give \
+                         `std` in one block",
+                        t.name
+                    ));
+                }
+                (None, Some(s)) => out.std = Some(s.clone()),
+                _ => {}
+            }
+        }
+        Ok((!out.sources.is_empty()).then_some(out))
+    }
+
     /// The readme `nabi publish` takes: `readme` (a file inside the
     /// package), else `README.md` when there is one.
     pub fn readme_path(&self, dir: &Path) -> Result<Option<PathBuf>, String> {
@@ -1138,5 +1194,99 @@ mod tests {
         assert!(
             with.starts_with("#!/usr/bin/env nabi\n//! Says one.\n//! ```nabion\n//! Package {\n")
         );
+    }
+
+    /// `target:` on `native` entries and `c` blocks; a build takes the
+    /// ones its target matches.
+    #[test]
+    fn per_target_native_and_c() {
+        let linux = TargetSpec::builtin("x86_64-unknown-linux-gnu").unwrap();
+        let mac = TargetSpec::builtin("aarch64-apple-darwin").unwrap();
+        let m = parse(
+            "Package { native: { \
+             \"sdl3\": Dep::native(\"^3.4\", target: \"cfg(not(target_os = \\\"linux\\\"))\"), \
+             \"sdl3-system\": Dep::system(pkg_config: \"sdl3\", target: \"cfg(target_os = \\\"linux\\\")\"), \
+             \"Cocoa\": Dep::framework(target: \"aarch64-apple-darwin\"), \
+             \"z\": \"^1.3\" }, \
+             c: [{ sources: [\"c/shim.c\"], include: [\"include\"] }, \
+             { define: { \"LINUX\": \"1\" }, std: \"c17\", target: \"cfg(target_os = \\\"linux\\\")\" }, \
+             { sources: [\"c/mac.m.c\"], std: \"c11\", target: \"cfg(target_os = \\\"macos\\\")\" }] }",
+            "f",
+        )
+        .unwrap();
+        let on = |t: &TargetSpec| -> Vec<&str> {
+            m.native
+                .iter()
+                .filter(|d| d.on(t))
+                .map(|d| d.name.as_str())
+                .collect()
+        };
+        assert_eq!(on(&linux), ["sdl3-system", "z"]);
+        assert_eq!(on(&mac), ["sdl3", "Cocoa", "z"]);
+        assert_eq!(
+            nabic_nabion::to_line(&m.native[0].to_value()),
+            "Dep::native(\"^3.4\", target: \"cfg(not(target_os = \\\"linux\\\"))\")"
+        );
+        // Written back as read.
+        let line = |d: &NativeDep| nabic_nabion::to_line(&d.to_value());
+        let text = format!(
+            "Package {{ native: {{ {} }} }}",
+            (m.native.iter())
+                .map(|d| format!("\"{}\": {}", d.name, line(d)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert_eq!(parse(&text, "f").unwrap().native, m.native);
+        let c = m.c_for(&linux).unwrap().unwrap();
+        assert_eq!(c.sources, ["c/shim.c"]);
+        assert_eq!(c.include, ["include"]);
+        assert_eq!(c.define, [("LINUX".to_owned(), "1".to_owned())]);
+        assert_eq!(c.std.as_deref(), Some("c17"));
+        let c = m.c_for(&mac).unwrap().unwrap();
+        assert_eq!(c.sources, ["c/shim.c", "c/mac.m.c"]);
+        assert!(c.define.is_empty());
+        // One block, with a target: no C for other targets.
+        let m = parse(
+            "Package { c: { sources: [\"a.c\"], target: \"cfg(target_os = \\\"linux\\\")\" } }",
+            "f",
+        )
+        .unwrap();
+        assert!(m.c_for(&linux).unwrap().is_some());
+        assert!(m.c_for(&mac).unwrap().is_none());
+        let m = parse(
+            "Package { c: [{ sources: [\"a.c\"], std: \"c11\" }, { std: \"c17\", flags: [\"-O2\"], \
+             target: \"cfg(target_family = \\\"unix\\\")\" }] }",
+            "f",
+        )
+        .unwrap();
+        let e = m.c_for(&linux).unwrap_err();
+        assert!(e.contains("give `std` in one block"), "{e}");
+        for (src, want) in [
+            (
+                "Package { native: { \"z\": Dep::system(target: \"cfg(unix)\") } }",
+                "not a target key",
+            ),
+            (
+                "Package { native: { \"z\": Dep::native(\"1\", target: 1) } }",
+                "`target` must be a string",
+            ),
+            (
+                "Package { native: { \"F\": Dep::framework(libs: []) } }",
+                "takes only `target:`",
+            ),
+            ("Package { c: { include: [\"c\"] } }", "`c` needs `sources`"),
+            ("Package { c: [{}] }", "a `c` block needs"),
+            (
+                "Package { c: [{ include: [\"c\"], target: \"x86_64-unknown-linux-gnu\" }] }",
+                "`c` needs `sources` in some block",
+            ),
+            (
+                "Package { c: { sources: [\"a.c\"], target: \"cfg(any(\" } }",
+                "a target is a target name",
+            ),
+        ] {
+            let e = parse(src, "f").unwrap_err();
+            assert!(e.contains(want), "{src}: {e}");
+        }
     }
 }

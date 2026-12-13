@@ -177,6 +177,55 @@ fn c_sources() {
     );
 }
 
+/// `target:` on `c` blocks and `native` entries: a build takes the ones
+/// its target matches; the others are never compiled or looked for.
+#[test]
+fn c_and_native_per_target() {
+    let root = scratch("ctarget");
+    let home = root.join("home");
+    let app = root.join("app");
+    let host = env!("NABI_HOST");
+    let never = "cfg(target_pointer_width = \\\"16\\\")";
+    let manifest = |extra: &str| {
+        format!(
+            "Package {{\n    name: \"app\",\n    native: {{ \"nope\": Dep::system(pkg_config: \
+             \"nabi-no-such-lib\", target: \"{never}\") }},\n    c: [\n        {{ sources: \
+             [\"c/add.c\"] }},\n        {{ define: {{ \"K\": \"2\" }}, target: \"{host}\" }},\n        \
+             {{ sources: [\"c/missing.c\"], target: \"{never}\" }},\n{extra}    ],\n}}\n"
+        )
+    };
+    write(&app.join("nabi.nabion"), &manifest(""));
+    write(&app.join("c/add.c"), "int add_k(int a) { return a + K; }\n");
+    write(
+        &app.join("src/main.nabi"),
+        "extern \"C\" {\n    fn add_k(a: i32) -> i32;\n}\n\nfn main() {\n    \
+         let r = unsafe { add_k(40) };\n    println(f\"{r}\");\n}\n",
+    );
+    assert_eq!(ok(&nabi(&home, &app, &["run", "-q"])), "42\n");
+    write(
+        &app.join("nabi.nabion"),
+        &manifest(&format!(
+            "        {{ std: \"c11\", target: \"{host}\" }},\n        {{ std: \"c17\" }},\n"
+        )),
+    );
+    fails(
+        &nabi(&home, &app, &["build", "-q"]),
+        "give `std` in one block",
+    );
+    // On the build's target, the library is looked for.
+    write(
+        &app.join("nabi.nabion"),
+        &format!(
+            "Package {{\n    name: \"app\",\n    native: {{ \"nope\": Dep::system(pkg_config: \
+             \"nabi-no-such-lib\", target: \"{host}\") }},\n}}\n"
+        ),
+    );
+    fails(
+        &nabi(&home, &app, &["build", "-q"]),
+        "system library `nope` (pkg-config `nabi-no-such-lib`) not found for",
+    );
+}
+
 /// C calls through variadic function pointers, to nabicc's own variadic
 /// function and to the C library's `snprintf`: `int`, `double` and
 /// pointer extras arrive where a direct call puts them.

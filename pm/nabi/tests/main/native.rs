@@ -185,6 +185,29 @@ fn native_packages() {
         &nabi(&home, &app, &["build", "--target", other]),
         &format!("native package `zz` 1.0.0 has no build for {other} (it has: {host})"),
     );
+    // `target:` the build does not match: still locked, never fetched
+    // or linked (nor `yy`, which only `zz` needs).
+    let with = read(&app.join("nabi.nabion"));
+    let main = read(&app.join("src/main.nabi"));
+    write(
+        &app.join("nabi.nabion"),
+        &with.replace(
+            "Dep::native(\"^1.0.0\")",
+            &format!("Dep::native(\"^1.0.0\", target: \"{host}\")"),
+        ),
+    );
+    write(&app.join("src/main.nabi"), "println(\"no C\");\n");
+    // The build may still stop later, at a runtime this toolchain lacks.
+    let out = nabi(&home, &app, &["-q", "build", "--target", other]);
+    let err = text(&out.stderr);
+    assert!(!err.contains("has no build for"), "{err}");
+    let lock = read(&app.join("nabi.lock"));
+    assert!(
+        lock.contains("name: \"zz\"") && lock.contains("name: \"yy\""),
+        "{lock}"
+    );
+    write(&app.join("nabi.nabion"), &with);
+    write(&app.join("src/main.nabi"), &main);
     // A file named by url and hash; the artifact url relative to it.
     let vend = root.join("vend");
     fs::create_dir_all(&vend).unwrap();

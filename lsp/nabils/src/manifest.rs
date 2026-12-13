@@ -17,15 +17,23 @@ const MAX_NAMES: usize = 200;
 const WORKSPACE: [&str; 1] = ["members"];
 const LIB: [&str; 2] = ["kind", "xcframework"];
 const LIB_KINDS: [&str; 4] = ["nabi", "cdylib", "staticlib", "plugin"];
-const C: [&str; 5] = ["sources", "include", "define", "std", "flags"];
+const C: [&str; 6] = ["sources", "include", "define", "std", "flags", "target"];
 const C_STDS: [&str; 10] = [
     "c89", "c99", "c11", "c17", "c23", "gnu89", "gnu99", "gnu11", "gnu17", "gnu23",
 ];
 const DEPLOYMENT: [&str; 2] = ["macos", "ios"];
 const PROFILE: [&str; 1] = ["overflow_checks"];
 const LEVELS: [&str; 3] = ["allow", "warn", "deny"];
-const SYSTEM: [&str; 6] = ["pkg_config", "brew", "vcpkg", "apt", "libs", "static"];
-const NATIVE: [&str; 3] = ["registry", "url", "sha256"];
+const SYSTEM: [&str; 7] = [
+    "pkg_config",
+    "brew",
+    "vcpkg",
+    "apt",
+    "libs",
+    "static",
+    "target",
+];
+const NATIVE: [&str; 4] = ["registry", "url", "sha256", "target"];
 const LOCK: [&str; 3] = ["version", "packages", "natives"];
 const LOCKED: [&str; 5] = ["name", "version", "source", "commit", "tree"];
 const LOCKED_NATIVE: [&str; 4] = ["name", "version", "source", "sha256"];
@@ -404,6 +412,11 @@ fn want(kind: File, stack: &[Frame], role: &Role, tokens: &[Token]) -> Option<Wa
         (2, Some("lib"), Role::Value(k)) if k == "kind" => Some(Want::Strings(strings(&LIB_KINDS))),
         (2, Some("c"), Role::Key) => Some(unwritten(&C, last)),
         (2, Some("c"), Role::Value(k)) if k == "std" => Some(Want::Strings(strings(&C_STDS))),
+        // `c: [{ .. }, ..]`: a list of blocks.
+        (3, Some("c"), Role::Key) if stack[1].open == '[' => Some(unwritten(&C, last)),
+        (3, Some("c"), Role::Value(k)) if stack[1].open == '[' && k == "std" => {
+            Some(Want::Strings(strings(&C_STDS)))
+        }
         (2, Some("deployment_target"), Role::Key) => Some(unwritten(&DEPLOYMENT, last)),
         (2, Some("lints"), Role::Key) => Some(Want::Strings(lint_names())),
         (2, Some("lints"), Role::Value(_)) => Some(Want::Strings(strings(&LEVELS))),
@@ -413,6 +426,7 @@ fn want(kind: File, stack: &[Frame], role: &Role, tokens: &[Token]) -> Option<Wa
         (3, Some("native"), Role::Key) => match last.head.as_deref() {
             Some("Dep::system") => Some(unwritten(&SYSTEM, last)),
             Some("Dep::native") => Some(unwritten(&NATIVE, last)),
+            Some("Dep::framework") => Some(unwritten(&["target"], last)),
             _ => None,
         },
         (3, _, _) if is_deps(&stack[1]) && last.open == '(' => {

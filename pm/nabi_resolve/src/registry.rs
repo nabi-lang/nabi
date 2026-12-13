@@ -587,7 +587,7 @@ pub fn entry_for(dir: &Path, m: &Manifest) -> Result<Entry, String> {
             features: Vec::new(),
             default_features: true,
             package: None,
-            target: None,
+            target: d.target.clone(),
         });
     }
     for (d, dev) in m
