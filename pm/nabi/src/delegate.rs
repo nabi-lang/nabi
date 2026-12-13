@@ -953,6 +953,7 @@ fn link_args(
             extra.extend(crate::system::nabic_args(&graph.system, &target)?);
         }
         extra.extend(c_objects(t, graph, post, g.quiet)?);
+        extra.extend(js_modules(t, graph, post)?);
     }
     if cmd == "build"
         && t.ctx.manifest.lib == crate::manifest::LibKind::Staticlib
@@ -982,19 +983,13 @@ fn link_args(
     Ok(extra)
 }
 
-/// `--native-object` arguments of the `c` sources of the package and of
-/// the packages it depends on.
-fn c_objects(
+/// The package's name, directory and manifest, then each dependency's.
+fn manifests(
     t: &Target,
     graph: &resolve::Graph,
-    post: &[String],
-    quiet: bool,
-) -> Result<Vec<String>, String> {
-    let mut units = Vec::new();
-    if let Some(c) = &t.ctx.manifest.c {
-        let name = t.ctx.manifest.name.clone().unwrap_or_default();
-        units.push((name, t.ctx.base.clone(), c.clone()));
-    }
+) -> Result<Vec<(String, PathBuf, crate::manifest::Manifest)>, String> {
+    let name = t.ctx.manifest.name.clone().unwrap_or_default();
+    let mut out = vec![(name, t.ctx.base.clone(), t.ctx.manifest.clone())];
     for p in &graph.packages {
         // `<dir>/src/lib.nabi`.
         let Some(dir) = p.root.parent().and_then(std::path::Path::parent) else {
@@ -1003,10 +998,65 @@ fn c_objects(
         let Some(m) = crate::manifest::find(dir) else {
             continue;
         };
-        if let Some(c) = crate::manifest::load(&m)?.c {
-            units.push((p.name.clone(), dir.to_path_buf(), c));
+        out.push((
+            p.name.clone(),
+            dir.to_path_buf(),
+            crate::manifest::load(&m)?,
+        ));
+    }
+    Ok(out)
+}
+
+/// `--js-module=<name>=<file>` for the `js` modules of the package and of
+/// the packages it depends on, when the target's host is JS; one package
+/// per import module name.
+fn js_modules(t: &Target, graph: &resolve::Graph, post: &[String]) -> Result<Vec<String>, String> {
+    let target = nabic_target::TargetSpec::resolve(target_arg(post))?;
+    if !target.reactor() {
+        return Ok(Vec::new());
+    }
+    let mut owner: Vec<(String, String)> = Vec::new();
+    let mut args = Vec::new();
+    for (package, dir, m) in manifests(t, graph)? {
+        let Some(js) = m.js else {
+            continue;
+        };
+        for path in &js.modules {
+            let file = dir.join(path);
+            if !file.is_file() {
+                return Err(format!(
+                    "package `{package}` names the JS module `{path}` in `js.modules`, and {} is \
+                     not a file; add it, or take it out of `js.modules`",
+                    file.display()
+                ));
+            }
+            let name = crate::manifest::JsGlue::module_name(path);
+            if let Some((_, other)) = owner.iter().find(|(n, _)| n == name) {
+                return Err(format!(
+                    "packages `{other}` and `{package}` both ship the JS import module `{name}`; \
+                     a build holds one module per name: rename one package's file (its stem is \
+                     the `wasm_import_module` its externs name)"
+                ));
+            }
+            owner.push((name.to_owned(), package.clone()));
+            args.push(format!("--js-module={name}={}", file.display()));
         }
     }
+    Ok(args)
+}
+
+/// `--native-object` arguments of the `c` sources of the package and of
+/// the packages it depends on.
+fn c_objects(
+    t: &Target,
+    graph: &resolve::Graph,
+    post: &[String],
+    quiet: bool,
+) -> Result<Vec<String>, String> {
+    let units: Vec<_> = manifests(t, graph)?
+        .into_iter()
+        .filter_map(|(name, dir, m)| Some((name, dir, m.c?)))
+        .collect();
     if units.is_empty() {
         return Ok(Vec::new());
     }

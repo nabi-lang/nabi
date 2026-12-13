@@ -258,6 +258,56 @@ pub(crate) fn publish_packages(root: &Path, home: &Path, index: &Path) -> String
     tree1
 }
 
+/// A package's `js` modules must be in what users fetch: committed, and
+/// not left out by `include`.
+#[test]
+fn publish_checks_js_modules() {
+    let root = scratch("pkg_js");
+    let home = root.join("home");
+    let index = root.join("index");
+    commit(
+        &index,
+        &[("config.nabion", "Config { api: \"http://127.0.0.1:1\" }\n")],
+    );
+    mirror(&home, &index.display().to_string());
+    let dir = root.join("web");
+    let js = "js: { modules: [\"js/web.mjs\"] }, ";
+    let glue = ("js/web.mjs", "export function now() { return 0; }\n");
+    package_meta(&dir, "web", "0.1.0", "", js, &[("src/lib.nabi", ONE), glue]);
+    ok(&nabi(&home, &dir, &["publish", "--dry-run"]));
+    package_meta(
+        &dir,
+        "web",
+        "0.1.0",
+        "",
+        &format!("{js}include: [\"src/**\"], "),
+        &[("src/lib.nabi", ONE), glue],
+    );
+    fails(
+        &nabi(&home, &dir, &["publish", "--dry-run"]),
+        "the JS module `js/web.mjs` is left out of the package by `include` / `exclude` in \
+         nabi.nabion; add it to `include`",
+    );
+    let ignored = root.join("ignored");
+    package_meta(
+        &ignored,
+        "ignored",
+        "0.1.0",
+        "",
+        js,
+        &[("src/lib.nabi", ONE), (".gitignore", "js/\n")],
+    );
+    fails(
+        &nabi(&home, &ignored, &["publish", "--dry-run"]),
+        "the JS module `js/web.mjs` in `js.modules` is not a file",
+    );
+    write(&ignored.join(glue.0), glue.1);
+    fails(
+        &nabi(&home, &ignored, &["publish", "--dry-run"]),
+        "the JS module `js/web.mjs` is not committed (is it in .gitignore?)",
+    );
+}
+
 /// Package metadata (`authors`, `homepage`, `documentation`, `readme`,
 /// `keywords`, `publish`) is checked at publish; index entries from a
 /// newer nabi, with fields this one does not know, still resolve.

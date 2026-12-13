@@ -158,6 +158,11 @@ build options:
   --native-runtime <file>      a shared library the executable loads:
                                copied beside it, and the executable looks
                                in its own directory (repeatable)
+  --js-module <name>=<file>    JS glue of a wasm32-unknown-unknown program:
+                               copied to js/<name>.mjs beside it and
+                               imported by <stem>.glue.mjs, which nabi.mjs
+                               registers as import module <name>
+                               (repeatable; `nabi` passes a package's `js`)
   --extern <name>=<path>       dependency package: its directory or `src/lib.nabi`
                                (prebuilt into target/<profile>/deps/ first,
                                each after the ones before it), or a prebuilt

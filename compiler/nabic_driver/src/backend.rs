@@ -111,6 +111,9 @@ pub struct BuildOptions {
     /// executable, which searches its own directory (`@loader_path` /
     /// `$ORIGIN`; Windows always does).
     pub runtime_files: Vec<PathBuf>,
+    /// `--js-module <name>=<file>`: a package's JS glue, the import
+    /// module `<name>` of a JS-hosted wasm32 program (`crate::glue`).
+    pub js_modules: Vec<(String, PathBuf)>,
     /// `-C subsystem=console|windows`: a Windows executable's subsystem.
     pub subsystem: crate::windows::Subsystem,
     /// Build by codegen units, reusing unchanged units' objects from here.
@@ -157,6 +160,7 @@ impl Default for BuildOptions {
             objects: Vec::new(),
             lib_version: None,
             runtime_files: Vec::new(),
+            js_modules: Vec::new(),
             subsystem: crate::windows::Subsystem::Console,
             incremental: None,
             icf: None,
@@ -528,6 +532,9 @@ pub fn link_object(
                 format!("cannot copy {} to {}: {e}", f.display(), to.display()),
             )
         })?;
+    }
+    if t.reactor() {
+        crate::glue::write(&opts.js_modules, out).map_err(|e| err(Code::IO, e))?;
     }
     // Mach-O keeps DWARF in the objects: gather it into a `.dSYM` while
     // they still exist.

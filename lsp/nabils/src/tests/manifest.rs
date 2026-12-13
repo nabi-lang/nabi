@@ -132,6 +132,7 @@ fn nested_keys_and_values() {
         ["ios"]
     );
     assert!(keys("Package { c: { std: \"|\" } }").contains(&"c17".to_owned()));
+    assert_eq!(keys("Package { js: { | } }"), ["modules"]);
     assert_eq!(
         keys("Package { lints: { \"dead_code\": \"|\" } }"),
         ["allow", "warn", "deny"]
