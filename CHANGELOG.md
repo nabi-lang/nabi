@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.2.2 (2026-12-13)
+
+<!-- begin summary -->
+Summary: Groundwork for games: a frame-paced collector, C bindings for SDL3 and WebGPU headers with constants and enums, `thread::sleep_until`, and clearer type errors.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `bare::gc::Frame` runs minor collections at frame ends within a pause budget, and minor pauses no longer grow with old large objects (#338)
+- `nabi bindgen` binds what SDL3 and webgpu.h need: `static const` values, `WGPU_*_INIT` initializers, filters by name or header, and shared modules (`--use`) (#337)
+- `nabi bindgen` binds a named C enum as a Nabi enum; regenerated bindings that compared enum values to integers need small edits, or `--int-enum` (#343)
+- `std::thread::sleep_until(deadline)` for fixed-rate loops (#342)
+<!-- end highlights -->
+
+### Added
+
+- `bare::gc::Frame` paces the collector to a frame loop (minor collections at frame ends, within a pause budget), with `counters`, `last_pauses`, `allocated` and `thread_allocated` to watch it without a lock (#338)
+- `nabi bindgen` binds `static const` scalars and macros that expand to a constant compound literal (e.g. webgpu.h's flags and `WGPU_*_INIT`) as `const`s (#337)
+- `nabi bindgen --allow`, `--block`, `--allow-header`, `--block-header` and `--use <module>=<header>` choose what is bound and reuse another module's declarations (#337)
+- `nabi bindgen --const-type <glob>=<type>` sets the type of macro constants (#337)
+- `CPtr::cast`, `CStr::from_cptr`, `CStr::as_cptr` and `CString::as_cptr` (#337)
+- `std::thread::sleep_until(deadline)` blocks until an `Instant` on the monotonic clock (#342)
+- `nabi bindgen --int-enum <glob>` keeps matching enums as an integer alias and constants (#343)
+
+### Changed
+
+- Minor collections no longer walk every large object; their cost stays flat as old large objects pile up (#338)
+- `nabi bindgen` comments function-like macros and other skipped declarations instead of dropping them, and prints a summary of what it skipped (#337)
+- A type mismatch names a sum by the plain alias that names it, with a note on what it stands for (#341)
+- `nabi bindgen` output opens with a `//!` module doc, so a `pub` bindings module no longer warns `plain_module_doc` (#342)
+- `nabi bindgen` binds a named C enum as a `#[repr(<int>)]` Nabi enum with one variant per value; its enumerators stay `const`s of it (#343)
+
+### Fixed
+
+- `gc::set_pause_goal` sizes the young generation from a fitted cost model, so minor pauses stay near the goal (#338)
+- `nabi bindgen --target <cross target>` reads the toolchain's own C headers when none are given (#337)
+- `nabi bindgen --c-shim` includes the header by its path below the `-I` directory, not by its bare file name (#337)
+- `NAN` and `INFINITY` macros bind as `f32::NAN`/`f64::INFINITY`; they were dropped before (#337)
+- `pub use m::*` re-exports the `pub` functions of m's `extern` blocks (#341)
+- `{}` given to a `Dict` or `Set` slot says it is an empty block and suggests `Dict::new()` / `Set::new()` (#341)
+- A fieldless enum cast to an integer (`E::A as u8`) evaluates in a `const` (#343)
+
+<!-- silent: #340 -->
+
 ## 0.2.1 (2026-12-12)
 
 <!-- begin summary -->
