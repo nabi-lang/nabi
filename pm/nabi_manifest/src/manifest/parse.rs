@@ -210,6 +210,7 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
         ));
     }
     let c = pkg.opt("c").map_or(Ok(Vec::new()), c_blocks)?;
+    let js = pkg.opt("js").map(js_glue).transpose()?;
     for f in ["deps", "dev_deps", "native"] {
         for (k, _) in pkg
             .opt(f)
@@ -275,6 +276,7 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
         features,
         no_overflow_checks,
         c,
+        js,
         warnings,
     })
 }
@@ -374,6 +376,65 @@ fn c_sources(d: Decoder<'_>) -> Result<CSources, String> {
         flags,
         target: r.opt("target").map(target).transpose()?,
     })
+}
+
+/// `js: { modules: ["js/canvas.mjs"] }`.
+fn js_glue(d: Decoder<'_>) -> Result<JsGlue, String> {
+    let r = d.record("Js")?;
+    r.only(&["modules"])?;
+    let items = r
+        .opt("modules")
+        .map(|d| d.list())
+        .transpose()?
+        .unwrap_or_default();
+    if items.is_empty() {
+        return Err(r.field_error(
+            "modules",
+            "`js` needs `modules`, e.g. `modules: [\"js/canvas.mjs\"]`",
+        ));
+    }
+    let mut modules: Vec<String> = Vec::new();
+    for item in items {
+        let path = item.string()?;
+        let inside = !path.starts_with('/')
+            && !path.contains('\\')
+            && !path.contains(':')
+            && path.split('/').all(|p| !p.is_empty() && p != "..");
+        if !inside
+            || std::path::Path::new(&path)
+                .extension()
+                .is_none_or(|x| x != "mjs")
+        {
+            return Err(item.error(&format!(
+                "`{path}` is not a JS module of the package: write an `.mjs` path relative to \
+                 the manifest's directory, with `/` (e.g. \"js/canvas.mjs\")"
+            )));
+        }
+        let name = JsGlue::module_name(&path);
+        let ok = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !ok {
+            return Err(item.error(&format!(
+                "`{path}`: a module's file stem is its wasm import module name, and `{name}` is \
+                 not one; name the file with letters, digits, `_` and `-` (e.g. \"js/canvas.mjs\")"
+            )));
+        }
+        if name == "nabi" || name.starts_with("wasi") {
+            return Err(item.error(&format!(
+                "`{path}`: the import module `{name}` belongs to the runtime; rename the file \
+                 (e.g. \"js/{name}_glue.mjs\")"
+            )));
+        }
+        if let Some(other) = modules.iter().find(|m| JsGlue::module_name(m) == name) {
+            return Err(item.error(&format!(
+                "`{path}` and `{other}` both serve the import module `{name}`; rename one"
+            )));
+        }
+        modules.push(path);
+    }
+    Ok(JsGlue { modules })
 }
 
 /// `m.lints` after its `lints_from` chain, outermost first; later wins.

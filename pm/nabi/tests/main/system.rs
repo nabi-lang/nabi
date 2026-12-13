@@ -1,4 +1,4 @@
-//! `Dep::system`, `Dep::framework`, `lib: { kind: "cdylib" }` and `c`.
+//! `Dep::system`, `Dep::framework`, `lib: { kind: "cdylib" }`, `c` and `js`.
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
@@ -174,6 +174,93 @@ fn c_sources() {
     fails(
         &nabi(&home, &app, &["build", "-q"]),
         "`-Xclang` is not a flag `c.flags` takes",
+    );
+}
+
+/// `js: { modules }`: a JS-hosted wasm32 build copies a dependency's
+/// glue beside the program with its index, and `nabi.mjs` registers it
+/// for the package's `wasm_import_module` externs: handles in, a string
+/// from linear memory, a call back into an export.
+#[test]
+fn js_glue_modules() {
+    let root = scratch("jsglue");
+    let home = root.join("home");
+    let app = root.join("app");
+    let canvas = root.join("canvas");
+    write(
+        &canvas.join("nabi.nabion"),
+        "Package {\n    name: \"canvas\",\n    version: \"0.1.0\",\n    \
+         js: { modules: [\"js/canvas.mjs\"] },\n}\n",
+    );
+    write(
+        &canvas.join("src/lib.nabi"),
+        "#[link(wasm_import_module = \"canvas\")]\nextern \"C\" {\n    \
+         fn make(w: u32, h: u32) -> u32;\n    fn area(c: u32) -> u32;\n    \
+         fn title(c: u32, s: str, n: usize);\n    fn drop(c: u32);\n}\n\n\
+         pub fn demo() {\n    let c = unsafe { make(3, 4) };\n    let s = \"hello\";\n    \
+         unsafe { title(c, s, s.len()) };\n    println(f\"area {unsafe { area(c) }}\");\n    \
+         unsafe { drop(c) };\n    println(f\"again {unsafe { make(1, 1) }}\");\n}\n",
+    );
+    write(
+        &canvas.join("js/canvas.mjs"),
+        "export default function (nabi) {\n  const canvases = nabi.handles();\n  return {\n    \
+         make: (w, h) => canvases.add({ w, h }),\n    area(c) {\n      \
+         const { w, h } = canvases.get(c);\n      nabi.exports.on_area(w * h);\n      \
+         return w * h;\n    },\n    \
+         title: (c, p, n) => console.log(`title ${nabi.string(p, n)} on ${c}`),\n    \
+         drop: (c) => canvases.drop(c),\n  };\n}\n",
+    );
+    write(
+        &app.join("nabi.nabion"),
+        "Package {\n    name: \"app\",\n    deps: { \"canvas\": Dep::path(\"../canvas\") },\n}\n",
+    );
+    write(
+        &app.join("src/main.nabi"),
+        "#[export_name(\"on_area\")]\nextern \"C\" fn on_area(a: u32) {\n    \
+         println(f\"callback {a}\");\n}\n\nfn main() {\n    canvas::demo();\n}\n",
+    );
+    let wasm = ["--target", "wasm32-unknown-unknown"];
+    let host = Path::new(NABI)
+        .parent()
+        .unwrap()
+        .join("../lib/nabi/targets/wasm32-unknown-unknown");
+    if host.is_dir() {
+        ok(&nabi(&home, &app, &[&["build", "-q"][..], &wasm].concat()));
+        let out = app.join("target/wasm32-unknown-unknown/debug");
+        assert_eq!(
+            read(&out.join("app.glue.mjs")),
+            "// The JS glue of app.wasm, for nabi.mjs: `load(wasm, { glue })`.\n\
+             import * as m0 from \"./js/canvas.mjs\";\nexport default { \"canvas\": m0 };\n"
+        );
+        assert_eq!(
+            read(&out.join("js/canvas.mjs")),
+            read(&canvas.join("js/canvas.mjs"))
+        );
+        if Command::new("node").arg("--version").output().is_ok() {
+            assert_eq!(
+                ok(&nabi(&home, &app, &[&["run", "-q"][..], &wasm].concat())),
+                "title hello on 1\ncallback 12\narea 12\nagain 1\n"
+            );
+        } else {
+            eprintln!("skipped running: no node");
+        }
+    } else {
+        eprintln!("skipped building: no {} (targets/build.sh)", host.display());
+    }
+    // One package per import module name; the files must be there.
+    write(
+        &app.join("nabi.nabion"),
+        "Package {\n    name: \"app\",\n    deps: { \"canvas\": Dep::path(\"../canvas\") },\n    \
+         js: { modules: [\"web/canvas.mjs\"] },\n}\n",
+    );
+    fails(
+        &nabi(&home, &app, &[&["build", "-q"][..], &wasm].concat()),
+        "package `app` names the JS module `web/canvas.mjs` in `js.modules`",
+    );
+    write(&app.join("web/canvas.mjs"), "export function make() {}\n");
+    fails(
+        &nabi(&home, &app, &[&["build", "-q"][..], &wasm].concat()),
+        "packages `app` and `canvas` both ship the JS import module `canvas`",
     );
 }
 

@@ -728,6 +728,7 @@ pub fn fingerprint(a: &Args, pkg: &Package, out: &Path) -> Fingerprint {
     // rebuilds.
     stamped.extend(a.opts.runtime_files.iter().cloned());
     stamped.extend(a.opts.objects.iter().cloned());
+    stamped.extend(a.opts.js_modules.iter().map(|(_, f)| f.clone()));
     Fingerprint::new(out, also(a, pkg, out), &words, &inputs, &stamped)
 }
 
@@ -737,11 +738,19 @@ pub fn also(a: &Args, pkg: &Package, out: &Path) -> Vec<PathBuf> {
         vec![nabic_interface::nabihir::companions(out).0]
     } else {
         let dir = out.parent().unwrap_or_else(|| Path::new("."));
-        a.opts
+        let mut files: Vec<PathBuf> = a
+            .opts
             .runtime_files
             .iter()
             .map(|f| dir.join(f.file_name().unwrap_or_default()))
-            .collect()
+            .collect();
+        if !a.opts.js_modules.is_empty() {
+            files.push(nabic_interface::glue::index(out));
+            files.extend(
+                (a.opts.js_modules.iter()).map(|(n, _)| dir.join("js").join(format!("{n}.mjs"))),
+            );
+        }
+        files
     }
 }
 

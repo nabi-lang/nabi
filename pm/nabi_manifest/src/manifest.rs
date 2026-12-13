@@ -55,6 +55,7 @@
 //!     c: { sources: ["c/shim.c"], include: ["c"], define: { "N": "1" } },
 //!     // or a list of blocks; a build takes those whose `target` matches:
 //!     // c: [{ sources: ["c/shim.c"] }, { sources: ["c/win.c"], target: "cfg(target_os = \"windows\")" }],
+//!     js: { modules: ["js/canvas.mjs"] },   // JS glue of a JS-hosted wasm32 build
 //! }
 //! ```
 
@@ -82,7 +83,7 @@ pub const EMPTY: &str = "Package {\n    deps: {},\n}\n";
 pub const MAX_KEYWORDS: usize = 5;
 
 /// The fields of `Package { .. }`.
-pub const FIELDS: [&str; 31] = [
+pub const FIELDS: [&str; 32] = [
     "name",
     "version",
     "nabi_version",
@@ -114,6 +115,7 @@ pub const FIELDS: [&str; 31] = [
     "profile",
     "lib",
     "c",
+    "js",
 ];
 
 /// The build profiles `profile` may set.
@@ -416,6 +418,8 @@ pub struct Manifest {
     /// `c`: C sources built into the package, one block or a list of
     /// them (`c_for` picks a target's).
     pub c: Vec<CSources>,
+    /// `js`: JS glue modules for the JS host of a wasm32 build.
+    pub js: Option<JsGlue>,
     /// Problems that do not stop a build: a name no file can carry on
     /// some OS, a `version` that is not semver (`load` prints them).
     pub warnings: Vec<String>,
@@ -451,6 +455,26 @@ pub struct CSources {
     /// `target: "cfg(..)"` or a target name: only builds for a target it
     /// matches use the block (`crate::platform`).
     pub target: Option<String>,
+}
+
+/// `js: { modules }`: JS glue, ES modules for the JS host.
+///
+/// A `wasm32-unknown-unknown` build copies them beside the program and
+/// `nabi.mjs` registers them as import modules. A module's file stem is its
+/// import module name: `js/canvas.mjs` serves
+/// `#[link(wasm_import_module = "canvas")]`. Paths are relative to the
+/// manifest's directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JsGlue {
+    pub modules: Vec<String>,
+}
+
+impl JsGlue {
+    /// The import module name of `path`: its file stem.
+    pub fn module_name(path: &str) -> &str {
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        file.strip_suffix(".mjs").unwrap_or(file)
+    }
 }
 
 /// `Dep::system(..)`: a library installed on the machine, found at build
@@ -824,6 +848,45 @@ mod tests {
         );
         assert_eq!(m.extra.len(), 1);
         assert_eq!(m.extra[0].0, "edtion");
+    }
+
+    #[test]
+    fn js_glue() {
+        let m = parse(
+            "Package { js: { modules: [\"js/canvas.mjs\", \"audio-out.mjs\"] } }",
+            "f",
+        )
+        .unwrap();
+        let js = m.js.unwrap();
+        assert_eq!(js.modules, ["js/canvas.mjs", "audio-out.mjs"]);
+        let names: Vec<&str> = js.modules.iter().map(|p| JsGlue::module_name(p)).collect();
+        assert_eq!(names, ["canvas", "audio-out"]);
+        assert!(parse("Package {}", "f").unwrap().js.is_none());
+        for (src, want) in [
+            ("js: {}", "`js` needs `modules`"),
+            ("js: { modules: [] }", "`js` needs `modules`"),
+            ("js: { files: [] }", "files"),
+            ("js: { modules: [\"js/a.js\"] }", "write an `.mjs` path"),
+            ("js: { modules: [\"../a.mjs\"] }", "write an `.mjs` path"),
+            ("js: { modules: [\"/x/a.mjs\"] }", "write an `.mjs` path"),
+            ("js: { modules: [\"js/1a.mjs\"] }", "`1a` is not one"),
+            ("js: { modules: [\"js/a.b.mjs\"] }", "`a.b` is not one"),
+            (
+                "js: { modules: [\"js/nabi.mjs\"] }",
+                "belongs to the runtime",
+            ),
+            (
+                "js: { modules: [\"wasi_snapshot_preview1.mjs\"] }",
+                "belongs to the runtime",
+            ),
+            (
+                "js: { modules: [\"a/x.mjs\", \"b/x.mjs\"] }",
+                "both serve the import module `x`",
+            ),
+        ] {
+            let e = parse(&format!("Package {{ {src} }}"), "f").unwrap_err();
+            assert!(e.contains(want), "{src}: {e}");
+        }
     }
 
     #[test]

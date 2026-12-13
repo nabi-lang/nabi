@@ -650,6 +650,7 @@ pub fn entry_for(dir: &Path, m: &Manifest) -> Result<Entry, String> {
         };
         return Err(format!("{what} has uncommitted changes; commit them first"));
     }
+    check_js(dir, m)?;
     // The url as configured: `remote get-url` applies the publisher's own
     // `insteadOf` rewrites, which other users do not have.
     let url = git::run(dir, &["config", "--get", "remote.origin.url"]).map_err(|_| {
@@ -749,6 +750,33 @@ pub fn packaged(m: &Manifest, path: &str) -> bool {
     path == manifest::MANIFEST
         || ((m.include.is_empty() || m.include.iter().any(|p| glob(p, path)))
             && !m.exclude.iter().any(|p| glob(p, path)))
+}
+
+/// The `js` modules are in what users fetch: committed at HEAD and not
+/// left out by `include` / `exclude`.
+fn check_js(dir: &Path, m: &Manifest) -> Result<(), String> {
+    for path in m.js.iter().flat_map(|j| &j.modules) {
+        if !dir.join(path).is_file() {
+            return Err(format!(
+                "the JS module `{path}` in `js.modules` is not a file; add it, or take it out of \
+                 `js.modules`"
+            ));
+        }
+        if git::run(dir, &["ls-tree", "--name-only", "HEAD", "--", path])?.is_empty() {
+            return Err(format!(
+                "the JS module `{path}` is not committed (is it in .gitignore?); users fetch the \
+                 package's commit, so commit it: `git add -f {path}`"
+            ));
+        }
+        if !packaged(m, path.trim_start_matches("./")) {
+            return Err(format!(
+                "the JS module `{path}` is left out of the package by `include` / `exclude` in \
+                 {}; add it to `include` (or take it out of `exclude`)",
+                manifest::MANIFEST
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A path the manifest names, inside the package and a file there.

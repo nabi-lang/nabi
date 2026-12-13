@@ -4,6 +4,7 @@
 pub mod cache;
 pub mod codegen;
 pub mod fncache;
+pub mod glue;
 pub mod hot;
 pub mod nabihir;
 pub mod units;

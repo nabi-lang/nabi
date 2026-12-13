@@ -25,6 +25,15 @@
 // linear memory), which run synchronously. `imports` adds import
 // modules for the program's `#[link(wasm_import_module = "m")]` externs.
 //
+// `glue` adds packages' JS glue: the `js` modules of their nabi.nabion,
+// which `nabi build` copies beside the program with `<stem>.glue.mjs`,
+// the table this takes (a module's file stem names its import module).
+// A glue module exports the import functions, or a default factory that
+// gets the program's `GlueContext` and returns them (or a promise of
+// them). Its values cross as numbers: JS objects as `Handles` (u32
+// indices, 0 for none), structs and strings as pointers (and lengths)
+// into linear memory, callbacks as the program's exports.
+//
 //   import { run, load } from "./nabi.mjs";
 //   const code = await run(fetch("app.wasm"), { args: ["app"] });
 //
@@ -34,7 +43,11 @@
 //   const code = await app.run();
 //   app.exports.add(2, 3);
 //
-//   node nabi.mjs app.wasm [args..]     (the environment is node's)
+//   import glue from "./app.glue.mjs";
+//   await run(fetch("app.wasm"), { glue });
+//
+//   node nabi.mjs app.wasm [args..]     (the environment is node's;
+//                                        app.glue.mjs beside it is loaded)
 
 const ENOSYS = 52;
 const EBADF = 8;
@@ -191,6 +204,93 @@ export function localZone(now = Date.now()) {
   );
 }
 
+/// JS values a glue module hands the program: a handle is a u32 index,
+/// 0 never one (a null handle).
+export class Handles {
+  #values = [undefined];
+  #free = [];
+
+  /// A new handle to `value`.
+  add(value) {
+    const h = this.#free.pop() ?? this.#values.length;
+    this.#values[h] = value;
+    return h;
+  }
+
+  /// The value of handle `h`; throws for 0 or a dropped handle.
+  get(h) {
+    if (h === 0 || !(h > 0 && h < this.#values.length) || this.#free.includes(h)) {
+      throw new TypeError(`nabi.mjs: ${h} is not a live handle`);
+    }
+    return this.#values[h];
+  }
+
+  /// Drop handle `h`: its value, and its index free for reuse.
+  drop(h) {
+    const v = this.get(h);
+    this.#values[h] = undefined;
+    this.#free.push(h);
+    return v;
+  }
+}
+
+/// What a glue module's factory gets: the program's memory and exports
+/// (set once it is instantiated, so for import calls, not the factory's
+/// own body), readers of linear memory, `Handles` tables and `load`'s
+/// options (a page's canvas, say).
+class GlueContext {
+  #get;
+  constructor(get, options) {
+    this.#get = get;
+    this.options = options;
+  }
+
+  /// The program's `WebAssembly.Memory`.
+  get memory() {
+    return this.#get().memory;
+  }
+
+  /// The program's exports, as `load` returns them: its
+  /// `#[export_name("x")] extern "C" fn`s, to call back into it.
+  get exports() {
+    return this.#get().exports;
+  }
+
+  /// A view of linear memory (anew after each call: memory may grow).
+  view() {
+    return new DataView(this.memory.buffer);
+  }
+
+  /// `n` bytes of linear memory at `p`, not copied.
+  bytes(p, n) {
+    return new Uint8Array(this.memory.buffer, p, n);
+  }
+
+  /// The UTF-8 text of `n` bytes at `p`.
+  string(p, n) {
+    return new TextDecoder().decode(this.bytes(p, n));
+  }
+
+  /// A new, empty handle table.
+  handles() {
+    return new Handles();
+  }
+}
+
+// `glue`'s import modules: a module's default factory called on `ctx`,
+// else its exported functions.
+async function glueImports(glue, ctx) {
+  const out = {};
+  for (const [name, m] of Object.entries(glue)) {
+    const factory = typeof m === "function" ? m : m?.default;
+    out[name] =
+      typeof factory === "function"
+        ? await factory(ctx)
+        : Object.fromEntries(Object.entries(m ?? {}).filter(([, v]) => typeof v === "function"));
+  }
+  return out;
+}
+
 /// Instantiate `wasm` (bytes, a `WebAssembly.Module`, or a `Response` /
 /// promise of one) and run its program on the event loop: the exit code.
 export async function run(wasm, opts) {
@@ -202,17 +302,16 @@ export async function run(wasm, opts) {
 /// JSPI): a promise of its exit code (an exit or a failure included).
 /// `main()` runs it in one call: its exit code. One run at a time. An
 /// export that exits or traps throws.
-export async function load(
-  wasm,
-  {
+export async function load(wasm, options = {}) {
+  const {
     args = ["main"],
     env = {},
     write = consoleWriter(),
     stdin = new Uint8Array(0),
     functions = {},
     imports = {},
-  } = {},
-) {
+    glue = {},
+  } = options;
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const input = typeof stdin === "string" ? enc.encode(stdin) : stdin;
@@ -220,6 +319,7 @@ export async function load(
   const argv = args.map((a) => enc.encode(a + "\0"));
   const envv = Object.entries(env).map(([k, v]) => enc.encode(`${k}=${v}\0`));
   let memory;
+  let exports;
   const view = () => new DataView(memory.buffer);
   const bytes = (p, n) => new Uint8Array(memory.buffer, p, n);
   const strings = (list) => ({
@@ -469,7 +569,9 @@ export async function load(
   let zone;
   // The waits that may suspend, through the gate where there is JSPI.
   const gate = canSuspend ? suspendGate(wasi.poll_oneoff, web.web_wait) : null;
+  const ctx = new GlueContext(() => ({ memory, exports }), options);
   const all = {
+    ...(await glueImports(glue, ctx)),
     ...imports,
     wasi_snapshot_preview1: new Proxy(
       { ...wasi, poll_oneoff: gate?.poll ?? wasi.poll_oneoff },
@@ -512,7 +614,7 @@ export async function load(
         instance.exports.fflush?.(0);
       }
     };
-  const exports = {};
+  exports = {};
   for (const [name, v] of Object.entries(instance.exports)) {
     exports[name] = typeof v === "function" ? flushed(v) : v;
   }
@@ -569,8 +671,12 @@ if (typeof process !== "undefined" && process.argv?.[1]) {
   const { fileURLToPath } = await import("node:url");
   const { resolve } = await import("node:path");
   if (fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-    const { readFileSync, writeSync } = await import("node:fs");
+    const { existsSync, readFileSync, writeSync } = await import("node:fs");
+    const { pathToFileURL } = await import("node:url");
     const [file, ...rest] = process.argv.slice(2);
+    // `nabi build`'s JS glue for `app.wasm`: `app.glue.mjs`.
+    const index = file.replace(/(\.wasm)?$/, ".glue.mjs");
+    const glue = existsSync(index) ? (await import(pathToFileURL(resolve(index)).href)).default : {};
     const env = Object.fromEntries(Object.entries(process.env));
     // `run` runs on a JSPI stack of its own: as deep as node's
     // `--stack-size` lets the main one go.
@@ -582,6 +688,6 @@ if (typeof process !== "undefined" && process.argv?.[1]) {
     const write = (fd, b) => {
       for (let off = 0; off < b.length; ) off += writeSync(fd, b, off);
     };
-    process.exitCode = await run(readFileSync(file), { args: [file, ...rest], env, write });
+    process.exitCode = await run(readFileSync(file), { args: [file, ...rest], env, write, glue });
   }
 }

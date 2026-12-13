@@ -18,6 +18,7 @@ const WORKSPACE: [&str; 1] = ["members"];
 const LIB: [&str; 2] = ["kind", "xcframework"];
 const LIB_KINDS: [&str; 4] = ["nabi", "cdylib", "staticlib", "plugin"];
 const C: [&str; 6] = ["sources", "include", "define", "std", "flags", "target"];
+const JS: [&str; 1] = ["modules"];
 const C_STDS: [&str; 10] = [
     "c89", "c99", "c11", "c17", "c23", "gnu89", "gnu99", "gnu11", "gnu17", "gnu23",
 ];
@@ -412,6 +413,7 @@ fn want(kind: File, stack: &[Frame], role: &Role, tokens: &[Token]) -> Option<Wa
         (2, Some("lib"), Role::Value(k)) if k == "kind" => Some(Want::Strings(strings(&LIB_KINDS))),
         (2, Some("c"), Role::Key) => Some(unwritten(&C, last)),
         (2, Some("c"), Role::Value(k)) if k == "std" => Some(Want::Strings(strings(&C_STDS))),
+        (2, Some("js"), Role::Key) => Some(unwritten(&JS, last)),
         // `c: [{ .. }, ..]`: a list of blocks.
         (3, Some("c"), Role::Key) if stack[1].open == '[' => Some(unwritten(&C, last)),
         (3, Some("c"), Role::Value(k)) if stack[1].open == '[' && k == "std" => {

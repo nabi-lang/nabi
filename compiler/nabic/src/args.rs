@@ -312,6 +312,16 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
                 }
                 a.opts.lib_version = Some(v);
             }
+            "--js-module" => {
+                let v = value(&name, inline, &mut it);
+                let Some((n, f)) = v.split_once('=') else {
+                    option_error(
+                        format!("`--js-module {v}`: expected <name>=<file>"),
+                        "name the import module and its file: `--js-module canvas=js/canvas.mjs`",
+                    );
+                };
+                a.opts.js_modules.push((n.to_owned(), f.into()));
+            }
             "--native-runtime" => a
                 .opts
                 .runtime_files
