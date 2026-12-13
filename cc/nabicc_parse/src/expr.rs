@@ -800,6 +800,17 @@ impl Parser<'_, '_> {
                     }
                     return Ok(self.typed_int(Prim::Int, 0));
                 }
+                // The C libraries' `NAN`, `INFINITY` and `HUGE_VAL`.
+                if let Some((p, v)) = float_builtin(&name)
+                    && self.at("(")?
+                {
+                    self.skip_balanced()?;
+                    return Ok(Typed {
+                        ty: self.prim_q(p),
+                        v: Val::Float(v),
+                        lvalue: false,
+                    });
+                }
                 if name == "__builtin_constant_p" && self.at("(")? {
                     self.bump()?;
                     let e = self.assign_expr()?;
@@ -842,10 +853,10 @@ impl Parser<'_, '_> {
                         v: Val::None,
                         lvalue: true,
                     }),
-                    Some(Ord::Var(v)) => match self.objc.consts.get(&v) {
-                        Some(&n) => Ok(Typed {
+                    Some(Ord::Var(v)) => match self.consts.get(&v) {
+                        Some(n) => Ok(Typed {
                             ty: self.vars[v].ty,
-                            v: Val::Int(n),
+                            v: n.clone(),
                             lvalue: false,
                         }),
                         None => Ok(Typed {
@@ -1009,6 +1020,22 @@ impl Parser<'_, '_> {
 
     pub const fn arch(&self) -> Arch {
         self.types.t.arch
+    }
+}
+
+/// The type and value of a constant floating builtin
+/// (`__builtin_nanf("")`).
+fn float_builtin(name: &str) -> Option<(Prim, f64)> {
+    let base = name.strip_prefix("__builtin_")?;
+    let (base, p) = match base.as_bytes().last()? {
+        b'f' if base != "huge_val" && base != "inf" => (&base[..base.len() - 1], Prim::Float),
+        b'l' if base != "huge_val" => (&base[..base.len() - 1], Prim::LongDouble),
+        _ => (base, Prim::Double),
+    };
+    match base {
+        "nan" | "nans" => Some((p, f64::NAN)),
+        "inf" | "huge_val" => Some((p, f64::INFINITY)),
+        _ => None,
     }
 }
 

@@ -984,7 +984,16 @@ the compiler's own C front end as the target's C compiler lays it out: no
 other C compiler is needed. C compiler arguments go after `--`: -I <dir>,
 -isystem <dir>, -iquote <dir>, -idirafter <dir>, -D <name>[=<value>],
 -U <name>, -include <file>, --sysroot <dir>, -isysroot <dir>, -nostdinc,
--nostdlibinc, -nobuiltininc.",
+-nostdlibinc, -nobuiltininc. A cross target's C headers are the
+toolchain's own (lib/nabi/targets/<target>/sysroot) unless the arguments
+name some.
+
+Number and string macros, `static const` scalars and macros that are a
+constant compound literal (`#define FOO_INIT ((Foo){ .. })`) become
+`const`s. What cannot be bound, function-like macros included, gets a
+`// skipped` comment saying why. Globs take `*` (any run) and `?` (any
+one character); a header glob matches the path or its last components
+(`webgpu.h`, `SDL3/*`).",
         examples: &[
             (
                 "{tool} bindgen zlib.h -o src/zlib.nabi",
@@ -993,6 +1002,14 @@ other C compiler is needed. C compiler arguments go after `--`: -I <dir>,
             (
                 "{tool} bindgen app.h -- -I include",
                 "with an include directory",
+            ),
+            (
+                "{tool} bindgen wgpu.h --use pkg::webgpu=webgpu.h -o src/wgpu.nabi",
+                "only what wgpu.h adds to webgpu.h, which src/webgpu.nabi binds",
+            ),
+            (
+                "{tool} bindgen SDL.h --const-type 'SDL_WINDOWPOS_*=c_int' -- -I include",
+                "macro constants of the type the functions take",
             ),
             (
                 "{tool} bindgen -x objective-c $SDK/System/Library/Frameworks/Metal.framework/Headers/Metal.h",
@@ -1008,7 +1025,38 @@ other C compiler is needed. C compiler arguments go after `--`: -I <dir>,
             ("--target=<target>", "the target the declarations are for"),
             (
                 "--c-shim <file>",
-                "C wrappers of `static inline` functions to <file> (add it to `c.sources`)",
+                "C wrappers of `static inline` functions to <file> (add it to `c.sources`); \
+                 it includes the header by its path below the `-I` directory",
+            ),
+            (
+                "--allow <glob>",
+                "bind only declarations and macros of matching names; the types they use \
+                 come along (repeatable)",
+            ),
+            (
+                "--block <glob>",
+                "never write matching names, not even when used: declare them yourself \
+                 (repeatable)",
+            ),
+            (
+                "--allow-header <glob>",
+                "bind only the declarations of matching headers (repeatable)",
+            ),
+            (
+                "--block-header <glob>",
+                "leave out the declarations of matching headers; the types bound ones use \
+                 come along (repeatable)",
+            ),
+            (
+                "--use <module>=<header>",
+                "<module> binds <header>: name its declarations after `use <module>::*;` \
+                 instead of writing them again (repeatable)",
+            ),
+            (
+                "--const-type <glob>=<type>",
+                "matching macro constants get <type> (a Nabi integer, float or bool type, \
+                 or a typedef of the header), their value converted as C does \
+                 (repeatable)",
             ),
         ],
         ..CmdHelp::EMPTY

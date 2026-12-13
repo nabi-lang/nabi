@@ -300,6 +300,8 @@ impl<T> CPtr<T> {
     pub const fn is_null(self) -> bool { self.address == 0 }
     /// The address; 0 when null.
     pub const fn addr(self) -> usize { self.address }
+    /// The same address as a pointer to `U` (C's `(U *)p`).
+    pub const fn cast<U>(self) -> CPtr<U> { CPtr { address: self.address } }
     /// `none` when null.
     pub const fn as_ptr(self) -> Ptr<T> | none {
         if self.address == 0 { return none; }

@@ -298,6 +298,9 @@ pub struct Parser<'p, 't> {
     current_fn: Option<String>,
     /// Objective-C declarations (`objc_mode`).
     pub objc: objc::Objc,
+    /// Without `bodies_on`: `const` scalar variables' values, by variable
+    /// index.
+    pub consts: HashMap<usize, Val>,
 }
 
 type R<T> = Result<T, Error>;
@@ -328,6 +331,7 @@ impl<'p, 't> Parser<'p, 't> {
             file_scope: HashMap::default(),
             current_fn: None,
             objc: objc::Objc::default(),
+            consts: HashMap::default(),
         };
         let builtin = [
             (kw::BUILTIN_VA_LIST, Some(p.types.va_list)),
@@ -691,7 +695,6 @@ impl<'p, 't> Parser<'p, 't> {
                     }
                 } else {
                     self.const_var()?;
-                    self.skip_initializer()?;
                 }
             }
             first = false;
@@ -731,42 +734,52 @@ impl<'p, 't> Parser<'p, 't> {
         )
     }
 
-    /// Objective-C headers fold a `const` integer variable's initializer
-    /// as clang does (`static const NSModalResponse NSModalResponseOK =
-    /// 1;` names enumerator values).
+    /// Fold a `const` scalar variable's initializer as clang does
+    /// (`static const NSModalResponse NSModalResponseOK = 1;` names
+    /// enumerator values, `static const WGPUBufferUsage
+    /// WGPUBufferUsage_Vertex = 0x20;` a flag); the rest is skipped.
     fn const_var(&mut self) -> R<()> {
         let Some(Decl {
             kind: DeclKind::Var(id),
             ..
         }) = self.decls.last().copied()
         else {
-            return Ok(());
+            return self.skip_initializer().map(drop);
         };
         let q = self.types.canon_q(self.vars[id].ty);
-        if !self.objc.on || !q.konst || self.types.prim_of(q.ty).is_none() || self.at("{")? {
+        let scalar =
+            self.types.prim_of(q.ty).is_some() || matches!(self.types.get(q.ty), Type::Pointer(_));
+        let toks = self.skip_initializer()?;
+        if !q.konst || !scalar || toks.is_empty() {
             return Ok(());
         }
-        let e = self.cond_expr()?;
-        if let Val::Int(n) = self.rvalue(&e).v {
-            self.objc.consts.insert(id, n);
+        if let Some(e) = self.eval_tokens(toks) {
+            let v = self.convert(&e, self.vars[id].ty).v;
+            if !matches!(v, Val::None) {
+                self.consts.insert(id, v);
+            }
         }
         Ok(())
     }
 
-    fn skip_initializer(&mut self) -> R<()> {
+    /// Read an initializer up to its `,` or `;`, and return its tokens.
+    fn skip_initializer(&mut self) -> R<Vec<Tok>> {
+        let mut toks = Vec::new();
+        let mut depth = 0u32;
         loop {
             let t = self.peek()?;
             if t.kind == Kind::Eof {
                 return Err(self.err(t.loc, "expected ';' after an initializer"));
             }
-            if self.is_p(t, ",") || self.is_p(t, ";") {
-                return Ok(());
+            if depth == 0 && (self.is_p(t, ",") || self.is_p(t, ";")) {
+                return Ok(toks);
             }
             if self.is_p(t, "(") || self.is_p(t, "[") || self.is_p(t, "{") {
-                self.skip_balanced()?;
-            } else {
-                self.bump()?;
+                depth += 1;
+            } else if depth > 0 && (self.is_p(t, ")") || self.is_p(t, "]") || self.is_p(t, "}")) {
+                depth -= 1;
             }
+            toks.push(self.bump()?);
         }
     }
 

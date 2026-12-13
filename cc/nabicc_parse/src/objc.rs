@@ -167,8 +167,6 @@ pub struct Objc {
     pub enums: HashMap<EnumId, EnumKind>,
     /// By function index.
     pub fns: HashMap<usize, FnInfo>,
-    /// `const` integer variables' values, by variable index.
-    pub consts: HashMap<usize, i128>,
     /// The `instancetype` typedef.
     pub instancetype: TypedefId,
     pub(crate) kindof: Sym,

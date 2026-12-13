@@ -1,0 +1,30 @@
+// expect-exit: 0
+// expect-stdout:
+// cast true 4096
+// strlen 5
+// from_cptr hello
+// null true
+
+// `CPtr::cast` keeps the address under another pointee type, as C's
+// `(U *)p`; `CString::as_cptr` and `CStr::from_cptr` take and give the
+// `CPtr<c_char>` bindings use for `const char *`.
+use bare::ffi::{CStr, CString};
+use bare::ptr::CPtr;
+
+extern "C" {
+    fn strlen(s: CPtr<c_char>) -> usize;
+}
+
+fn main() {
+    let p: CPtr<u32> = CPtr::from_addr(4096);
+    let q: CPtr<c_void> = p.cast();
+    let r = q.cast::<u8>();
+    println(f"cast {r.addr() == p.addr()} {r.addr()}");
+    let cs = try! CString::new("hello");
+    println(f"strlen {unsafe { strlen(cs.as_cptr()) }}");
+    match unsafe { CStr::from_cptr(cs.as_c_str().as_cptr()) } {
+        c: CStr => println(f"from_cptr {try! c.to_str()}"),
+        none => println("null"),
+    }
+    println(f"null {unsafe { CStr::from_cptr(CPtr::null()) } is none}");
+}

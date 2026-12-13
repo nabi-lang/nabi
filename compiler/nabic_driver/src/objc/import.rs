@@ -112,6 +112,7 @@ fn bindings(
         system_headers: true,
         objc: true,
         roots: &roots,
+        select: nabicc_bindgen::Select::default(),
     };
     let out = nabicc_bindgen::generate(&opts)?;
     // Written whole, then renamed: a parallel build reads all or none.
