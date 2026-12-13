@@ -977,7 +977,10 @@ is used: code comes from Nabi's backend and links with Nabi's linker.",
     CmdHelp {
         name: "bindgen",
         summary: "Nabi declarations of a C header",
-        usage: &["bindgen <header> [options] [-- <C compiler args>]"],
+        usage: &[
+            "bindgen <header> [options] [-- <C compiler args>]",
+            "bindgen --merge <file>... [-o <file>] [--c-shim <file>]",
+        ],
         about: "\
 Write the Nabi declarations of a C header for the --target, read by
 the compiler's own C front end as the target's C compiler lays it out: no
@@ -994,7 +997,15 @@ constant compound literal (`#define FOO_INIT ((Foo){ .. })`) become
 variant per value, with a `const` per enumerator. What cannot be bound,
 function-like macros included, gets a `// skipped` comment saying why. Globs take `*` (any run) and `?` (any
 one character); a header glob matches the path or its last components
-(`webgpu.h`, `SDL3/*`).",
+(`webgpu.h`, `SDL3/*`).
+
+With several targets (`--target a,b,c`) each is bound, and the outputs
+merge into one file: what all of them agree on once, the rest under
+`#[cfg(..)]` with the narrowest of target_os, target_arch and target_env
+that holds on exactly those targets (else target by target). The
+`--c-shim` wrappers merge alike, under `#if`. `--merge` does the same
+for files written one target at a time, on the machines whose headers
+each needs; `.c` files are wrappers, the rest bindings.",
         examples: &[
             (
                 "{tool} bindgen zlib.h -o src/zlib.nabi",
@@ -1013,6 +1024,14 @@ one character); a header glob matches the path or its last components
                 "macro constants of the type the functions take",
             ),
             (
+                "{tool} bindgen SDL.h --target aarch64-apple-darwin,x86_64-unknown-linux-gnu -o src/sys.nabi",
+                "one file for both targets, what differs under `#[cfg(..)]`",
+            ),
+            (
+                "{tool} bindgen --merge darwin.nabi linux.nabi windows.nabi -o src/sys.nabi",
+                "the same, of files written one target each",
+            ),
+            (
                 "{tool} bindgen -x objective-c $SDK/System/Library/Frameworks/Metal.framework/Headers/Metal.h",
                 "Objective-C classes as `extern \"objc\"` blocks",
             ),
@@ -1023,7 +1042,14 @@ one character); a header glob matches the path or its last components
                 "-x objective-c",
                 "read Objective-C: classes, protocols and categories too (Apple targets)",
             ),
-            ("--target=<target>", "the target the declarations are for"),
+            (
+                "--target=<target>[,<target>...]",
+                "the targets the declarations are for; several merge into one file",
+            ),
+            (
+                "--merge",
+                "merge the files of single-target runs (`.c`: C wrappers, to `--c-shim`)",
+            ),
             (
                 "--c-shim <file>",
                 "C wrappers of `static inline` functions to <file> (add it to `c.sources`); \

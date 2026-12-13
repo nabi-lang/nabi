@@ -252,13 +252,13 @@ pub(crate) fn init_script(g: &Global, file: &Path) -> Result<i32, String> {
     fields.push(("deps", Value::new(Kind::Dict(deps.collect()))));
     if !t.ctx.manifest.native.is_empty() {
         let natives = t.ctx.manifest.native.iter().map(|d| {
-            let mut s = d.source.clone();
-            if let NativeSource::Direct { url, .. } = &mut s
+            let mut d = d.clone();
+            if let NativeSource::Direct { url, .. } = &mut d.source
                 && Path::new(url.as_str()).is_absolute()
             {
                 *url = relative(dir, Path::new(url.as_str())).display().to_string();
             }
-            (Value::str(&d.name), s.to_value())
+            (Value::str(&d.name), d.to_value())
         });
         fields.push(("native", Value::new(Kind::Dict(natives.collect()))));
     }

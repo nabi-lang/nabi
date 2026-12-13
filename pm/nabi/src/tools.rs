@@ -55,7 +55,11 @@ pub(crate) fn run(
         let a = nabic::parse_args(raw, tail);
         term::set_choice(a.color);
         nabic_interface::set_report_depth(a.json, term::depth(Stream::Stderr));
-        if let Some(extra) = a.positional.get(1).filter(|_| takes_one(&a.cmd)) {
+        if let Some(extra) = a
+            .positional
+            .get(1)
+            .filter(|_| takes_one(&a.cmd) && !a.bind_merge)
+        {
             // The program's arguments go after `--` (or after a script).
             let hint = match (a.cmd.as_str(), a.positional.first()) {
                 ("run", Some(p)) => format!(

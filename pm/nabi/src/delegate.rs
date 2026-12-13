@@ -269,14 +269,14 @@ pub(crate) fn script_target(file: &Path, env: &str) -> Result<Target, String> {
             }
         }
         for mut d in m.native {
-            let req = nabic_nabion::to_line(&d.source.to_value());
+            let req = nabic_nabion::to_line(&d.to_value());
             if let manifest::NativeSource::Direct { url, .. } = &mut d.source
                 && !url.contains("://")
                 && Path::new(url.as_str()).is_relative()
             {
                 *url = local(url);
             }
-            let text = nabic_nabion::to_line(&d.source.to_value());
+            let text = nabic_nabion::to_line(&d.to_value());
             if merge(&format!("native {}", d.name), req, text)? {
                 manifest.native.push(d);
             }
@@ -1053,14 +1053,27 @@ fn c_objects(
     post: &[String],
     quiet: bool,
 ) -> Result<Vec<String>, String> {
-    let units: Vec<_> = manifests(t, graph)?
+    let packages: Vec<_> = manifests(t, graph)?
         .into_iter()
-        .filter_map(|(name, dir, m)| Some((name, dir, m.c?)))
+        .filter(|(_, _, m)| !m.c.is_empty())
         .collect();
-    if units.is_empty() {
+    if packages.is_empty() {
         return Ok(Vec::new());
     }
     let target = nabic_target::TargetSpec::resolve(target_arg(post))?;
+    // Each package's `c` blocks for this target only.
+    let mut units = Vec::new();
+    for (name, dir, m) in packages {
+        let c = m
+            .c_for(&target)
+            .map_err(|e| format!("package `{name}`: {e}"))?;
+        if let Some(c) = c {
+            units.push((name, dir, c));
+        }
+    }
+    if units.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut include = Vec::new();
     for d in &graph.system {
         if let crate::manifest::NativeSource::System(s) = &d.source {

@@ -328,7 +328,7 @@ pub(crate) fn list_installs(g: &Global) -> Result<i32, String> {
         println!(
             "  {} native {}",
             d.name,
-            nabic_nabion::to_line(&d.source.to_value())
+            nabic_nabion::to_line(&d.to_value())
         );
     }
     println!("executables ({}):", home().join("bin").display());
