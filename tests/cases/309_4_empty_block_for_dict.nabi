@@ -1,0 +1,12 @@
+// expect-error: 9:29: mismatched types: `let d` expects `Dict<str, i32>`, found `()`
+// expect-error: 10:23: mismatched types: `let s` expects `Set<i32>`, found `()`
+// expect-error: help: `{}` is an empty block, not an empty `Dict`: write `Dict::new()`
+// expect-error: help: `{}` is an empty block, not an empty `Set`: write `Set::new()`
+
+// `{}` is always an empty block, whatever the slot: the help says
+// what makes an empty `Dict` or `Set`.
+fn main() {
+    let d: Dict<str, i32> = {};
+    let s: Set<i32> = { };
+    println(d.len() + s.len());
+}

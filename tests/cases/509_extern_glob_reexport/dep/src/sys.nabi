@@ -1,0 +1,5 @@
+//! The bindings.
+
+extern "C" {
+    pub fn abs(x: i32) -> i32;
+}

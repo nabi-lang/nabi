@@ -562,6 +562,18 @@ impl<'a> LowerCtx<'a> {
         self.ty_text(ty, false)
     }
 
+    /// `ty` for a diagnostic: a sum one plain alias names, by that alias
+    /// (`Event`, not its members).
+    pub(crate) fn ty_shown(&self, ty: &HirTy) -> String {
+        let mut named = (self.env.names.sum_aliases.iter())
+            .filter(|(t, _)| t == ty)
+            .map(|(_, n)| n);
+        match named.next() {
+            Some(n) if named.all(|m| m == n) => self.env.names.visible_path(n).to_owned(),
+            _ => self.ty_name(ty),
+        }
+    }
+
     /// `ty` as source that names it from any module: library types by
     /// their full path (`core::io::IoError`, not `IoError`), for
     /// generated items compiled in a scope that may not import them.

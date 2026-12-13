@@ -16,7 +16,7 @@ use core::future::IntoFuture;
 use core::io::{IoError, IoErrorKind};
 use core::marker::hand_over;
 use core::task::Task;
-use core::time::Duration;
+use core::time::{Duration, Instant};
 
 /// Identifies a thread for its lifetime (its runtime worker id).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -299,6 +299,20 @@ pub fn yield_now() {
 /// Block the calling thread for `dur`.
 pub fn sleep(dur: Duration) {
     unsafe { nabi_thread_sleep_ns(dur.as_ns()) };
+}
+
+/// Block the calling thread until `deadline` on the monotonic clock;
+/// returns at once when it has passed. Steps to fixed deadlines
+/// (`next = next + period`) keep a loop's period from drifting.
+pub fn sleep_until(deadline: Instant) {
+    loop {
+        // The OS may wake the thread early: sleep again for the rest.
+        let left = deadline.duration_since(Instant::now()).as_ns();
+        if left <= 0 {
+            return;
+        }
+        unsafe { nabi_thread_sleep_ns(left) };
+    }
 }
 
 extern "nabi" {
