@@ -7,7 +7,8 @@
 
 // `pub use m::*` re-exports the `pub` functions of m's `extern` blocks
 // along with its other items, through a second glob and from a
-// dependency too.
+// dependency too. `labs` takes C `long`: 32 bits on Windows, ILP32 and
+// wasm32, so the binding says `c_long`, not `i64`.
 mod sys;
 
 mod api {

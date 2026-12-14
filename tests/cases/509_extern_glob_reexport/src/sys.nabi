@@ -1,5 +1,5 @@
 extern "C" {
     pub fn abs(x: i32) -> i32;
-    pub fn labs(x: i64) -> i64;
+    pub fn labs(x: c_long) -> c_long;
 }
 pub fn twice(x: i32) -> i32 { x * 2 }
