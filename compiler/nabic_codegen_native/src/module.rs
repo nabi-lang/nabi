@@ -56,6 +56,8 @@ pub fn compile(
     let in_unit = |f: FunctionId| unit.is_none_or(|a| a.core.defines(a.u, f));
     let shared = |f: FunctionId| unit.is_some_and(|a| a.core.shared.contains(&f));
     let renamed = unit.map_or_default(|a| a.core.renamed.clone());
+    let copy_of_prebuilt =
+        |f: &nabic_mir::MirFunction| module.link.lib.is_none() && module.link.in_prebuilt(f.path());
     let view: Vec<&nabic_mir::MirFunction> = unit.map_or_else(
         || module.functions.iter().collect(),
         |a| a.core.view(module, a.u),
@@ -184,16 +186,20 @@ pub fn compile(
             }
             Some(a) => {
                 name = units::body_symbol(f, &pkgs, renamed.contains(&f.id));
+                // A prebuilt dependency's copy: the dependency's own
+                // object defines (and exports) the export name.
                 let entry = f
                     .facts
                     .export_name
                     .clone()
+                    .filter(|_| !copy_of_prebuilt(f))
                     .unwrap_or_else(|| format!("{name}.c"))
                     + &at(&a);
                 c_entry = Some(obj.sym(&entry));
                 if in_unit(f.id) {
                     // Another unit may take its address.
-                    let global = f.facts.export_name.is_some() || shared(f.id);
+                    let global =
+                        (f.facts.export_name.is_some() && !copy_of_prebuilt(f)) || shared(f.id);
                     c_entries.push((f.id, a, global, f.span));
                 }
             }
@@ -421,7 +427,7 @@ pub fn compile(
         let wasm_export = wasm
             && view
                 .iter()
-                .any(|f| f.id == *id && f.facts.export_name.is_some());
+                .any(|f| f.id == *id && f.facts.export_name.is_some() && !copy_of_prebuilt(f));
         // No `setjmp` without a C library: a panic there aborts.
         let on_panic = view
             .iter()

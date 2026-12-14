@@ -264,6 +264,66 @@ fn js_glue_modules() {
     );
 }
 
+/// A dependency's `#[export_name]` function: the program has it once,
+/// under its name, though it compiles its own copy of the dependency's
+/// code (a link error on every target before). On wasm32 it is an
+/// export JS can call.
+#[test]
+fn dependency_export_name() {
+    let root = scratch("depexport");
+    let home = root.join("home");
+    let app = root.join("app");
+    let dep = root.join("dep");
+    write(
+        &dep.join("nabi.nabion"),
+        "Package {\n    name: \"dep\",\n    version: \"0.1.0\",\n}\n",
+    );
+    write(
+        &dep.join("src/lib.nabi"),
+        "#[export_name(\"dep_next\")]\nextern \"C\" fn next(x: u32) -> u32 { x + 1 }\n\n\
+         pub fn twice(x: u32) -> u32 { next(next(x)) }\n",
+    );
+    write(
+        &app.join("nabi.nabion"),
+        "Package {\n    name: \"app\",\n    deps: { \"dep\": Dep::path(\"../dep\") },\n}\n",
+    );
+    write(
+        &app.join("src/main.nabi"),
+        "extern \"C\" { fn dep_next(x: u32) -> u32; }\n\n\
+         fn main() {\n    println(f\"{dep::twice(1)} {unsafe { dep_next(5) }}\");\n}\n",
+    );
+    assert_eq!(ok(&nabi(&home, &app, &["run", "-q"])), "3 6\n");
+    let host = Path::new(NABI)
+        .parent()
+        .unwrap()
+        .join("../lib/nabi/targets/wasm32-unknown-unknown");
+    if !host.is_dir() {
+        eprintln!("skipped wasm32: no {} (targets/build.sh)", host.display());
+        return;
+    }
+    let wasm = ["--target", "wasm32-unknown-unknown"];
+    ok(&nabi(&home, &app, &[&["build", "-q"][..], &wasm].concat()));
+    let module = app.join("target/wasm32-unknown-unknown/debug/app.wasm");
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped running: no node");
+        return;
+    }
+    assert_eq!(
+        ok(&nabi(&home, &app, &[&["run", "-q"][..], &wasm].concat())),
+        "3 6\n"
+    );
+    let out = Command::new("node")
+        .arg("-e")
+        .arg(
+            "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));\
+             console.log(WebAssembly.Module.exports(m).filter((e) => e.name === 'dep_next').length);",
+        )
+        .arg(&module)
+        .output()
+        .unwrap();
+    assert_eq!(text(&out.stdout), "1\n", "{}", text(&out.stderr));
+}
+
 /// `target:` on `c` blocks and `native` entries: a build takes the ones
 /// its target matches; the others are never compiled or looked for.
 #[test]
