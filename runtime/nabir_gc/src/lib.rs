@@ -1412,7 +1412,10 @@ mod tests {
                 frame(true);
                 *roots.1 = alloc(BUF, 8, USER_TYPE_BASE + 1) as usize;
                 frame_end(u64::MAX, u64::MAX);
+                // Under the world lock: the marker thread may be running.
+                world::lock();
                 peak = peak.max(heap().old_bytes);
+                world::unlock();
             }
             *top = ptr::null_mut();
         }

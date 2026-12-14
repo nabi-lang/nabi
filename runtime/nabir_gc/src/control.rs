@@ -57,8 +57,9 @@ pub fn collect_young_within(ns: u64) -> bool {
     let h = heap();
     configure(h);
     let young = young_bytes() + h.live_bytes.saturating_sub(h.old_bytes);
-    let (full, stw) = due(h);
-    let ok = !h.marking && !stw && predict_minor(h, young) <= ns;
+    let marking = h.marking;
+    let (full, stw) = due();
+    let ok = !marking && !stw && predict_minor(heap(), young) <= ns;
     if ok {
         collect_due(full);
     }
@@ -69,9 +70,10 @@ pub fn collect_young_within(ns: u64) -> bool {
 /// Whether the next collection should be full, and whether that would
 /// stop the world for the whole mark. Minor collections on request
 /// must not skip the full ones: old garbage (large objects above all)
-/// would pile up without bound.
-fn due(h: &Heap) -> (bool, bool) {
-    let full = full_due(h);
+/// would pile up without bound. Takes no `&Heap`: `wants_concurrent`
+/// reborrows the heap.
+fn due() -> (bool, bool) {
+    let full = full_due(heap());
     (full, full && !wants_concurrent())
 }
 
@@ -232,8 +234,8 @@ pub fn frame_end(idle_ns: u64, alloc: u64) -> u32 {
     let room = h.next_gc.saturating_sub(h.old_bytes);
     let mut done = 0;
     if !h.marking && young.saturating_add(alloc as usize) > room {
-        let (full, stw) = due(h);
-        let fits = !stw && now_ns().saturating_add(predict_minor(h, young)) <= deadline;
+        let (full, stw) = due();
+        let fits = !stw && now_ns().saturating_add(predict_minor(heap(), young)) <= deadline;
         if fits || young >= room {
             collect_due(full);
             done = FRAME_COLLECTED | if fits { 0 } else { FRAME_FORCED };
