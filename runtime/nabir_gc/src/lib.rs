@@ -721,8 +721,7 @@ mod tests {
     fn collect_frees_unreachable_and_keeps_traced_children() {
         // ScanTable: total 32, version 1, one STRONG_REF at offset 16.
         static TABLE: [u32; 4] = [32, 1 | (1 << 16), 16, STRONG_REF];
-        nabir_common::tls::thread_init();
-        world::attach_current();
+        let _attached = Attached::new();
         register_type(USER_TYPE_BASE, TABLE.as_ptr().cast());
         collect();
         let base = live_bytes();
@@ -783,8 +782,45 @@ mod tests {
         parallel_mark_keeps_every_object();
         mutators_keep_graphs_through_parallel_concurrent_marks();
         mutators_keep_graphs_through_concurrent_evacuation();
-        // A thread that ends attached would stall every later stop.
-        world::detach();
+    }
+
+    /// The calling thread, attached to the world until this drops, even
+    /// when a test panics: a thread that ends attached would stall every
+    /// later stop, and its record (its TLS, its shadow stack) would be
+    /// read after the thread is gone by the marker finishing a mark the
+    /// test left running.
+    struct Attached;
+
+    impl Attached {
+        fn new() -> Self {
+            nabir_common::tls::thread_init();
+            world::attach_current();
+            Self
+        }
+    }
+
+    impl Drop for Attached {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                // SAFETY: this thread's own slot; the frames it points
+                // at are unwound.
+                unsafe { *nabir_common::tls::shadow_stack_top() = ptr::null_mut() };
+                // A panic under the world lock leaves it held for good:
+                // no stop reads the record then, and detaching would
+                // deadlock.
+                world::enter_native();
+                let t0 = std::time::Instant::now();
+                while !world::try_lock() {
+                    if t0.elapsed().as_secs() >= 5 {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                world::unlock();
+                world::leave_native();
+            }
+            world::detach();
+        }
     }
 
     /// A graph wide enough to mark in parallel (the stress threshold):
@@ -870,8 +906,7 @@ mod tests {
     /// the mismatches.
     #[allow(clippy::many_single_char_names)]
     fn churn_graph(seed: usize, rounds: usize, slots: usize) -> usize {
-        nabir_common::tls::thread_init();
-        world::attach_current();
+        let _attached = Attached::new();
         let mut bad = 0;
         // A chain holds exactly its shadow's values, in order.
         let whole = |head: usize, want: &VecDeque<usize>| {
@@ -1021,7 +1056,6 @@ mod tests {
             bad += check(buf, &shadow) + stashed(stash);
             *top = ptr::null_mut();
         }
-        world::detach();
         bad
     }
 
@@ -1078,6 +1112,7 @@ mod tests {
         h.concurrent = Concurrent::Always;
         world::unlock();
         collect();
+        let phases = parallel::CONCURRENT_PHASES.load(Ordering::Relaxed);
         let done = std::sync::Arc::new(AtomicUsize::new(0));
         // Every thread starts before the collections below.
         #[allow(clippy::needless_collect)]
@@ -1112,8 +1147,29 @@ mod tests {
         let bad: usize = hs.into_iter().map(|h| h.join().unwrap()).sum();
         world::leave_native();
         assert_eq!(bad, 0, "chains broken");
+        // The threads' assists and forced finishes may have taken every
+        // mark from the marker before it shared one (a slow scheduler:
+        // TSan, few cores). With them gone nothing takes the mark lock
+        // from it: mark on until a concurrent phase has run.
+        let t0 = std::time::Instant::now();
+        while parallel::worker_count() > 0
+            && parallel::CONCURRENT_PHASES.load(Ordering::Relaxed) == phases
+            && t0.elapsed().as_secs() < 60
+        {
+            world::lock();
+            if !heap().marking {
+                collect_locked(true, true);
+            }
+            world::unlock();
+            world::enter_native();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            world::leave_native();
+        }
         if parallel::worker_count() > 0 {
-            assert!(parallel::CONCURRENT_PHASES.load(Ordering::Relaxed) > 0);
+            assert!(
+                parallel::CONCURRENT_PHASES.load(Ordering::Relaxed) > phases,
+                "no concurrent parallel phase"
+            );
         }
         for i in 0..ballast {
             let a = word(keep, 16 + 8 * i) as *mut u8;
