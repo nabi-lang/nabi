@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.3 (2026-12-14)
+
+<!-- begin summary -->
+Summary: Packages for more than one target: per-target native and C entries, bindgen that merges targets into `#[cfg]` items, js glue for wasm packages, and steadier frame-paced GC pauses.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `target:` on `native` entries and lists of `c` blocks, so one manifest serves every target (#347)
+- `nabi bindgen --target a,b,c` writes one bindings file for several targets, with what differs under `#[cfg(..)]` (#349)
+- wasm32 packages can ship js glue modules that `nabi.mjs` loads with the program (#348)
+- Frame-paced minor pauses are shorter and steadier: p99 under 1 ms in `pause/frame-goal` (#350)
+<!-- end highlights -->
+
+### Added
+
+- `nabi bindgen --target a,b,c` merges the targets' bindings into one file, what differs under `#[cfg(..)]`; `--merge` merges files written one target at a time (#349)
+- `target:` on `native` entries (`Dep::native`, `Dep::system`, `Dep::framework`); a build takes only the entries its target matches, the lock keeps them all (#347)
+- `c` may be a list of blocks, each with an optional `target:`; a build joins the blocks its target matches (#347)
+- Package js glue modules for wasm32-unknown-unknown (js: { modules } in nabi.nabion, load(wasm, { glue }) in nabi.mjs) (#348)
+
+### Changed
+
+- The `nabi bindgen --c-shim` file's first line names its target (#349)
+- Minor collections find dirty large objects through the remembered set instead of reading every large object's cards, and unmap dead large objects after the pause (#350)
+- The pause goal (`gc::set_pause_goal`, `gc::Frame`) sizes the young generation from timed fixed and per-byte costs that follow the slower recent collections, so `Frame::new(1.0)` keeps p99 under 1 ms in `pause/frame-goal` (#350)
+
+### Fixed
+
+- A dependency's #[export_name] function no longer fails the program's link with a duplicate symbol (#351)
+
+<!-- silent: #346 #353 #352 #354 -->
+
 ## 0.2.2 (2026-12-13)
 
 <!-- begin summary -->
