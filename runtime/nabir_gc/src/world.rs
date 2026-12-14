@@ -265,6 +265,12 @@ pub fn may_stop(what: &[u8]) {
     let _ = what;
 }
 
+/// Tests: take the world lock if it is free, cooperating with nothing.
+#[cfg(test)]
+pub fn try_lock() -> bool {
+    WORLD.lock.try_lock()
+}
+
 /// Release the world lock.
 pub fn unlock() {
     WORLD.lock.unlock();
