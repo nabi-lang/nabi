@@ -13,12 +13,42 @@
 // served by tasks on the pool. Each server task holds its echo until all
 // clients are accepted, so every connection is open at once whatever the
 // scheduling.
+//
+// The corpus runs in parallel, and a busy Windows machine can run out of
+// ephemeral ports (a closed connection holds its port in TIME_WAIT for
+// minutes); a connect then fails with WSAENOBUFS or WSAEADDRINUSE. The clients wait that out, and
+// the server closes first so this case leaves its TIME_WAIT entries on
+// the listener's port, not on 80 ephemeral ones.
 use std::net::{TcpListener, TcpStream, UdpSocket, SocketAddr};
 use std::net;
 use core::io::{IoError, IoErrorKind};
 
 fn text(buf: List<u8>, n: usize) -> str {
     return try! str::from_utf8(buf[0:n]);
+}
+
+// WSAENOBUFS, WSAEADDRINUSE: no ephemeral port free for the connect.
+#[cfg(target_os = "windows")]
+fn short_of_ports(e: IoError) -> bool {
+    if let c: i32 = e.os_code() { return c == 10055 || c == 10048; }
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+fn short_of_ports(_e: IoError) -> bool { false }
+
+// Connect, retrying every 50 ms for up to 10 s while no port is free.
+async fn connect_retry(addr: SocketAddr) throws (IoError) -> TcpStream {
+    let tries = 0;
+    loop {
+        let s = try await TcpStream::connect_async(addr) catch e {
+            if tries == 200 || !short_of_ports(e) { throw e; }
+            tries = tries + 1;
+            await task::sleep(Duration::ms(50));
+            continue;
+        };
+        return s;
+    }
 }
 
 let any: SocketAddr = try! "127.0.0.1:0".parse::<SocketAddr>();
@@ -104,7 +134,7 @@ let server = task::spawn(async {
             using g = peak.lock() { if now > g.get() { g.set(now); } }
             let rb = List::filled(64, 0u8);
             let rounds = 0;
-            while true {
+            while rounds < 5 {
                 let k = try! await c.read_async(rb);
                 if k == 0 { break; }
                 let part: List<u8> = List::new();
@@ -129,7 +159,7 @@ let k = 0;
 while k < clients {
     let me = k;
     tasks.push(task::spawn(async {
-        let s = try! await TcpStream::connect_async(addr);
+        let s = try! await connect_retry(addr);
         let ok = true;
         let cb = List::filled(64, 0u8);
         let r = 0;
@@ -141,6 +171,8 @@ while k < clients {
             await task::sleep(Duration::ms(2));
             r = r + 1;
         }
+        // The server closes first: end of stream.
+        if (try! await s.read_async(cb)) != 0 { ok = false; }
         try! s.close();
         ok
     }));
