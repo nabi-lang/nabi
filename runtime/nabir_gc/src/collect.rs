@@ -180,8 +180,8 @@ impl Pause {
         }
         record(h, kind, self.t0, dt, ttsp);
         if matches!(kind, Kind::Minor) {
-            note_minor(h, self.young, dt - ttsp, h.minor_sweep_ns);
-            h.minor_sweep_ns = 0;
+            note_minor(h, self.young, dt - ttsp, h.minor_young_ns);
+            h.minor_young_ns = 0;
         }
         h.region_room = 0;
         let how = match kind {
@@ -194,6 +194,7 @@ impl Pause {
         // Only now: the marker's lazy sweep appends to the claim lists.
         concurrent::unlock_mark();
         world::resume();
+        free_dead_los();
     }
 }
 
@@ -239,10 +240,23 @@ pub(crate) fn mark_sweep(full: bool) {
     // safepoint): every thread's chunk joins the retired ones.
     world::for_each_wb_log(retire_log);
     let log = LOG_FULL.swap(ptr::null_mut(), Ordering::Acquire);
-    if !full {
-        for_each_logged(log, |o| scan_children(&mut Main, o));
+    if full {
+        heap().los_cards_all = false;
+    } else {
+        check_cards();
+        // A logged LOS object: its dirty cards only.
+        for_each_logged(log, |o| {
+            // SAFETY: logged objects are live.
+            if unsafe { (*header(o)).gc_flags.load(Ordering::Relaxed) } & FLAG_LARGE != 0 {
+                scan_cards(o);
+            } else {
+                scan_children(&mut Main, o);
+            }
+        });
         scan_dirty_cards();
     }
+    // What follows grows with the young objects.
+    let t = now_ns();
     parallel::drain_parallel();
     if full && crate::modules::late() {
         parallel::drain_parallel();
@@ -261,10 +275,8 @@ pub(crate) fn mark_sweep(full: bool) {
         });
     }
     free_logs(log);
-    let t = now_ns();
-    let survived = sweep_blocks(full);
-    heap().minor_sweep_ns = now_ns().saturating_sub(t);
-    let survived = survived + sweep_los(full, false);
+    let survived = sweep_blocks(full) + sweep_los(full, false);
+    heap().minor_young_ns = now_ns().saturating_sub(t);
     lap(Phase::Sweep);
     if mark().evacuating {
         if select_candidates() {
@@ -301,29 +313,49 @@ pub(crate) fn mark_sweep(full: bool) {
     }
 }
 
-/// Minor collection: queue the referents in the dirty cards of every
-/// carded (old LOS) object, cleaning the cards (every survivor of this
-/// collection is old, so no old -> young reference outlives it). Of the
-/// old objects that end the list ([`LosOld`]) only those that may hold
-/// references.
+/// Minor collection, after a concurrent mark: queue the referents in
+/// the dirty cards of every carded (old LOS) object, cleaning the cards
+/// (every survivor of this collection is old, so no old -> young
+/// reference outlives it). Otherwise the logged ones are all there is:
+/// an old LOS object is `UNLOGGED` too, so the first store into it
+/// since the last minor collection logs it before dirtying a card.
 pub(crate) fn scan_dirty_cards() {
     let h = heap();
-    let stop = if h.los_old.ok {
-        h.los_old.head
-    } else {
-        ptr::null_mut()
-    };
+    if !core::mem::take(&mut h.los_cards_all) {
+        return;
+    }
     // SAFETY: walks the LOS list.
     unsafe {
         let mut o = h.los;
-        while !o.is_null() && o != stop {
+        while !o.is_null() {
             scan_cards(o);
             o = (*prefix(o)).next;
         }
     }
-    if !stop.is_null() {
-        for &o in h.los_old.refs() {
-            scan_cards(o as *mut u8);
+}
+
+/// `NABIR_GC_STRESS` or a debug runtime: before a minor collection
+/// scans the cards, check that every carded object with a dirty card was
+/// logged (or that all are walked).
+fn check_cards() {
+    let h = heap();
+    if (h.stress == 0 && !cfg!(debug_assertions)) || h.los_cards_all {
+        return;
+    }
+    // SAFETY: walks the LOS list; each card table covers its object.
+    unsafe {
+        let mut o = h.los;
+        while !o.is_null() {
+            let p = prefix(o);
+            let f = (*header(o)).gc_flags.load(Ordering::Relaxed);
+            if f & (FLAG_CARDED | FLAG_UNLOGGED) == FLAG_CARDED | FLAG_UNLOGGED
+                && core::slice::from_raw_parts((*p).cards, (*p).size.div_ceil(CARD_SIZE))
+                    .iter()
+                    .any(|&c| c != 0)
+            {
+                nabir_common::fatal(b"fatal error: a dirty card on an unlogged large object");
+            }
+            o = (*p).next;
         }
     }
 }
@@ -346,18 +378,25 @@ fn scan_cards(o: *mut u8) {
                 c += 8;
                 continue;
             }
-            if *cards.add(c) != 0 {
-                *cards.add(c) = 0;
-                scan_range(&mut Main, o, c * CARD_SIZE, (c + 1) * CARD_SIZE);
+            if *cards.add(c) == 0 {
+                c += 1;
+                continue;
             }
-            c += 1;
+            // A run of dirty cards at once: an element across two of
+            // them is visited once.
+            let from = c;
+            while c < n && *cards.add(c) != 0 {
+                *cards.add(c) = 0;
+                c += 1;
+            }
+            scan_range(&mut Main, o, from * CARD_SIZE, c * CARD_SIZE);
         }
     }
 }
 
 /// After marking: whether `obj` lives on (it was marked); a survivor's
-/// mark is cleared and it becomes old (`STICKY | UNLOGGED`, or
-/// `STICKY | CARDED` for a LOS object).
+/// mark is cleared and it becomes old (`STICKY | UNLOGGED`, and
+/// `CARDED` too for a LOS object).
 pub(crate) fn survives(obj: *mut u8) -> bool {
     // SAFETY: `obj` is an object header; the world is stopped, or the
     // lazy sweep owns its block (mutators may pin it or log it meanwhile:
@@ -376,7 +415,7 @@ pub(crate) fn survives(obj: *mut u8) -> bool {
                 | FLAG_SATB
                 | FLAG_SCANNED);
             Some(if large {
-                f | FLAG_STICKY | FLAG_CARDED
+                f | FLAG_STICKY | FLAG_UNLOGGED | FLAG_CARDED
             } else {
                 f | FLAG_STICKY | FLAG_UNLOGGED
             })

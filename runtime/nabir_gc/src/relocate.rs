@@ -630,7 +630,13 @@ pub(crate) fn finish() {
     // minor collection) and the dirty cards.
     world::for_each_wb_log(retire_log);
     let log = LOG_FULL.load(Ordering::Acquire);
-    for_each_logged(log, heal_object);
+    // A logged LOS object's stores are in its dirty cards.
+    for_each_logged(log, |o| {
+        // SAFETY: logged objects are live.
+        if unsafe { (*header(o)).gc_flags.load(Ordering::Relaxed) } & FLAG_LARGE == 0 {
+            heal_object(o);
+        }
+    });
     heal_cards();
     heal_young();
     let moved = RUN.moved.load(Ordering::Relaxed);

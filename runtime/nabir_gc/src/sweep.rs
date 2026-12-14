@@ -404,17 +404,8 @@ pub(crate) fn sweep_los(full: bool, concurrent: bool) -> usize {
             } else {
                 *link = (*p).next;
                 h.los_count -= 1;
-                if (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_WIPE != 0 {
-                    wipe(o);
-                    #[cfg(test)]
-                    tests::WIPED.fetch_add(1, Ordering::Relaxed);
-                }
-                let (base, total) = (o.sub((*p).offset), los_total(&*p));
-                if total >= LOS_MAP_MIN {
-                    sys::unmap(base, total);
-                } else {
-                    sys::free_aligned(base);
-                }
+                (*p).next = h.los_dead;
+                h.los_dead = o;
                 false
             };
             if kept {
@@ -437,6 +428,32 @@ pub(crate) fn sweep_los(full: bool, concurrent: bool) -> usize {
     h.los_old.seal(head, from);
     h.los_old.ok &= !lost;
     live
+}
+
+/// After a pause, with the world lock held: free the LOS objects its
+/// sweep unlinked. Mutators run meanwhile: unmapping takes a while.
+pub(crate) fn free_dead_los() {
+    let mut o = core::mem::replace(&mut heap().los_dead, ptr::null_mut());
+    // SAFETY: unreachable objects, unlinked from the LOS list; each is
+    // read before its memory goes.
+    unsafe {
+        while !o.is_null() {
+            let p = prefix(o);
+            let next = (*p).next;
+            if (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_WIPE != 0 {
+                wipe(o);
+                #[cfg(test)]
+                tests::WIPED.fetch_add(1, Ordering::Relaxed);
+            }
+            let (base, total) = (o.sub((*p).offset), los_total(&*p));
+            if total >= LOS_MAP_MIN {
+                sys::unmap(base, total);
+            } else {
+                sys::free_aligned(base);
+            }
+            o = next;
+        }
+    }
 }
 
 /// After a full collection: give the pages of the free blocks beyond

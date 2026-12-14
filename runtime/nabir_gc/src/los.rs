@@ -4,16 +4,16 @@
 //! collection as old ones (`STICKY`), which only a full sweep or a
 //! migration frees. So after each sweep the list ends in a run of old
 //! objects, from [`LosOld::head`] on. A minor collection walks only the
-//! objects in front of it; for the rest it reads two arrays: the old
-//! objects sorted (the lookup index, [`build_index`]) and those that may
-//! hold references (their dirty cards, [`scan_dirty_cards`]).
+//! objects in front of it; for the rest it reads the old objects sorted
+//! (the lookup index, [`build_index`]). Their dirty cards it finds
+//! through the remembered set ([`scan_dirty_cards`]).
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
 
 /// The run of old objects that ends the LOS list.
 pub(crate) struct LosOld {
-    /// The arrays hold exactly the list from `head` on (none: walk the
+    /// The array holds exactly the list from `head` on (none: walk the
     /// whole list).
     pub(crate) ok: bool,
     /// The first object of the run (null: none).
@@ -21,9 +21,6 @@ pub(crate) struct LosOld {
     sorted: *mut usize,
     len: usize,
     cap: usize,
-    refs: *mut usize,
-    refs_len: usize,
-    refs_cap: usize,
 }
 
 impl LosOld {
@@ -33,9 +30,6 @@ impl LosOld {
         sorted: ptr::null_mut(),
         len: 0,
         cap: 0,
-        refs: ptr::null_mut(),
-        refs_len: 0,
-        refs_cap: 0,
     };
 
     /// Old objects in address order.
@@ -47,15 +41,6 @@ impl LosOld {
         unsafe { core::slice::from_raw_parts(self.sorted, self.len) }
     }
 
-    /// Old objects whose cards may hold references.
-    pub(crate) const fn refs(&self) -> &[usize] {
-        if self.refs_len == 0 {
-            return &[];
-        }
-        // SAFETY: `refs_len` entries written by `push`.
-        unsafe { core::slice::from_raw_parts(self.refs, self.refs_len) }
-    }
-
     pub(crate) const fn len(&self) -> usize {
         self.len
     }
@@ -63,21 +48,12 @@ impl LosOld {
     /// Forget every object (a sweep that walks the whole list refills).
     pub(crate) const fn clear(&mut self) {
         self.len = 0;
-        self.refs_len = 0;
         self.head = ptr::null_mut();
     }
 
     /// Add the old object `o`, out of order until [`Self::seal`].
     pub(crate) fn push(&mut self, o: *mut u8) {
         mark::append(&mut self.sorted, &mut self.len, &mut self.cap, o as usize);
-        if holds_refs(o) {
-            mark::append(
-                &mut self.refs,
-                &mut self.refs_len,
-                &mut self.refs_cap,
-                o as usize,
-            );
-        }
     }
 
     /// After a sweep: the run starts at `head`; the entries pushed since
@@ -120,21 +96,4 @@ impl LosOld {
             libc::free(tmp.cast());
         }
     }
-}
-
-/// Whether the LOS object `o` may hold references ([`for_each_ref`]
-/// finds some). A user type not registered yet counts as one that may.
-fn holds_refs(o: *mut u8) -> bool {
-    // SAFETY: `o` is a live LOS object.
-    let id = unsafe { (*header(o)).type_id };
-    if id == SCAN_WORDS_TYPE_ID {
-        return true;
-    }
-    let t = scan_table(id);
-    if t.is_null() {
-        return id >= USER_TYPE_BASE;
-    }
-    // SAFETY: a registered table: its head word follows the size.
-    let head = unsafe { t.add(4).cast::<u32>().read_unaligned() };
-    head >> 16 != 0
 }
