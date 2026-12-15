@@ -36,21 +36,25 @@ fn main() {
     println(f"counters {c.pauses > c0.pauses && c.pause_total_ns >= c0.pause_total_ns + p.ns && c.pause_max_ns >= p.ns}");
     println(f"last pause {p.number == c.pauses - 1 && p.kind == gc::PauseKind::Full && p.ttsp_ns <= p.ns && last.len() <= gc::PAUSES_KEPT}");
 
+    // Each frame must report the pauses from its `begin` to its `end`.
+    // Compare per frame: a concurrent collector can also pause between
+    // frames, and the prints below allocate.
     let frame = gc::Frame::new(1.0);
-    let start = gc::counters();
-    let (frames, pauses, bytes) = (0, 0u64, true);
+    let (frames, seen, exact, bytes) = (0, 0u64, true, true);
     for f in 0..60 {
+        let before = gc::counters().pauses;
         frame.begin();
         let junk: List<str> = [];
         for i in 0..2000 { junk.push(f"particle {f} {i}"); }
         let g = frame.end(4.0);
+        if g.pauses > gc::counters().pauses - before { exact = false; }
+        seen += g.pauses;
         frames += 1;
-        pauses += g.pauses;
         if g.allocated < 2000 * 16 || g.max_pause_ns * g.pauses < g.pause_ns { bytes = false; }
     }
     gc::set_pause_goal(0.0);
     println(f"frames {frames} {bytes}");
-    println(f"frame pauses {pauses == gc::counters().pauses - start.pauses}");
+    println(f"frame pauses {exact && seen > 0}");
     let y = gc::counters();
     println(f"young {y.young_room > 0}");
     let sum: i64 = 0;
