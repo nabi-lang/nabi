@@ -640,6 +640,13 @@ fn run_check(src: &str) -> Outcome {
     // SAFETY: getrlimit / setrlimit are async-signal-safe.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+            // Its crashes are found by signature; a core is only for the
+            // harness's own (the nightly fuzz job keeps those).
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            libc::setrlimit(libc::RLIMIT_CORE, &raw const none);
             let mut r: libc::rlimit = std::mem::zeroed();
             if libc::getrlimit(libc::RLIMIT_CPU, &raw mut r) == 0 {
                 r.rlim_cur = CHECK_CPU_SECS.min(r.rlim_max);
