@@ -16,6 +16,12 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 filter = "binary_id(nabic::main) & test(=cli::deps::check_library_compiles_every_body)"
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# Checks the whole library five times with a debug nabic, by thread
+# count: under a minute on a Mac, several on a loaded windows-x64 runner.
+[[profile.default.overrides]]
+filter = "binary_id(nabic::main) & test(=cli::incremental::jobs_check_the_library_the_same)"
+slow-timeout = { period = "60s", terminate-after = 15 }
+
 # nabi's tests run the nabicc and nabils beside it, binaries of packages
 # with no integration tests, which the archive leaves out: check builds
 # them first. One suffix of each exists on a host.

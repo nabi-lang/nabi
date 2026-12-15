@@ -1450,14 +1450,68 @@ fn files_below(at: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-/// Any `NABI_JOBS` builds what one thread builds: the library checked
-/// whole with errors in generic bodies, and corpus programs at `-O2`
-/// with their MIR and objects, give the same output, files and
-/// incremental store, cold and then warm.
+/// Any `NABI_JOBS` builds what one thread builds: `args` on `src` give
+/// the same output, files and incremental store, cold and then warm.
+fn jobs_agree(dir: &Path, src: &Path, args: &[&str]) {
+    // (exit code, stdout, stderr) cold and then warm, and the files
+    // after each, with one thread.
+    let mut serial = None;
+    // The first build may make the toolchain's library stage, which
+    // later builds read instead of keeping their own parses. Its output
+    // is not compared, so it takes all the threads.
+    for (n, jobs) in ["4", "1", "4"].into_iter().enumerate() {
+        let at = dir.join(n.to_string());
+        let run = || {
+            let out = Command::new(NABIC)
+                .current_dir(dir)
+                .env("NABI_HOME", workspace())
+                .env("NABI_JOBS", jobs)
+                .env("NABI_INCREMENTAL", at.join("incremental"))
+                .env_remove("CLICOLOR_FORCE")
+                .args(args)
+                .arg(src)
+                .arg("--target-dir")
+                .arg(at.join("target"))
+                .output()
+                .unwrap();
+            // Paths into this run's directory read alike in each.
+            let here = at.display().to_string();
+            let stderr: Vec<String> = text(&out.stderr)
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("Finished"))
+                .map(|l| l.replace(&here, "<dir>"))
+                .collect();
+            (out.status.code(), text(&out.stdout), stderr)
+        };
+        let cold = run();
+        if n == 0 {
+            continue;
+        }
+        let cold_files = files_below(&at);
+        let warm = run();
+        let got = ([cold, warm], [cold_files, files_below(&at)]);
+        let Some((outs, files)) = &serial else {
+            serial = Some(got);
+            continue;
+        };
+        let what = format!("{} with NABI_JOBS={jobs}", src.display());
+        assert_eq!(*outs, got.0, "{what}");
+        for (a, b) in files.iter().zip(&got.1) {
+            let names =
+                |f: &[(PathBuf, Vec<u8>)]| f.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+            assert_eq!(names(a), names(b), "{what}");
+            for ((p, x), (_, y)) in a.iter().zip(b) {
+                assert!(x == y, "{} differs: {what}", p.display());
+            }
+        }
+    }
+}
+
+/// The library checked whole, with errors in generic bodies, checks
+/// the same with any `NABI_JOBS`.
 #[test]
-fn jobs_build_the_same() {
-    let dir = scratch("jobs");
-    let cases = workspace().join("tests/cases");
+fn jobs_check_the_library_the_same() {
+    let dir = scratch("jobs-library");
     put(
         dir.join("generic.nabi"),
         "fn add<T>(x: T) -> T {\n    x + x\n}\n\n\
@@ -1466,63 +1520,21 @@ fn jobs_build_the_same() {
          println(f\"{add(1)}\");\n",
     )
     .unwrap();
-    let mut runs: Vec<(PathBuf, &[&str])> =
-        vec![(dir.join("generic.nabi"), &["check", "--check-library"])];
-    runs.push((
-        cases.join("int_bigint_algorithms.nabi"),
+    jobs_agree(
+        &dir,
+        &dir.join("generic.nabi"),
+        &["check", "--check-library"],
+    );
+}
+
+/// A corpus program at `-O2` builds the same MIR and objects with any
+/// `NABI_JOBS`.
+#[test]
+fn jobs_build_the_same() {
+    let dir = scratch("jobs");
+    jobs_agree(
+        &dir,
+        &workspace().join("tests/cases/int_bigint_algorithms.nabi"),
         &["emit", "-O2", "--emit=mir,obj"],
-    ));
-    for (k, (src, args)) in runs.iter().enumerate() {
-        // (exit code, stdout, stderr) cold and then warm, and the files
-        // after each, with one thread.
-        let mut serial = None;
-        // The first build may make the toolchain's library stage, which
-        // later builds read instead of keeping their own parses.
-        for (n, jobs) in ["1", "1", "4"].into_iter().enumerate() {
-            let at = dir.join(format!("{k}-{n}"));
-            let run = || {
-                let out = Command::new(NABIC)
-                    .current_dir(&dir)
-                    .env("NABI_HOME", workspace())
-                    .env("NABI_JOBS", jobs)
-                    .env("NABI_INCREMENTAL", at.join("incremental"))
-                    .env_remove("CLICOLOR_FORCE")
-                    .args(*args)
-                    .arg(src)
-                    .arg("--target-dir")
-                    .arg(at.join("target"))
-                    .output()
-                    .unwrap();
-                // Paths into this run's directory read alike in each.
-                let here = at.display().to_string();
-                let stderr: Vec<String> = text(&out.stderr)
-                    .lines()
-                    .filter(|l| !l.trim_start().starts_with("Finished"))
-                    .map(|l| l.replace(&here, "<dir>"))
-                    .collect();
-                (out.status.code(), text(&out.stdout), stderr)
-            };
-            let cold = run();
-            if n == 0 {
-                continue;
-            }
-            let cold_files = files_below(&at);
-            let warm = run();
-            let got = ([cold, warm], [cold_files, files_below(&at)]);
-            let Some((outs, files)) = &serial else {
-                serial = Some(got);
-                continue;
-            };
-            let what = format!("{} with NABI_JOBS={jobs}", src.display());
-            assert_eq!(*outs, got.0, "{what}");
-            for (a, b) in files.iter().zip(&got.1) {
-                let names =
-                    |f: &[(PathBuf, Vec<u8>)]| f.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
-                assert_eq!(names(a), names(b), "{what}");
-                for ((p, x), (_, y)) in a.iter().zip(b) {
-                    assert!(x == y, "{} differs: {what}", p.display());
-                }
-            }
-        }
-    }
+    );
 }
