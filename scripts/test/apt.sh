@@ -13,8 +13,8 @@ parts=$(mktemp -d)
 trap 'rm -rf "$parts"' EXIT
 o=
 if [ -e /etc/apt/sources.list.d/ubuntu.sources ]; then
-	cp /etc/apt/sources.list.d/ubuntu.sources "$parts/"
-	o="-o Dir::Etc::SourceParts=$parts"
+    cp /etc/apt/sources.list.d/ubuntu.sources "$parts/"
+    o="-o Dir::Etc::SourceParts=$parts"
 fi
 # shellcheck disable=SC2086 # $o is empty or one option
 sudo apt-get $o update -q
