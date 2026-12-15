@@ -487,8 +487,7 @@ jobs:
           }
           t=$(command -v llvm-dwarfdump || image)
           if [ -z "$t" ]; then
-            sudo apt-get update -q
-            sudo apt-get install -yq --no-install-recommends llvm
+            scripts/test/apt.sh llvm
             t=$(image)
           fi
           "$t" --version
@@ -794,8 +793,7 @@ jobs:
           rustc -vV
       - name: Install wasm-opt
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends binaryen
+          scripts/test/apt.sh binaryen
           wasm-opt --version
           node --version
       - name: Lint with cargo clippy for wasm32-wasip1
