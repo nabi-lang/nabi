@@ -55,8 +55,12 @@ out=$(cd "$out" && pwd)
 
 # The image is named after its definition.
 tag=nabi-dist-linux:$(sha256sum scripts/dist/gnu.Containerfile | cut -c1-12)
-$engine image inspect "$tag" > /dev/null 2>&1 ||
-  $engine build -t "$tag" - < scripts/dist/gnu.Containerfile
+# shellcheck source=scripts/dist/image.sh
+. scripts/dist/image.sh
+if ! $engine image inspect "$tag" > /dev/null 2>&1; then
+  base=$(pull_image "$(sed -n 's|^ARG BASE=docker\.io/||p' scripts/dist/gnu.Containerfile)")
+  $engine build --build-arg "BASE=$base" -t "$tag" - < scripts/dist/gnu.Containerfile
+fi
 
 # NABI_DIST_PACKAGES: a directory goes in read-only (dist/native.sh).
 packages=${NABI_DIST_PACKAGES-}
@@ -98,9 +102,10 @@ $engine run --rm $user \
 # installed archive builds and runs them on Rocky Linux 9 (glibc 2.34),
 # with nothing else there.
 name=nabi-$(cat "$out/nabi-version")-$(uname -m)-unknown-linux-gnu
+check_image=$(pull_image rockylinux/rockylinux:9@sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f)
 # shellcheck disable=SC2086
 $engine run --rm $user -v "$out:/out:ro" -e HOME=/tmp \
-  docker.io/rockylinux/rockylinux:9@sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f \
+  "$check_image" \
   sh -euc '
     cd /tmp
     tar -xzf "/out/$1.tar.gz"

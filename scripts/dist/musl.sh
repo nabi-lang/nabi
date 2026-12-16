@@ -56,8 +56,12 @@ out=$(cd "$out" && pwd)
 
 # The image is named after its definition.
 tag=nabi-dist-musl:$(sha256sum scripts/dist/musl.Containerfile | cut -c1-12)
-$engine image inspect "$tag" > /dev/null 2>&1 ||
-  $engine build -t "$tag" - < scripts/dist/musl.Containerfile
+# shellcheck source=scripts/dist/image.sh
+. scripts/dist/image.sh
+if ! $engine image inspect "$tag" > /dev/null 2>&1; then
+  base=$(pull_image "$(sed -n 's|^ARG BASE=docker\.io/||p' scripts/dist/musl.Containerfile)")
+  $engine build --build-arg "BASE=$base" -t "$tag" - < scripts/dist/musl.Containerfile
+fi
 
 # NABI_DIST_PACKAGES: a directory goes in read-only (dist/native.sh).
 packages=${NABI_DIST_PACKAGES-}
@@ -98,9 +102,10 @@ $engine run --rm $user \
 # The installed static archive builds and runs a program in a bare
 # Alpine, with nothing else there.
 name=nabi-$(cat "$out/nabi-version")-$(uname -m)-unknown-linux-musl
+check_image=$(pull_image library/alpine:3.21@sha256:ee16d92f96db08d9d2d07da48555a27f3a69d8f0759021dbc601195ed0d2b5bd)
 # shellcheck disable=SC2086
 $engine run --rm $user -v "$out:/out:ro" -e HOME=/tmp \
-  docker.io/library/alpine:3.21@sha256:ee16d92f96db08d9d2d07da48555a27f3a69d8f0759021dbc601195ed0d2b5bd \
+  "$check_image" \
   sh -euc '
     cd /tmp
     tar -xzf "/out/$1.tar.gz"
