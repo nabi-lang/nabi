@@ -230,6 +230,8 @@ const SINK_CHUNK: usize = 4096;
 /// The packed words of no spec.
 const PLAIN_FLAGS: u64 = 32;
 const PLAIN_COUNTS: u64 = 0xFFFFFFFFFFFFFFFF;
+/// The precision half of the counts.
+const PREC_COUNTS: u64 = 0xFFFFFFFF00000000;
 /// `#` in the packed flags.
 const ALT_FLAG: u64 = 0x100000000000000;
 /// The packed flags a value's own `Display` takes: sign, type letter,
@@ -358,7 +360,7 @@ impl Formatter {
             try Debug::fmt(v, ref self);
             return;
         }
-        let g = Formatter { t: unsafe { nabi_fmt_new(16) }, flags: PLAIN_FLAGS + ALT_FLAG, counts: PLAIN_COUNTS, sink: none };
+        let g = Formatter { t: unsafe { nabi_fmt_new(16) }, flags: PLAIN_FLAGS + ALT_FLAG, counts: self.prec_only(), sink: none };
         try Debug::fmt(v, ref g);
         let text = label + g.finish();
         try self.write_str(if first { "\n    " } else { "    " });
@@ -368,7 +370,7 @@ impl Formatter {
 
     /// `debug_entry` of a map's `k: v`.
     pub(pkg) const fn debug_pair<K: Debug, V: Debug>(ref self, k: K, v: V, first: bool) throws (FmtError) {
-        let g = Formatter { t: unsafe { nabi_fmt_new(16) }, flags: PLAIN_FLAGS + (self.flags & ALT_FLAG), counts: PLAIN_COUNTS, sink: none };
+        let g = Formatter { t: unsafe { nabi_fmt_new(16) }, flags: PLAIN_FLAGS + (self.flags & ALT_FLAG), counts: self.prec_only(), sink: none };
         try Debug::fmt(k, ref g);
         try self.debug_entry(g.finish() + ": ", v, first, false)
     }
@@ -379,6 +381,9 @@ impl Formatter {
         if spaced && !empty && !self.alternate() { try self.write_str(" "); }
         try self.write_str(close)
     }
+
+    /// The counts with the precision only, for an entry of a group.
+    const fn prec_only(self) -> u64 { (self.counts & PREC_COUNTS) | (PLAIN_COUNTS & !PREC_COUNTS) }
 
     const fn byte(self, at: u64) -> char { (((self.flags >> at) & 0xFFu64) as u8) as char }
 }
@@ -468,10 +473,11 @@ pub(pkg) const fn fstr_display<T: Display>(t: str, v: T, flags: u64) -> str {
     f.t
 }
 
-/// `{v:?}` (`flags`: no spec but maybe `#`).
+/// `{v:?}` (`flags`: no spec but maybe `#`; `counts`: no width, maybe a
+/// precision, which each number inside takes).
 #[lang("fstr_debug_fn")]
-pub(pkg) const fn fstr_debug<T: Debug>(t: str, v: T, flags: u64) -> str {
-    let f = Formatter { t: t, flags: flags, counts: PLAIN_COUNTS, sink: none };
+pub(pkg) const fn fstr_debug<T: Debug>(t: str, v: T, flags: u64, counts: u64) -> str {
+    let f = Formatter { t: t, flags: flags, counts: counts, sink: none };
     try! Debug::fmt(v, ref f);
     f.t
 }
@@ -498,21 +504,22 @@ pub(pkg) const fn fstr_pack(spec: str, text_only: bool) -> (u64, u64) {
     }
 }
 
-/// A dynamic spec on a value with both: `?` picks the Debug, cut and
-/// padded as text; else its `Display` takes the precision, sign, type
-/// letter and grouping, and the width pads the text.
+/// A dynamic spec on a value with both: `?` picks the Debug, which takes
+/// the precision; else its `Display` takes the precision, sign, type
+/// letter and grouping. The width pads the text.
 #[lang("fstr_text_any_fn")]
 #[track_caller]
 pub(pkg) const fn fstr_text_any<T: Display + Debug>(t: str, v: T, spec: str) -> str {
     let (flags, counts) = fstr_pack(spec, false);
     let start = unsafe { nabi_fmt_len(t) };
     let debug = ((flags >> 48u64) & 0xFFu64) == 63u64;
-    if debug {
-        let out = fstr_debug(t, v, PLAIN_FLAGS | (flags & ALT_FLAG));
-        return unsafe { nabi_fmt_pad(out, flags, counts, start, start, 0u32) };
-    }
-    let hi = 0xFFFFFFFF00000000u64;
-    let out = fstr_num(t, v, PLAIN_FLAGS | (flags & OWN_FLAGS), (counts & hi) | (PLAIN_COUNTS & !hi));
+    let hi = PREC_COUNTS;
+    let prec = (counts & hi) | (PLAIN_COUNTS & !hi);
+    let out = if debug {
+        fstr_debug(t, v, PLAIN_FLAGS | (flags & ALT_FLAG), prec)
+    } else {
+        fstr_num(t, v, PLAIN_FLAGS | (flags & OWN_FLAGS), prec)
+    };
     unsafe { nabi_fmt_pad(out, flags, (counts & !hi) | (PLAIN_COUNTS & hi), start, start, 0u32) }
 }
 

@@ -1,0 +1,37 @@
+// expect-exit: 0
+// expect-stdout:
+// [1.0, 2.5] [1.000000, 0.999000]
+// [[1.00, 2.00], [3.00, 4.00]]
+// P { x: 1.0, y: -0.5 } (1.50, "abc", 7)
+// {"a": [0.1]} [2.0]
+// [1.0, 2.5]   |
+// [
+//     1.0,
+//     2.5,
+// ]
+// [1.0, 2.5] [1.0, 2.5]
+
+// A precision on the Debug of a group reaches each number inside, as
+// Rust's does; the text is not cut.
+#[derive(Debug)]
+struct P { x: f64; y: f64; }
+
+use core::array::Array;
+
+fn main() {
+    let xs: List<f64> = [1.0, 2.5];
+    let v: List<f64> = [1.0, 0.999];
+    println(f"{xs:.1?} {v:.6?}");
+    let a: Array<f64, 2> = Array::from_list([1.0, 2.0, 3.0, 4.0], [2, 2]);
+    println(f"{a:.2?}");
+    let p = P { x: 1.04, y: -0.46 };
+    println(f"{p:.1?} {(1.5, "abc", 7):.2?}");
+    let d = {"a": [0.123]};
+    let o: List<f64 | none> = [2.0];
+    println(f"{d:.1?} {o:.1?}");
+    println(f"{xs:<13.1?}|");
+    println(f"{xs:#.1?}");
+    let prec = 1;
+    let spec = ".1?";
+    println(f"{xs:.{prec}?} {xs:{spec}}");
+}

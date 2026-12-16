@@ -11,15 +11,16 @@
 //!          let #s = nabi_fmt_len(#t); #t = nabi_fmt_str(#t, #f1);
 //!          #t = nabi_fmt_pad(#t, <`^5` packed>, #s, #s, 0);
 //!          #t = nabi_fmt_str(#t, " ");
-//!          #t = core::fmt::fstr_debug(#t, #f2, <no spec>);
+//!          #t = core::fmt::fstr_debug(#t, #f2, <no spec>, <no spec>);
 //!          nabi_fmt_finish(#t) }
 //! ```
 //!
 //! Holes and `${..}` specs are evaluated left to right into temps, then
 //! written in order: primitives by the runtime, other values through
 //! `Display::fmt` / `Debug::fmt` (`fstr_display` / `fstr_debug`). Numbers
-//! honour their spec; anything else is written plain (but for `#`), then
-//! cut and padded.
+//! honour their spec; any other value takes the precision and `#` (its
+//! own `Display` also the sign, type letter and grouping), then is padded.
+//! A `str` or `char` is written plain, then cut and padded.
 //! A static spec is checked here with the runtime's own parser, a dynamic
 //! one at run time.
 
@@ -677,8 +678,9 @@ fn write_hole(ctx: &mut LowerCtx<'_>, stmts: &mut Vec<HirStmt>, t: &Expr, h: Hol
         _ => pf,
     };
     // A value's own `Display` takes the precision (`{c:.2}` of a
-    // `Complex` hands it to the parts); only the width pads the text.
-    if matches!(h.kind, Kind::Other) && !h.debug {
+    // `Complex` hands it to the parts), its `Debug` too (`{xs:.1?}` of a
+    // `List<f64>` to each element); only the width pads the text.
+    if matches!(h.kind, Kind::Other) {
         const HI: u64 = 0xFFFF_FFFF_0000_0000;
         let (plain_f, plain_c) = fmt_spec::PLAIN;
         let keep = |mask: u64| {
@@ -692,11 +694,12 @@ fn write_hole(ctx: &mut LowerCtx<'_>, stmts: &mut Vec<HirStmt>, t: &Expr, h: Hol
         // the width pad the whole text.
         let pass = |f: Expr| op("|", op("&", f, lit(OWN_FLAGS)), lit(plain_f));
         let pf = match &h.spec {
-            Spec::Static(s) if h.own => lit(fmt_spec::pack(s).0 & OWN_FLAGS | plain_f),
-            Spec::Dynamic(_) if h.own => pass(flags.clone()),
+            Spec::Static(s) if h.own && !h.debug => lit(fmt_spec::pack(s).0 & OWN_FLAGS | plain_f),
+            Spec::Dynamic(_) if h.own && !h.debug => pass(flags.clone()),
             _ => pf,
         };
-        let value = hook("fstr_num", vec![t.clone(), h.value, pf, keep(HI)], at);
+        let f = if h.debug { "fstr_debug" } else { "fstr_num" };
+        let value = hook(f, vec![t.clone(), h.value, pf, keep(HI)], at);
         write(ctx, stmts, t, &value);
         let pad = rt(
             "nabi_fmt_pad",
@@ -804,7 +807,7 @@ fn plain_write(t: &Expr, value: Expr, kind: Kind, debug: bool, flags: Expr, coun
             vec![t.clone(), cast(value, "u32", false)],
             at,
         ),
-        (_, true) => fmt("fstr_debug", vec![t.clone(), value, flags]),
+        (_, true) => fmt("fstr_debug", vec![t.clone(), value, flags, counts]),
         (_, false) => fmt("fstr_display", vec![t.clone(), value, flags]),
     }
 }
