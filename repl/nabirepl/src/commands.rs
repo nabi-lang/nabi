@@ -426,13 +426,20 @@ impl Repl {
     pub fn eval(&mut self, cell: &str) -> Result<Option<String>, ()> {
         // Diagnostics quote the cell as typed (`regions`).
         cell.clone_into(&mut self.input);
-        let cell = &close_stmt(code(cell));
+        // Each step below reads the whole cell: an interrupt is taken
+        // between them, not only once the compile runs.
+        let cell = code(cell);
+        self.go_on()?;
+        let cell = &close_stmt(cell);
+        self.go_on()?;
         self.load_packages(cell)?;
+        self.go_on()?;
         if let Cell::Item(_) = classify(cell) {
             return self.item(cell).then_some(None).ok_or(());
         }
         // The cell's value is its last top-level statement's.
         let (stmts, last) = split_last(cell);
+        self.go_on()?;
         let saved = |stmts: &str, expr: Option<&str>, it: bool| Saved {
             stmts: stmts.to_owned(),
             expr: expr.map(str::to_owned),
