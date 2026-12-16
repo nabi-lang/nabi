@@ -545,11 +545,30 @@ jobs:
           path: fuzz-corpus
           key: fuzz-corpus-${{ matrix.host.name }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.host.name }}-
+      # A crash of the harness itself records no input: keep its core
+      # for the backtraces below (the nabic runs it starts dump none).
+      - name: Keep core dumps
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.core_pattern="$RUNNER_TEMP/core.%p"
       # As `just fuzz 600`.
       - name: Run every fuzz target for ten minutes
         run: |
+          ulimit -c unlimited
           NABI_FUZZ_SECS=600 cargo test --release -p nabic --test main -- fuzz:: \
             --include-ignored --test-threads=1
+      - name: Show the backtraces of a crashed harness
+        if: failure() && runner.os == 'Linux'
+        run: |
+          for core in "$RUNNER_TEMP"/core.*; do
+            [ -e "$core" ] || continue
+            # The harness is `main-<hash>`; programs the targets run may
+            # dump cores too.
+            exe=$(file -b "$core" | sed -n "s/.*execfn: '\([^']*\)'.*/\1/p")
+            case $exe in */main-*) ;; *) continue ;; esac
+            command -v gdb >/dev/null || scripts/test/apt.sh gdb
+            echo "== $core ($exe)"
+            gdb -q -batch -ex 'thread apply all bt 40' "$exe" "$core"
+          done
       - name: Upload the fuzz crashes
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

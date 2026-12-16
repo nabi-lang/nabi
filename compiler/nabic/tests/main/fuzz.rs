@@ -640,6 +640,13 @@ fn run_check(src: &str) -> Outcome {
     // SAFETY: getrlimit / setrlimit are async-signal-safe.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+            // Its crashes are found by signature; a core is only for the
+            // harness's own (the nightly fuzz job keeps those).
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            libc::setrlimit(libc::RLIMIT_CORE, &raw const none);
             let mut r: libc::rlimit = std::mem::zeroed();
             if libc::getrlimit(libc::RLIMIT_CPU, &raw mut r) == 0 {
                 r.rlim_cur = CHECK_CPU_SECS.min(r.rlim_max);
@@ -695,14 +702,19 @@ fn signature(o: &Outcome) -> Option<String> {
     if o.timed_out {
         return Some("timeout".into());
     }
-    if o.stderr.contains("has overflowed its stack") {
+    // The runtime's reports start their line with `thread '<name>'`,
+    // maybe followed by a thread id; a diagnostic quoting source that
+    // says the same words does not.
+    let runtime = |line: &str| line.starts_with("thread '");
+    if o.stderr
+        .lines()
+        .any(|l| runtime(l) && l.ends_with(" has overflowed its stack"))
+    {
         return Some("stack overflow".into());
     }
-    // A panic report starts its line (a diagnostic quoting source that
-    // says "panicked at" does not).
     let report = o.stderr.match_indices("panicked at ").find(|&(at, _)| {
         let line = o.stderr[..at].rsplit('\n').next().unwrap_or("");
-        line.starts_with("thread '") && line.ends_with("' ")
+        runtime(line) && line.ends_with(' ')
     });
     if let Some((at, _)) = report {
         let rest = &o.stderr[at + "panicked at ".len()..];
@@ -1242,7 +1254,21 @@ fn generator_and_mutator_are_deterministic() {
         Some("panic compiler/nabic_hir/src/x.rs: index # out of #")
     );
     assert_eq!(signature(&run(Some(1), "error: [parse] x")), None);
+    let tid =
+        "\nthread 'main' (4242) panicked at compiler/nabic_hir/src/x.rs:10:5:\nindex 3 out of 2\n";
+    assert_eq!(
+        signature(&run(Some(101), tid)).as_deref(),
+        Some("panic compiler/nabic_hir/src/x.rs: index # out of #")
+    );
     let quoted = "error[E0010]: x\n 1 | // thread 'main' panicked at a.nabi:1:1:\n   |    ^\n";
+    assert_eq!(signature(&run(Some(1), quoted)), None);
+    let deep =
+        "\nthread 'main' (4242) has overflowed its stack\nfatal runtime error: stack overflow\n";
+    assert_eq!(
+        signature(&run(None, deep)).as_deref(),
+        Some("stack overflow")
+    );
+    let quoted = "error: expected `}`\n 1 | {// thread 'main' has overflowed its stack\n   |  ^\n";
     assert_eq!(signature(&run(Some(1), quoted)), None);
     assert_eq!(signature(&run(None, "")).as_deref(), Some("signal"));
 }
