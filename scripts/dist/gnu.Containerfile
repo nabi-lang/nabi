@@ -5,7 +5,9 @@
 # requests under load, so apt retries each download. gcc is the linker
 # rustc drives; Rust comes from rust-toolchain.toml through rustup-init,
 # into the cache.
-FROM docker.io/library/debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+# dist/gnu.sh passes the base it pulled (dist/image.sh).
+ARG BASE=docker.io/library/debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+FROM $BASE
 
 ARG SNAPSHOT=20260901T000000Z
 ARG RUSTUP=1.28.2

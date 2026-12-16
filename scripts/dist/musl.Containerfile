@@ -2,7 +2,9 @@
 # nabicc, nabils and libnabir.a are built against musl and the archive is fully
 # static. Packages come from the pinned base image's release; Rust is the
 # pinned toolchain, installed by dist/musl.sh through rustup-init.
-FROM docker.io/library/alpine:3.21@sha256:ee16d92f96db08d9d2d07da48555a27f3a69d8f0759021dbc601195ed0d2b5bd
+# dist/musl.sh passes the base it pulled (dist/image.sh).
+ARG BASE=docker.io/library/alpine:3.21@sha256:ee16d92f96db08d9d2d07da48555a27f3a69d8f0759021dbc601195ed0d2b5bd
+FROM $BASE
 
 ARG RUSTUP=1.28.2
 ARG RUSTUP_SHA256_X86_64=e6599a1c7be58a2d8eaca66a80e0dc006d87bbcf780a58b7343d6e14c1605cb2
