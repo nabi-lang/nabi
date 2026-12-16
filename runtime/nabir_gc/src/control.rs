@@ -54,7 +54,8 @@ pub fn set_heap_limit(bytes: usize) {
 /// (`nabi_gc_collect_young_within`); whether it ran.
 ///
 /// None runs while a concurrent mark does (it would finish the mark in
-/// a pause). When the old generation is due a full collection, the minor one starts a
+/// a pause), nor while a no-collect region is open on any thread (the
+/// region promises no pause; this collection is only an offer). When the old generation is due a full collection, the minor one starts a
 /// concurrent mark; with no concurrent mark, none runs (allocation
 /// starts the full one).
 pub fn collect_young_within(ns: u64) -> bool {
@@ -62,9 +63,9 @@ pub fn collect_young_within(ns: u64) -> bool {
     let h = heap();
     configure(h);
     let young = young_bytes() + h.live_bytes.saturating_sub(h.old_bytes);
-    let marking = h.marking;
+    let (marking, region) = (h.marking, h.no_collect != 0);
     let (full, stw) = due();
-    let ok = !marking && !stw && predict_minor(heap(), young) <= ns;
+    let ok = !region && !marking && !stw && predict_minor(heap(), young) <= ns;
     if ok {
         collect_due(full);
     }
@@ -368,7 +369,9 @@ pub fn frame_end(idle_ns: u64, alloc: u64, token: u64) -> u32 {
     let young = young_bytes() + h.live_bytes.saturating_sub(h.old_bytes);
     let room = h.next_gc.saturating_sub(h.old_bytes);
     let mut done = 0;
-    if !h.marking && young.saturating_add(alloc as usize) > room {
+    // An open no-collect region grows the heap instead: no collection
+    // here, forced or not.
+    if h.no_collect == 0 && !h.marking && young.saturating_add(alloc as usize) > room {
         let (full, stw) = due();
         let fits = !stw && now_ns().saturating_add(predict_minor(heap(), young)) <= deadline;
         if fits || young >= room {

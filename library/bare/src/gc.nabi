@@ -56,8 +56,9 @@ pub fn collect_young() { unsafe { nabi_gc_collect_young() } }
 
 /// `collect_young` if the last minor collections say it takes at most
 /// `ms` milliseconds (whatever time is left of the frame); whether it
-/// ran. When it would take longer, nothing runs and the next collection
-/// comes when the young budget is spent.
+/// ran. When it would take longer, or a `no_collect` region is open on
+/// any thread, nothing runs and the next collection comes when the
+/// young budget is spent.
 pub fn collect_young_within(ms: f64) -> bool {
     unsafe { nabi_gc_collect_young_within(ms_to_ns(ms)) != 0 }
 }
@@ -432,7 +433,8 @@ impl Frame {
     /// one is due by the next frame and expected to fit), then report
     /// the frame. The collector goes by estimates, so `end` may take a
     /// little longer than `idle_ms`, or much longer when the young
-    /// generation is full (`FrameGc::forced`). Without `begin` it
+    /// generation is full (`FrameGc::forced`). While a `no_collect`
+    /// region is open on any thread it only sweeps. Without `begin` it
     /// reports since `new` or the last `end`. No allocation.
     pub fn end(self, idle_ms: f64) -> FrameGc {
         let s = self.state.get();
