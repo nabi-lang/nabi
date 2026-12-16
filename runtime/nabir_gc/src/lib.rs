@@ -104,10 +104,11 @@ pub(crate) use crate::los::LosOld;
 pub use crate::mark::*;
 pub use crate::pins::*;
 pub use crate::relocate::{ACTIVE as EVACUATING, load_ref, lvb, note_module};
+pub(crate) use crate::stats::pause_max_since;
 pub(crate) use crate::stats::{
     Hist, Kind, Phase, Phases, Stderr, heap_dump, lap, now_ns, print_stats, record,
 };
-pub use crate::stats::{RECENT_PAUSES, STATS_WORDS, counter, last_pauses, pause_max_since, stats};
+pub use crate::stats::{RECENT_PAUSES, STATS_WORDS, counter, last_pauses, stats};
 pub(crate) use crate::sweep::{
     SWEEPING, adopt_sweep, begin_lazy, finish_sweep, free_dead_los, release_free_blocks,
     set_full_lines_at, sweep_blocks, sweep_los, sweep_some,
@@ -417,7 +418,7 @@ struct Heap {
     pause_goal_ns: u64,
     minor: MinorCost,
     minor_young_ns: u64,
-    /// Open frames ([`frame_begin`]): the minor collection a frame's
+    /// Open frames ([`frame_mark`]): the minor collection a frame's
     /// allocation would start waits until half the young budget more.
     frames: usize,
     /// Open no-collect regions ([`no_collect`]); bytes they grew the
@@ -1421,24 +1422,134 @@ mod tests {
     }
 
     /// An open frame moves the allocation trigger by half the young
-    /// budget; its end collects when the next frame would.
+    /// budget; its end collects when the next frame would. A closed
+    /// frame's token closes nothing more.
     fn frames_hold_the_minor_back_until_their_end() {
         collect_young();
         let room0 = CLAIMS.room.load(Ordering::Relaxed);
-        frame(true);
+        let (_, t) = frame_mark(u64::MAX, 0, true);
+        assert_ne!(t, 0);
         let h = heap();
         let half = h.next_gc.saturating_sub(h.old_bytes) / 2;
         assert_eq!(CLAIMS.room.load(Ordering::Relaxed), room0 + half);
         let minors = heap().minors;
-        assert_eq!(frame_end(u64::MAX, 0), 0);
+        assert_eq!(frame_end(u64::MAX, 0, t), 0);
         assert_eq!(heap().minors, minors);
         assert_eq!(CLAIMS.room.load(Ordering::Relaxed), room0);
-        frame(true);
-        assert_eq!(frame_end(u64::MAX, u64::MAX), FRAME_COLLECTED);
+        let (_, t) = frame_mark(u64::MAX, 0, true);
+        assert_eq!(frame_end(u64::MAX, u64::MAX, t), FRAME_COLLECTED);
         assert_eq!(heap().minors, minors + 1);
-        frame(true);
-        frame(false);
+        let (_, a) = frame_mark(u64::MAX, 0, true);
+        let (_, b) = frame_mark(u64::MAX, 0, true);
+        assert_eq!(a, b);
+        frame_close(a);
+        assert_eq!(heap().frames, 1);
+        frame_end(u64::MAX, 0, 0);
+        assert_eq!(heap().frames, 1);
+        frame_close(b);
+        frame_close(b);
         assert_eq!(heap().frames, 0);
+        assert_eq!(frame_mark(u64::MAX, 0, false).1, a);
+        assert_eq!(heap().frames, 0);
+        frames_close_when_their_thread_ends();
+        frame_max_sees_every_pause();
+        frames_lower_the_pause_goal();
+    }
+
+    /// A thread that ends with a frame open releases it; the frame's
+    /// token, closed later on another thread, closes nothing more, and
+    /// its longest pause comes from the ring.
+    fn frames_close_when_their_thread_ends() {
+        let (_, mine) = frame_mark(u64::MAX, 0, true);
+        world::enter_native();
+        let ([from, _, _], token) = std::thread::spawn(|| {
+            let _attached = Attached::new();
+            frame_mark(u64::MAX, 0, true)
+        })
+        .join()
+        .unwrap();
+        world::leave_native();
+        assert_ne!(token, 0);
+        assert_ne!(token, mine);
+        assert_eq!(heap().frames, 1);
+        frame_close(token);
+        frame_end(0, 0, token);
+        assert_eq!(heap().frames, 1);
+        collect_young();
+        let mut last = [[0; 5]; 1];
+        last_pauses(&mut last);
+        assert_eq!(frame_mark(from, token, false).0[2], last[0][3]);
+        frame_close(mine);
+        assert_eq!(heap().frames, 0);
+    }
+
+    /// The longest pause of a frame counts every pause since its mark,
+    /// past the ring, for frames nested `FRAME_WATCHES` deep; deeper
+    /// ones fall back to the ring and the newer marks.
+    fn frame_max_sees_every_pause() {
+        let long = |ns: u64| {
+            world::lock();
+            record(heap(), Kind::Minor, now_ns(), ns, 0);
+            world::unlock();
+        };
+        // Each frame's first pause is its longest, and older than the
+        // ring holds.
+        const BIG: u64 = 1_000_000_000_000;
+        let me = frame_mark(u64::MAX, 0, false).1;
+        let mut froms = [0; FRAME_WATCHES + 1];
+        for (i, f) in froms.iter_mut().enumerate() {
+            *f = frame_mark(u64::MAX, 0, false).0[0];
+            long(BIG - i as u64);
+        }
+        for _ in 0..2 * RECENT_PAUSES {
+            collect_young();
+        }
+        // Looked up without marking (a mark evicts the oldest watch).
+        let peek = |from: u64| {
+            world::lock();
+            let w = world::watches_of(me).unwrap();
+            let max = w.max_since(from, counter(0));
+            world::unlock();
+            max
+        };
+        for (i, &f) in froms.iter().enumerate().skip(1) {
+            assert_eq!(peek(f), BIG - i as u64);
+        }
+        // The oldest mark was evicted: its own pause is past the ring,
+        // the next mark's is not.
+        assert_eq!(peek(froms[0]), BIG - 1);
+        // A frame that moved to another thread ends there, exact.
+        world::enter_native();
+        let f = froms[2];
+        let ([at, _, max], other) = std::thread::spawn(move || {
+            let _attached = Attached::new();
+            frame_mark(f, me, false)
+        })
+        .join()
+        .unwrap();
+        world::leave_native();
+        assert_ne!(other, me);
+        assert_eq!((at, max), (counter(0), BIG - 2));
+        // Without its watcher: the ring.
+        assert!(frame_mark(froms[1], 0, false).0[2] < BIG - FRAME_WATCHES as u64);
+        // A fresh mark watches from now: a frame with no pause sees none.
+        let ([at, _, _], _) = frame_mark(u64::MAX, 0, false);
+        assert_eq!(frame_mark(at, me, false).0[2], 0);
+        long(7);
+        assert_eq!(frame_mark(at, me, false).0[2], 7);
+    }
+
+    /// Frames lower the pause goal and never raise it; 0 sets none.
+    fn frames_lower_the_pause_goal() {
+        set_pause_goal(0);
+        lower_pause_goal(0);
+        assert_eq!(heap().pause_goal_ns, 0);
+        lower_pause_goal(2_000_000);
+        lower_pause_goal(3_000_000);
+        assert_eq!(heap().pause_goal_ns, 2_000_000);
+        lower_pause_goal(1_000_000);
+        assert_eq!(heap().pause_goal_ns, 1_000_000);
+        set_pause_goal(0);
     }
 
     /// Under a pause goal, frame ends collecting every frame still start
@@ -1465,9 +1576,9 @@ mod tests {
             let top = nabir_common::tls::shadow_stack_top();
             *top = (&raw mut roots).cast();
             for _ in 0..FRAMES {
-                frame(true);
+                let (_, t) = frame_mark(u64::MAX, 0, true);
                 *roots.1 = alloc(BUF, 8, USER_TYPE_BASE + 1) as usize;
-                frame_end(u64::MAX, u64::MAX);
+                frame_end(u64::MAX, u64::MAX, t);
                 // Under the world lock: the marker thread may be running.
                 world::lock();
                 peak = peak.max(heap().old_bytes);

@@ -15,15 +15,20 @@
 //! Then every registered thread's shadow-stack chain is a root set.
 //! TLABs keep ordinary allocation off the lock.
 
+use crate::control::{Watches, release_frames};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use nabir_common::AtomicU64;
 use nabir_common::gc_abi::{MAP_FLAGS, MAP_MOVE, MAP_RUN_SHIFT, MAP_VERSION, STACK_MAP};
 use nabir_common::sys;
 #[cfg(target_os = "none")]
 use nabir_common::sys::libc;
 use nabir_common::tls::{self, MUTATOR_GC_COOPERATING, MUTATOR_PARKED, MUTATOR_RUNNING};
+
+/// The next [`Mutator::serial`]; 0 names none.
+static SERIAL: AtomicU64 = AtomicU64::new(1);
 
 /// One registered mutator thread.
 pub struct Mutator {
@@ -60,6 +65,12 @@ pub struct Mutator {
     os_id: u64,
     /// The owner's `nabi_tls_held_locks` slot (null before [`attach`]).
     held: *mut usize,
+    /// Process-unique, never reused: the token of the frames it opens.
+    serial: u64,
+    /// Frames it opened and nobody closed yet: released when it ends.
+    frames: usize,
+    /// The longest pause since its last frame marks.
+    watches: Watches,
 }
 
 /// The locks a thread holds outside the task executor ([`note_lock`]):
@@ -408,6 +419,9 @@ pub fn register(root: *mut u8, worker_id: u64) -> *mut Mutator {
             #[cfg(windows)]
             os_id: 0,
             held: ptr::null_mut(),
+            serial: SERIAL.fetch_add(1, Ordering::Relaxed),
+            frames: 0,
+            watches: Watches::NEW,
         });
         *WORLD.threads.get() = m;
     }
@@ -482,6 +496,77 @@ fn find_current() -> *mut Mutator {
     }
 }
 
+/// With the lock held: the calling thread's serial (0: not
+/// registered).
+pub(crate) fn current_serial() -> u64 {
+    let m = find_current();
+    if m.is_null() {
+        return 0;
+    }
+    // SAFETY: the record lives while registered; the lock guards it.
+    unsafe { (*m).serial }
+}
+
+/// With the lock held: the record of the thread `serial` names, or null
+/// once it ended (or for 0).
+fn find_serial(serial: u64) -> *mut Mutator {
+    // SAFETY: registry guarded by the caller's lock.
+    unsafe {
+        let mut m = *WORLD.threads.get();
+        while !m.is_null() && (*m).serial != serial {
+            m = (*m).next;
+        }
+        m
+    }
+}
+
+/// With the lock held: the frame watches of the thread `serial` names,
+/// while it is registered.
+pub(crate) fn watches_of(serial: u64) -> Option<&'static mut Watches> {
+    let m = find_serial(serial);
+    // SAFETY: the record lives while registered; the lock guards it.
+    (!m.is_null()).then(|| unsafe { &mut (*m).watches })
+}
+
+/// With the lock held: `f` on every registered thread's frame watches.
+pub(crate) fn each_watches(mut f: impl FnMut(&mut Watches)) {
+    // SAFETY: registry guarded by the caller's lock.
+    unsafe {
+        let mut m = *WORLD.threads.get();
+        while !m.is_null() {
+            f(&mut (*m).watches);
+            m = (*m).next;
+        }
+    }
+}
+
+/// With the lock held: the thread `serial` names opens a frame; false
+/// when it is not registered (nothing is counted).
+pub(crate) fn open_frame(serial: u64) -> bool {
+    let m = find_serial(serial);
+    if m.is_null() {
+        return false;
+    }
+    // SAFETY: as in `watches_of`.
+    unsafe { (*m).frames += 1 };
+    true
+}
+
+/// With the lock held: a frame [`open_frame`] opened on thread `serial`
+/// closes; false when that thread ended (which released its frames) or
+/// has none open.
+pub(crate) fn close_frame(serial: u64) -> bool {
+    let m = find_serial(serial);
+    // SAFETY: as in `watches_of`.
+    unsafe {
+        if m.is_null() || (*m).frames == 0 {
+            return false;
+        }
+        (*m).frames -= 1;
+    }
+    true
+}
+
 /// Remove the calling thread from the registry (`nabi_thread_shutdown`).
 /// It must not touch GC objects afterwards.
 pub fn detach() {
@@ -494,6 +579,7 @@ pub fn detach() {
         while !(*link).is_null() {
             if *link == me {
                 *link = (*me).next;
+                release_frames((*me).frames);
                 libc::free(me.cast());
                 break;
             }
@@ -565,6 +651,7 @@ pub fn forget(lost: Option<&[u64]>, mut gone: impl FnMut(u64, &[(usize, usize)])
                     libc::free((*h).items.cast());
                     libc::free(h.cast());
                 }
+                release_frames((*m).frames);
                 libc::free(m.cast());
             } else {
                 link = &raw mut (*m).next;

@@ -1,0 +1,79 @@
+// needs: threads
+// run-env: NABIR_GC_YOUNG=67108864
+// expect-exit: 0
+// expect-stdout:
+// pauses past the ring true
+// longest exact true
+// young used true
+// cancel true
+// thread exit true
+
+// `gc::Frame` past its first limits: the longest pause of a frame with
+// more pauses than `last_pauses` keeps, a frame closed by `cancel`,
+// and one left open by a thread that ends. A 64 MiB young budget keeps
+// allocation from collecting, so the young room moves only with the
+// frames.
+use bare::gc;
+use bare::gc::GcPtr;
+use std::thread;
+
+fn room() -> u64 { gc::counters().young_room }
+
+fn main() {
+    // A live heap that makes the full collection the frame's longest
+    // pause, first of more than `PAUSES_KEPT`.
+    let keep: List<GcPtr<i64>> = List::with_capacity(200000);
+    for i in 0..200000 { keep.push(GcPtr::new(i)); }
+    let frame = gc::Frame::new(0.0);
+    frame.begin();
+    let start = gc::counters().pauses;
+    let next = start;
+    gc::collect();
+    let longest = 0u64;
+    let tries = 0;
+    while gc::counters().pauses < start + 2 * gc::PAUSES_KEPT as u64 && tries < 100000 {
+        for p in gc::last_pauses() {
+            if p.number >= next {
+                if p.ns > longest { longest = p.ns; }
+                next = p.number + 1;
+            }
+        }
+        gc::collect_young();
+        tries += 1;
+    }
+    let g = frame.end(0.0);
+    for p in gc::last_pauses() {
+        if p.number >= next && p.number < start + g.pauses && p.ns > longest { longest = p.ns; }
+    }
+    println(f"pauses past the ring {g.pauses > gc::PAUSES_KEPT as u64}");
+    println(f"longest exact {g.max_pause_ns == longest}");
+    println(f"young used {g.young_used >= 0.0 && g.young_used <= 1.0}");
+
+    // `cancel` closes an open frame once; `end` after it closes nothing
+    // more.
+    gc::collect();
+    let r0 = room();
+    let (a, b) = (gc::Frame::new(0.0), gc::Frame::new(0.0));
+    a.begin();
+    let r1 = room();
+    b.begin();
+    let r2 = room();
+    a.cancel();
+    let r3 = room();
+    let _ = a.end(0.0);
+    a.cancel();
+    let r4 = room();
+    b.cancel();
+    println(f"cancel {r1 > r0 && r2 == r1 && r3 == r1 && r4 == r1 && room() == r0}");
+
+    // A thread that ends with its frame open releases it.
+    let r0 = room();
+    let h = thread::spawn(|| {
+        let f = gc::Frame::new(0.0);
+        f.begin();
+        room()
+    });
+    let open = try! h.join();
+    println(f"thread exit {open > r0 && room() == r0}");
+    if keep.len() != 200000 { println("unreachable"); }
+}

@@ -25,10 +25,15 @@ pub fn set_pause_goal(ns: u64) {
     world::lock();
     let h = heap();
     configure(h);
+    goal_locked(h, ns);
+    world::unlock();
+}
+
+/// With the world lock held: the pause goal is `ns`.
+fn goal_locked(h: &mut Heap, ns: u64) {
     h.pause_goal_ns = ns;
     h.next_gc = h.old_bytes.saturating_add(young_room(h, h.old_bytes));
     CLAIMS.room.store(room(h), Ordering::Relaxed);
-    world::unlock();
 }
 
 /// The heap limit (`bare::gc::set_heap_limit`) in bytes; 0: none.
@@ -182,22 +187,149 @@ pub(crate) fn note_minor(h: &mut Heap, young: usize, ns: u64, young_ns: u64) {
     h.minor.note(young, ns, young_ns);
 }
 
-/// A frame opens (`true`, `bare::gc::Frame::begin`) or closes unended.
-///
-/// While one is open, the minor collection allocation would start waits
-/// until half the young budget more is handed out, so it comes at
-/// [`frame_end`] instead. Never longer: memory stays bounded. A
-/// concurrent mark still finishes on its own.
-pub fn frame(open: bool) {
+/// Lower the pause goal to `ns` (`bare::gc::Frame::new`): never raise
+/// it, and 0 changes nothing. Frames with different budgets keep the
+/// smallest, which holds for all of them.
+pub fn lower_pause_goal(ns: u64) {
     world::lock();
     let h = heap();
     configure(h);
-    if open {
-        h.frames += 1;
-    } else {
-        h.frames = h.frames.saturating_sub(1);
+    if ns != 0 && (h.pause_goal_ns == 0 || ns < h.pause_goal_ns) {
+        goal_locked(h, ns);
     }
-    CLAIMS.room.store(room(h), Ordering::Relaxed);
+    world::unlock();
+}
+
+/// Frame marks a thread remembers the longest pause since: frames
+/// nested this deep on one thread report it exactly.
+pub const FRAME_WATCHES: usize = 4;
+
+/// The longest pause numbered `since` on (`since` `u64::MAX`: unused).
+#[derive(Clone, Copy)]
+pub(crate) struct Watch {
+    since: u64,
+    max: u64,
+}
+
+/// A thread's [`Watch`]es, updated by every pause (world lock held).
+#[derive(Clone, Copy)]
+pub(crate) struct Watches([Watch; FRAME_WATCHES]);
+
+impl Watches {
+    pub(crate) const NEW: Self = Self(
+        [Watch {
+            since: u64::MAX,
+            max: 0,
+        }; FRAME_WATCHES],
+    );
+
+    /// A pause of `ns` ends.
+    pub(crate) fn note(&mut self, ns: u64) {
+        for w in &mut self.0 {
+            w.max = w.max.max(ns);
+        }
+    }
+
+    /// Start watching at pause `n`: in a fresh watch, the one already at
+    /// `n`, or the oldest.
+    fn start(&mut self, n: u64) {
+        if self.0.iter().any(|w| w.since == n) {
+            return;
+        }
+        // Unused ones (`u64::MAX`) wrap to 0: first.
+        if let Some(w) = self.0.iter_mut().min_by_key(|w| w.since.wrapping_add(1)) {
+            *w = Watch { since: n, max: 0 };
+        }
+    }
+
+    /// The longest pause numbered `from` to `n` (excluded): exact from
+    /// a watch started at `from`, else the newer watches and the ring
+    /// (the last [`RECENT_PAUSES`]).
+    pub(crate) fn max_since(&self, from: u64, n: u64) -> u64 {
+        if from >= n {
+            return 0;
+        }
+        if let Some(w) = self.0.iter().find(|w| w.since == from) {
+            return w.max;
+        }
+        let newer = self
+            .0
+            .iter()
+            .filter(|w| w.since != u64::MAX && w.since > from);
+        newer
+            .map(|w| w.max)
+            .max()
+            .unwrap_or(0)
+            .max(pause_max_since(from))
+    }
+}
+
+/// With the world lock held: a pause of `ns` ends on every thread's
+/// watches.
+pub(crate) fn note_pause(ns: u64) {
+    world::each_watches(|w| w.note(ns));
+}
+
+/// A frame starts on the calling thread (`bare::gc::Frame::new`,
+/// `begin`, `end`).
+///
+/// The pause count, their total in ns and the longest pause numbered
+/// `from` on, as of now (no pause runs between them), from the watches
+/// of thread `watcher` (the one that started the frame before); the
+/// calling thread watches for the longest pause from now on. Returns
+/// its serial (0: a thread the collector does not know), the next
+/// `watcher`. With `open` the frame opens too, on this thread: the
+/// serial is the token [`frame_close`] and [`frame_end`] take.
+///
+/// While a frame is open, the minor collection allocation would start
+/// waits until half the young budget more is handed out, so it comes
+/// at [`frame_end`] instead. Never longer: memory stays bounded. A
+/// concurrent mark still finishes on its own. A thread that ends
+/// releases the frames it opened.
+pub fn frame_mark(from: u64, watcher: u64, open: bool) -> ([u64; 3], u64) {
+    world::lock();
+    configure(heap());
+    let n = counter(0);
+    let max =
+        world::watches_of(watcher).map_or_else(|| pause_max_since(from), |w| w.max_since(from, n));
+    let me = world::current_serial();
+    if let Some(w) = world::watches_of(me) {
+        w.start(n);
+    }
+    if open && world::open_frame(me) {
+        let h = heap();
+        h.frames += 1;
+        CLAIMS.room.store(room(h), Ordering::Relaxed);
+    }
+    let words = [n, counter(1), max];
+    world::unlock();
+    (words, me)
+}
+
+/// With the world lock held: the frame `token` opened closes, unless
+/// its thread ended first (that released it).
+fn close_frame(token: u64) {
+    if world::close_frame(token) {
+        let h = heap();
+        h.frames = h.frames.saturating_sub(1);
+        CLAIMS.room.store(room(h), Ordering::Relaxed);
+    }
+}
+
+/// With the world lock held: a thread ends with `open` frames open.
+pub(crate) fn release_frames(open: usize) {
+    if open != 0 {
+        let h = heap();
+        h.frames = h.frames.saturating_sub(open);
+        CLAIMS.room.store(room(h), Ordering::Relaxed);
+    }
+}
+
+/// The open frame `token` closes without collecting
+/// (`bare::gc::Frame::cancel`).
+pub fn frame_close(token: u64) {
+    world::lock();
+    close_frame(token);
     world::unlock();
 }
 
@@ -207,8 +339,9 @@ pub const FRAME_COLLECTED: u32 = 1;
 /// young generation was full.
 pub const FRAME_FORCED: u32 = 2;
 
-/// An open frame ends (`bare::gc::Frame::end`) with `idle_ns` to spare;
-/// [`FRAME_COLLECTED`] and [`FRAME_FORCED`].
+/// A frame ends (`bare::gc::Frame::end`) with `idle_ns` to spare,
+/// closing the open frame `token` (0: none); [`FRAME_COLLECTED`] and
+/// [`FRAME_FORCED`].
 ///
 /// The frame allocated `alloc` bytes. Sweep what a concurrent mark left
 /// (a pause would finish it), then run a minor collection if the next
@@ -216,14 +349,16 @@ pub const FRAME_FORCED: u32 = 2;
 /// `idle_ns`, or if the young generation is full whatever it costs.
 /// When the old generation is due a full collection, the minor one
 /// starts a concurrent mark instead; with no concurrent mark, a full
-/// collection runs only once the young generation is full.
-pub fn frame_end(idle_ns: u64, alloc: u64) -> u32 {
+/// collection runs only once the young generation is full. Both sweep
+/// and collection go by estimates: a sweep step or the collection may
+/// run past `idle_ns`.
+pub fn frame_end(idle_ns: u64, alloc: u64, token: u64) -> u32 {
     let deadline = now_ns().saturating_add(idle_ns);
     world::lock();
     let h = heap();
     configure(h);
-    h.frames = h.frames.saturating_sub(1);
-    CLAIMS.room.store(room(h), Ordering::Relaxed);
+    close_frame(token);
+    let h = heap();
     let reserve = predict_minor(h, h.next_gc.saturating_sub(h.old_bytes));
     world::unlock();
     // Sweep, keeping time for a collection.
