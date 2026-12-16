@@ -1454,6 +1454,26 @@ mod tests {
         frames_close_when_their_thread_ends();
         frame_max_sees_every_pause();
         frames_lower_the_pause_goal();
+        regions_turn_down_offered_collections();
+    }
+
+    /// An open no-collect region turns down the collections that are
+    /// only offered: `collect_young_within` and a frame end, forced or
+    /// not. They run again once it closes.
+    fn regions_turn_down_offered_collections() {
+        collect_young();
+        let minors = heap().minors;
+        no_collect(true);
+        assert!(!collect_young_within(u64::MAX));
+        let (_, t) = frame_mark(u64::MAX, 0, true);
+        assert_eq!(frame_end(u64::MAX, u64::MAX, t), 0);
+        let (_, t) = frame_mark(u64::MAX, 0, true);
+        assert_eq!(frame_end(0, u64::MAX, t), 0);
+        assert_eq!(heap().minors, minors);
+        no_collect(false);
+        let (_, t) = frame_mark(u64::MAX, 0, true);
+        assert_eq!(frame_end(u64::MAX, u64::MAX, t), FRAME_COLLECTED);
+        assert_eq!(heap().minors, minors + 1);
     }
 
     /// A thread that ends with a frame open releases it; the frame's
