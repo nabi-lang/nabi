@@ -30,10 +30,11 @@ extern "nabi" {
     fn nabi_gc_allocated() -> u64;
     fn nabi_gc_thread_allocated() -> u64;
     fn nabi_gc_counter(which: u32) -> u64;
-    fn nabi_gc_pause_max_since(from: u64) -> u64;
     fn nabi_gc_last_pauses(out: GcBuf<u64>, max: usize) -> usize;
-    fn nabi_gc_frame(open: u32);
-    fn nabi_gc_frame_end(idle_ns: u64, alloc: u64) -> u32;
+    fn nabi_gc_lower_pause_goal(ns: u64);
+    fn nabi_gc_frame_mark(out: GcBuf<u64>, from: u64, watcher: u64, open: u32) -> u64;
+    fn nabi_gc_frame_close(token: u64);
+    fn nabi_gc_frame_end(idle_ns: u64, alloc: u64, token: u64) -> u32;
 }
 
 /// Whether `T` holds no GC reference (its bytes are all plain data).
@@ -301,9 +302,9 @@ pub fn last_pauses() -> List<Pause> {
 }
 
 /// Paces the collector to a frame loop. `Frame::new(1.0)` asks for
-/// pauses of about 1 ms (it sets the pause goal, `set_pause_goal`); call
-/// `begin` when a frame's work starts and `end` with the time left
-/// before the next frame is due:
+/// pauses of about 1 ms (it lowers the pause goal, `set_pause_goal`, to
+/// that); call `begin` when a frame's work starts and `end` with the
+/// time left before the next frame is due:
 ///
 /// ```nabi
 /// let frame = bare::gc::Frame::new(1.0);
@@ -325,18 +326,25 @@ pub fn last_pauses() -> List<Pause> {
 /// past the idle time (`FrameGc::forced`). A concurrent full mark goes
 /// on meanwhile on the collector's thread and finishes when it is done.
 /// Open frames on several threads all hold the collection back; a frame
-/// never ended holds it back until it is.
+/// holds it back until `end` or `cancel`, or until the thread that
+/// began it ends.
 pub struct Frame {
     budget_ns: u64;
     /// Shared by the copies.
     state: GcPtr<FrameState>;
+    /// `nabi_gc_frame_mark`'s words: pauses, their total, the longest.
+    words: GcBuf<u64>;
 }
 
-/// A `Frame`'s state: whether it is open; at its `begin`,
+/// A `Frame`'s state: whether it is open, and the token that closes it
+/// (the thread that opened it); the thread that started it, which
+/// watches its longest pause; at its start (`new`, `begin`, `end`),
 /// `GcCounters::pauses` and `pause_total_ns`, this thread's and every
 /// thread's allocated bytes.
 struct FrameState {
     open: bool;
+    token: u64;
+    watcher: u64;
     pauses: u64;
     pause_ns: u64;
     own: u64;
@@ -351,16 +359,16 @@ impl Debug for Frame {
 
 /// What the collector did during one frame (`Frame::end`).
 pub struct FrameGc {
-    /// Pauses between `begin` and the end of `end`, `end`'s own
-    /// collection included; their total and the longest, in
+    /// Pauses between the frame's start and the end of `end`, `end`'s
+    /// own collection included; their total and the longest, in
     /// nanoseconds.
     pub pauses: u64;
     pub pause_ns: u64;
     pub max_pause_ns: u64;
     /// Bytes of GC objects this thread allocated in the frame.
     pub allocated: u64;
-    /// How full the young generation is after `end`, 0 to 1 (a little
-    /// more while frames hold a collection back).
+    /// How full the young generation is after `end`, 0 to 1: 1 when the
+    /// next allocation may start a collection.
     pub young_used: f64;
     /// `end` ran a minor collection in the idle time.
     pub collected: bool;
@@ -379,49 +387,69 @@ impl Debug for FrameGc {
 
 impl Frame {
     /// A frame pacer whose pauses should take about `budget_ms`
-    /// milliseconds: sets the pause goal (`set_pause_goal`) to it.
-    /// Copies share the pacer.
+    /// milliseconds: lowers the pause goal (`set_pause_goal`) to it,
+    /// never raises it, so with several frames the smallest budget holds
+    /// (until `set_pause_goal` sets another). Copies share the pacer.
     pub fn new(budget_ms: f64) -> Frame {
-        set_pause_goal(budget_ms);
-        let c = counters();
-        let state = FrameState { open: false, pauses: c.pauses, pause_ns: c.pause_total_ns, own: thread_allocated(), all: c.allocated };
-        Frame { budget_ns: ms_to_ns(budget_ms), state: GcPtr::new(state) }
+        let budget_ns = ms_to_ns(budget_ms);
+        unsafe { nabi_gc_lower_pause_goal(budget_ns) };
+        let words: GcBuf<u64> = unsafe { buf_new(3) };
+        let state = FrameState { open: false, token: 0, watcher: 0, pauses: 0, pause_ns: 0, own: 0, all: 0 };
+        let frame = Frame { budget_ns, state: GcPtr::new(state), words };
+        frame.mark(false);
+        frame
+    }
+
+    /// The frame starts now (one short lock, no allocation): it is open
+    /// with `open`, closed otherwise.
+    fn mark(self, open: bool) {
+        let s = self.state.get();
+        let me = unsafe { nabi_gc_frame_mark(self.words, u64::MAX, 0, if open && !s.open { 1 } else { 0 }) };
+        let token = if !open { 0 } else if s.open { s.token } else { me };
+        let (pauses, pause_ns) = unsafe { (buf_get(self.words, 0), buf_get(self.words, 1)) };
+        self.state.set(FrameState { open, token, watcher: me, pauses, pause_ns, own: thread_allocated(), all: allocated() });
     }
 
     /// The frame's work starts. Cheap: no collection, no allocation, one
     /// short lock. A second `begin` restarts the frame.
-    pub fn begin(self) {
-        let c = counters();
-        let was = self.state.get().open;
-        self.state.set(FrameState { open: true, pauses: c.pauses, pause_ns: c.pause_total_ns, own: thread_allocated(), all: c.allocated });
-        if !was {
-            unsafe { nabi_gc_frame(1) };
+    pub fn begin(self) { self.mark(true) }
+
+    /// The frame closes without collecting: as if it was never begun,
+    /// the collection it held back may run where allocation starts it.
+    /// A later `end` without `begin` reports since the cancelled
+    /// `begin`. Nothing if the frame is not open.
+    pub fn cancel(self) {
+        let s = self.state.get();
+        if s.open {
+            unsafe { nabi_gc_frame_close(s.token) };
+            self.state.set(FrameState { open: false, token: 0, watcher: s.watcher, pauses: s.pauses, pause_ns: s.pause_ns, own: s.own, all: s.all });
         }
     }
 
     /// The frame's work is done and `idle_ms` milliseconds are left
-    /// before the next one is due: spend at most those on the
-    /// collector (sweeping what a concurrent mark left, then a minor
-    /// collection if one is due by the next frame and fits), then report
-    /// the frame. Without `begin` it reports since `new` or the last
-    /// `end`. No allocation.
+    /// before the next one is due: give the collector that time
+    /// (sweeping what a concurrent mark left, then a minor collection if
+    /// one is due by the next frame and expected to fit), then report
+    /// the frame. The collector goes by estimates, so `end` may take a
+    /// little longer than `idle_ms`, or much longer when the young
+    /// generation is full (`FrameGc::forced`). Without `begin` it
+    /// reports since `new` or the last `end`. No allocation.
     pub fn end(self, idle_ms: f64) -> FrameGc {
         let s = self.state.get();
-        if !s.open {
-            unsafe { nabi_gc_frame(1) };
-        }
         let all = allocated();
-        let done = unsafe { nabi_gc_frame_end(ms_to_ns(idle_ms), if all > s.all { all - s.all } else { 0 }) };
-        let c = counters();
-        let max = if c.pauses > s.pauses { unsafe { nabi_gc_pause_max_since(s.pauses) } } else { 0 };
+        let done = unsafe { nabi_gc_frame_end(ms_to_ns(idle_ms), if all > s.all { all - s.all } else { 0 }, if s.open { s.token } else { 0 }) };
+        let me = unsafe { nabi_gc_frame_mark(self.words, s.pauses, s.watcher, 0) };
+        let (pauses, pause_ns, max) = unsafe { (buf_get(self.words, 0), buf_get(self.words, 1), buf_get(self.words, 2)) };
         let own = thread_allocated();
-        self.state.set(FrameState { open: false, pauses: c.pauses, pause_ns: c.pause_total_ns, own, all: c.allocated });
+        self.state.set(FrameState { open: false, token: 0, watcher: me, pauses, pause_ns, own, all: allocated() });
+        let c = counters();
+        let used = if c.young_room == 0 || c.young_used >= c.young_room { 1.0 } else { c.young_used as f64 / c.young_room as f64 };
         FrameGc {
-            pauses: c.pauses - s.pauses,
-            pause_ns: c.pause_total_ns - s.pause_ns,
+            pauses: pauses - s.pauses,
+            pause_ns: pause_ns - s.pause_ns,
             max_pause_ns: max,
             allocated: own - s.own,
-            young_used: if c.young_room == 0 { 1.0 } else { c.young_used as f64 / c.young_room as f64 },
+            young_used: used,
             collected: done & 1 != 0,
             forced: done & 2 != 0,
             over_budget: self.budget_ns != 0 && max > self.budget_ns,

@@ -515,13 +515,6 @@ pub extern "C" fn nabi_gc_counter(which: u32) -> u64 {
     nabir_gc::counter(which)
 }
 
-/// The longest remembered pause numbered `from` on
-/// (`bare::gc::Frame::end`); no lock, no allocation.
-#[unsafe(no_mangle)]
-pub extern "C" fn nabi_gc_pause_max_since(from: u64) -> u64 {
-    nabir_gc::pause_max_since(from)
-}
-
 /// The last pauses, oldest first, into the `GcBuf<u64>` `out`: five
 /// words each ([`nabir_gc::last_pauses`]), at most `max` of them (and
 /// `RECENT_PAUSES`). How many.
@@ -545,17 +538,57 @@ pub unsafe extern "C" fn nabi_gc_last_pauses(out: *mut u8, max: usize) -> usize 
     n
 }
 
-/// A frame opens (1, `bare::gc::Frame::begin`) or is dropped open (0).
+/// Lower the pause goal to `ns` (`bare::gc::Frame::new`); never raises
+/// it.
 #[unsafe(no_mangle)]
-pub extern "C" fn nabi_gc_frame(open: u32) {
-    nabir_gc::frame(open != 0);
+pub extern "C" fn nabi_gc_lower_pause_goal(ns: u64) {
+    nabir_gc::lower_pause_goal(ns);
 }
 
-/// An open frame ends with `idle_ns` to spare, having allocated `alloc`
-/// bytes (`bare::gc::Frame::end`): `nabir_gc::FRAME_*` bits.
+/// A frame starts on this thread (`bare::gc::Frame::new`, `begin`,
+/// `end`; [`nabir_gc::frame_mark`]).
+///
+/// Into the `GcBuf<u64>` `out` the pause count, their total (ns) and
+/// the longest pause numbered `from` on, as thread `watcher` saw them.
+/// With `open` 1 the frame opens. Returns this thread's serial: the next
+/// `watcher`, and with `open` the token for `nabi_gc_frame_close` and
+/// `nabi_gc_frame_end`. No allocation.
+///
+/// # Safety
+/// `out` must be a live `GcBuf<u64>` of at least 3 elements.
 #[unsafe(no_mangle)]
-pub extern "C" fn nabi_gc_frame_end(idle_ns: u64, alloc: u64) -> u32 {
-    let done = nabir_gc::frame_end(idle_ns, alloc);
+#[allow(clippy::cast_ptr_alignment)] // `GcBuf` elements start 8-aligned
+pub unsafe extern "C" fn nabi_gc_frame_mark(
+    out: *mut u8,
+    from: u64,
+    watcher: u64,
+    open: u32,
+) -> u64 {
+    let (words, me) = nabir_gc::frame_mark(from, watcher, open != 0);
+    // SAFETY: caller contract; elements start after the header.
+    unsafe {
+        ptr::copy_nonoverlapping(
+            words.as_ptr(),
+            out.add(HEADER_SIZE).cast::<u64>(),
+            words.len(),
+        );
+    }
+    me
+}
+
+/// The open frame `token` closes without collecting
+/// (`bare::gc::Frame::cancel`).
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_frame_close(token: u64) {
+    nabir_gc::frame_close(token);
+}
+
+/// A frame ends with `idle_ns` to spare, having allocated `alloc` bytes,
+/// and closes the open frame `token` (0: none, `bare::gc::Frame::end`):
+/// `nabir_gc::FRAME_*` bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_gc_frame_end(idle_ns: u64, alloc: u64, token: u64) -> u32 {
+    let done = nabir_gc::frame_end(idle_ns, alloc, token);
     if done != 0 {
         cleanup::run();
     }

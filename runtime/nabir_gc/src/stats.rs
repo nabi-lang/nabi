@@ -180,6 +180,7 @@ pub(crate) fn lap(phase: Phase) {
 pub(crate) fn record(h: &mut Heap, kind: Kind, t0: u64, ns: u64, ttsp: u64) {
     h.pauses[kind as usize].add(ns, ttsp);
     RECENT.push([kind as u64, t0, ns, ttsp]);
+    note_pause(ns);
 }
 
 /// Pauses [`RECENT`] keeps.
@@ -266,7 +267,7 @@ pub fn last_pauses(out: &mut [[u64; 5]]) -> usize {
 
 /// The longest of the remembered pauses numbered `from` on (0: none).
 /// No lock.
-pub fn pause_max_since(from: u64) -> u64 {
+pub(crate) fn pause_max_since(from: u64) -> u64 {
     let mut rows = [[0; 5]; RECENT_PAUSES];
     let n = last_pauses(&mut rows);
     rows[..n]
