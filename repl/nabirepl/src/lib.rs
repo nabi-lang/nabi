@@ -587,6 +587,11 @@ impl Repl {
         asked
     }
 
+    /// `Err` once the cell was interrupted (`interrupted`).
+    pub(crate) fn go_on(&self) -> Result<(), ()> {
+        if self.interrupted() { Err(()) } else { Ok(()) }
+    }
+
     /// Number the cell about to be built.
     pub fn next_cell(&mut self) {
         let n = self.cell_no.n + 1;

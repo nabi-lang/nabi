@@ -194,7 +194,11 @@ impl Repl {
     /// The unbuilt session packages `src` names, with what they need
     /// (a built one by its `.nabihir`), dependencies first.
     pub(crate) fn named_packages(&self, src: &str) -> Vec<(String, PathBuf)> {
-        let roots = nabic_tools::roots::missing_roots([src]);
+        self.packages_for(&nabic_tools::roots::missing_roots([src]))
+    }
+
+    /// `named_packages` of the roots a source names.
+    fn packages_for(&self, roots: &[String]) -> Vec<(String, PathBuf)> {
         let mut out: Vec<(String, PathBuf)> = Vec::new();
         let named: Vec<String> = self
             .unbuilt()
@@ -221,16 +225,18 @@ impl Repl {
     /// package the session does not have (`:add` adds it), or a build
     /// that failed.
     pub(crate) fn load_packages(&mut self, cell: &str) -> Result<(), ()> {
-        for root in nabic_tools::roots::missing_roots([cell]) {
-            if self.externs.iter().any(|(n, _)| *n == root) || self.packages.names.contains(&root) {
+        let roots = nabic_tools::roots::missing_roots([cell]);
+        self.go_on()?;
+        for root in &roots {
+            if self.externs.iter().any(|(n, _)| n == root) || self.packages.names.contains(root) {
                 continue;
             }
-            if let Some(e) = Self::not_in_session(&root) {
+            if let Some(e) = Self::not_in_session(root) {
                 eprintln!("error: {e}");
                 return Err(());
             }
         }
-        let want = self.named_packages(cell);
+        let want = self.packages_for(&roots);
         if want.is_empty() {
             return Ok(());
         }
