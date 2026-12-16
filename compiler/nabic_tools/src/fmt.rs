@@ -112,6 +112,8 @@ fn layout(src: &str, tokens: &[nabic_lexer::Token]) -> String {
     // (stack depth, indent) of the last `catch` / `finally` line, so the
     // clauses of one chain line up.
     let mut clause: Option<(usize, usize)> = None;
+    // Stack depth of an open `where` clause, ended by `{` or `;` there.
+    let mut where_at: Option<usize> = None;
     let mut ls = 0;
     while ls < src.len() {
         let le = src[ls..].find('\n').map_or(src.len(), |i| ls + i);
@@ -145,7 +147,11 @@ fn layout(src: &str, tokens: &[nabic_lexer::Token]) -> String {
         });
         // Keep extra indentation only on a continuation line, whose previous
         // token doesn't end a statement, item or list entry.
+        // Each predicate of a multi-line `where` clause is one too.
+        let in_where = where_at == Some(stack.len())
+            && first.is_some_and(|(at, k)| at == ls + lead && *k != TokenKind::LBrace);
         let continuation = clause_first
+            || in_where
             || next_tok > 0
                 && !matches!(
                     tokens[next_tok - 1].kind,
@@ -188,6 +194,13 @@ fn layout(src: &str, tokens: &[nabic_lexer::Token]) -> String {
         while let Some(t) = tokens.get(next_tok) {
             if t.span.start as usize >= le || t.kind == TokenKind::Eof {
                 break;
+            }
+            match &t.kind {
+                TokenKind::Ident(w) if w == "where" && !t.raw => where_at = Some(stack.len()),
+                TokenKind::LBrace | TokenKind::Semi if where_at == Some(stack.len()) => {
+                    where_at = None;
+                }
+                _ => {}
             }
             if is_open(&t.kind) {
                 stack.push((orig, new));
@@ -341,6 +354,13 @@ mod tests {
         assert_eq!(format_source(src).unwrap(), want);
         // Written on the `}` line, a clause stays there.
         let src = "let x = try f()\n    catch e: i32 {\n        0\n    } catch e: str {\n        1\n    };\n";
+        assert_eq!(format_source(src).unwrap(), src);
+    }
+
+    #[test]
+    fn keeps_where_clause_indent() {
+        let src = "fn show<A, B>(a: A, b: B) -> str\nwhere\n    A: Display,\n    B: Display,\n{\n    f\"{a} {b}\"\n}\n\
+                   impl<T> S<T> {\n    fn f<U>(u: U)\n    where\n        U: Display,\n        T: Clone,\n    {\n        g(\n            1,\n        );\n    }\n}\n";
         assert_eq!(format_source(src).unwrap(), src);
     }
 
