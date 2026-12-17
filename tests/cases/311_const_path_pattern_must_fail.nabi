@@ -1,0 +1,36 @@
+// expect-error: 20:9: `keys::A` is a const, not an enum variant
+// expect-error: help: a pattern can't name a const; to compare with it, write `x if x == keys::A`
+// expect-error: 24:9: `keys::ORIGIN` is a static, not an enum variant
+// expect-error: help: a pattern can't name a static; to compare with it, write `x if x == keys::ORIGIN`
+// expect-error: 28:9: `keys::inner::B` is a const, not an enum variant
+
+// A path to a const or static in a pattern is no variant, and a pattern
+// never compares with a value: the error names the const and says to
+// compare in a guard, as for a bare name.
+mod keys {
+    pub const A: u32 = 1;
+    pub static ORIGIN: u32 = 0;
+    pub mod inner {
+        pub const B: u32 = 2;
+    }
+}
+
+fn main() {
+    match 1u32 {
+        keys::A => println("a"),
+        _ => {}
+    }
+    match 0u32 {
+        keys::ORIGIN => println("origin"),
+        _ => {}
+    }
+    match 2u32 {
+        keys::inner::B => println("b"),
+        _ => {}
+    }
+    // What the error suggests.
+    match 1u32 {
+        x if x == keys::A => println(f"a {x}"),
+        _ => {}
+    }
+}

@@ -262,7 +262,8 @@ codes! {
 
     29 UNRESOLVED_VARIANT Resolve "cannot find enum variant"
     "The enum has no variant of this name. Check the spelling against the enum's \
-     definition.";
+     definition. A pattern path that names a const or static is no variant either, and a \
+     pattern never compares with a value: write a guard, `x if x == m::LIMIT`.";
 
     30 UNRESOLVED_IMPORT Module "unresolved import"
     "A `use` names something that does not exist. Check the path: it starts at the package \
@@ -409,7 +410,9 @@ codes! {
      a call result, is E0140. A field set on a copy that nothing reads afterwards (a \
      by-value `self` or parameter, a closure's argument, a `for` binding, a `let` of \
      `xs[i]`) is lost: take `ref self` or a `ref` parameter, return the argument from the \
-     closure and use the result, write `for ref x in xs`, or write the element back.";
+     closure and use the result, write `for ref x in xs`, or write the element back. A \
+     tuple of places, `(a, b) = v`, is assigned only by a statement: as an arm body, \
+     write it in a block, `{ (a, b) = v; }`.";
 
     58 INVALID_CAPTURE Type "invalid closure capture"
     "A closure's capture list (`[ref x]`) names something it cannot capture: no variable of \
