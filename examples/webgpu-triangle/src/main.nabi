@@ -6,15 +6,16 @@
 //!
 //!     webgpu-triangle [--frames N]
 
-#[cfg(not(target_family = "wasm"))]
-#[path("desktop.nabi")]
-mod host;
 #[cfg(target_family = "wasm")]
-#[path("browser.nabi")]
-mod host;
+mod browser;
+#[cfg(not(target_family = "wasm"))]
+mod desktop;
 mod scene;
 
-use host::Host;
+#[cfg(target_family = "wasm")]
+use browser::Host;
+#[cfg(not(target_family = "wasm"))]
+use desktop::Host;
 use scene::{Input, Scene};
 
 fn main() throws {
