@@ -41,16 +41,44 @@ pub fn cfg_preds(attrs: &[nabic_ast::Attribute]) -> Vec<AttrArg> {
 }
 
 /// What the `CFG_OFF_ATTR` markers among `items` (with their modules)
-/// say was dropped.
+/// say was dropped. A name another, kept item still declares (`mod sys`
+/// once per target) is left out: it exists, so no note names its cfg.
 pub fn cfg_dropped<'a>(
     items: impl IntoIterator<Item = (&'a str, &'a nabic_ast::Item)>,
 ) -> Vec<CfgDropped> {
     let mut out = Vec::new();
+    // (module, owner, name, is_mod) of each kept declaration.
+    let mut kept: std::collections::HashSet<(&str, Option<String>, &str, bool)> =
+        std::collections::HashSet::new();
     for (module, item) in items {
         let impl_ty = match item {
             nabic_ast::Item::Impl(d) => Some(nabic_ast::print::print_ty(&d.self_ty)),
             _ => None,
         };
+        match item {
+            nabic_ast::Item::Impl(d) => {
+                for m in &d.items {
+                    if let nabic_ast::ImplItem::Method(f) = m {
+                        kept.insert((module, impl_ty.clone(), &f.name, false));
+                    }
+                }
+            }
+            nabic_ast::Item::Extern(e) => {
+                for x in &e.items {
+                    if let nabic_ast::ExternItem::Fn(f) = x {
+                        kept.insert((module, None, &f.name, false));
+                    }
+                }
+            }
+            nabic_ast::Item::Mod(m) => {
+                kept.insert((module, None, &m.name, true));
+            }
+            other => {
+                if let Some(n) = other.name() {
+                    kept.insert((module, None, n, false));
+                }
+            }
+        }
         for a in item.attrs() {
             let Some(kind) = a
                 .path
@@ -81,6 +109,14 @@ pub fn cfg_dropped<'a>(
             });
         }
     }
+    out.retain(|d| {
+        !kept.contains(&(
+            d.module.as_str(),
+            d.owner.clone(),
+            d.name.as_str(),
+            d.is_mod,
+        ))
+    });
     out
 }
 

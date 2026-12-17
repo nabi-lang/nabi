@@ -1,0 +1,25 @@
+// expect-error: 20:9: cannot find enum variant `sys::NOPE`
+// expect-error: 24:5: cannot find function `sys::nope` in this scope
+// forbid-error: is only available
+
+// A module declared once per cfg, one of them kept: a name missing
+// from the kept one gets no note that the module is cfg-only, as it
+// exists.
+#[cfg(target_os = "plan9")]
+mod sys {
+    pub const KEY: u32 = 1;
+}
+
+#[cfg(not(target_os = "plan9"))]
+mod sys {
+    pub const KEY: u32 = 1;
+}
+
+fn main() {
+    match 1u32 {
+        sys::NOPE => println("nope"),
+        x if x == sys::KEY => println("key"),
+        _ => {}
+    }
+    sys::nope();
+}
