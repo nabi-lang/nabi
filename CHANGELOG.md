@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.2.4 (2026-12-17)
+
+<!-- begin summary -->
+Summary: Exact `gc::Frame` pause reports, `Frame::cancel`, no offered collections inside `no_collect` regions, and REPL interrupts that land at once.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `gc::FrameGc::max_pause_ns` counts every pause of the frame, and `gc::Frame::cancel` closes a frame without collecting (#364)
+- `gc::collect_young_within` and `gc::Frame::end` no longer collect while a `gc::no_collect` region is open (#366)
+- Interrupting a REPL or Jupyter cell ends it at once, also before its compile starts (#365)
+<!-- end highlights -->
+
+### Added
+
+- `gc::Frame::cancel` closes an open frame without collecting (#364)
+
+### Fixed
+
+- `nabi fmt` keeps the indent of every `where` predicate (#363)
+- A precision on a `?` hole applies to each number inside a collection instead of cutting its text (#363)
+- `gc::FrameGc::max_pause_ns` counts every pause of the frame, not only the last 64 (#364)
+- A thread that ends with a `gc::Frame` open no longer holds collections back (#364)
+- `gc::Frame::new` lowers the pause goal and never raises it, so frames with different budgets keep the smallest (#364)
+- `gc::FrameGc::young_used` stays within 0 to 1 (#364)
+- Interrupting a long REPL or Jupyter cell before its compile starts ends it at once (#365)
+- `gc::collect_young_within` and `gc::Frame::end` no longer collect while a `gc::no_collect` region is open on any thread (#366)
+
+<!-- silent: #357 #358 #359 #360 #361 #362 #368 -->
+
 ## 0.2.3 (2026-12-14)
 
 <!-- begin summary -->
