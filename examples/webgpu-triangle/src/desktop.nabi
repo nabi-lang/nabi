@@ -1,0 +1,60 @@
+//! The host on the desktop: an SDL window, its input, and `--frames N`.
+
+use pkg::scene::Input;
+use std::env;
+
+pub struct Host {
+    sdl: sdl::Sdl;
+    window: sdl::Window;
+    limit: i64;
+}
+
+impl Host {
+    pub fn open() throws (sdl::SdlError) -> Host {
+        let sdl = try sdl::init(sdl::INIT_VIDEO);
+        let window = try sdl::Window::new("nabi webgpu-triangle", 800, 600, sdl::WINDOW_RESIZABLE | sdl::WINDOW_HIGH_PIXEL_DENSITY);
+        let limit = 0;
+        let a = env::args();
+        for i in 1..a.len() {
+            if a[i] == "--frames" && i + 1 < a.len() {
+                limit = try? a[i + 1].parse::<i64>() ?? 0;
+            }
+        }
+        window.raise();
+        Host { sdl, window, limit }
+    }
+
+    pub fn surface(ref self, gpu: webgpu::Instance) throws (webgpu::GpuError) -> webgpu::Surface {
+        try gpu.create_surface(ref self.window)
+    }
+
+    /// The drawable size in pixels.
+    pub fn size(self, _surface: webgpu::Surface) -> (u32, u32) {
+        let (w, h) = self.window.size_in_pixels();
+        (w as u32, h as u32)
+    }
+
+    /// Read this frame's events into `input`; false to stop. Space
+    /// reverses the spin, the mouse's x tints, Esc or closing quits.
+    pub fn poll(self, ref input: Input, frames: i64) -> bool {
+        let go = true;
+        for e in sdl::poll_events() {
+            match e {
+                _: sdl::Quit => go = false,
+                k: sdl::Key => {
+                    if k.down && k.key == sdl::KEY_ESCAPE { go = false; }
+                    if k.down && !k.repeat && k.key == sdl::KEY_SPACE { input.spin = -input.spin; }
+                },
+                m: sdl::MouseMotion => {
+                    let (w, _) = self.window.size();
+                    input.tint = (m.x as f64 / w as f64).clamp(0.0, 1.0);
+                },
+                _ => {},
+            }
+        }
+        go && (self.limit == 0 || frames < self.limit)
+    }
+
+    /// Nothing was drawn, so FIFO did not pace the frame: sleep one.
+    pub fn wait(self) { sdl::delay_ns(16000000); }
+}

@@ -1,0 +1,110 @@
+//! The triangle itself: a WGSL pipeline, a uniform buffer and one draw
+//! a frame. Nothing here knows whether it runs in a window or a page.
+
+use core::time::Instant;
+
+const SHADER: str = "
+struct U { angle: f32, aspect: f32, tint: f32, pad: f32 };
+@group(0) @binding(0) var<uniform> u: U;
+
+struct V { @builtin(position) pos: vec4f, @location(0) col: vec3f };
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+    var p = array<vec2f, 3>(vec2f(0.0, 0.6), vec2f(-0.52, -0.3), vec2f(0.52, -0.3));
+    var c = array<vec3f, 3>(vec3f(1.0, 0.25, 0.2), vec3f(0.2, 0.9, 0.3), vec3f(0.25, 0.4, 1.0));
+    let s = sin(u.angle);
+    let k = cos(u.angle);
+    let q = p[i];
+    var o: V;
+    o.pos = vec4f((q.x * k - q.y * s) * u.aspect, q.x * s + q.y * k, 0.0, 1.0);
+    o.col = mix(c[i], vec3f(1.0, 0.85, 0.3), u.tint);
+    return o;
+}
+
+@fragment fn fs(v: V) -> @location(0) vec4f {
+    return vec4f(v.col, 1.0);
+}
+";
+
+/// What the host's input changes: spin direction and tint, 0 to 1.
+pub struct Input {
+    pub spin: f64 = 1.0;
+    pub tint: f64 = 0.0;
+}
+
+pub struct Scene {
+    surface: webgpu::Surface;
+    device: webgpu::Device;
+    queue: webgpu::Queue;
+    format: webgpu::TextureFormat;
+    pipeline: webgpu::RenderPipeline;
+    uniforms: webgpu::Buffer;
+    group: webgpu::BindGroup;
+    width: u32;
+    height: u32;
+    angle: f64;
+    last: Instant;
+    /// Frames asked for, and those drawn.
+    pub frames: i64;
+    pub drawn: i64;
+}
+
+impl Scene {
+    /// Configure `surface` to `width` x `height` pixels and build the
+    /// pipeline.
+    pub fn new(surface: webgpu::Surface, adapter: webgpu::Adapter, device: webgpu::Device, width: u32, height: u32) -> Scene {
+        let queue = device.queue();
+        let format = surface.preferred_format(ref adapter);
+        surface.configure(ref device, format, width, height, webgpu::PRESENT_FIFO);
+        let shader = device.create_shader_module("triangle", SHADER);
+        let pipeline = device.create_render_pipeline("triangle", ref shader, "vs", "fs", format);
+        let uniforms = device.create_buffer("uniforms", 16, webgpu::BUFFER_UNIFORM | webgpu::BUFFER_COPY_DST);
+        let layout = pipeline.bind_group_layout(0);
+        let group = device.create_bind_group(ref layout, [uniforms.raw()]);
+        Scene { surface, device, queue, format, pipeline, uniforms, group, width, height, angle: 0.0, last: Instant::now(), frames: 0, drawn: 0 }
+    }
+
+    pub fn surface(self) -> webgpu::Surface { self.surface }
+
+    /// Follow a new pixel size of the window or canvas.
+    pub fn resize(ref self, width: u32, height: u32) {
+        if width == 0 || height == 0 || (width == self.width && height == self.height) {
+            return;
+        }
+        (self.width, self.height) = (width, height);
+        self.surface.configure(ref self.device, self.format, width, height, webgpu::PRESENT_FIFO);
+    }
+
+    /// Draw one frame, turned by the time since the last one; false
+    /// when it could not be drawn (a hidden or occluded window).
+    pub fn draw(ref self, input: Input) -> bool {
+        self.frames += 1;
+        let now = Instant::now();
+        self.angle += input.spin * now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        let aspect = if self.width > 0 { self.height as f64 / self.width as f64 } else { 1.0 };
+        let u: List<f32> = [self.angle as f32, aspect as f32, input.tint as f32, 0.0];
+        self.queue.write_buffer(ref self.uniforms, 0, u);
+        // `none`: this frame cannot be drawn; configure again and skip it.
+        match try? self.surface.current_texture() ?? none {
+            tex: webgpu::SurfaceTexture => {
+                let view = tex.view();
+                let enc = self.device.create_command_encoder();
+                using pass = enc.begin_render_pass(ref view, webgpu::Color { r: 0.05, g: 0.06, b: 0.09 }) {
+                    pass.set_pipeline(ref self.pipeline);
+                    pass.set_bind_group(0, ref self.group);
+                    pass.draw(3, 1, 0, 0);
+                }
+                let cmds = enc.finish();
+                self.queue.submit(cmds);
+                self.surface.present();
+                self.drawn += 1;
+                true
+            },
+            none => {
+                self.surface.configure(ref self.device, self.format, self.width, self.height, webgpu::PRESENT_FIFO);
+                false
+            },
+        }
+    }
+}
