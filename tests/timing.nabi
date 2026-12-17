@@ -229,18 +229,20 @@ fn main() {
         Hmac::mac(HashAlgorithm::Sha256, kk, data)[0] == 0u8
     });
 
-    // Keyed hashes and PBKDF2: an all-zero key or password vs random
-    // ones. (Argon2id's second half reads memory at password-dependent
-    // addresses by design: no probe.)
-    probe("blake3_keyed", 100000 * k, pick_key, |_c, _i| {
+    // Keyed hashes and PBKDF2: one fixed random key or password vs
+    // random ones, as for SHA-256 above: an all-zero BLAKE2b key put
+    // |t| at 14 to 21 on a shared x86_64 runner, with no key-dependent
+    // branch or index in the code. (Argon2id's second half reads memory
+    // at password-dependent addresses by design: no probe.)
+    probe("blake3_keyed", 100000 * k, pick_key_fixed, |_c, _i| {
         (try! Blake3::keyed_hash(kk, msg)).len() > 0
     });
-    probe("blake2b_keyed", 100000 * k, pick_key, |_c, _i| {
+    probe("blake2b_keyed", 100000 * k, pick_key_fixed, |_c, _i| {
         let h = try! Blake2b::new_keyed(kk, 32);
         h.update(msg);
         h.finish().len() > 0
     });
-    probe("pbkdf2_sha256", 20000 * k, pick_key, |_c, _i| {
+    probe("pbkdf2_sha256", 20000 * k, pick_key_fixed, |_c, _i| {
         (try! pbkdf2::derive(HashAlgorithm::Sha256, kk, msg, 4u32, 32)).len() > 0
     });
 
