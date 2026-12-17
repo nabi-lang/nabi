@@ -101,6 +101,7 @@ case ${NABI_TEST_SHARD:-1/1} in
   1/*)
     scripts/test/filter.sh -p nabic --test main -- cli::targets::cross_targets_link_from_the_sysroot \
       cli::targets::browser_module_exports_to_js cli::targets::browser_host_runs_on_the_event_loop \
+      cli::targets::browser_host_closed_output_ends_quietly \
       cli::deps::wit_prebuilt_dependency_carries_its_wit
     ;;
 esac
