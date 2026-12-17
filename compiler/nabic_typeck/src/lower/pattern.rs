@@ -1374,6 +1374,30 @@ fn tuple_struct_pattern(
     args: &[AstPattern],
     scrut_ty: &HirTy,
 ) -> HirPattern {
+    // `m::K` naming a const: not a variant, and a pattern never compares
+    // with a value.
+    if args.is_empty() {
+        let found = [(false, "const"), (true, "static")]
+            .into_iter()
+            .find_map(|(statics, what)| ctx.resolve_in(segs, statics).map(|k| (k, what)));
+        if let Some((key, what)) = found {
+            let path = segs.join("::");
+            let key = crate::lower::resolve::unshadowed(&key);
+            let named = if key == path {
+                format!("a {what}")
+            } else {
+                format!("the {what} `{key}`")
+            };
+            ctx.emit_error(
+                Code::UNRESOLVED_VARIANT,
+                format!("`{path}` is {named}, not an enum variant"),
+            );
+            ctx.help_last(Some(format!(
+                "a pattern can't name a {what}; to compare with it, write `x if x == {path}`"
+            )));
+            return HirPattern::Wildcard;
+        }
+    }
     let full = ctx.canon_type(segs);
     let HirTy::Struct(sid) = scrut_ty else {
         ctx.emit_error(

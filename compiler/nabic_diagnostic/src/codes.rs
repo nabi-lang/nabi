@@ -262,7 +262,8 @@ codes! {
 
     29 UNRESOLVED_VARIANT Resolve "cannot find enum variant"
     "The enum has no variant of this name. Check the spelling against the enum's \
-     definition.";
+     definition. A pattern path that names a const or static is no variant either, and a \
+     pattern never compares with a value: write a guard, `x if x == m::LIMIT`.";
 
     30 UNRESOLVED_IMPORT Module "unresolved import"
     "A `use` names something that does not exist. Check the path: it starts at the package \
