@@ -534,6 +534,101 @@ fn browser_host_runs_on_the_event_loop() {
     }
 }
 
+/// A host whose `write` fails on stdout as a closed pipe does.
+const CLOSED_HOST: &str = r#"import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [wasm, mjs] = process.argv.slice(1);
+const { run } = await import(pathToFileURL(mjs));
+let err = "";
+const write = (fd, b) => {
+  if (fd === 1) throw Object.assign(new Error("closed"), { code: "EPIPE" });
+  err += new TextDecoder().decode(b);
+};
+const code = await run(readFileSync(wasm), { write });
+console.log(`${err}code ${code}`);
+"#;
+
+/// A closed stdout ends `node nabi.mjs app.wasm | head` quietly, as it
+/// does a native program: killed by SIGPIPE (Windows: the writes fail
+/// and the program runs on), no node stack trace. A `write` that throws
+/// EPIPE fails the program's write and nothing else.
+#[test]
+fn browser_host_closed_output_ends_quietly() {
+    let dir = scratch("browser-closed-output");
+    let _ = setup();
+    let t = Path::new(NABIC)
+        .parent()
+        .unwrap()
+        .join("../lib/nabi/targets/wasm32-unknown-unknown");
+    if !t.is_dir() {
+        eprintln!("skipped: no {} (targets/build.sh)", t.display());
+        return;
+    }
+    put(
+        dir.join("app.nabi"),
+        "fn main() {\n\
+         \x20   for i in 0..1000 { println(f\"line {i}\"); }\n\
+         \x20   eprintln(\"done\");\n\
+         }\n",
+    )
+    .unwrap();
+    let mjs = workspace().join("targets/nabi.mjs").display().to_string();
+    let out = nabic(
+        None,
+        &dir,
+        &[
+            "-q",
+            "build",
+            "app.nabi",
+            "--target",
+            "wasm32-unknown-unknown",
+            "-o",
+            "app.wasm",
+        ],
+    );
+    assert_exit(&out, 0);
+    // A pipe whose reader has exited: `node -e ""` never reads stdin.
+    let Ok(mut reader) = Command::new("node")
+        .args(["-e", ""])
+        .stdin(Stdio::piped())
+        .spawn()
+    else {
+        eprintln!("skipped: no node");
+        return;
+    };
+    let pipe = reader.stdin.take().unwrap();
+    assert!(reader.wait().unwrap().success());
+    let run = Command::new("node")
+        .args(["--stack-size=8000", &mjs, "app.wasm"])
+        .current_dir(&dir)
+        .stdout(pipe)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let stderr = text(&run.stderr);
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&run.status),
+            Some(13),
+            "{stderr}"
+        );
+        assert_eq!(stderr, "");
+    }
+    #[cfg(not(unix))]
+    {
+        assert_eq!(run.status.code(), Some(0), "{stderr}");
+        assert_eq!(stderr, "done\n");
+    }
+    let run = Command::new("node")
+        .args(["--input-type=module", "-e", CLOSED_HOST, "app.wasm", &mjs])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_exit(&run, 0);
+    assert_eq!(text(&run.stdout), "done\ncode 0\n");
+}
+
 /// A Linux executable for `t`: machine, class, static (musl) or a PIE
 /// with glibc's loader and versions up to 2.34.
 pub(crate) fn check_linux_elf(spec: &TargetSpec, b: &[u8]) {

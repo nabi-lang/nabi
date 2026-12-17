@@ -1,7 +1,8 @@
 // The JS host of a nabi program built for wasm32-unknown-unknown:
 // a browser or node gives it the few WASI preview 1 imports its
 // runtime uses. stdout / stderr go to `write` (default: the console, a
-// line at a time), stdin reads `stdin` (bytes or text; default: none,
+// line at a time; an error it throws with code "EPIPE" fails the write
+// with EPIPE, a reader gone), stdin reads `stdin` (bytes or text; default: none,
 // so at its end at once), clocks to `Date.now` / `performance.now`, randomness
 // to `crypto.getRandomValues`; every other import fails with ENOSYS, so
 // files, sockets and the rest are `IoErrorKind::Unsupported`. The
@@ -51,6 +52,7 @@
 
 const ENOSYS = 52;
 const EBADF = 8;
+const EPIPE = 64;
 
 class Exit {
   constructor(code) {
@@ -367,7 +369,12 @@ export async function load(wasm, options = {}) {
       for (let i = 0; i < n; i++) {
         const p = view().getUint32(iovs + 8 * i, true);
         const len = view().getUint32(iovs + 8 * i + 4, true);
-        write(fd, bytes(p, len).slice());
+        try {
+          write(fd, bytes(p, len).slice());
+        } catch (err) {
+          if (err?.code === "EPIPE") return EPIPE;
+          throw err;
+        }
         total += len;
       }
       view().setUint32(written, total, true);
@@ -685,8 +692,32 @@ if (typeof process !== "undefined" && process.argv?.[1]) {
       const v8 = await import("node:v8");
       v8.setFlagsFromString(`--wasm-stack-switching-stack-size=${deep}`);
     }
+    // stdout or stderr closed under the program (`| head`): it dies of
+    // SIGPIPE like a native one. Windows has no SIGPIPE: the write
+    // fails with EPIPE, as a native write does there.
+    const closed = () => {
+      if (process.platform === "win32") return;
+      // libuv sets SIGPIPE back to its default (node ignores it) when
+      // the last listener goes.
+      const none = () => {};
+      process.on("SIGPIPE", none);
+      process.off("SIGPIPE", none);
+      process.kill(process.pid, "SIGPIPE");
+      process.exit(128 + 13);
+    };
+    for (const s of [process.stdout, process.stderr]) {
+      s.on("error", (err) => {
+        if (err?.code !== "EPIPE") throw err;
+        closed();
+      });
+    }
     const write = (fd, b) => {
-      for (let off = 0; off < b.length; ) off += writeSync(fd, b, off);
+      try {
+        for (let off = 0; off < b.length; ) off += writeSync(fd, b, off);
+      } catch (err) {
+        if (err?.code === "EPIPE") closed();
+        throw err;
+      }
     };
     process.exitCode = await run(readFileSync(file), { args: [file, ...rest], env, write, glue });
   }
