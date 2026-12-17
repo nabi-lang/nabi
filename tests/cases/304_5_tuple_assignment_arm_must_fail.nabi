@@ -1,0 +1,25 @@
+// expect-error: 13:19: a tuple of places is assigned only by a statement, not inside an expression
+// expect-error: help: make it a statement in a block: `{ (a, b) = (n, n + 1); }`
+
+// An arm body may be an assignment to one place; a tuple of places is
+// assigned only by a statement (3.4.5, 3.4.6), so the arm takes a
+// block.
+fn main() {
+    let v: i64 | str = 3;
+    let a = 0;
+    let b = 0;
+    let c = 0;
+    match v {
+        n: i64 => (a, b) = (n, n + 1),
+        _ => {}
+    }
+    match v {
+        n: i64 => c = n,
+        _ => {}
+    }
+    match v {
+        n: i64 => { (a, b) = (n, n + 1); }
+        _ => {}
+    }
+    println(f"{a} {b} {c}");
+}

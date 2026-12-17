@@ -10,6 +10,20 @@ impl Parser<'_> {
         let span = target.span;
         self.expect(&TokenKind::Eq, "`=`")?;
         let value = self.parse_expr()?;
+        // A tuple of places is the statement's alone (`assign_stmt`).
+        if matches!(target.kind, ExprKind::Tuple(_)) {
+            let write = format!(
+                "{{ {} = {}; }}",
+                self.text_in(target.span),
+                self.text_in(value.span)
+            );
+            self.error_help(
+                Code::INVALID_ASSIGNMENT,
+                span,
+                "a tuple of places is assigned only by a statement, not inside an expression",
+                format!("make it a statement in a block: `{write}`"),
+            );
+        }
         Some(Expr {
             kind: ExprKind::Block(Block {
                 stmts: vec![Stmt {
