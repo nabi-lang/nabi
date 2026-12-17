@@ -1,0 +1,117 @@
+//! Locale-aware numbers and plurals from the JS host's `Intl`, through
+//! the package's own JS glue (`js/intl.mjs`, import module "intl").
+//!
+//! Only wasm32 has the glue: other targets get a plain fallback, so the
+//! package builds and runs on the desktop too.
+
+#[cfg(target_family = "wasm")]
+use bare::alloc::Allocation;
+#[cfg(target_family = "wasm")]
+use bare::ptr::CPtr;
+
+// Served by js/intl.mjs. Strings go as pointer and length; the glue
+// writes text back into a buffer and returns its full length. Handles
+// are indices into the glue's table, 0 for none.
+#[cfg(target_family = "wasm")]
+#[link(wasm_import_module = "intl")]
+extern "C" {
+    fn number_format_new(locale: CPtr<u8>, len: usize, digits: u32) -> u32;
+    fn number_format(h: u32, x: f64, out: CPtr<u8>, cap: usize) -> usize;
+    fn number_format_drop(h: u32);
+    fn plural(locale: CPtr<u8>, len: usize, x: f64, out: CPtr<u8>, cap: usize) -> usize;
+    fn agent(out: CPtr<u8>, cap: usize) -> usize;
+}
+
+/// The bytes of `s`, for one call: JS reads them before it returns,
+/// and nothing allocates meanwhile.
+#[cfg(target_family = "wasm")]
+fn arg(s: str) -> CPtr<u8> { CPtr::from_const(s.as_ptr()) }
+
+/// Text `fill` writes into a buffer, grown once if it was too small.
+#[cfg(target_family = "wasm")]
+fn text(fill: fn(CPtr<u8>, usize) -> usize) -> str {
+    let cap = 64usize;
+    loop {
+        let buf: Allocation<u8> = try! Allocation::new(cap);
+        let n = fill(CPtr::from_ptr(buf.as_ptr()), cap);
+        if n <= cap {
+            let bytes: List<u8> = List::with_capacity(n);
+            for i in 0..n {
+                bytes.push(unsafe { buf.as_many().read(i) });
+            }
+            return try? str::from_utf8(bytes) ?? "";
+        }
+        cap = n;
+    }
+}
+
+/// What formats and selects: the host's `Intl`, or the fallback.
+pub fn host() -> str {
+    #[cfg(target_family = "wasm")]
+    {
+        return f"js Intl ({text(|p, cap| unsafe { agent(p, cap) })})";
+    }
+    "native fallback (no Intl)"
+}
+
+/// The locale's unknown to `Intl`.
+#[derive(Debug, Error)]
+#[display("unknown locale `{self.locale}`")]
+pub struct BadLocale {
+    pub locale: str;
+}
+
+/// Letters, digits and `-`, as a BCP 47 tag is: the fallback's check.
+fn well_formed(locale: str) -> bool {
+    !locale.is_empty() && locale.chars().all(|c: char| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// `Intl.NumberFormat` for one locale. Dropping it frees the JS object.
+pub struct NumberFormat {
+    handle: u32;
+}
+
+impl NumberFormat {
+    pub fn new(locale: str, digits: u32) throws (BadLocale) -> NumberFormat {
+        #[cfg(target_family = "wasm")]
+        {
+            let h = unsafe { number_format_new(arg(locale), locale.len(), digits) };
+            if h == 0 {
+                throw BadLocale { locale };
+            }
+            return NumberFormat { handle: h };
+        }
+        if !well_formed(locale) || digits > 20 {
+            throw BadLocale { locale };
+        }
+        NumberFormat { handle: digits }
+    }
+
+    pub fn format(self, x: f64) -> str {
+        #[cfg(target_family = "wasm")]
+        {
+            return text(|p, cap| unsafe { number_format(self.handle, x, p, cap) });
+        }
+        // The fallback ignores the locale: the handle is the digits.
+        let scale = 10.0f64.powi(self.handle as i32);
+        f"{(x * scale).round() / scale}"
+    }
+}
+
+impl Drop for NumberFormat {
+    fn drop(ref self) {
+        #[cfg(target_family = "wasm")]
+        unsafe { number_format_drop(self.handle) };
+    }
+}
+
+/// The plural category of `x` in `locale`: "one", "few", "other", ...
+pub fn plural_category(locale: str, x: f64) -> str {
+    #[cfg(target_family = "wasm")]
+    {
+        return text(|p, cap| unsafe { plural(arg(locale), locale.len(), x, p, cap) });
+    }
+    // The fallback knows English only.
+    _ = locale;
+    if x == 1.0 { "one" } else { "other" }
+}

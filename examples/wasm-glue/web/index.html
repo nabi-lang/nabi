@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>nabi wasm-glue</title>
+<style>
+  body { margin: 2em; background: #0d0f17; color: #c9d1e0; font: 15px ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<pre id="out"></pre>
+<script type="module">
+  import { load } from "./nabi.mjs";
+  // Written by the build: { "intl": <js/intl.mjs> }.
+  import glue from "./wasm-glue.glue.mjs";
+
+  const out = document.getElementById("out");
+  const dec = new TextDecoder();
+  const app = await load(fetch("wasm-glue.wasm"), {
+    glue,
+    write: (_fd, bytes) => (out.textContent += dec.decode(bytes)),
+  });
+  await app.run();
+</script>
+</body>
+</html>
