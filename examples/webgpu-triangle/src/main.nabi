@@ -1,0 +1,61 @@
+//! A coloured WGSL triangle through the `webgpu` package. One program
+//! for two hosts: built for the desktop it draws into an SDL window
+//! (Metal, Vulkan or D3D12 through wgpu-native), built for
+//! wasm32-unknown-unknown into a page's canvas (the browser's WebGPU,
+//! through the package's JS glue). Only `Host` differs.
+//!
+//!     webgpu-triangle [--frames N]
+
+#[cfg(target_family = "wasm")]
+mod browser;
+#[cfg(not(target_family = "wasm"))]
+mod desktop;
+mod scene;
+
+#[cfg(target_family = "wasm")]
+use browser::Host;
+#[cfg(not(target_family = "wasm"))]
+use desktop::Host;
+use scene::{Input, Scene};
+
+fn main() throws {
+    let host = try Host::open();
+    let gpu = webgpu::Instance::new();
+    let surface = try host.surface(gpu);
+    // A page cannot block, so the adapter and the device come through
+    // callbacks; on the desktop they run before these calls return.
+    gpu.request_adapter_then(surface, |r, surface| match r {
+        adapter: webgpu::Adapter => adapter.request_device_then(|d| match d {
+            device: webgpu::Device => run(host, surface, adapter, device),
+            e: webgpu::GpuError => eprintln(f"webgpu-triangle: {e}"),
+        }),
+        e: webgpu::GpuError => eprintln(f"webgpu-triangle: {e}"),
+    });
+}
+
+fn run(host: Host, surface: webgpu::Surface, adapter: webgpu::Adapter, device: webgpu::Device) {
+    let info = adapter.info();
+    let name = if info.device.is_empty() { f"{info.vendor} {info.architecture}" } else { info.device };
+    println(f"adapter: {name} ({webgpu::backend_name(info.backend)})");
+    let (w, h) = host.size(surface);
+    let scene = Scene::new(surface, adapter, device, w, h);
+    println(f"drawing into {w}x{h}");
+    let input = Input {};
+    // A loop on the desktop; in a browser, once per animation frame
+    // after `main` has returned.
+    webgpu::animate([ref scene, ref input] || {
+        if !host.poll(ref input, scene.frames) {
+            return false;
+        }
+        let (w, h) = host.size(scene.surface());
+        scene.resize(w, h);
+        if !scene.draw(input) {
+            host.wait();
+        } else if scene.drawn == 1 {
+            println("first frame drawn");
+        }
+        true
+    });
+    #[cfg(not(target_family = "wasm"))]
+    println(f"{scene.frames} frames, {scene.drawn} drawn");
+}

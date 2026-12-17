@@ -1,0 +1,197 @@
+//! A fixed-step game loop with the collector paced to its frames by
+//! `gc::Frame`: bodies bounce in a box, every bounce throws sparks, and
+//! each frame builds a draw list that is garbage by the next one. There
+//! is no window; the loop sleeps to each frame's deadline instead of
+//! waiting for vertical blank.
+//!
+//!     game-loop [--frames N] [--fps N] [--budget ms] [--bodies N]
+//!
+//! The simulation is deterministic: the first block of the report is
+//! the same on every run. The pauses below it are timings.
+
+use bare::gc;
+use core::time::{Duration, Instant};
+use std::env;
+use std::thread;
+
+const WIDTH: f64 = 320.0;
+const HEIGHT: f64 = 180.0;
+const GRAVITY: f64 = 240.0;
+
+/// A long-lived object: it survives every collection.
+struct Body {
+    x: f64;
+    y: f64;
+    vx: f64;
+    vy: f64;
+    bounces: i64;
+}
+
+/// A short-lived object: thrown at a bounce, gone a few frames later.
+struct Spark {
+    x: f64;
+    y: f64;
+    vx: f64;
+    vy: f64;
+    life: i64;
+}
+
+struct Options {
+    frames: i64 = 240;
+    fps: i64 = 60;
+    budget_ms: f64 = 1.0;
+    bodies: i64 = 2000;
+}
+
+fn options() -> Options {
+    let o = Options {};
+    let a = env::args();
+    let i = 1usize;
+    while i + 1 < a.len() {
+        let v = a[i + 1];
+        match a[i] {
+            "--frames" => o.frames = try? v.parse::<i64>() ?? o.frames,
+            "--fps" => o.fps = try? v.parse::<i64>() ?? o.fps,
+            "--budget" => o.budget_ms = try? v.parse::<f64>() ?? o.budget_ms,
+            "--bodies" => o.bodies = try? v.parse::<i64>() ?? o.bodies,
+            f => println(f"game-loop: unknown option {f}"),
+        }
+        i += 2;
+    }
+    o
+}
+
+/// xorshift64: the same bodies on every run.
+struct Rng { s: u64; }
+
+impl Rng {
+    fn next(ref self) -> f64 {
+        self.s ^= self.s << 13;
+        self.s ^= self.s >> 7;
+        self.s ^= self.s << 17;
+        (self.s >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// One fixed step of `dt` seconds; new sparks for each bounce.
+fn step(bodies: List<Body>, sparks: List<Spark>, dt: f64) -> List<Spark> {
+    let born: List<Spark> = [];
+    for ref b in bodies {
+        b.vy += GRAVITY * dt;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        let hit = false;
+        if b.x < 0.0 || b.x > WIDTH {
+            b.vx = -b.vx;
+            b.x = b.x.clamp(0.0, WIDTH);
+            hit = true;
+        }
+        if b.y > HEIGHT {
+            b.vy = -b.vy * 0.9;
+            b.y = HEIGHT;
+            hit = true;
+        }
+        if hit {
+            b.bounces += 1;
+            for k in 0..4 {
+                let a = (b.bounces * 4 + k) as f64;
+                born.push(Spark { x: b.x, y: b.y, vx: a % 7.0 - 3.0, vy: -(a % 5.0), life: 8 });
+            }
+        }
+    }
+    for s in sparks {
+        if s.life > 1 {
+            born.push(Spark { x: s.x + s.vx, y: s.y + s.vy, vx: s.vx, vy: s.vy + 0.5, life: s.life - 1 });
+        }
+    }
+    born
+}
+
+/// The frame's draw list: text for a debug overlay, dropped unread.
+fn draw(bodies: List<Body>, sparks: List<Spark>) -> List<str> {
+    let lines: List<str> = [];
+    for (i, b) in bodies.enumerate() {
+        lines.push(f"body {i} at ({b.x:.1}, {b.y:.1}) bounced {b.bounces}");
+    }
+    for s in sparks {
+        lines.push(f"spark at ({s.x:.1}, {s.y:.1})");
+    }
+    lines
+}
+
+fn ms(ns: u64) -> str { f"{ns as f64 / 1000000.0:.3} ms" }
+
+fn main() {
+    let opt = options();
+    let rng = Rng { s: 0x9e3779b97f4a7c15 };
+    let bodies: List<Body> = [];
+    for _ in 0..opt.bodies {
+        bodies.push(Body { x: rng.next() * WIDTH, y: rng.next() * HEIGHT * 0.5, vx: rng.next() * 120.0 - 60.0, vy: 0.0, bounces: 0 });
+    }
+    let sparks: List<Spark> = [];
+
+    // Pauses of about `budget_ms`; minor collections at frame ends.
+    let frame = gc::Frame::new(opt.budget_ms);
+    let dt = 1.0 / opt.fps as f64;
+    let tick = Duration::ns(1000000000 / opt.fps);
+    let before = gc::counters();
+    let start = Instant::now();
+    let deadline = start;
+    let (cancelled, drawn) = (0, 0);
+    let (in_frames, max_pause, idle_runs, forced, over) = (0u64, 0u64, 0, 0, 0);
+    let (most_sparks, young_peak) = (0, 0.0);
+
+    for f in 0..opt.frames {
+        deadline = deadline + tick;
+        frame.begin();
+        sparks = step(bodies, sparks, dt);
+        if sparks.len() > most_sparks { most_sparks = sparks.len(); }
+        // Every 100th frame is a checkpoint, not a frame: drop the open
+        // frame so the save does not hold collections back.
+        if f % 100 == 99 {
+            frame.cancel();
+            cancelled += 1;
+            let save: List<str> = [];
+            for b in bodies { save.push(f"{b.x},{b.y},{b.vx},{b.vy}"); }
+            thread::sleep_until(deadline);
+            continue;
+        }
+        drawn += draw(bodies, sparks).len();
+        // What is left before the deadline goes to the collector.
+        let left = deadline.duration_since(Instant::now()).as_ns();
+        let idle = if left > 0 { left as f64 / 1000000.0 } else { 0.0 };
+        let g = frame.end(idle);
+        in_frames += g.pauses;
+        if g.max_pause_ns > max_pause { max_pause = g.max_pause_ns; }
+        if g.collected { idle_runs += 1; }
+        if g.forced { forced += 1; }
+        if g.over_budget { over += 1; }
+        if g.young_used > young_peak { young_peak = g.young_used; }
+        thread::sleep_until(deadline);
+    }
+
+    let wall = start.elapsed();
+    let now = gc::counters();
+    let bounces = 0;
+    let sum = 0.0;
+    for b in bodies {
+        bounces += b.bounces;
+        sum += b.x + b.y;
+    }
+    println(f"{opt.frames} frames at {opt.fps} fps, {cancelled} cancelled for checkpoints");
+    println(f"{bodies.len()} bodies, {bounces} bounces, at most {most_sparks} sparks alive");
+    println(f"{drawn} draw lines, position checksum {sum:.3}");
+    println("");
+    println(f"wall time {wall.as_secs_f64():.2} s, {(now.allocated - before.allocated) >> 20} MiB allocated");
+    println(f"pause budget {opt.budget_ms} ms; {now.pauses - before.pauses} pauses, {in_frames} inside reported frames");
+    println(f"longest pause in a frame {ms(max_pause)}, over budget in {over} frames");
+    println(f"minor collections in idle time {idle_runs}, forced {forced}, young generation at most {young_peak * 100.0:.0}% full");
+    let kinds: Dict<str, i64> = Dict::new();
+    for p in gc::last_pauses() {
+        if p.number >= before.pauses {
+            let k = f"{p.kind:?}";
+            kinds[k] = (kinds.get(k) ?? 0) + 1;
+        }
+    }
+    for (k, n) in kinds { println(f"  {k}: {n}"); }
+}

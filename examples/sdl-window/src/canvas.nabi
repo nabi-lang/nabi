@@ -1,0 +1,67 @@
+//! SDL's 2D renderer, from the raw `sdl::sys` API: the safe `sdl` layer
+//! covers windows and input, and this file covers drawing. Every
+//! `unsafe` block of the package is here.
+
+use bare::ffi::{CStr, CString};
+use bare::ptr::{CPtr, addr_of};
+use sdl::sys;
+
+/// An `SDL_Renderer` drawing into a window. Dropping it destroys it;
+/// drop it before its window.
+pub struct Canvas {
+    raw: CPtr<sys::SDL_Renderer>;
+}
+
+impl !Send for Canvas {}
+impl !Sync for Canvas {}
+
+impl Canvas {
+    /// A renderer for `window`, SDL's choice of backend.
+    pub fn new(window: sdl::Window) throws (sdl::SdlError) -> Canvas {
+        let raw = unsafe { sys::SDL_CreateRenderer(window.raw(), CPtr::null()) };
+        if raw.is_null() {
+            throw sdl::error("SDL_CreateRenderer");
+        }
+        Canvas { raw }
+    }
+
+    /// The backend: "metal", "opengl", "direct3d11", "software", ...
+    pub fn name(self) -> str {
+        match unsafe { CStr::from_cptr(sys::SDL_GetRendererName(self.raw)) } {
+            c: CStr => try? c.to_str() ?? "",
+            none => "",
+        }
+    }
+
+    /// Wait for vertical blank in `present`: false where the driver
+    /// cannot (the dummy and offscreen drivers).
+    pub fn set_vsync(self, on: bool) -> bool { unsafe { sys::SDL_SetRenderVSync(self.raw, if on { 1 } else { 0 }) } }
+
+    pub fn color(self, r: u8, g: u8, b: u8) { unsafe { sys::SDL_SetRenderDrawColor(self.raw, r, g, b, 255) }; }
+
+    pub fn clear(self) { unsafe { sys::SDL_RenderClear(self.raw) }; }
+
+    pub fn fill(self, x: f32, y: f32, w: f32, h: f32) {
+        let r = sys::SDL_FRect { x, y, w, h };
+        unsafe { sys::SDL_RenderFillRect(self.raw, CPtr::from_ptr(addr_of(r))) };
+    }
+
+    pub fn outline(self, x: f32, y: f32, w: f32, h: f32) {
+        let r = sys::SDL_FRect { x, y, w, h };
+        unsafe { sys::SDL_RenderRect(self.raw, CPtr::from_ptr(addr_of(r))) };
+    }
+
+    pub fn line(self, x1: f32, y1: f32, x2: f32, y2: f32) { unsafe { sys::SDL_RenderLine(self.raw, x1, y1, x2, y2) }; }
+
+    /// `s` in SDL's built-in 8x8 debug font.
+    pub fn text(self, x: f32, y: f32, s: str) {
+        let c = try! CString::new(s);
+        unsafe { sys::SDL_RenderDebugText(self.raw, x, y, c.as_cptr()) };
+    }
+
+    pub fn present(self) { unsafe { sys::SDL_RenderPresent(self.raw) }; }
+}
+
+impl Drop for Canvas {
+    fn drop(ref self) { unsafe { sys::SDL_DestroyRenderer(self.raw) }; }
+}

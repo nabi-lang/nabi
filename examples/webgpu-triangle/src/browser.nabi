@@ -1,0 +1,26 @@
+//! The host in a browser: the canvas the page handed `load`. The page
+//! runs the frames, so input is left to it.
+
+use pkg::scene::Input;
+
+pub struct Host {}
+
+impl Host {
+    pub fn open() throws (webgpu::GpuError) -> Host { Host {} }
+
+    pub fn surface(ref self, gpu: webgpu::Instance) throws (webgpu::GpuError) -> webgpu::Surface {
+        // "": the canvas given to nabi.mjs's `load`.
+        try gpu.create_surface_from(webgpu::SurfaceSource::Canvas { selector: "" })
+    }
+
+    /// The canvas's size in pixels; the page resizes it with its window.
+    pub fn size(self, surface: webgpu::Surface) -> (u32, u32) { surface.canvas_size() }
+
+    pub fn poll(self, ref input: Input, _frames: i64) -> bool {
+        input.tint = 0.0;
+        true
+    }
+
+    /// The next animation frame comes when the page is ready.
+    pub fn wait(self) {}
+}

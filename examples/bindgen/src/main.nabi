@@ -1,0 +1,51 @@
+//! A C histogram library used through bindings that `nabi bindgen`
+//! generated for four targets at once (`src/sys.nabi`), behind a safe
+//! wrapper (`src/tally.nabi`).
+
+mod sys;
+mod tally;
+
+use tally::{Tally, TallyError, status_name};
+
+/// Response times in ms of a made-up service: mostly fast, a slow tail,
+/// the same on every run.
+fn samples(n: i64) -> List<f64> {
+    let out: List<f64> = [];
+    let s = 12345u64;
+    for _ in 0..n {
+        s = s.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64);
+        let u = (s >> 32) as f64 / (1u64 << 32) as f64;
+        out.push(if u < 0.9 { 5.0 + u * 40.0 } else { 40.0 + (u - 0.9) * 2000.0 });
+    }
+    out
+}
+
+fn main() throws {
+    println(f"tally.h version {sys::TALLY_VERSION}, path separator '{sys::TALLY_PATH_SEP as u8 as char}'");
+
+    let empty = try Tally::new(0.0, 1.0, 4);
+    try empty.summary() catch e: TallyError {
+        println(f"empty: {e}");
+    };
+    try Tally::new(1.0, 0.0, 4) catch e: TallyError {
+        println(f"new(1, 0): {e}");
+    };
+    println(f"status {sys::TALLY_NO_MEMORY:?} is \"{status_name(sys::TALLY_NO_MEMORY)}\"");
+
+    let t = try Tally::new(0.0, 80.0, 8);
+    for x in samples(1000) {
+        t.add(x);
+    }
+    let s = try t.summary();
+    println(f"{s.count} samples, {s.below} below 0, {s.above} at 80 or over");
+    println(f"mean {s.mean:.2}, min {s.min:.2}, max {s.max:.2}, spread {s.spread:.2}, sum {s.sum}");
+    let bins = t.bins();
+    let top = 1u64;
+    for b in bins {
+        if b > top { top = b; }
+    }
+    for (i, b) in bins.enumerate() {
+        let bar = "#".repeat((b * 40 / top) as usize);
+        println(f"{i * 10:>3}..{i * 10 + 10:<3} {b:>4} {bar}".trim_end());
+    }
+}

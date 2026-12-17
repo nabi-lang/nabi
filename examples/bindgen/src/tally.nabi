@@ -1,0 +1,94 @@
+//! A safe `Tally` over the generated bindings in `sys.nabi`.
+//!
+//! Every `unsafe` block of the package is here. `sys.nabi` is what
+//! `nabi bindgen` wrote; this file adds ownership, errors and Nabi types.
+
+use pkg::sys;
+use bare::ffi::CStr;
+use bare::ptr::{CPtr, addr_of};
+
+/// A failing `tally_status` from C.
+#[derive(Debug, Error, PartialEq)]
+pub enum TallyError {
+    #[display("range must be lo < hi with 1 to {sys::TALLY_MAX_BINS} bins")]
+    BadRange,
+    #[display("no samples yet")]
+    Empty,
+    #[display("tally: {_0}")]
+    Other(str),
+}
+
+/// What `Tally::summary` reports, with plain Nabi types.
+pub struct Summary {
+    pub count: u64;
+    pub below: u64;
+    pub above: u64;
+    pub mean: f64;
+    pub min: f64;
+    pub max: f64;
+    pub spread: f64;
+    pub sum: i64;
+}
+
+/// A histogram of `f64` samples over `lo..hi`, held in C memory.
+/// `Drop` frees it.
+pub struct Tally {
+    raw: CPtr<sys::tally>;
+}
+
+impl Tally {
+    /// An empty tally of `bins` equal bins over `lo..hi`.
+    pub fn new(lo: f64, hi: f64, bins: u32) throws (TallyError) -> Tally {
+        let raw = unsafe { sys::tally_new(lo, hi, bins) };
+        if raw.is_null() {
+            throw TallyError::BadRange;
+        }
+        Tally { raw }
+    }
+
+    pub fn add(self, x: f64) {
+        // raw came from tally_new and is freed only by drop.
+        unsafe { sys::tally_add(self.raw, x) };
+    }
+
+    /// The counts of each bin, low to high.
+    pub fn bins(self) -> List<u64> {
+        let n = unsafe { sys::tally_bins(self.raw) };
+        let out: List<u64> = List::with_capacity(n);
+        for i in 0..n {
+            out.push(unsafe { sys::tally_bin(self.raw, i) });
+        }
+        out
+    }
+
+    pub fn summary(self) throws (TallyError) -> Summary {
+        let s = sys::tally_summary { count: 0, below: 0, above: 0, mean: 0.0, min: 0.0, max: 0.0, sum_rounded: 0 };
+        // C writes `s` only during the call; it is a live local.
+        let at = CPtr::from_ptr(addr_of(s));
+        let rc = unsafe { sys::tally_summarize(self.raw, at) };
+        match rc {
+            sys::tally_status::TALLY_OK => {},
+            sys::tally_status::TALLY_EMPTY => throw TallyError::Empty,
+            _ => throw TallyError::Other(status_name(rc)),
+        }
+        // A static inline function in tally.h, linked through c/shim.c.
+        let spread = unsafe { sys::tally_spread(at) };
+        // c_long is 32 bits on Windows: widen it.
+        Summary { count: s.count, below: s.below, above: s.above, mean: s.mean, min: s.min, max: s.max, spread, sum: i64::from(s.sum_rounded) }
+    }
+}
+
+impl Drop for Tally {
+    fn drop(ref self) {
+        unsafe { sys::tally_free(self.raw) };
+    }
+}
+
+/// C's name for a status.
+pub fn status_name(s: sys::tally_status) -> str {
+    // tally_status_name returns a static string, never null.
+    match unsafe { CStr::from_cptr(sys::tally_status_name(s)) } {
+        c: CStr => try? c.to_str() ?? "?",
+        none => "?",
+    }
+}

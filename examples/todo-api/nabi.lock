@@ -3,18 +3,25 @@ Lock {
     version: 1,
     packages: [
         Locked {
-            name: "http",
-            version: "0.1.0",
+            name: "compress",
+            version: "0.2.0",
             source: Dep::registry("https://github.com/nabi-lang/packages-index"),
-            commit: "40606e558fd1b5d1098ac8abfdaa4e71ba4e707e",
-            tree: "e3fb8a527fa0261a75922a3fe77105deb4f213c2",
+            commit: "e57e0ebb421aae1f9272e4d086e2392f374c7ae4",
+            tree: "9af365a27d48ea4732068e73642c6d106e11ec60",
+        },
+        Locked {
+            name: "http",
+            version: "0.2.1",
+            source: Dep::registry("https://github.com/nabi-lang/packages-index"),
+            commit: "4359774b1541d444ebeb8f938d677d0257b94b06",
+            tree: "ca0a51cc3c91e5d2dd1e1c4d0f95873c09876d4f",
         },
         Locked {
             name: "json",
-            version: "0.1.0",
+            version: "0.2.0",
             source: Dep::registry("https://github.com/nabi-lang/packages-index"),
-            commit: "5434ad691034eaee970515098c7ac70c06787732",
-            tree: "95845f8c2a7fd95879de2c1ccb8991cf226fd11a",
+            commit: "d2b2250788ec21be785ec17720cb1a92e502ae8b",
+            tree: "fc859199706e4e99d7cb89623a9a34def939251c",
         },
     ],
 }

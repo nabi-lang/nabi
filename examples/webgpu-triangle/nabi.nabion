@@ -1,0 +1,10 @@
+Package {
+    name: "webgpu-triangle",
+    version: "0.1.0",
+    nabi_version: "0.2.4",
+    toolchain: "0.2",
+    deps: {
+        "webgpu": Dep::version("^0.1.1"),
+        "sdl": Dep::version("^0.1.1", target: "cfg(not(target_family = \"wasm\"))"),
+    },
+}

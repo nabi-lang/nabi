@@ -1,11 +1,12 @@
 # Examples
 
 Whole programs, each its own package: build one with `nabi run` in its
-directory. They use the file system, threads, sockets and C, so they run
-on your machine rather than in the [playground](https://playground.nabi-lang.org),
-whose examples are the short ones. CI builds, formats, lints and tests
-every one against the current release on Linux, macOS and Windows
-(`.github/workflows/examples.yml`).
+directory. They use the file system, threads, sockets, C, windows and
+the GPU, so they run on your machine rather than in the
+[playground](https://playground.nabi-lang.org), whose examples are the
+short ones. CI builds, formats, lints and tests every one against the
+current release on Linux, macOS and Windows, and builds the wasm32 ones
+for the browser too (`.github/workflows/examples.yml`).
 
 | Example | What it is | What it shows |
 |---|---|---|
@@ -19,6 +20,11 @@ every one against the current release on Linux, macOS and Windows
 | [raytracer](raytracer) | a path tracer writing a PPM image | operators (`⋅`, `×`, `.*`, a postfix `°`), sum types, threads |
 | [orbit](orbit) | the Moon's orbit, checked against Kepler | `ode`, `units` (`363300km`, `->`), dotted operators, a `plot` SVG |
 | [c-interop](c-interop) | C called from Nabi and back | C sources in a package built by nabicc, `extern "C"`, a safe wrapper with `Drop` |
+| [bindgen](bindgen) | a C histogram library through generated bindings | `nabi bindgen --target` for four targets merged into `#[cfg]` items, `--c-shim` for a `static inline` function, a safe wrapper with `Drop` |
+| [game-loop](game-loop) | a fixed-step simulation paced frame by frame | `gc::Frame` (`begin`, `end`, `cancel`), `FrameGc`, `gc::counters` and `last_pauses`, `thread::sleep_until` |
+| [sdl-window](sdl-window) | a window with a square steered by keys and mouse | the `sdl` package's events, 2D drawing through `sdl::sys`, `using`, `--frames N` for headless runs |
+| [webgpu-triangle](webgpu-triangle) | a WGSL triangle on the desktop and in the browser | the `webgpu` package, a host module picked by `cfg`, a dependency for some targets only, wasm32 with JS glue |
+| [wasm-glue](wasm-glue) | number and plural formatting through the browser's `Intl` | a package's own JS glue (`js: { modules }`), JS objects as handles freed by `Drop`, a plain fallback on other targets |
 
 ```sh
 cd examples/grep

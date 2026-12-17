@@ -1,0 +1,28 @@
+//! A program that borrows the JS host's `Intl` through its own JS glue:
+//! `js: { modules: ["js/intl.mjs"] }` in nabi.nabion. Built for
+//! wasm32-unknown-unknown it runs under node or in a page; built for the
+//! desktop it runs with a plain fallback.
+
+mod intl;
+
+use intl::{BadLocale, NumberFormat, plural_category};
+
+const LOCALES: [str; 4] = ["en-US", "de-DE", "hi-IN", "fr-FR"];
+
+fn main() throws {
+    println(f"host: {intl::host()}");
+    for locale in LOCALES {
+        let f = try NumberFormat::new(locale, 2);
+        println(f"{locale:<6} {f.format(1234567.891)}  {f.format(-0.5)}");
+    }
+    try NumberFormat::new("not a locale!", 2) catch e: BadLocale {
+        println(f"{e}");
+    };
+    for locale in ["en", "pl", "ar"] {
+        let cats: List<str> = [];
+        for n in [0.0, 1.0, 2.0, 5.0, 22.0] {
+            cats.push(f"{n}:{plural_category(locale, n)}");
+        }
+        println(f"plurals {locale:<2} {cats.join(" ")}");
+    }
+}

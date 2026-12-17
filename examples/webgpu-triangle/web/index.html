@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nabi webgpu-triangle</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d0f17; color: #c9d1e0; font: 15px system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; }
+  p { position: fixed; top: 1em; left: 1em; margin: 0; }
+</style>
+</head>
+<body>
+<canvas id="gpu"></canvas>
+<p id="note" hidden></p>
+<script type="module">
+  import { load } from "./nabi.mjs";
+  import glue from "./webgpu-triangle.glue.mjs";
+
+  const canvas = document.getElementById("gpu");
+  // The drawing buffer follows the element's size in device pixels; the
+  // program reconfigures its surface when it changes.
+  const fit = () => {
+    canvas.width = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
+    canvas.height = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
+  };
+  fit();
+  new ResizeObserver(fit).observe(canvas);
+
+  if (!navigator.gpu) {
+    const note = document.getElementById("note");
+    note.textContent = "This browser has no WebGPU.";
+    note.hidden = false;
+  }
+  const app = await load(fetch("webgpu-triangle.wasm"), { glue, canvas });
+  await app.run();
+</script>
+</body>
+</html>
