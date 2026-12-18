@@ -86,14 +86,10 @@ pub extern "C" fn nabi_plugin_wait(h: usize, ms: u64) -> i32 {
     }
 }
 
+/// Empty once `h`'s slot holds another plugin.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_plugin_info(h: usize, what: usize) -> NabiStr {
-    let mut s = Str::EMPTY;
-    // SAFETY: `s` is writable.
-    if unsafe { raw_info(h, what, &raw mut s) } != 0 {
-        return build(&[]);
-    }
-    text(s)
+    raw_info(h, what).map_or_else(|| build(&[]), |m| build(&[m.as_slice()]))
 }
 
 #[unsafe(no_mangle)]

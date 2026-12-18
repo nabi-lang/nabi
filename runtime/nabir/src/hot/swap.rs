@@ -240,12 +240,12 @@ fn discover(h: &mut Hot) {
             continue;
         }
         h.seen.push(p);
-        let mut path = Str::EMPTY;
-        // SAFETY: a writable `Str`.
-        if unsafe { crate::plugin::raw_info(p, 2, &raw mut path) } != 0 {
+        let Some(path) = crate::plugin::raw_info(p, 2) else {
             continue;
-        }
-        let Ok(d) = open(text(&path)) else { continue };
+        };
+        let Ok(d) = open(path.as_slice()) else {
+            continue;
+        };
         if d.is_null() || h.versions.as_slice().iter().any(|v| v.desc == d) {
             continue;
         }

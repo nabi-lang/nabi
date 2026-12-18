@@ -11,9 +11,6 @@ leak:nabir::plugin::rebuild_dispatch
 # the barriers read it without the lock.
 leak:nabir_gc::index::register_type
 leak:nabir_gc::modules::set_table
-# A plugin's path: `nabi_plugin_info` hands it out past the loader lock,
-# so it outlives the plugin.
-leak:nabir::plugin::keep
 # The library's items, kept for every compile that shares its stage.
 leak:nabic_typeck::lower::collect::leak_library
 # The same items, read back from the disk store: a compile for another

@@ -17,8 +17,8 @@ use std::env;
 use std::path::Path;
 
 /// A loaded plugin. Copies name the same plugin. Unloaded, it still
-/// gives its name, version and path; `get` and `get_static` throw
-/// `PluginError::NotLoaded`.
+/// gives its name, version and path (empty once a later load reuses its
+/// place); `get` and `get_static` throw `PluginError::NotLoaded`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Plugin {
     h: usize;
