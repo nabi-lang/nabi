@@ -1,0 +1,39 @@
+// Counts on small texts, the edges of words and lines included.
+
+use pkg::stats::{Summary, summarize, top_words, words};
+
+#[test]
+fn counts() {
+    let s = summarize("The cat and the hat.\nThe end\n");
+    assert_eq(s, Summary { lines: 2, words: 7, chars: 29, bytes: 29, longest: "The" });
+}
+
+#[test]
+fn empty_and_unterminated() {
+    assert_eq(summarize("").lines, 0);
+    assert_eq(summarize("").words, 0);
+    assert_eq(summarize("one line").lines, 1);
+    assert_eq(summarize("a\n\nb").lines, 3);
+}
+
+#[test]
+fn chars_are_not_bytes() {
+    let s = summarize("naïve café");
+    assert_eq(s.chars, 10);
+    assert_eq(s.bytes, 12);
+    assert_eq(s.longest, "naïve");
+}
+
+#[test]
+fn word_edges() {
+    assert_eq(words("don't stop -- 3 times!"), ["don't", "stop", "3", "times"]);
+    assert_eq(words("  \t\n"), []);
+}
+
+#[test]
+fn top_words_by_count_then_name() {
+    let top = top_words("b a B c a b", 2);
+    assert_eq(top, [("b", 3u32), ("a", 2u32)]);
+    assert_eq(top_words("x", 0).len(), 0);
+    assert_eq(top_words("y x", 5), [("x", 1u32), ("y", 1u32)]);
+}

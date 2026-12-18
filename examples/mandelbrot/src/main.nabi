@@ -1,0 +1,58 @@
+//! mandelbrot: the Mandelbrot set, or a Julia set, rendered with
+//! `core::simd` four pixels at a time and `core::par` across the cores,
+//! written as a binary PPM. `nabi bench` compares it with the scalar
+//! and the single-core versions.
+//!
+//!     nabi run --release -- [--julia] [WIDTH] [OUT.ppm]
+
+mod render;
+
+use render::{Set, View};
+use std::env;
+use std::fs;
+
+fn usage() -> i32 {
+    eprintln("usage: mandelbrot [--julia] [WIDTH] [OUT.ppm]");
+    2
+}
+
+fn main() -> i32 {
+    let v = View {};
+    let out = "mandelbrot.ppm";
+    let rest: List<str> = [];
+    for a in env::args().iter().skip(1) {
+        if a == "--julia" {
+            v.set = Set::Julia { re: -0.8, im: 0.156 };
+            v.cx = 0.0;
+            out = "julia.ppm";
+        } else if a.starts_with("-") {
+            return usage();
+        } else {
+            rest.push(a);
+        }
+    }
+    if rest.len() > 2 {
+        return usage();
+    }
+    if rest.len() > 0 {
+        v.w = try rest[0].parse() catch _ {
+            eprintln(f"mandelbrot: width must be a whole number, not {rest[0]:?}");
+            return usage();
+        };
+        v.h = (v.w * 3 / 4).max(1);
+    }
+    if rest.len() > 1 {
+        out = rest[1];
+    }
+
+    let start = Instant::now();
+    let counts = render::par_simd(v);
+    let secs = start.elapsed().as_secs_f64();
+    let inside = counts.iter().filter(|n| n >= v.max_iter).count();
+    try fs::write(out, render::ppm(v, counts)) catch e {
+        eprintln(f"mandelbrot: {e}");
+        return 1;
+    };
+    println(f"{v.w}x{v.h}, {v.max_iter} iterations max, {task::cpu_count()} cores: {secs * 1e3:.1} ms, {inside} points inside -> {out}");
+    0
+}

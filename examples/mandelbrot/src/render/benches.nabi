@@ -1,0 +1,26 @@
+// The four renderers on one 320x240 view of the whole set. One item is
+// one pixel.
+
+use pkg::render::{View, par_scalar, par_simd, scalar, simd};
+use core::bench::Bench;
+use core::hint::black_box;
+
+fn view() -> View { View { w: 320, h: 240, max_iter: 200 } }
+
+fn run(b: Bench, render: fn(View) -> List<u32>) {
+    let v = view();
+    b.set_items((v.w * v.h) as i64);
+    b.iter(|| render(black_box(v)));
+}
+
+#[bench]
+fn mandelbrot_scalar(b: Bench) { run(b, scalar); }
+
+#[bench]
+fn mandelbrot_simd(b: Bench) { run(b, simd); }
+
+#[bench]
+fn mandelbrot_par_scalar(b: Bench) { run(b, par_scalar); }
+
+#[bench]
+fn mandelbrot_par_simd(b: Bench) { run(b, par_simd); }

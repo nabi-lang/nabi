@@ -1,0 +1,62 @@
+//! A damped oscillation fitted to noisy samples: Levenberg-Marquardt
+//! from `optimize` with the Jacobian by forward-mode `autodiff`, the
+//! parameter covariance from `linalg`, a confidence band by the delta
+//! method (reverse-mode gradients), and `plot` drawing data, fit, band
+//! and residuals to `fit.svg`.
+//!
+//!     nabi run --release
+
+mod fit;
+
+use core::array::{Array, Vector, linspace};
+use fit::{Data, NAMES, model};
+
+const SIGMA: f64 = 0.08;
+
+fn main() throws {
+    // Amplitude, decay time, angular frequency, phase; the start is a
+    // few tens of percent off in each.
+    let truth: Vector<f64> = [2.5, 3.0, 2.2, 0.4];
+    let start: Vector<f64> = [2.0, 2.0, 2.0, 0.0];
+    let d = fit::synthesize(truth, 80, 10.0, SIGMA, 42);
+    let f = try fit::fit(d, start);
+    let se = f.stderr();
+
+    println(f"{d.t.len()} samples, noise sigma {SIGMA}, seed 42");
+    println(f"Levenberg-Marquardt: {f.iterations} iterations, {f.nfev} evaluations, cond(J) {f.cond:.1}");
+    println("  param      true       fit    stderr   (fit-true)/stderr");
+    for i in 0..4 {
+        println(f"  {NAMES[i]:<6} {truth[i]:>9.4} {f.params[i]:>9.4} {se[i]:>9.4} {(f.params[i] - truth[i]) / se[i]:>+10.2}");
+    }
+    println(f"  residual sigma {f.s2.sqrt():.4}");
+    let c = f.corr();
+    println("correlation");
+    for i in 0..4 {
+        let row: List<str> = [];
+        for j in 0..4 { row.push(f"{c[i, j]:>+6.2}"); }
+        println(f"  {NAMES[i]:<6} {row.join(" ")}");
+    }
+
+    try draw(d, f, truth);
+    println("wrote fit.svg");
+}
+
+/// Data with the fit and its 2-sigma band over the truth, and the
+/// residuals below.
+fn draw(d: Data, f: fit::Fit, truth: Vector<f64>) throws {
+    let t = linspace(0.0, 10.0, 400);
+    let y = t.map(|ti| model(ti, f.params));
+    let band = t.map(|ti| 2.0 * f.band(ti));
+    let top = plot::axes()
+        .fill_between(t, y .- band, y .+ band).label("fit, 2 sigma").alpha(0.3)
+        .line(t, t.map(|ti| model(ti, truth))).label("truth").dash(plot::Dash::Dashed)
+        .line(t, y).label("fit")
+        .scatter(d.t, d.y).label("data").size(4.0)
+        .ylabel("$y$")
+        .title("$A e^{-t/\\tau} \\cos(\\omega t + \\phi)$");
+    let low = plot::axes()
+        .errorbar(d.t, f.residuals, Array::full([d.t.len()], f.s2.sqrt())).marker(plot::Marker::Circle)
+        .hline(0.0).dash(plot::Dash::Dotted)
+        .xlabel("$t$").ylabel("residual");
+    try (top / low).title("Damped oscillation, Levenberg-Marquardt").size(720.0, 620.0).save("fit.svg");
+}

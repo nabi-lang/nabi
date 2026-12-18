@@ -1,0 +1,67 @@
+// The text statistics themselves, plain Nabi on every target: the
+// component exports them, the native program prints them.
+
+#[cfg(test)]
+mod tests;
+
+/// Counts over a whole text.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Summary {
+    pub lines: u32;
+    pub words: u32;
+    pub chars: u32;
+    pub bytes: u32;
+    /// The first of the longest words.
+    pub longest: str;
+}
+
+/// The words of `text`: runs of letters, digits and apostrophes.
+pub fn words(text: str) -> List<str> {
+    let out: List<str> = [];
+    let cur = StrBuf::new();
+    for c in text.chars() {
+        if c.is_alphanumeric() || c == '\'' {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            out.push(cur.to_str());
+            cur = StrBuf::new();
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur.to_str());
+    }
+    out
+}
+
+pub fn summarize(text: str) -> Summary {
+    let ws = words(text);
+    let longest = "";
+    for w in ws {
+        if w.chars().count() > longest.chars().count() {
+            longest = w;
+        }
+    }
+    // A last line without a newline still counts.
+    let lines = text.split("\n").count();
+    if text.ends_with("\n") || text.is_empty() {
+        lines -= 1;
+    }
+    Summary { lines: lines as u32, words: ws.len() as u32, chars: text.chars().count() as u32, bytes: text.len() as u32, longest }
+}
+
+/// The `n` most frequent words, lowercased, most frequent first; ties
+/// in alphabetical order.
+pub fn top_words(text: str, n: u32) -> List<(str, u32)> {
+    let counts: Dict<str, u32> = Dict::new();
+    for w in words(text) {
+        let k = w.to_lowercase();
+        counts[k] = (counts.get(k) ?? 0) + 1;
+    }
+    let all: List<(str, u32)> = [];
+    for (k, c) in counts {
+        all.push((k, c));
+    }
+    all.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    all.truncate(n as usize);
+    all
+}

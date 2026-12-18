@@ -1,0 +1,102 @@
+// A damped oscillation fitted by Levenberg-Marquardt. The model is one
+// generic function over `Smooth`: plain f64 to evaluate, `Dual` for the
+// solver's Jacobian, `Var` for the gradient behind the confidence band.
+
+#[cfg(test)]
+mod tests;
+
+use autodiff::{Dual, Smooth, Var};
+use core::array::{Array, Matrix, Vector, linspace};
+use std::random::{Rng, Xoshiro256PlusPlus};
+
+/// Parameter names, in the order of the parameter vector.
+pub const NAMES: [str; 4] = ["A", "tau", "omega", "phi"];
+
+/// `A e^(-t / tau) cos(omega t + phi)` at `t`.
+pub fn model<T: Smooth>(t: f64, p: Vector<T>) -> T {
+    p[0] * (T::of(-t) / p[1]).exp() * (p[2] * t + p[3]).cos()
+}
+
+/// Samples `y` at times `t`.
+pub struct Data {
+    pub t: Vector<f64>;
+    pub y: Vector<f64>;
+}
+
+/// The model at `truth` plus Gaussian noise of `sigma`, `n` points on
+/// `[0, span]`, the same for a given `seed` everywhere.
+pub fn synthesize(truth: Vector<f64>, n: usize, span: f64, sigma: f64, seed: u64) -> Data {
+    let g = Xoshiro256PlusPlus::seed(seed);
+    let t = linspace(0.0, span, n);
+    let y = t.map([ref g] |ti| model(ti, truth) + g.normal(0.0, sigma));
+    Data { t, y }
+}
+
+/// A finished fit: the parameters, their covariance and what it was
+/// estimated from.
+pub struct Fit {
+    pub params: Vector<f64>;
+    pub cov: Matrix<f64>;
+    pub residuals: Vector<f64>;
+    /// Residual variance `|r|^2 / (n - p)`.
+    pub s2: f64;
+    /// Condition number of the Jacobian at the solution.
+    pub cond: f64;
+    pub iterations: usize;
+    pub nfev: usize;
+}
+
+impl Fit {
+    /// Standard errors, `sqrt(diag(cov))`.
+    pub fn stderr(self) -> Vector<f64> { linalg::diagonal(self.cov).map(|v| v.sqrt()) }
+
+    /// Correlation matrix of the parameters.
+    pub fn corr(self) -> Matrix<f64> {
+        let s = self.stderr();
+        let n = s.len();
+        Array::from_fn([n, n], |i| self.cov[i[0], i[1]] / (s[i[0]] * s[i[1]]))
+    }
+
+    /// Standard deviation of the fitted curve at `t` by the delta
+    /// method, `sqrt(g^T C g)` with `g` the gradient of the model in the
+    /// parameters (one reverse sweep).
+    pub fn band(self, t: f64) -> f64 {
+        let g = autodiff::grad(|p: Vector<Var>| -> Var { model(t, p) }, self.params);
+        (g @ (self.cov @ g)).sqrt()
+    }
+}
+
+/// The solver stopped without meeting a tolerance.
+#[derive(Debug)]
+pub struct NoFit {
+    pub message: str;
+}
+
+impl Display for NoFit {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(f"the fit did not converge: {self.message}") }
+}
+
+impl Error for NoFit {}
+
+/// Least squares of `model` to `d` from `p0`. The covariance is
+/// `s^2 (J^T J)^-1` with `J` the Jacobian at the solution, inverted by
+/// Cholesky.
+pub fn fit(d: Data, p0: Vector<f64>) throws -> Fit {
+    let r = |p: Vector<Dual>| -> Vector<Dual> { Array::from_fn([d.t.len()], |i| model(d.t[i[0]], p) - d.y[i[0]]) };
+    let s = try optimize::least_squares(r, p0, method: optimize::LsqMethod::Lm);
+    if !s.success() { throw NoFit { message: s.message }; }
+    let n = d.t.len();
+    let m = s.x.len();
+    let s2 = (s.fun @ s.fun) / (n - m) as f64;
+    let jtj = s.jac.t() @ s.jac;
+    let cov = (try (try linalg::cholesky(jtj)).inv()) .* s2;
+    Fit {
+        params: s.x,
+        cov,
+        residuals: s.fun .* -1.0,
+        s2,
+        cond: try linalg::cond(s.jac),
+        iterations: s.iterations,
+        nfev: s.nfev,
+    }
+}

@@ -1,0 +1,48 @@
+// The four renderers agree pixel for pixel, and a few points have
+// known counts.
+
+use pkg::render::{Set, View, escape, escape4, par_scalar, par_simd, scalar, simd};
+use core::simd::f64x4;
+
+/// Small views, with widths that leave a ragged end for `row_simd`.
+fn views() -> List<View> {
+    [
+        View { w: 61, h: 45, max_iter: 200 },
+        View { set: Set::Julia { re: -0.8, im: 0.156 }, cx: 0.0, w: 50, h: 37, max_iter: 300 },
+        // Deep on the boundary, where counts are long and lanes finish
+        // far apart.
+        View { cx: -0.7453, cy: 0.1127, span: 0.003, w: 32, h: 24, max_iter: 2000 },
+    ]
+}
+
+#[test]
+fn scalar_and_simd_agree() {
+    for v in views() {
+        let a = scalar(v);
+        let b = simd(v);
+        assert_eq(a.len(), v.w * v.h);
+        for i in 0..a.len() {
+            assert_eq(a[i], b[i], f"pixel ({i % v.w}, {i / v.w}) of {v:?}");
+        }
+    }
+}
+
+#[test]
+fn parallel_matches_single_core() {
+    for v in views() {
+        let a = scalar(v);
+        assert(par_scalar(v) == a);
+        assert(par_simd(v) == a);
+    }
+}
+
+#[test]
+fn known_points() {
+    // 0 and -1 never leave; 1 is counted three times (z = 0, 1, 2; 5 is
+    // out), 3 once (z = 0; 3 is out).
+    assert_eq(escape(0.0, 0.0, 0.0, 0.0, 100), 100);
+    assert_eq(escape(0.0, 0.0, -1.0, 0.0, 100), 100);
+    assert_eq(escape(0.0, 0.0, 1.0, 0.0, 100), 3);
+    let n = escape4(f64x4::splat(0.0), f64x4::splat(0.0), f64x4::from_array([0.0, -1.0, 1.0, 3.0]), f64x4::splat(0.0), 100);
+    assert(n.to_array() == [100.0, 100.0, 3.0, 1.0]);
+}

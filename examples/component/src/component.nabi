@@ -1,0 +1,22 @@
+// The WIT exports, for `--target wasm32-wasip2` only: `ffi::wit`
+// builds a component and stops any other build. Each export converts
+// to and from the bindings' records and calls `pkg::stats`.
+
+use example::textstats::types::{Frequency, Summary};
+
+ffi::wit::export { "wit/textstats.wit" }
+
+#[wit::export]
+fn summarize(text: str) -> Summary {
+    let s = pkg::stats::summarize(text);
+    Summary { lines: s.lines, words: s.words, chars: s.chars, bytes: s.bytes, longest: s.longest }
+}
+
+#[wit::export]
+fn top_words(text: str, n: u32) -> List<Frequency> {
+    let out: List<Frequency> = [];
+    for (word, count) in pkg::stats::top_words(text, n) {
+        out.push(Frequency { word, count });
+    }
+    out
+}

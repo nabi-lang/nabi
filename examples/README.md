@@ -29,6 +29,9 @@ for the browser too (`.github/workflows/examples.yml`).
 | [plugins](plugins) | a host calling two plugin packages | `std::plugin`, `plugin: true` dependencies built beside the program, a type shared through a common package, checked `get`, closures from a plugin, `unload` |
 | [vault](vault) | an encrypted file vault with a password | `core::crypto`: Argon2id, HKDF, ChaCha20-Poly1305 with random nonces, an Ed25519-signed file, `Secret` and `constant_time_eq`, a no-echo prompt in raw mode |
 | [task-runner](task-runner) | a make-like parallel task runner | `std::process` with piped output, threads and a channel, a dependency DAG that names its cycles, `-j` and `--keep-going`, a live status area via `std::terminal` |
+| [curve-fit](curve-fit) | a damped oscillation fitted to noisy data | `optimize`'s Levenberg-Marquardt with an `autodiff` Jacobian, a covariance from `linalg`, a delta-method band, a `plot` SVG with residuals |
+| [mandelbrot](mandelbrot) | a Mandelbrot and Julia renderer writing a PPM image | `core::simd` lanes and masks, `core::par` over rows, tests that the versions agree, `#[bench]` scalar against simd against parallel |
+| [component](component) | a text-statistics WASI component | `ffi::wit::export` and `#[wit::export]` for `wasm32-wasip2`, `wasmtime --invoke`, the same logic as a native program through `cfg` |
 
 ```sh
 cd examples/grep
