@@ -12,14 +12,14 @@
 # process.exit: its platform shutdown joins a V8 background compile job
 # that waits for a GC only the exiting main thread could run; v24 does
 # too, more rarely, so targets/wasi/jco.sh leaves without it) with jco
-# 1.42.0, preview2-shim 0.31.1 and preview3-shim 0.14.1 from npm (exact
-# versions; npm checks the registry's hashes) and wasm-tools 1.263.0,
-# WAMR 2.4.6's iwasm (its release build has wasi-threads; x86_64 only;
-# and one built from its source with room for more environment
-# variables) and wasmer 7.5.0, and wac (as wasm.sh) for the
-# `wasm-plug` cases. Linux x86_64 or aarch64, or macOS arm64 for jco
-# and wasmer. Needs rustup and curl, for iwasm also cmake and a C
-# compiler.
+# 1.42.0, preview2-shim 0.31.1 and preview3-shim 0.14.1 from npm (the
+# tree locked in scripts/test/jco/package-lock.json, installed by `npm
+# ci`) and wasm-tools 1.263.0, WAMR 2.4.6's iwasm (its release build
+# has wasi-threads; x86_64 only; and one built from its source with
+# room for more environment variables) and wasmer 7.5.0, and wac (as
+# wasm.sh) for the `wasm-plug` cases. Linux x86_64 or aarch64, or
+# macOS arm64 for jco and wasmer. Needs rustup and curl, for iwasm also
+# cmake and a C compiler.
 set -eu
 cd "$(dirname "$0")/../.."
 cache=${NABI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/nabi}
@@ -60,13 +60,16 @@ jco() {
   name=node-$NODE-$plat
   fetch "https://nodejs.org/dist/$NODE/$name.tar.xz" "$name.tar.xz" "$sha"
   [ -d "$cache/$name" ] || tar -xJf "$cache/$name.tar.xz" -C "$cache"
-  dir=$cache/jco-$JCO
+  # scripts/test/jco: the package and its whole tree, each package
+  # pinned by its registry hash; a new lock installs into a new dir.
+  lock=$( (shasum -a 256 scripts/test/jco/package-lock.json 2> /dev/null ||
+    sha256sum scripts/test/jco/package-lock.json) | cut -c1-12)
+  dir=$cache/jco-$JCO-$lock
   if [ ! -x "$dir/node_modules/.bin/jco" ]; then
     mkdir -p "$dir"
-    echo '{"name":"nabi-jco","private":true}' > "$dir/package.json"
-    (cd "$dir" && PATH=$cache/$name/bin:$PATH npm_config_cache=$cache/npm npm install \
-      --save-exact --no-audit --no-fund "@bytecodealliance/jco@$JCO" \
-      @bytecodealliance/preview2-shim@0.31.1 @bytecodealliance/preview3-shim@0.14.1)
+    cp scripts/test/jco/package.json scripts/test/jco/package-lock.json "$dir"
+    (cd "$dir" && PATH=$cache/$name/bin:$PATH npm_config_cache=$cache/npm npm ci \
+      --no-audit --no-fund)
   fi
   # The WIT of a component, which `jco.sh --invoke` reads the export's
   # types from (jco's `wit` prints the world alone).
