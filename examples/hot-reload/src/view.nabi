@@ -1,0 +1,58 @@
+//! Drawing the meadow, and the reload hooks. Change the bars or the
+//! symbols while it runs: the next line is drawn by the new code.
+
+use pkg::world::World;
+use std::reload;
+
+/// One line for the meadow as it is now.
+pub fn line(m: reload::State<World>) -> str {
+    let w = m.get();
+    let r = w.rabbits.round() as i64;
+    let f = w.foxes.round() as i64;
+    f"{w.tick:>4}  rabbits {r:>4} {bar(r / 10, 'r'):<24}  foxes {f:>3} {bar(f / 2, 'F')}"
+}
+
+/// The last line, after the loop.
+pub fn summary(m: reload::State<World>) -> str {
+    let w = m.get();
+    f"after {w.tick} ticks: {w.rabbits:.0} rabbits, {w.foxes:.0} foxes, at most {w.peak:.0} rabbits"
+}
+
+/// Up to 40 of `c`.
+fn bar(n: i64, c: char) -> str {
+    let out = "";
+    for _ in 0..n.clamp(0, 40) {
+        out = f"{out}{c}";
+    }
+    out
+}
+
+/// Register the hooks; each runs at `reload::point()` on the main
+/// thread. A closure keeps the body it was made with, but its call to
+/// `line` reaches the new code. Registering again under the same name
+/// replaces a hook.
+pub fn hooks(m: reload::State<World>) {
+    // Before a change: a last line drawn by the old code.
+    reload::before_reload("view", |_r| println(f"---- before: {line(m)}"));
+    // After it: what changed, then the same meadow, drawn by the new code.
+    reload::on_reload("view", |r| {
+        let what = if r.types.len() == 0 { "code" } else { "types " + r.types.join(", ") };
+        println(f"---- {r.package} v{r.version}: {what}");
+        println(f"---- after:  {line(m)}");
+    });
+}
+
+#[test]
+fn bars_are_capped() {
+    assert_eq(bar(3, 'x'), "xxx");
+    assert_eq(bar(-2, 'x'), "");
+    assert_eq(bar(99, 'x').len(), 40usize);
+}
+
+#[test]
+fn hooks_do_nothing_outside_hot() {
+    let m = pkg::world::meadow();
+    hooks(m);
+    reload::point();
+    assert(!reload::active());
+}

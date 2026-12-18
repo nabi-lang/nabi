@@ -1,0 +1,7 @@
+Package {
+    name: "hot-reload",
+    version: "0.1.0",
+    nabi_version: "0.2.4",
+    toolchain: "0.2",
+    deps: {},
+}

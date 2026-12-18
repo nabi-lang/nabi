@@ -1,0 +1,23 @@
+//! A plugin that rewrites a page in capitals.
+
+use page::{Note, Page};
+
+/// `p` with its title and lines in upper case.
+pub fn apply(p: Page) -> Page {
+    let lines: List<str> = [];
+    for l in p.lines {
+        lines.push(l.to_uppercase());
+    }
+    Page { title: f"{p.title.to_uppercase()}!", lines }
+}
+
+/// What it says about `p`.
+pub fn notes(p: Page) -> List<Note> {
+    let n = 0;
+    for l in p.lines {
+        if l.ends_with("!") {
+            n += 1;
+        }
+    }
+    [Note { by: "shout", text: f"lines already shouting: {n}" }]
+}

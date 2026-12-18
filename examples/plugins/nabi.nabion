@@ -1,0 +1,11 @@
+Package {
+    name: "plugins",
+    version: "0.1.0",
+    nabi_version: "0.2.4",
+    toolchain: "0.2",
+    deps: {
+        "page": Dep::path("page"),
+        "shout": Dep::path("plugins/shout", plugin: true),
+        "wordcount": Dep::path("plugins/wordcount", plugin: true),
+    },
+}

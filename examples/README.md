@@ -25,6 +25,8 @@ for the browser too (`.github/workflows/examples.yml`).
 | [sdl-window](sdl-window) | a window with a square steered by keys and mouse | the `sdl` package's events, 2D drawing through `sdl::sys`, `using`, `--frames N` for headless runs |
 | [webgpu-triangle](webgpu-triangle) | a WGSL triangle on the desktop and in the browser | the `webgpu` package, a host module picked by `cfg`, a dependency for some targets only, wasm32 with JS glue |
 | [wasm-glue](wasm-glue) | number and plural formatting through the browser's `Intl` | a package's own JS glue (`js: { modules }`), JS objects as handles freed by `Drop`, a plain fallback on other targets |
+| [hot-reload](hot-reload) | rabbits and foxes on a timer, edited while it runs | `nabi run --hot`, `reload::State` keeping state through a type change, `reload::point`, `before_reload` and `on_reload` hooks, `--ticks N` for plain runs |
+| [plugins](plugins) | a host calling two plugin packages | `std::plugin`, `plugin: true` dependencies built beside the program, a type shared through a common package, checked `get`, closures from a plugin, `unload` |
 
 ```sh
 cd examples/grep

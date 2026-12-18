@@ -1,0 +1,10 @@
+Package {
+    name: "wordcount",
+    version: "0.2.0",
+    nabi_version: "0.2.4",
+    toolchain: "0.2",
+    lib: { kind: "plugin" },
+    deps: {
+        "page": Dep::path("../../page"),
+    },
+}

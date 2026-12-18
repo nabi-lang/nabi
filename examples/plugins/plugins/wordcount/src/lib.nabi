@@ -1,0 +1,58 @@
+//! A plugin that counts: words, lines, and the most used word.
+
+use page::{Note, Page};
+
+/// What it says about `p`.
+pub fn notes(p: Page) -> List<Note> {
+    let words = p.words();
+    let out: List<Note> = [];
+    out.push(note(f"{many(p.lines.len(), "line")}, {many(words.len(), "word")}"));
+    let seen: Dict<str, i32> = Dict::new();
+    let top = "";
+    let most = 0;
+    for w in words {
+        let w = clean(w);
+        if w == "" {
+            continue;
+        }
+        let n = (seen.get(w) ?? 0) + 1;
+        seen.insert(w, n);
+        if n > most {
+            most = n;
+            top = w;
+        }
+    }
+    if most > 1 {
+        out.push(note(f"\"{top}\" {most} times"));
+    }
+    out
+}
+
+/// A closure that keeps a running total of the words it is shown.
+pub fn tally() -> fn(Page) -> i64 {
+    let total = [0i64];
+    |p| {
+        total[0] += p.words().len() as i64;
+        total[0]
+    }
+}
+
+/// `n` of `one`, in the plural unless there is one.
+fn many(n: usize, one: str) -> str {
+    if n == 1usize { f"1 {one}" } else { f"{n} {one}s" }
+}
+
+fn note(text: str) -> Note {
+    Note { by: "wordcount", text }
+}
+
+/// `w` in lower case, letters and digits only.
+fn clean(w: str) -> str {
+    let out = "";
+    for c in w.chars() {
+        if c.is_alphanumeric() {
+            out = f"{out}{c.to_lowercase()}";
+        }
+    }
+    out
+}

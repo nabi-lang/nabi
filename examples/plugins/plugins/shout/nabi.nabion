@@ -1,0 +1,10 @@
+Package {
+    name: "shout",
+    version: "0.1.0",
+    nabi_version: "0.2.4",
+    toolchain: "0.2",
+    lib: { kind: "plugin" },
+    deps: {
+        "page": Dep::path("../../page"),
+    },
+}

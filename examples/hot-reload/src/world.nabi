@@ -1,0 +1,75 @@
+//! The meadow and its rules. Edit a rate or `step` while it runs: the
+//! next tick uses them. A new field on `World` needs a default
+//! (`hawks: f64 = 2.0;`), so the meadow running now can get one.
+
+use std::reload;
+
+/// Everything that lives through a reload.
+#[derive(Clone, Debug, PartialEq)]
+pub struct World {
+    pub tick: i64;
+    pub rabbits: f64;
+    pub foxes: f64;
+    pub peak: f64;
+}
+
+/// Rabbits born per rabbit per tick, with room to spare.
+const BIRTHS: f64 = 0.12;
+/// Rabbits the meadow feeds.
+const ROOM: f64 = 900.0;
+/// Chance a fox meets a given rabbit in a tick.
+const HUNT: f64 = 0.004;
+/// Foxes raised per rabbit eaten.
+const LITTER: f64 = 0.3;
+/// Foxes that die per fox per tick.
+const DEATHS: f64 = 0.1;
+
+/// A new meadow in a box that lives through reloads.
+pub fn meadow() -> reload::State<World> {
+    reload::State::new(World { tick: 0, rabbits: 60.0, foxes: 6.0, peak: 60.0 })
+}
+
+/// Advance `m` by one tick.
+pub fn tick(m: reload::State<World>) {
+    m.update(step);
+}
+
+/// One tick of the rules: rabbits breed until the meadow is full,
+/// foxes eat them and breed on what they eat.
+pub fn step(w: World) -> World {
+    let eaten = HUNT * w.rabbits * w.foxes;
+    let born = BIRTHS * w.rabbits * (1.0 - w.rabbits / ROOM);
+    let rabbits = (w.rabbits + born - eaten).max(0.0);
+    let foxes = (w.foxes + LITTER * eaten - DEATHS * w.foxes).max(0.0);
+    World { tick: w.tick + 1, rabbits, foxes, peak: w.peak.max(rabbits) }
+}
+
+#[test]
+fn rabbits_alone_fill_the_meadow() {
+    let w = World { tick: 0, rabbits: 10.0, foxes: 0.0, peak: 0.0 };
+    for _ in 0..300 {
+        w = step(w);
+    }
+    assert((w.rabbits - ROOM).abs() < 1.0);
+    assert_eq(w.tick, 300);
+}
+
+#[test]
+fn foxes_alone_die_out() {
+    let w = World { tick: 0, rabbits: 0.0, foxes: 20.0, peak: 0.0 };
+    for _ in 0..100 {
+        w = step(w);
+    }
+    assert(w.foxes < 0.01);
+}
+
+#[test]
+fn the_state_keeps_the_meadow() {
+    let m = meadow();
+    for _ in 0..30 {
+        tick(m);
+    }
+    let w = m.get();
+    assert_eq(w.tick, 30);
+    assert(w.peak >= w.rabbits);
+}

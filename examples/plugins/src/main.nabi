@@ -1,0 +1,151 @@
+//! A host that loads two plugin packages and calls them. `nabi build`
+//! builds each `plugin: true` dependency as a plugin beside this
+//! program; `plugin::beside` finds it there. The plugins and the host
+//! share `page::Page` and `page::Note` through the `page` package.
+//!
+//!     plugins [FILE]
+//!
+//! With no file it reads a built-in page.
+
+use page::{Note, Page};
+use std::env;
+use std::fs;
+use std::plugin;
+use std::process;
+
+const SAMPLE: str = "A small poem
+the cat sat on the mat
+the mat was flat!
+and the cat was fat";
+
+/// The plugins this host loads, in order.
+const NAMES: [str; 2] = ["wordcount", "shout"];
+
+fn main() {
+    let a = env::args();
+    let text = if a.len() > 1 {
+        try fs::read_to_str(a[1]) catch e {
+            eprintln(f"plugins: {e}");
+            process::exit(1);
+        }
+    } else {
+        SAMPLE
+    };
+    let p = Page::parse(text);
+
+    let loaded: List<plugin::Plugin> = [];
+    for name in NAMES {
+        let pl = try plugin::load(plugin::beside(name)) catch e {
+            eprintln(f"plugins: {name}: {e}");
+            process::exit(1);
+        };
+        println(f"loaded {pl.name()} {pl.version()}");
+        loaded.push(pl);
+    }
+    println("");
+
+    // Every plugin has `notes`: the same signature, found by path.
+    let notes: List<Note> = [];
+    for pl in loaded {
+        let f = try pl.get::<fn(Page) -> List<Note>>(f"{pl.name()}::notes") catch e {
+            eprintln(f"plugins: {e}");
+            process::exit(1);
+        };
+        notes.extend(f(p));
+    }
+    for n in notes {
+        println(n);
+    }
+    println("");
+
+    // A page made by a plugin is a `Page` here.
+    let shout = loaded[1];
+    let apply = try shout.get::<fn(Page) -> Page>("shout::apply") catch e {
+        eprintln(f"plugins: {e}");
+        process::exit(1);
+    };
+    let loud = apply(p);
+    println(loud);
+    println("");
+
+    // A closure made by a plugin keeps its state between calls.
+    let count = loaded[0];
+    let tally = try count.get::<fn() -> fn(Page) -> i64>("wordcount::tally") catch e {
+        eprintln(f"plugins: {e}");
+        process::exit(1);
+    };
+    let t = tally();
+    _ = t(p);
+    println(f"words seen by the tally: {t(loud)}");
+
+    // The type is checked: asking for the wrong one is an error, not a crash.
+    probe::<fn(Page) -> Page>(shout, "shout::apply");
+    probe::<fn(str) -> str>(shout, "shout::apply");
+    probe::<fn(Page) -> Page>(shout, "shout::whisper");
+    println("");
+
+    // Unloading waits for what is still alive: `t` is code of wordcount.
+    for pl in loaded {
+        // Ask for its name first: an unloaded plugin has none.
+        let name = pl.name();
+        let what = match pl.unload() {
+            plugin::Unload::Done => "unloaded",
+            plugin::Unload::Pending(why) => f"unloads later: {why}",
+            plugin::Unload::Kept(why) => f"kept: {why}",
+        };
+        println(f"{name}: {what}");
+    }
+    println(f"the tally still runs: {t(p)}");
+}
+
+/// Ask `pl` for `path` as an `F`, and say what came back.
+fn probe<F>(pl: plugin::Plugin, path: str) {
+    let _f = try pl.get::<F>(path) catch e {
+        println(f"{path}: {e}");
+        return;
+    };
+    println(f"{path}: found");
+}
+
+#[test]
+fn parse_skips_blank_lines() {
+    let p = Page::parse("Title\n\n  one two \nthree\n");
+    assert_eq(p.title, "Title");
+    assert_eq(p.lines, ["one two", "three"]);
+    assert_eq(p.words().len(), 3usize);
+}
+
+#[test]
+fn file_names_per_target() {
+    let f = plugin::file("shout");
+    assert(f.contains("shout"));
+    assert(plugin::beside("shout").ends_with(f));
+}
+
+/// Where `nabi test` left plugin `name`: beside the program, one level
+/// above the test harness in target/<profile>/harness/.
+#[cfg(test)]
+fn built(name: str) -> str {
+    let at = plugin::beside(name);
+    if fs::exists(at) {
+        return at;
+    }
+    let dir = std::path::Path::new(at).parent() ?? std::path::Path::new(".");
+    (dir.parent() ?? dir).join(plugin::file(name)).as_str()
+}
+
+#[test]
+fn wordcount_counts() {
+    let pl = try plugin::load(built("wordcount")) catch e { panic(f"{e}") };
+    let notes = try pl.get::<fn(Page) -> List<Note>>("wordcount::notes") catch e { panic(f"{e}") };
+    let got = notes(Page::parse("T\na b a"));
+    assert_eq(got[0], Note { by: "wordcount", text: "1 line, 3 words" });
+    assert_eq(got[1].text, "\"a\" 2 times");
+}
+
+#[test]
+fn shout_shares_page() {
+    let pl = try plugin::load(built("shout")) catch e { panic(f"{e}") };
+    let apply = try pl.get::<fn(Page) -> Page>("shout::apply") catch e { panic(f"{e}") };
+    assert_eq(apply(Page::parse("hi\nthere")), Page { title: "HI!", lines: ["THERE"] });
+}
