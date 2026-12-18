@@ -47,7 +47,8 @@
 # Output goes to stderr in the style of `nabi toolchain update`: status
 # words right-aligned, in the logo's pink, on a terminal or with
 # CLICOLOR_FORCE, never with NO_COLOR or TERM=dumb.
-# -q prints errors only, -v adds notes (URLs, paths).
+# -q prints errors only, -v adds notes (URLs, paths). On a terminal the
+# archive download shows a progress bar (not with -q or TERM=dumb).
 #
 # Everything runs from main, called on the last line, so a download cut
 # short runs nothing.
@@ -297,20 +298,38 @@ main() {
     *) proto="" ;;
   esac
 
-  # Download $1 to $2; fail with 1 on a 404, die on anything else.
+  # A progress bar for the archive: on a terminal, not with -q.
+  bar=""
+  if [ -z "$quiet" ] && [ -t 2 ] && [ "${TERM-}" != dumb ]; then
+    bar=1
+  fi
+
+  # Download $1 to $2, with a progress bar if $3 is `bar`; fail with 1 on
+  # a 404, die on anything else.
   download() {
+    show=""
+    [ "${3-}" != bar ] || show=$bar
     if command -v curl > /dev/null 2>&1; then
-      code=$(curl -sSL --proto "$proto" --proto-redir "$proto" --tlsv1.2 -o "$2" -w '%{http_code}' "$1") ||
+      meter=-s
+      [ -z "$show" ] || meter=--progress-bar
+      code=$(curl "$meter" -SL --proto "$proto" --proto-redir "$proto" --tlsv1.2 -o "$2" -w '%{http_code}' "$1") ||
         die "cannot download $1 (no network, a proxy, or the host is unreachable?)"
     elif wget --version 2> /dev/null | grep -q 'GNU Wget'; then
       # BusyBox wget has no --https-only. Exit 8: the server said no.
       https_only=--https-only
       [ "$proto" = '=https' ] || https_only=""
       code=200
-      log=$(wget -q -S ${https_only:+"$https_only"} --secure-protocol=TLSv1_2 -O "$2" "$1" 2>&1) || {
-        [ $? = 8 ] || die "cannot download $1 (no network, a proxy, or the host is unreachable?)"
-        code=$(printf '%s\n' "$log" | awk '$1 ~ /^HTTP\// { c = $2 } END { print c }')
-      }
+      # The bar (wget 1.16 and newer) cannot share stderr with -S: on
+      # any failure the quiet run below gets the status.
+      if [ -n "$show" ] && wget --help 2> /dev/null | grep -q -- --show-progress &&
+        wget -q --show-progress ${https_only:+"$https_only"} --secure-protocol=TLSv1_2 -O "$2" "$1"; then
+        :
+      else
+        log=$(wget -q -S ${https_only:+"$https_only"} --secure-protocol=TLSv1_2 -O "$2" "$1" 2>&1) || {
+          [ $? = 8 ] || die "cannot download $1 (no network, a proxy, or the host is unreachable?)"
+          code=$(printf '%s\n' "$log" | awk '$1 ~ /^HTTP\// { c = $2 } END { print c }')
+        }
+      fi
     else
       die "curl or GNU wget is needed to download nabi; install curl (e.g. apt install curl), or download the archive yourself and run: sh install.sh --archive <file>"
     fi
@@ -364,12 +383,12 @@ main() {
       if [ "$(uname -s)" = Darwin ] || command -v xz > /dev/null 2>&1; then
         url="$base.tar.xz"
         archive="$tmp/nabi.tar.xz"
-        download "$url" "$archive" || url=""
+        download "$url" "$archive" bar || url=""
       fi
       if [ -z "$url" ]; then
         url="$base.tar.gz"
         archive="$tmp/nabi.tar.gz"
-        download "$url" "$archive" || no_archive
+        download "$url" "$archive" bar || no_archive
       fi
       note "from $url"
       rel="$dist/download/v$version"
