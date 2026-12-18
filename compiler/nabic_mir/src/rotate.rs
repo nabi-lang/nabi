@@ -283,8 +283,10 @@ fn trips(
     let mut starts = Vec::new();
     for (b, r) in defs.get(&ctr)? {
         if body.contains(b) {
+            // A wrapping step is a checked one here: the range test
+            // below keeps the counter from wrapping.
             let RValue::BinOp {
-                op: op @ (PrimOp::Add | PrimOp::Sub),
+                op: op @ (PrimOp::Add | PrimOp::Sub | PrimOp::WrappingAdd | PrimOp::WrappingSub),
                 lhs: Operand::Copy(l),
                 rhs: k,
                 ..
@@ -293,7 +295,11 @@ fn trips(
                 return None;
             };
             let k = const_int(k, defs)?;
-            let k = if *op == PrimOp::Sub { -k } else { k };
+            let k = if matches!(op, PrimOp::Sub | PrimOp::WrappingSub) {
+                -k
+            } else {
+                k
+            };
             if *l != ctr || step.is_some() || !every(*b) {
                 return None;
             }

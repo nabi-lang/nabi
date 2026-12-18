@@ -284,6 +284,25 @@ const fn v_select<T: SimdElement, const N: usize>(m: Mask<T, N>, a: Simd<T, N>, 
     out
 }
 
+#[intrinsic("nabi.simd.any")]
+const fn m_any<T: SimdElement, const N: usize>(m: Mask<T, N>) -> bool {
+    for i in 0..N { if T::lane_on(m.lanes[i]) { return true; } }
+    false
+}
+
+#[intrinsic("nabi.simd.all")]
+const fn m_all<T: SimdElement, const N: usize>(m: Mask<T, N>) -> bool {
+    for i in 0..N { if !T::lane_on(m.lanes[i]) { return false; } }
+    true
+}
+
+#[intrinsic("nabi.simd.count")]
+const fn m_count<T: SimdElement, const N: usize>(m: Mask<T, N>) -> usize {
+    let n = 0;
+    for i in 0..N { if T::lane_on(m.lanes[i]) { n += 1; } }
+    n
+}
+
 #[intrinsic("nabi.simd.and")]
 const fn m_and<T: SimdElement, const N: usize>(a: Mask<T, N>, b: Mask<T, N>) -> Mask<T, N> {
     let out = a;
@@ -563,23 +582,13 @@ impl<T: SimdElement, const N: usize> Mask<T, N> {
     pub const fn test(self, i: usize) -> bool { T::lane_on(self.lanes[i]) }
 
     /// Whether some lane is set.
-    pub const fn any(self) -> bool {
-        for i in 0..N { if T::lane_on(self.lanes[i]) { return true; } }
-        false
-    }
+    pub const fn any(self) -> bool { m_any(self) }
 
     /// Whether every lane is set.
-    pub const fn all(self) -> bool {
-        for i in 0..N { if !T::lane_on(self.lanes[i]) { return false; } }
-        true
-    }
+    pub const fn all(self) -> bool { m_all(self) }
 
     /// The number of lanes set.
-    pub const fn count(self) -> usize {
-        let n = 0;
-        for i in 0..N { if T::lane_on(self.lanes[i]) { n += 1; } }
-        n
-    }
+    pub const fn count(self) -> usize { m_count(self) }
 
     /// `yes`'s lane where this mask's is set, else `no`'s.
     pub const fn select(self, yes: Simd<T, N>, no: Simd<T, N>) -> Simd<T, N> {

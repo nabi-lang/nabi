@@ -517,7 +517,12 @@ pub(crate) fn text(w: u32, f: F, at: i64, l: &Listing<'_>) -> String {
             match w & 0xff3f_fc00 {
                 0x0e20_5800 => format!("cnt\tv{rd}.8b, v{rn}.8b"),
                 0x0e31_b800 => format!("addv\tb{rd}, v{rn}.8b"),
-                0x6e30_a800 => format!("umaxv\tb{rd}, v{rn}.16b"),
+                0x4e20_5800 => format!("cnt\tv{rd}.16b, v{rn}.16b"),
+                0x6e30_a800 | 0x6e31_a800 => {
+                    let mn = if w & 0x1_0000 == 0 { "umaxv" } else { "uminv" };
+                    let r = ["b", "h", "s"][s as usize];
+                    format!("{mn}\t{r}{rd}, v{rn}.{t}")
+                }
                 0x6e20_5800 => format!("mvn\tv{rd}.16b, v{rn}.16b"),
                 0x4e20_a800 => format!("cmlt\tv{rd}.{t}, v{rn}.{t}, #0"),
                 0x4e20_b800 => format!("abs\tv{rd}.{t}, v{rn}.{t}"),

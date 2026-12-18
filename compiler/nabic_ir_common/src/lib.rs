@@ -291,6 +291,11 @@ pub enum SimdOp {
     Splat,
     /// `v`: zero plus each lane, first to last (integers wrap).
     Sum,
+    /// `mask`: whether some lane is set, every lane is, and how many
+    /// are. A lane is all bits set or clear, as comparisons make it.
+    Any,
+    All,
+    Count,
 }
 
 impl SimdOp {
@@ -320,6 +325,9 @@ impl SimdOp {
             "store" => Self::Store,
             "splat" => Self::Splat,
             "sum" => Self::Sum,
+            "any" => Self::Any,
+            "all" => Self::All,
+            "count" => Self::Count,
             _ => return None,
         })
     }
@@ -553,7 +561,10 @@ nabic_core::codec_enum!(SimdOp {
     Load,
     Store,
     Splat,
-    Sum
+    Sum,
+    Any,
+    All,
+    Count
 });
 nabic_core::codec_struct!(Summary {
     flags,

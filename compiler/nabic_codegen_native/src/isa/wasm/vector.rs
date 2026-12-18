@@ -382,6 +382,31 @@ impl Em<'_> {
                 self.st_end(s);
                 return;
             }
+            // Lanes are all bits set or clear: a byte's test is its lane's.
+            VxOp::Any(k) | VxOp::All(k) | VxOp::Count(k) => {
+                let s = self.st_begin(x.dst, k);
+                self.vget(x.a);
+                match x.op {
+                    VxOp::Any(_) => self.a.simd(Simd::V128AnyTrue),
+                    VxOp::All(_) => self.a.simd(Simd::I8x16AllTrue),
+                    _ => {
+                        self.a.simd(
+                            [
+                                Simd::I8x16Bitmask,
+                                Simd::I16x8Bitmask,
+                                Simd::I32x4Bitmask,
+                                Simd::I64x2Bitmask,
+                            ][wi],
+                        );
+                        self.a.num(Num::I32Popcnt);
+                    }
+                }
+                if k == K::I64 {
+                    self.a.num(Num::I64ExtendI32U);
+                }
+                self.st_end(s);
+                return;
+            }
             VxOp::Insert(k, n) => {
                 if x.a != x.dst {
                     let off = self.base(x.dst);
@@ -432,7 +457,9 @@ impl Em<'_> {
                     ][wi],
                 );
             }
-            VxOp::Insert(..) | VxOp::Lane(..) => unreachable!("scalar stores above"),
+            VxOp::Insert(..) | VxOp::Lane(..) | VxOp::Any(_) | VxOp::All(_) | VxOp::Count(_) => {
+                unreachable!("scalar stores above")
+            }
             VxOp::Sum(_) => unreachable!("sums are lanes here"),
         }
         self.a.v128_store(0, off);

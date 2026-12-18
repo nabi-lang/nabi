@@ -150,7 +150,7 @@ impl Em<'_> {
                 let t = V(SCRATCH);
                 self.a
                     .push(enc::neon_misc(NeonMisc::Cmlt0, size, t, V(vr(a))));
-                self.a.push(enc::neon_misc(NeonMisc::Umaxv16, 0, t, t));
+                self.a.push(enc::neon_misc(NeonMisc::Umaxv, 0, t, t));
                 self.a.push(enc::umov_b0(R(X16), t));
                 exits.push(self.pos());
                 self.a.push(enc::cbz(true, R(X16), 0));
@@ -249,6 +249,31 @@ impl Em<'_> {
             VxOp::Sum(k) => {
                 self.ins(enc::addv(w, V(V17), V(ins[0])));
                 self.ins(enc::umov(w, 0, R(X16), V(V17)));
+                self.store_ext(X16, x.dst, k, Some(false));
+                return;
+            }
+            // The top bit of the greatest or least lane: lanes are all
+            // bits set or clear (of 8 bytes, so are their halves).
+            VxOp::Any(k) | VxOp::All(k) => {
+                let op = if matches!(x.op, VxOp::Any(_)) {
+                    NeonMisc::Umaxv
+                } else {
+                    NeonMisc::Uminv
+                };
+                let e = w.min(4);
+                self.ins(enc::neon_misc(op, e.trailing_zeros(), V(V17), V(ins[0])));
+                self.ins(enc::fmov_gpr(true, false, X16, V17));
+                self.ins(enc::shr(false, false, R(X16), R(X16), 8 * e - 1));
+                self.store_ext(X16, x.dst, k, Some(false));
+                return;
+            }
+            // The bits set, eight a byte and `w` bytes a lane.
+            VxOp::Count(k) => {
+                self.ins(enc::neon_misc(NeonMisc::Cnt16, 0, V(V17), V(ins[0])));
+                self.ins(enc::addv(1, V(V17), V(V17)));
+                self.ins(enc::umov_b0(R(X16), V(V17)));
+                let sh = 3 + w.trailing_zeros();
+                self.ins(enc::shr(false, false, R(X16), R(X16), sh));
                 self.store_ext(X16, x.dst, k, Some(false));
                 return;
             }

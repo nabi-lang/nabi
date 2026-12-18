@@ -1,0 +1,110 @@
+// `core::simd` mask reductions in hot loops: a byte count by `count`, a
+// byte search leaving on `any`, an ASCII test by `all` over a 1 MB list,
+// and a Mandelbrot escape loop in `f64x4` lanes leaving when no lane is
+// live (`any`), beside the same escape loop on scalars.
+use core::simd::{f64x4, u8x16, Simd};
+
+fn count(xs: List<u8>, b: u8) -> usize {
+    let k = u8x16::splat(b);
+    let n: usize = 0;
+    let i = 0;
+    while i + 16 <= xs.len() {
+        n += (u8x16::load(xs, i) .== k).count();
+        i += 16;
+    }
+    n
+}
+
+fn find(xs: List<u8>, from: usize, b: u8) -> usize {
+    let k = u8x16::splat(b);
+    let i = from;
+    while i + 16 <= xs.len() {
+        if (u8x16::load(xs, i) .== k).any() { return i; }
+        i += 16;
+    }
+    xs.len()
+}
+
+fn ascii(xs: List<u8>) -> bool {
+    let k = u8x16::splat(128);
+    let i = 0;
+    while i + 16 <= xs.len() {
+        if !(u8x16::load(xs, i) .< k).all() { return false; }
+        i += 16;
+    }
+    true
+}
+
+fn escape(w: usize, h: usize, iters: usize) -> f64 {
+    let four = f64x4::splat(4.0);
+    let one = f64x4::splat(1.0);
+    let zero = f64x4::splat(0.0);
+    let total = 0.0;
+    for py in 0..h {
+        let ci = f64x4::splat(py as f64 * 2.0 / h as f64 - 1.0);
+        let px = 0;
+        while px + 4 <= w {
+            let f = px as f64;
+            let cr = Simd::from_array([f, f + 1.0, f + 2.0, f + 3.0]) * (3.0 / w as f64) - 2.0;
+            let x = zero;
+            let y = zero;
+            let n = zero;
+            for _ in 0..iters {
+                let live = (x * x + y * y) .<= four;
+                if !live.any() { break; }
+                n = n + live.select(one, zero);
+                let t = x * x - y * y + cr;
+                y = (x + x) * y + ci;
+                x = t;
+            }
+            total += n.reduce_sum();
+            px += 4;
+        }
+    }
+    total
+}
+
+fn scalar(w: usize, h: usize, iters: usize) -> f64 {
+    let total = 0.0;
+    for py in 0..h {
+        let ci = py as f64 * 2.0 / h as f64 - 1.0;
+        for px in 0..w {
+            let cr = px as f64 * (3.0 / w as f64) - 2.0;
+            let x = 0.0;
+            let y = 0.0;
+            let n = 0.0;
+            for _ in 0..iters {
+                if x * x + y * y > 4.0 { break; }
+                n += 1.0;
+                let t = x * x - y * y + cr;
+                y = (x + x) * y + ci;
+                x = t;
+            }
+            total += n;
+        }
+    }
+    total
+}
+
+fn main() -> i32 {
+    let n: usize = 1 << 20;
+    let xs: List<u8> = List::filled(n, 0);
+    for i in 0..n { xs[i] = ((i * 7 + i / 13) % 120) as u8; }
+    xs[n - 100] = 200;
+    let c: usize = 0;
+    let f: usize = 0;
+    let a: usize = 0;
+    for _ in 0..400 {
+        c += count(xs, 42);
+        f += find(xs, 0, 200);
+        if ascii(xs) { a += 1; }
+    }
+    let v = 0.0;
+    let s = 0.0;
+    for _ in 0..10 {
+        v += escape(320, 240, 100);
+        s += scalar(320, 240, 100);
+    }
+    println(f"{c} {f} {a} {v} {s}");
+    return 0;
+}
