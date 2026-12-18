@@ -25,7 +25,7 @@ It shows:
 
 ## Task file
 
-```nabi
+```nabion
 TaskFile {
     default: ["all"],
     tasks: {
