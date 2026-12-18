@@ -1,0 +1,22 @@
+// only-os: macos linux
+// needs: process threads
+// expect-exit: 0
+// expect-stdout:
+// hi
+// ok true
+
+// A `Child` moves into a thread whole: its hand-off copy takes the
+// fields of a struct with its own `drop` apart once, not once per field.
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+
+fn main() {
+    let child: Child = try! Command::new(Path::new("/bin/sh")).args(["-c", "echo hi"]).stdout(Stdio::Piped).spawn();
+    let h = thread::spawn([move child] || -> bool {
+        let out = child.take_stdout() ?? panic("no stdout");
+        print(try! out.read_to_str());
+        (try! child.wait()).success()
+    });
+    println(f"ok {try! h.join()}");
+}
