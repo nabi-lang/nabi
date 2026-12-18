@@ -216,6 +216,9 @@ pub struct HotDesc {
     /// The signature of every hot-package function the code calls
     /// through a `HOT_FN` slot, sorted by `sym`.
     pub sigs: Slice<SymSig>,
+    /// The functions new or changed against `base_version`, as
+    /// `game::spawn_wave`.
+    pub changed: Slice<Str>,
 }
 
 /// `HotDesc::flags`.
@@ -339,7 +342,7 @@ pub const MODULE_DESC: &[Word] = &[
     Ptr, Ptr, // hot
 ];
 /// [`HotDesc`].
-pub const HOT_DESC: &[Word] = &[U32, U16, U16, U64, Ptr, Ptr, Ptr, Ptr];
+pub const HOT_DESC: &[Word] = &[U32, U16, U16, U64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr];
 /// [`GcKey`].
 pub const GC_KEY: &[Word] = &[U64, U32, U32, Ptr, Ptr];
 /// [`SymSig`].

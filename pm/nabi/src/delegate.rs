@@ -488,6 +488,8 @@ pub(crate) struct Invocation {
     /// The manifest's `deployment_target`, for `MACOSX_DEPLOYMENT_TARGET`
     /// and `IPHONEOS_DEPLOYMENT_TARGET`.
     pub(crate) deployment: (Option<String>, Option<String>),
+    /// The `plugin: true` dependencies built beside the program.
+    pub(crate) plugins: Vec<String>,
 }
 
 /// `nabi test` / `nabi bench`: `nabic` builds the harness and writes a
@@ -500,7 +502,9 @@ pub(crate) fn harness(
     post: &[String],
 ) -> Result<i32, String> {
     let (opts, post) = nabic_harness::take_options(cmd, post)?;
-    let (mut c, nabic) = nabic_command(g, cmd, pre, &post, None)?;
+    let inv = invocation(g, cmd, pre, &post, None)?;
+    let plugins = inv.plugins.clone();
+    let (mut c, nabic) = command_of(cmd, inv)?;
     let tmp = TempEntry::dir("nabi-harness-").map_err(|e| e.to_string())?;
     let manifest = tmp.path().join("manifest");
     c.arg("--emit-harness").arg(&manifest);
@@ -515,6 +519,7 @@ pub(crate) fn harness(
     match std::fs::read_to_string(&manifest) {
         Ok(text) => {
             nabic_harness::check_version(&text)?;
+            plugins_beside_harness(&text, &plugins, &post)?;
             Ok(nabic_harness::run_manifest(
                 &text,
                 &opts,
@@ -523,6 +528,44 @@ pub(crate) fn harness(
         }
         Err(_) => Ok(0),
     }
+}
+
+/// Copy the `plugin: true` dependencies, built into the profile
+/// directory (the manifest's `outdir`), beside each executable of
+/// harness manifest `text`: `plugin::beside` looks there.
+fn plugins_beside_harness(text: &str, plugins: &[String], post: &[String]) -> Result<(), String> {
+    if plugins.is_empty() {
+        return Ok(());
+    }
+    let mut out = None;
+    let mut dirs: Vec<&Path> = Vec::new();
+    for line in text.lines() {
+        match line.split_once(' ') {
+            Some(("outdir", d)) => out = Some(Path::new(d)),
+            Some(("exe", e)) if !e.is_empty() => {
+                if let Some(d) = Path::new(e).parent().filter(|d| !dirs.contains(d)) {
+                    dirs.push(d);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(out) = out else {
+        return Ok(());
+    };
+    let target = nabic_target::TargetSpec::resolve(target_arg(post))?;
+    for name in plugins {
+        let file = target.dylib(&manifest::code_name(name));
+        let from = out.join(&file);
+        if !from.is_file() {
+            continue;
+        }
+        for d in dirs.iter().filter(|d| **d != out) {
+            std::fs::copy(&from, d.join(&file))
+                .map_err(|e| format!("cannot copy plugin {name} to {}: {e}", d.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// When `package` (the one a command works on), `script` or `+<version>`
@@ -570,7 +613,11 @@ pub(crate) fn nabic_command(
     post: &[String],
     in_env: Option<&str>,
 ) -> Result<(Command, PathBuf), String> {
-    let inv = invocation(g, cmd, pre, post, in_env)?;
+    command_of(cmd, invocation(g, cmd, pre, post, in_env)?)
+}
+
+/// The nabic command running `inv`, and nabic's path.
+fn command_of(cmd: &str, inv: Invocation) -> Result<(Command, PathBuf), String> {
     let nabic = toolchain::nabic_for()?;
     let mut c = Command::new(&nabic);
     // nabic's "did you mean" knows nabi's own flags of the command too.
@@ -700,6 +747,7 @@ pub(crate) fn invocation(
     let mut extra: Vec<String> = Vec::new();
     let mut manifest_lints = None;
     let mut session = None;
+    let mut plugins = Vec::new();
     // The manifest's `name` is the package's.
     let named = package.as_deref().filter(|_| t.env.is_none() && !stdin);
     if let (Some(name), Some(_)) = (&t.ctx.manifest.name, named)
@@ -732,6 +780,7 @@ pub(crate) fn invocation(
             session = Some(official::session(g, chosen.as_deref(), &graph)?);
         }
         let (skip, more) = plugin_setup(g, &t, &graph, package.as_deref(), cmd, post, on_package)?;
+        plugins.clone_from(&skip);
         for p in graph.packages.iter().filter(|p| !skip.contains(&p.name)) {
             extra.extend(extern_args(p));
         }
@@ -799,6 +848,7 @@ pub(crate) fn invocation(
             t.ctx.manifest.deployment_target.clone(),
             t.ctx.manifest.ios_deployment_target.clone(),
         ),
+        plugins,
     })
 }
 
@@ -1218,6 +1268,18 @@ fn build_plugin(
     let mut c = Command::new(exe);
     c.args(g.color.iter()).arg("build").arg(dir);
     c.arg("--crate-type=plugin");
+    // The program's output and fetch flags hold for its plugins too.
+    for (on, flag) in [
+        (g.quiet, "-q"),
+        (g.verbose && !g.quiet, "-v"),
+        (g.frozen, "--frozen"),
+        (g.locked && !g.frozen, "--locked"),
+        (g.offline && !g.frozen, "--offline"),
+    ] {
+        if on {
+            c.arg(flag);
+        }
+    }
     let own = std::path::absolute("target").unwrap_or_else(|_| PathBuf::from("target"));
     c.arg(format!(
         "--target-dir={}",

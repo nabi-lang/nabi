@@ -195,6 +195,8 @@ fn applies_an_edit(name: &str, how: &[&str]) {
     });
     let e = err.text();
     assert_eq!(e.contains("Optimized"), how.contains(&"--release"), "{e}");
+    // Only `tick` changed.
+    assert!(e.contains(": 1 function\n"), "{e}");
     assert!(!e.contains("Restarting"), "{e}");
     stop(&mut child);
 }

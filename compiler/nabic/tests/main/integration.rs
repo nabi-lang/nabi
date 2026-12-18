@@ -135,6 +135,11 @@ fn run_case(
         if build.status.success() {
             return Err("build succeeded but `// expect-error:` expects failure".into());
         }
+        if let Some(w) = directives(&source, "forbid-warning:").find(|w| stderr.contains(w)) {
+            return Err(format!(
+                "build stderr has warning {w:?}\n    stderr: {stderr:?}"
+            ));
+        }
         return check_expect_error(&source, &stderr).map(|()| true);
     }
     check_lints(env, &source, path, &case_dir, &stderr)?;

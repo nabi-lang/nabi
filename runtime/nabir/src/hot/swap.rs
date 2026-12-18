@@ -393,12 +393,24 @@ pub(crate) fn events() -> NabiStr {
     s
 }
 
+/// The functions `d` changes against its base.
+fn changed(d: &ModuleDesc) -> &'static [Str] {
+    hot_of(d).map_or(&[], |h| items(&h.changed))
+}
+
 /// `package \t n \t functions \t types` and a newline.
 fn event(m: &mut MBuf<u8>, d: &ModuleDesc, n: u64, ch: Option<&Changes>) {
     m.extend(text(&d.name));
     m.push(b'\t');
     push_num(m, n);
-    m.extend(b"\t\t");
+    m.push(b'\t');
+    for (k, f) in changed(d).iter().enumerate() {
+        if k > 0 {
+            m.push(b',');
+        }
+        m.extend(text(f));
+    }
+    m.push(b'\t');
     if let Some(ch) = ch {
         for (k, &(_, t)) in ch.types.as_slice().iter().enumerate() {
             if k > 0 {
@@ -772,10 +784,30 @@ fn applied(h: &mut Hot, l: &Load, ch: &Changes, objects: usize) -> Step {
     m.extend(b" v");
     push_num(&mut m, l.n);
     m.extend(b": ");
+    summary(&mut m, changed(d).len(), ch, objects);
+    Step::Done(m)
+}
+
+/// `2 functions, 1 type (Enemy: +mana), 3 objects migrated`; `code`
+/// when neither is known.
+fn summary(m: &mut MBuf<u8>, functions: usize, ch: &Changes, objects: usize) {
+    if functions > 0 {
+        push_num(m, functions as u64);
+        m.extend(if functions == 1 {
+            b" function".as_slice()
+        } else {
+            b" functions"
+        });
+    }
     if ch.types.is_empty() {
-        m.extend(b"code");
+        if functions == 0 {
+            m.extend(b"code");
+        }
     } else {
-        push_num(&mut m, ch.types.len() as u64);
+        if functions > 0 {
+            m.extend(b", ");
+        }
+        push_num(m, ch.types.len() as u64);
         m.extend(if ch.types.len() == 1 {
             b" type ("
         } else {
@@ -786,17 +818,16 @@ fn applied(h: &mut Hot, l: &Load, ch: &Changes, objects: usize) -> Step {
                 m.extend(b"; ");
             }
             // SAFETY: descriptors of the modules.
-            diff_text(&mut m, unsafe { &*o }, unsafe { &*n });
+            diff_text(m, unsafe { &*o }, unsafe { &*n });
         }
         m.extend(b"), ");
-        push_num(&mut m, objects as u64);
+        push_num(m, objects as u64);
         m.extend(if objects == 1 {
             b" object migrated"
         } else {
             b" objects migrated"
         });
     }
-    Step::Done(m)
 }
 
 /// `Enemy: +mana -hp hp->health +Paused`.
@@ -1931,6 +1962,11 @@ mod tests {
             base_version: n - 1,
             gc: slice(keys),
             sigs: slice(sigs),
+            changed: if n > 1 {
+                slice(vec![s("game::step")])
+            } else {
+                Slice::EMPTY
+            },
         });
         let types: Vec<*const TypeDesc> = types.into_iter().map(ptr::from_ref).collect();
         leak(ModuleDesc {
@@ -2124,6 +2160,17 @@ mod tests {
             prim("A", 8, kind::STRUCT),
         );
         assert_eq!(m.as_slice(), b"A: laid out anew");
+        // What changed: its functions, for `Reload` and the reply.
+        let ch = Changes::of(v1, v2);
+        let mut m: MBuf<u8> = MBuf::new();
+        event(&mut m, v2, 2, Some(&ch));
+        assert_eq!(m.as_slice(), b"game\t2\tgame::step\t\n");
+        let mut m: MBuf<u8> = MBuf::new();
+        summary(&mut m, changed(v2).len(), &ch, 0);
+        assert_eq!(m.as_slice(), b"1 function");
+        let mut m: MBuf<u8> = MBuf::new();
+        summary(&mut m, changed(v1).len(), &ch, 0);
+        assert_eq!(m.as_slice(), b"code");
 
         // Types: `Enemy` v1 { hp: i64 @0, tag: ref @8 } (16 bytes);
         // v2 reorders it in place; v3 adds `mana: i64 = 7` (24 bytes).

@@ -376,6 +376,15 @@ pub fn emit(ctx: &mut Ctx<'_>, n_tables: usize) -> Option<(SymId, Option<(SymId,
     }
     let sigs_sym = ctx.sym("nabi.hot.sigs");
     sw.define(ctx, sigs_sym);
+    let mut cw = Words::new(ctx);
+    for path in &hot.changed {
+        text(ctx, &mut cw, path);
+    }
+    let changed_sym = (!hot.changed.is_empty()).then(|| {
+        let s = ctx.sym("nabi.hot.changed");
+        cw.define(ctx, s);
+        s
+    });
     let mut d = Words::new(ctx);
     d.int(u64::from(abi::HOT_MAGIC), 4);
     d.int(1, 2);
@@ -383,6 +392,7 @@ pub fn emit(ctx: &mut Ctx<'_>, n_tables: usize) -> Option<(SymId, Option<(SymId,
     d.int(base_version, 8);
     d.slice(Some(gc_sym), n_tables);
     d.slice(Some(sigs_sym), sigs.len());
+    d.slice(changed_sym, hot.changed.len());
     debug_assert_eq!(d.bytes.len(), size_of(abi::HOT_DESC, d.pw) as usize);
     let desc = ctx.sym("nabi.hot.desc");
     d.define(ctx, desc);

@@ -8,7 +8,8 @@
 //!   - `// forbid-error: text`  - (repeatable) that failed build's stderr must
 //!     not contain `text`
 //!   - `// expect-warning: text` - (repeatable) build stderr must contain `text`
-//!   - `// forbid-warning: text` - (repeatable) build stderr must not contain `text`
+//!   - `// forbid-warning: text` - (repeatable) build stderr, failed or
+//!     not, must not contain `text`
 //!   - `// expect-stderr: text` - (repeatable) the run's stderr, one
 //!     directive per line, leading and trailing blanks aside (`\` read
 //!     as `/`, library paths relative to the workspace, `*` any text, as in

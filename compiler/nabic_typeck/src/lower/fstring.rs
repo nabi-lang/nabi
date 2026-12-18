@@ -856,14 +856,7 @@ fn bind(ctx: &mut LowerCtx<'_>, stmts: &mut Vec<HirStmt>, e: &Expr) -> Option<Ex
     if init.ty == HirTy::Unknown {
         // Dropped without a word, the hole would print nothing. After any
         // error it is that error's echo (a name it left untyped).
-        let quiet = !ctx
-            .env
-            .sink
-            .diagnostics
-            .borrow()
-            .iter()
-            .any(nabic_diagnostic::NabiDiagnostic::is_error);
-        if quiet {
+        if !ctx.errors_seen() {
             ctx.emit_error_at(
                 Code::TYPE_ANNOTATIONS_NEEDED,
                 e.span,

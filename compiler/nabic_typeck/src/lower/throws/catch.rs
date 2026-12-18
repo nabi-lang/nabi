@@ -159,8 +159,19 @@ pub(crate) fn lower_catch_arms(
         raised: Vec::new(),
         site: None,
     }));
+    let mark = ctx.env.sink.diagnostics.borrow().len();
     let body_h = lower_expected(ctx, body, expected.clone());
     let frame = pop_catch(ctx);
+    // A body that failed to lower may hide what it throws: no warning
+    // then about what reaches the arms.
+    let failed = ctx
+        .env
+        .sink
+        .diagnostics
+        .borrow()
+        .iter()
+        .skip(mark)
+        .any(|d| d.severity == nabic_diagnostic::Severity::Error);
     // Arms no raised error type can take never run, but are still
     // type-checked (and flagged).
     let check_hint = if *expected == HirTy::Unknown && !hir_expr_diverges(&body_h) {
@@ -168,7 +179,7 @@ pub(crate) fn lower_catch_arms(
     } else {
         expected.clone()
     };
-    if frame.errs.is_empty() {
+    if frame.errs.is_empty() && !failed {
         ctx.emit_warning(
             Code::UNNEEDED_TRY,
             "no error reaches this `catch`: its body can't throw".to_owned(),
@@ -189,7 +200,9 @@ pub(crate) fn lower_catch_arms(
         {
             continue;
         }
-        if frame.errs.iter().any(|(t, _)| may_take(filter.as_ref(), t)) {
+        if failed {
+            // What reaches it is not known.
+        } else if frame.errs.iter().any(|(t, _)| may_take(filter.as_ref(), t)) {
             ctx.emit_warning(
                 Code::UNNEEDED_TRY,
                 "this `catch` arm never runs: the arms before it take every error that \

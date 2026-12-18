@@ -179,6 +179,27 @@ impl<'a> LowerCtx<'a> {
         poison(span)
     }
 
+    /// The value of using one of type `HirTy::Path` (an unknown name,
+    /// reported later by `check_unresolved_types`): `Unknown`, and no
+    /// error now.
+    pub(crate) fn unresolved_expr(&self, span: nabic_diagnostic::Span) -> HirExpr {
+        let n = &self.env.sink.unresolved;
+        n.set(n.get() + 1);
+        poison(span)
+    }
+
+    /// Whether an error is out, or one is coming for an unresolved type.
+    pub(crate) fn errors_seen(&self) -> bool {
+        self.env.sink.unresolved.get() > 0
+            || self
+                .env
+                .sink
+                .diagnostics
+                .borrow()
+                .iter()
+                .any(nabic_diagnostic::NabiDiagnostic::is_error)
+    }
+
     /// An unknown name, with an optional hint.
     pub(crate) fn unknown_name(
         &self,

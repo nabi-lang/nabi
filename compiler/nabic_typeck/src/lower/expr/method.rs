@@ -608,6 +608,11 @@ pub(crate) fn method_call_on(
         retain_since(ctx, since, |d| {
             d.tag != nabic_diagnostic::Tag::ClosureParamInfer
         });
+        // A type left unresolved (an unknown name, or one in its type
+        // arguments) is reported where it is written.
+        if matches!(recv_h.ty, HirTy::Path(_)) {
+            return ctx.unresolved_expr(span);
+        }
         // `s[a:b:k]` desugars to `.slice(..).step(k)`.
         if method == "step" && recv_h.ty == HirTy::Prim(PrimTy::Str) {
             let e = ctx.error_expr(

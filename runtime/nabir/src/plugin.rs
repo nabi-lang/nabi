@@ -43,6 +43,9 @@ struct Module {
     /// The OS handle; null for the host.
     os: *mut core::ffi::c_void,
     path: Str,
+    /// Name and version, kept once it is unloaded: its texts go with it.
+    name: Str,
+    version: Str,
     era: u32,
     state: u8,
     /// Load order.
@@ -59,6 +62,8 @@ const EMPTY: Module = Module {
     desc: ptr::null(),
     os: ptr::null_mut(),
     path: Slice::EMPTY,
+    name: Slice::EMPTY,
+    version: Slice::EMPTY,
     era: 0,
     state: FREE,
     seq: 0,
@@ -735,11 +740,10 @@ pub(crate) unsafe fn raw_find(
 }
 
 fn find(h: usize, path: &[u8], sig: u64, want: usize) -> Result<usize, Fail> {
-    let gone = || Fail::new(kind::NOT_LOADED, b"");
-    let i = by_handle(h).ok_or_else(gone)?;
+    let i = by_handle(h).ok_or_else(|| Fail::new(kind::NOT_LOADED, b""))?;
     let md = &table().mods[i];
     if md.state != LOADED {
-        return Err(gone());
+        return Err(Fail::new(kind::NOT_LOADED, bytes(&info(md, 0))));
     }
     // SAFETY: a loaded descriptor.
     let desc = unsafe { &*md.desc };
@@ -838,8 +842,9 @@ pub unsafe extern "C" fn nabi_plugin_near(
     };
     lock();
     let mut n = 0;
-    if let Some(i) = by_handle(h) {
-        // SAFETY: a registered descriptor.
+    let mapped = by_handle(h).filter(|&k| matches!(table().mods[k].state, LOADED | RETIRED));
+    if let Some(i) = mapped {
+        // SAFETY: a mapped module's descriptor.
         let d = unsafe { &*table().mods[i].desc };
         near(d, path, &mut |p| {
             let sep = usize::from(n != 0);
@@ -863,18 +868,7 @@ pub unsafe extern "C" fn nabi_plugin_near(
 /// `out` is writable.
 pub(crate) unsafe fn raw_info(h: usize, what: usize, out: *mut Str) -> i32 {
     lock();
-    let r = by_handle(h).map(|i| {
-        let m = &table().mods[i];
-        // SAFETY: a registered descriptor.
-        let d = unsafe { &*m.desc };
-        match what {
-            0 => d.name,
-            1 => items(&d.provides)
-                .first()
-                .map_or(Slice::EMPTY, |p| p.version),
-            _ => m.path,
-        }
-    });
+    let r = by_handle(h).map(|i| info(&table().mods[i], what));
     LOCK.unlock();
     match r {
         Some(s) => {
@@ -883,6 +877,26 @@ pub(crate) unsafe fn raw_info(h: usize, what: usize, out: *mut Str) -> i32 {
             0
         }
         None => 1,
+    }
+}
+
+/// Module `m`'s name (0), version (1) or path (2): from its descriptor
+/// while mapped, the copies kept at unload after.
+fn info(m: &Module, what: usize) -> Str {
+    if what >= 2 {
+        return m.path;
+    }
+    if m.desc.is_null() {
+        return if what == 0 { m.name } else { m.version };
+    }
+    // SAFETY: a mapped module's descriptor.
+    let d = unsafe { &*m.desc };
+    if what == 0 {
+        d.name
+    } else {
+        items(&d.provides)
+            .first()
+            .map_or(Slice::EMPTY, |p| p.version)
     }
 }
 
@@ -1052,8 +1066,13 @@ fn free_dead() {
         world::unlock();
         IMAGES[i].1.store(0, Ordering::Release);
         IMAGES[i].0.store(0, Ordering::Release);
+        let name = keep(bytes(&info(&m, 0)));
+        let version = keep(bytes(&info(&m, 1)));
         os::close(m.os);
         t.mods[i] = Module {
+            path: m.path,
+            name,
+            version,
             era: m.era,
             state: UNLOADED,
             ..EMPTY
@@ -1417,6 +1436,33 @@ mod tests {
         assert_eq!(why, b"waves uses it; unload waves first");
         assert_eq!(unload(hb).0, 0);
         assert_eq!(nabi_plugin_state(hb), 2);
+        // Unloaded, it still answers: its name kept, lookups refused.
+        let info_of = |what| {
+            let mut text = Slice::EMPTY;
+            // SAFETY: `text` is writable.
+            assert_eq!(unsafe { raw_info(hb, what, &raw mut text) }, 0);
+            bytes(&text).to_vec()
+        };
+        assert_eq!(info_of(0), b"waves");
+        assert_eq!(info_of(2), b"test.plugin");
+        assert_eq!(unload(hb).0, 0, "unloading again is a no-op");
+        // SAFETY: plain arguments.
+        unsafe {
+            let go = b"waves::go";
+            let mut err = core::mem::zeroed::<PluginErr>();
+            assert_eq!(
+                raw_find(hb, go.as_ptr(), go.len(), 0, sym::FN_VALUE, &raw mut err),
+                0
+            );
+            assert_eq!((err.kind, bytes(&err.a)), (kind::NOT_LOADED, &b"waves"[..]));
+            err.free();
+            let mut out = [0u8; 16];
+            assert_eq!(
+                nabi_plugin_near(hb, go.as_ptr(), go.len(), out.as_mut_ptr(), 16),
+                0
+            );
+            assert_eq!(nabi_plugin_types(hb, 0), 0);
+        }
 
         // An object of its types keeps it until it is dropped; what its
         // statics hold does not.

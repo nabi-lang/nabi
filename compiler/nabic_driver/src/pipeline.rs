@@ -776,7 +776,7 @@ pub(crate) fn compile_unit_in(
     plugin_facts(&mut mir, config, path);
     let coverage = cover(&mut mir, own.as_ref(), files);
     if let Some(h) = &config.hot
-        && let Err(mut e) = crate::hot::prepare(&mut mir, h)
+        && let Err(mut e) = crate::hot::prepare(&mut mir, h, files)
     {
         diags.append(&mut e);
         return Err(diags);

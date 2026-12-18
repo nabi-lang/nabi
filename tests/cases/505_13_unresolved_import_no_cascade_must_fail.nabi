@@ -1,0 +1,32 @@
+// expect-error: unresolved import: `game::world::World` does not exist
+// expect-error: cannot find type `World` in module `game`
+// forbid-error: no method `get`
+// forbid-error: no field `n`
+// forbid-error: cannot infer the type of this value
+
+// A type argument left unresolved by a bad `use` is reported where it is
+// written; what is done with the value then says nothing more.
+use std::reload;
+
+mod world {
+    pub struct World {
+        pub n: i32;
+    }
+}
+
+mod game {
+    use std::reload;
+    use world::World;
+
+    pub fn show(s: reload::State<World>) {
+        println(s.get().n);
+        println(f"{s.get().n}");
+        let k = s.get();
+        println(k.n + 1);
+    }
+}
+
+fn main() {
+    let s = reload::State::new(world::World { n: 1 });
+    game::show(s);
+}
