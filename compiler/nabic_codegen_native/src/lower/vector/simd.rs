@@ -49,6 +49,9 @@ impl FnLower<'_, '_> {
         if op == SimdOp::Sum {
             return self.simd_sum(params, args, dst);
         }
+        if matches!(op, SimdOp::Any | SimdOp::All | SimdOp::Count) {
+            return self.simd_mask(op, params, ret, args, dst);
+        }
         let Some(isa) = Isa::of(self.c.t) else {
             return false;
         };
@@ -494,6 +497,94 @@ impl FnLower<'_, '_> {
                 b: V::M(v.at(i * w)),
             });
         }
+        self.push(Inst::Mov {
+            k,
+            dst: d,
+            src: V::M(s),
+        });
+        true
+    }
+
+    /// `any`, `all` and `count` of a mask: its registers' worth of lanes
+    /// or-ed (`any`) or and-ed (`all`) into one, then tested across, or
+    /// each counted and the counts added; `false` (the lane loop) where
+    /// the emitter has no vector code for it.
+    fn simd_mask(
+        &mut self,
+        op: SimdOp,
+        params: &[MirTy],
+        ret: &MirTy,
+        args: &[Val],
+        dst: Option<Mem>,
+    ) -> bool {
+        let t = self.c.t;
+        let (Some((p, n)), [Val::M(v)]) = (params.first().and_then(lanes_of), args) else {
+            return false;
+        };
+        let (Some(vb), Some(lk), Some(k)) = (
+            Isa::of(t).and_then(straight),
+            cc::scalar_k(&MirTy::Prim(p), t),
+            cc::scalar_k(ret, t),
+        ) else {
+            return false;
+        };
+        let w = lk.size();
+        let bytes = n * w;
+        if p == PrimTy::Bool
+            || !(p.is_int() || p.is_float())
+            || bytes == 0
+            || !bytes.is_multiple_of(vb)
+            || !matches!(v, Mem::Frame(..))
+        {
+            return false;
+        }
+        let Some(d) = dst else { return true };
+        let v = *v;
+        let vx = |l: &mut Self, op: VxOp, dst: Mem, a: Mem, b: Mem| {
+            l.push(Inst::V(Box::new(Vx {
+                op,
+                w,
+                vb,
+                dst,
+                a,
+                b,
+            })));
+        };
+        if op == SimdOp::Count {
+            let s = self.tmp_k(k);
+            vx(self, VxOp::Count(k), s, v, v);
+            for c in 1..bytes / vb {
+                let x = self.tmp_k(k);
+                vx(self, VxOp::Count(k), x, v.at(c * vb), v.at(c * vb));
+                self.push(Inst::Bin {
+                    op: Bin::Add,
+                    k,
+                    signed: false,
+                    dst: s,
+                    a: V::M(s),
+                    b: V::M(x),
+                });
+            }
+            self.push(Inst::Mov {
+                k,
+                dst: d,
+                src: V::M(s),
+            });
+            return true;
+        }
+        let (join, test) = if op == SimdOp::Any {
+            (VBin::Or, VxOp::Any(k))
+        } else {
+            (VBin::And, VxOp::All(k))
+        };
+        let mut acc = v;
+        for c in 1..bytes / vb {
+            let x = Mem::Frame(self.out.slot(vb, 16), 0);
+            vx(self, VxOp::Bin(join), x, acc, v.at(c * vb));
+            acc = x;
+        }
+        let s = self.tmp_k(k);
+        vx(self, test, s, acc, acc);
         self.push(Inst::Mov {
             k,
             dst: d,

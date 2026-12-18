@@ -692,6 +692,12 @@ pub enum VxOp {
     Lane(K, u8),
     /// The scalar `dst` of this kind the wrapping sum of `a`'s lanes.
     Sum(K),
+    /// The scalar `dst` of this kind whether some lane of the mask `a`
+    /// is set (1, else 0), every lane is, and how many are. Each lane
+    /// is all bits set or clear.
+    Any(K),
+    All(K),
+    Count(K),
 }
 
 impl Vx {
@@ -699,7 +705,14 @@ impl Vx {
     pub fn srcs(&self) -> impl Iterator<Item = Mem> {
         let n = match self.op {
             VxOp::Bin(_) => 2,
-            VxOp::Mov | VxOp::Un(_) | VxOp::Insert(..) | VxOp::Lane(..) | VxOp::Sum(_) => 1,
+            VxOp::Mov
+            | VxOp::Un(_)
+            | VxOp::Insert(..)
+            | VxOp::Lane(..)
+            | VxOp::Sum(_)
+            | VxOp::Any(_)
+            | VxOp::All(_)
+            | VxOp::Count(_) => 1,
             VxOp::Const(_) | VxOp::Splat(_) => 0,
         };
         [self.a, self.b].into_iter().take(n)
@@ -719,7 +732,9 @@ impl Vx {
     #[must_use]
     pub const fn scalar_dst(&self) -> Option<K> {
         match self.op {
-            VxOp::Lane(k, _) | VxOp::Sum(k) => Some(k),
+            VxOp::Lane(k, _) | VxOp::Sum(k) | VxOp::Any(k) | VxOp::All(k) | VxOp::Count(k) => {
+                Some(k)
+            }
             _ => None,
         }
     }

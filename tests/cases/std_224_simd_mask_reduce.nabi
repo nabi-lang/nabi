@@ -1,0 +1,194 @@
+// expect-exit: 0
+// expect-stdout:
+// i8x16 ok 32
+// i8x32 ok 32
+// u8x16 ok 32
+// u8x32 ok 32
+// u8x64 ok 32
+// i16x8 ok 32
+// i16x16 ok 32
+// u16x8 ok 32
+// u16x16 ok 32
+// i32x4 ok 32
+// i32x8 ok 32
+// u32x4 ok 32
+// u32x8 ok 32
+// i64x2 ok 32
+// i64x4 ok 32
+// u64x2 ok 32
+// u64x4 ok 32
+// f32x2 ok 32
+// f32x4 ok 32
+// f32x8 ok 32
+// f32x16 ok 32
+// f64x2 ok 32
+// f64x4 ok 32
+// f64x8 ok 32
+// i32x3 ok 32
+// u8x4 ok 32
+// f32 nan ok 32
+// f64 nan ok 32
+// escape 53429 53429 827 827
+
+// `Mask::any`, `all` and `count` of every lane type and width, vector
+// code or not: none set, all set, and lanes set by patterns, each
+// checked against the lanes read one by one; NaN lanes in float
+// compares; and an escape loop exiting on `any` beside the scalar one.
+use core::simd::{f32x4, f64x4, Mask, Simd, SimdElement};
+
+fn lanes<T: SimdElement, const N: usize>(m: Mask<T, N>) -> (bool, bool, usize) {
+    let a = m.to_array();
+    let some = false;
+    let each = true;
+    let n: usize = 0;
+    for i in 0..N {
+        if a[i] { some = true; n += 1; } else { each = false; }
+    }
+    (some, each, n)
+}
+
+fn same<T: SimdElement, const N: usize>(m: Mask<T, N>) -> bool {
+    let (some, each, n) = lanes(m);
+    m.any() == some && m.all() == each && m.count() == n
+}
+
+// The lanes of `p` (from bit 0, repeating every 64 lanes) `hi`, else `lo`.
+fn pick<T: SimdElement, const N: usize>(p: u64, lo: T, hi: T) -> Simd<T, N> {
+    let v: Simd<T, N> = Simd::splat(lo);
+    for i in 0..N {
+        if (p >> ((i % 64) as u64)) & 1 == 1 { v = v.with_lane(i, hi); }
+    }
+    v
+}
+
+fn patterns() -> List<u64> {
+    let ps: List<u64> = [0, !0, 1, 1 << 63, 0x5555_5555_5555_5555, 0xaaaa_aaaa_aaaa_aaaa];
+    for i in [1, 2, 3, 4, 7, 8, 15, 16, 31, 32] { ps.push(!(1u64 << i)); }
+    let x: u64 = 0x9e37_79b9_7f4a_7c15;
+    while ps.len() < 32 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ps.push(x);
+    }
+    ps
+}
+
+fn check<T: SimdElement, const N: usize>(name: str, lo: T, hi: T) {
+    let bad = 0;
+    let ps = patterns();
+    let b: Simd<T, N> = Simd::splat(hi);
+    for p in ps {
+        let a: Simd<T, N> = pick(p, lo, hi);
+        let ok = same(a .== b) && same(a .!= b) && same(a .< b) && same(a .<= b)
+            && same(a .> b) && same(a .>= b) && same(!(a .== b))
+            && same((a .== b) & (a .< b)) && same((a .== b) | (a .< b));
+        if !ok { bad += 1; }
+    }
+    if bad == 0 {
+        println(f"{name} ok {ps.len()}");
+    } else {
+        println(f"{name} bad {bad}");
+    }
+}
+
+fn nan<T: SimdElement, const N: usize>(name: str, one: T, nan: T) {
+    let bad = 0;
+    let ps = patterns();
+    let two: Simd<T, N> = Simd::splat(one);
+    for p in ps {
+        let a: Simd<T, N> = pick(p, one, nan);
+        let ok = same(a .== a) && same(a .!= a) && same(a .< two) && same(a .<= two)
+            && same(a .>= two) && same(a .== two) && same(a .!= two);
+        if !ok { bad += 1; }
+    }
+    if bad == 0 {
+        println(f"{name} nan ok {ps.len()}");
+    } else {
+        println(f"{name} nan bad {bad}");
+    }
+}
+
+// Mandelbrot escape counts of 4 points at a time, the loop left when no
+// lane is live, beside the same points one by one.
+fn escape(w: usize, h: usize) -> (u64, u64, usize, usize) {
+    let four = f64x4::splat(4.0);
+    let one = f64x4::splat(1.0);
+    let zero = f64x4::splat(0.0);
+    let sv: u64 = 0;
+    let ss: u64 = 0;
+    let fv: usize = 0;
+    let fs: usize = 0;
+    for py in 0..h {
+        let ci = py as f64 * 2.0 / h as f64 - 1.0;
+        let px = 0;
+        while px + 4 <= w {
+            let f = px as f64;
+            let cr = Simd::from_array([f, f + 1.0, f + 2.0, f + 3.0]) * (3.0 / w as f64) - 2.0;
+            let civ = f64x4::splat(ci);
+            let x = zero;
+            let y = zero;
+            let n = zero;
+            for _ in 0..50 {
+                let live = (x * x + y * y) .<= four;
+                if !live.any() { break; }
+                n = n + live.select(one, zero);
+                let t = x * x - y * y + cr;
+                y = f64x4::splat(2.0) * x * y + civ;
+                x = t;
+            }
+            sv += n.reduce_sum() as u64;
+            // Points that never left, by `count` of an `f32` mask.
+            let k = f32x4::from_array([n.to_array()[0] as f32, n.to_array()[1] as f32, n.to_array()[2] as f32, n.to_array()[3] as f32]);
+            fv += (k .== f32x4::splat(50.0)).count();
+            px += 4;
+        }
+        for px in 0..w - w % 4 {
+            let cr = px as f64 * (3.0 / w as f64) - 2.0;
+            let x = 0.0;
+            let y = 0.0;
+            let n: u64 = 0;
+            for _ in 0..50 {
+                if x * x + y * y > 4.0 { break; }
+                n += 1;
+                let t = x * x - y * y + cr;
+                y = 2.0 * x * y + ci;
+                x = t;
+            }
+            ss += n;
+            if n == 50 { fs += 1; }
+        }
+    }
+    (sv, ss, fv, fs)
+}
+
+fn main() {
+    check::<i8, 16>("i8x16", -1, 1);
+    check::<i8, 32>("i8x32", 0, 127);
+    check::<u8, 16>("u8x16", 0, 255);
+    check::<u8, 32>("u8x32", 128, 127);
+    check::<u8, 64>("u8x64", 3, 4);
+    check::<i16, 8>("i16x8", -300, 300);
+    check::<i16, 16>("i16x16", -32768, 32767);
+    check::<u16, 8>("u16x8", 0, 1);
+    check::<u16, 16>("u16x16", 1, 65535);
+    check::<i32, 4>("i32x4", -5, 5);
+    check::<i32, 8>("i32x8", 7, -7);
+    check::<u32, 4>("u32x4", 0, 1);
+    check::<u32, 8>("u32x8", 0, 4000000000);
+    check::<i64, 2>("i64x2", -9, 9);
+    check::<i64, 4>("i64x4", 0, -1);
+    check::<u64, 2>("u64x2", 1, 0);
+    check::<u64, 4>("u64x4", 0, 18446744073709551615);
+    check::<f32, 2>("f32x2", 1.0, 2.0);
+    check::<f32, 4>("f32x4", -0.5, 0.5);
+    check::<f32, 8>("f32x8", -0.0, 0.0);
+    check::<f32, 16>("f32x16", 1.0, 2.0);
+    check::<f64, 2>("f64x2", -1.0, 1.0);
+    check::<f64, 4>("f64x4", 2.0, -2.0);
+    check::<f64, 8>("f64x8", 0.0, 1.0);
+    check::<i32, 3>("i32x3", 1, 2);
+    check::<u8, 4>("u8x4", 1, 2);
+    nan::<f32, 4>("f32", 1.0, 0.0 / 0.0);
+    nan::<f64, 4>("f64", 1.0, 0.0 / 0.0);
+    let (sv, ss, fv, fs) = escape(64, 48);
+    println(f"escape {sv} {ss} {fv} {fs}");
+}

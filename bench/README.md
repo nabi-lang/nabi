@@ -37,6 +37,7 @@ some of them (same algorithm, same output). Not run by CI.
 | `sorteddict`     | `SortedDict` (B-tree): scattered inserts, lookups, range walks, ordered iteration, removals | |
 | `simd`           | `core::simd`: an `f32x4` dot product, `a * x + y` and a ReLU through a mask, beside the scalar dot product | |
 | `simdlanes`      | `core::simd` vectors of struct fields: `from_array`, a product and `reduce_sum`, `f32` and `f64`, and an accumulator vector through a loop | |
+| `simdmask`       | `core::simd` mask reductions in hot loops: a byte count by `count`, a byte search on `any`, an ASCII test by `all`, a Mandelbrot escape loop in `f64x4` leaving on `any` beside the scalar one | |
 | `slptile`        | a matrix product in 4 x 4 tiles of C, `f64` and `f32`, each row's four elements updated lane by lane: straight-line vectors | |
 | `ptrloop`        | `bare::ptr` loops beside GC values: a list copied to raw memory and summed back, a string hashed through its address | |
 | `sliceindex`     | indexed loops over a list's `Slice` and over a list at an offset (`x[k + m]`) | |

@@ -875,8 +875,12 @@ pub enum NeonMisc {
     Cnt8,
     /// `addv bd, vn.8b`.
     Addv8,
-    /// `umaxv bd, vn.16b`.
-    Umaxv16,
+    /// `cnt vd.16b, vn.16b`.
+    Cnt16,
+    /// `umaxv <b|h|s>d, vn.T`.
+    Umaxv,
+    /// `uminv <b|h|s>d, vn.T`.
+    Uminv,
     /// `mvn vd.16b, vn.16b`.
     Not,
     /// `cmlt vd.T, vn.T, #0`.
@@ -895,7 +899,9 @@ pub const fn neon_misc(op: NeonMisc, size: u32, vd: V, vn: V) -> Ins {
     let w = match op {
         NeonMisc::Cnt8 => 0x0e20_5800,
         NeonMisc::Addv8 => 0x0e31_b800,
-        NeonMisc::Umaxv16 => 0x6e30_a800,
+        NeonMisc::Cnt16 => 0x4e20_5800,
+        NeonMisc::Umaxv => 0x6e30_a800 | (size << 22),
+        NeonMisc::Uminv => 0x6e31_a800 | (size << 22),
         NeonMisc::Not => 0x6e20_5800,
         NeonMisc::Cmlt0 => 0x4e20_a800 | (size << 22),
         NeonMisc::Fsqrt => 0x6ea1_f800 | (((size == 3) as u32) << 22),

@@ -474,6 +474,41 @@ impl Em<'_> {
                 self.store_ext(TMP, x.dst, k, Some(false));
                 return;
             }
+            // Each byte's top bit: lanes are all bits set or clear. Bit 16
+            // of the sixteen bits plus 0xffff is any, plus 1 all.
+            VxOp::Any(k) | VxOp::All(k) => {
+                let add = if matches!(x.op, VxOp::Any(_)) {
+                    0xffff
+                } else {
+                    1
+                };
+                self.w(TMP, false);
+                self.a.movmsk(Avx::Pmovmskb, Gpr(TMP), Xmm(ins[0]));
+                self.a.alu_ri(Alu::Add, Sz::D, Rm::r(TMP), add);
+                self.a.shift_ri(Shift::Shr, Sz::D, Gpr(TMP), 16);
+                self.store_ext(TMP, x.dst, k, Some(false));
+                return;
+            }
+            // Zero less the mask is a 1 in each byte set; `psadbw` with
+            // zero sums each half of them.
+            VxOp::Count(k) => {
+                self.w(1, true);
+                self.w(3, true);
+                self.xop(Sse::Pxor, 3, 3);
+                self.xop(Sse::Psubb, 3, ins[0]);
+                self.xop(Sse::Pxor, 1, 1);
+                self.xop(Sse::Psadbw, 3, 1);
+                self.a.sse_ri(Sse::Pshufd, Xmm(1), Xmm(3), 0xee);
+                self.xop(Sse::Paddd, 3, 1);
+                self.w(TMP, false);
+                self.a.movq_gx(Sz::D, Gpr(TMP), Xmm(3));
+                if w > 1 {
+                    let sh = w.trailing_zeros() as u8;
+                    self.a.shift_ri(Shift::Shr, Sz::D, Gpr(TMP), sh);
+                }
+                self.store_ext(TMP, x.dst, k, Some(false));
+                return;
+            }
             VxOp::Lane(k, n) => {
                 let mut t = ins[0];
                 if n > 0 {

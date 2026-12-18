@@ -221,6 +221,7 @@ fn cases() -> Vec<Case> {
         (|a| a.sse(Sse::Paddd, Xmm(0), Xrm::X(Xmm(1))), &[0x66, 0x0f, 0xfe, 0xc1], "paddd\txmm0, xmm1", None),
         (|a| a.sse(Sse::Paddq, Xmm(0), Xrm::X(Xmm(1))), &[0x66, 0x0f, 0xd4, 0xc1], "paddq\txmm0, xmm1", None),
         (|a| a.sse(Sse::Psubb, Xmm(2), Xrm::X(Xmm(3))), &[0x66, 0x0f, 0xf8, 0xd3], "psubb\txmm2, xmm3", None),
+        (|a| a.sse(Sse::Psadbw, Xmm(3), Xrm::X(Xmm(1))), &[0x66, 0x0f, 0xf6, 0xd9], "psadbw\txmm3, xmm1", None),
         (|a| a.sse(Sse::Psubw, Xmm(2), Xrm::X(Xmm(3))), &[0x66, 0x0f, 0xf9, 0xd3], "psubw\txmm2, xmm3", None),
         (|a| a.sse(Sse::Psubd, Xmm(2), Xrm::X(Xmm(3))), &[0x66, 0x0f, 0xfa, 0xd3], "psubd\txmm2, xmm3", None),
         (|a| a.sse(Sse::Psubq, Xmm(2), Xrm::X(Xmm(3))), &[0x66, 0x0f, 0xfb, 0xd3], "psubq\txmm2, xmm3", None),

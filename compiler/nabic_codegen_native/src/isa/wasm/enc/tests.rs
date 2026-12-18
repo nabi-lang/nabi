@@ -368,6 +368,8 @@ fn cases() -> Vec<Case> {
         (|a| a.simd(Simd::I16x8ShrU), &[0xfd, 0x8d, 0x01], "i16x8.shr_u"),
         (|a| a.simd(Simd::I32x4ShrU), &[0xfd, 0xad, 0x01], "i32x4.shr_u"),
         (|a| a.simd(Simd::I64x2ShrU), &[0xfd, 0xcd, 0x01], "i64x2.shr_u"),
+        (|a| a.simd(Simd::V128AnyTrue), &[0xfd, 0x53], "v128.any_true"),
+        (|a| a.simd(Simd::I8x16AllTrue), &[0xfd, 0x63], "i8x16.all_true"),
         (|a| a.simd(Simd::I8x16Bitmask), &[0xfd, 0x64], "i8x16.bitmask"),
         (|a| a.simd(Simd::I16x8Bitmask), &[0xfd, 0x84, 0x01], "i16x8.bitmask"),
         (|a| a.simd(Simd::I32x4Bitmask), &[0xfd, 0xa4, 0x01], "i32x4.bitmask"),
