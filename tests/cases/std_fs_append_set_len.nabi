@@ -1,4 +1,8 @@
 // needs: fs
+// skip-wasm-runner: jco
+// (preview2-shim 0.31.1's append-via-stream writes from the size the
+// file had when the stream was made, not at its end: after `set_len`
+// the "!" lands past the cut)
 // expect-exit: 0
 // expect-stdout:
 // cut: [hel!]

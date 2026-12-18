@@ -48,9 +48,18 @@ import { rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { _setArgs } from '@bytecodealliance/preview2-shim/cli';
+import { isatty } from 'node:tty';
+import {
+  _setArgs, _setTerminalStderr, _setTerminalStdin, _setTerminalStdout,
+} from '@bytecodealliance/preview2-shim/cli';
 import { _setPreopens, types } from '@bytecodealliance/preview2-shim/filesystem';
 _setArgs(process.argv.slice(2));
+// The shim calls every stream a terminal; wasmtime only a tty.
+[_setTerminalStdin, _setTerminalStdout, _setTerminalStderr].forEach((set, fd) => {
+  if (!isatty(fd)) {
+    set(undefined);
+  }
+});
 _setPreopens({ '/': '/' });
 // wasi-libc opens a writable file with mutate-directory, which the shim
 // refuses ("unsupported") unless it enforces the flag, and enforced it
