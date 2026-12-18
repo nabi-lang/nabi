@@ -1,4 +1,7 @@
 // needs: threads
+// skip-wasm-runner: iwasm
+// (WAMR 2.4.6 runs a wasi-threads thread's JIT code on a native stack
+// of its build's fixed 128 KiB, whatever stack the thread asks for)
 // nabic-arg: -O0
 // expect-exit: 0
 // expect-stdout:

@@ -1,4 +1,7 @@
 // needs: fs
+// skip-wasm-runner: wasmer
+// (wasmer 7.5.0 gives stdin, stdout and stderr a character device's
+// fdstat even when piped: wasi-libc's isatty says true)
 // expect-exit: 0
 // expect-stdout:
 // [2, 6] [6, 2]
