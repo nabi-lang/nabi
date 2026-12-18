@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::net::posix::*;
+use crate::os::cloexec;
 
 /// `path` as a `sockaddr_un` and its length; `None` when it does not fit
 /// `sun_path` (with its NUL).
@@ -42,7 +43,7 @@ pub extern "C" fn nabi_net_unix(kind: i32, path: NabiStr, op: i32) -> i32 {
     };
     // SAFETY: plain libc calls on our own fd and a valid sockaddr.
     unsafe {
-        let fd = libc::socket(libc::AF_UNIX, ty, 0);
+        let fd = cloexec::socket(libc::AF_UNIX, ty, 0);
         if fd < 0 {
             return -errno();
         }
@@ -87,7 +88,7 @@ pub extern "C" fn nabi_net_unix_pair(kind: i32, out: *mut u8) -> i32 {
     let mut fds = [0i32; 2];
     // SAFETY: `fds` holds two fds; `out` is a live two-element buffer.
     unsafe {
-        if libc::socketpair(libc::AF_UNIX, ty, 0, fds.as_mut_ptr()) < 0 {
+        if cloexec::socketpair(libc::AF_UNIX, ty, &mut fds) < 0 {
             return -errno();
         }
         for fd in fds {
@@ -226,11 +227,17 @@ pub unsafe extern "C" fn nabi_net_recv_fd(
         msg.msg_iovlen = 1;
         msg.msg_control = (&raw mut ctl).cast();
         msg.msg_controllen = size_of::<FdCmsg>() as _;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let flags = libc::MSG_CMSG_CLOEXEC;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let flags = 0;
-        let n = no_eintr(|| libc::recvmsg(fd, &raw mut msg, flags));
+        #[cfg(not(target_vendor = "apple"))]
+        let n = no_eintr(|| libc::recvmsg(fd, &raw mut msg, libc::MSG_CMSG_CLOEXEC));
+        // No `MSG_CMSG_CLOEXEC`: receive and mark out of any spawn.
+        #[cfg(target_vendor = "apple")]
+        let n = cloexec::create(|| {
+            let n = no_eintr(|| libc::recvmsg(fd, &raw mut msg, 0));
+            if n >= 0 {
+                mark_received(&raw const msg);
+            }
+            n
+        });
         if n < 0 {
             return n;
         }
@@ -238,13 +245,31 @@ pub unsafe extern "C" fn nabi_net_recv_fd(
         while !c.is_null() {
             if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
                 let f = libc::CMSG_DATA(c).cast::<i32>().read_unaligned();
-                #[cfg(not(any(target_os = "linux", target_os = "android")))]
-                libc::fcntl(f, libc::F_SETFD, libc::FD_CLOEXEC);
                 *got = f;
                 break;
             }
             c = libc::CMSG_NXTHDR(&raw const msg, c);
         }
         n
+    }
+}
+
+/// Mark every fd in `msg`'s `SCM_RIGHTS` close-on-exec.
+#[cfg(target_vendor = "apple")]
+#[allow(clippy::cast_ptr_alignment)] // read unaligned
+unsafe fn mark_received(msg: *const libc::msghdr) {
+    // SAFETY: the caller's received message.
+    unsafe {
+        let mut c = libc::CMSG_FIRSTHDR(msg);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                let data = libc::CMSG_DATA(c);
+                let n = ((*c).cmsg_len as usize - (data as usize - c as usize)) / 4;
+                for i in 0..n {
+                    cloexec::mark(data.cast::<i32>().add(i).read_unaligned());
+                }
+            }
+            c = libc::CMSG_NXTHDR(msg, c);
+        }
     }
 }

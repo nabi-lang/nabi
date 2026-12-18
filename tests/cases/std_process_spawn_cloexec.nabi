@@ -1,0 +1,38 @@
+// only-os: macos linux
+// needs: process threads
+// expect-exit: 0
+// expect-stdout:
+// leaks 0
+
+// Pipe ends made for one child are close-on-exec from the start: a
+// child that another thread starts meanwhile inherits none of them, so
+// it sees only the fds a lone spawn sees.
+use std::path::Path;
+use std::process::Command;
+use std::thread;
+
+fn fds() -> usize {
+    let o = try! Command::new(Path::new("/bin/sh")).args(["-c", "ls /dev/fd/"]).output();
+    (try! str::from_utf8(o.stdout)).split_whitespace().count()
+}
+
+fn main() {
+    let base = fds();
+    let hs = List::new();
+    for _ in 0..8 {
+        hs.push(thread::spawn([move base] || {
+            let n = 0;
+            for _ in 0..40 {
+                if fds() != base {
+                    n += 1;
+                }
+            }
+            n
+        }));
+    }
+    let leaks = 0;
+    for h in hs {
+        leaks += try! h.join();
+    }
+    println(f"leaks {leaks}");
+}

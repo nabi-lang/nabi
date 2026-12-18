@@ -149,11 +149,10 @@ mod os {
             for (d, &s) in addr.sun_path.iter_mut().zip(path) {
                 *d = s as libc::c_char;
             }
-            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            let fd = crate::os::cloexec::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
             if fd < 0 {
                 return Err(os_error(b""));
             }
-            let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             #[cfg(target_vendor = "apple")]
             {
                 let one: libc::c_int = 1;
