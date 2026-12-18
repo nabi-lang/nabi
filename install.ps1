@@ -35,7 +35,8 @@
 # Output is that of install.sh and `nabi toolchain update`: status words
 # right-aligned, in the logo's pink, on a console or with CLICOLOR_FORCE,
 # never with NO_COLOR or TERM=dumb. -Quiet prints errors only, -Verbose
-# adds notes (URLs, paths).
+# adds notes (URLs, paths). On a console the archive download shows a
+# progress line (not with -Quiet or TERM=dumb).
 #
 # Everything runs from Main, called on the last line, so a download cut
 # short runs nothing.
@@ -136,6 +137,79 @@ function Main([string]$Archive, [string]$Key) {
         }
     }
 
+    # Whether a progress line can be drawn: a console, not -Quiet.
+    $shown = -not $quiet_ -and $env:TERM -ne 'dumb' -and -not [Console]::IsOutputRedirected
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $units = 'B', 'KiB', 'MiB', 'GiB'
+    function Columns { try { [Console]::WindowWidth } catch { 80 } }
+    # The unit $N bytes read best in, 1024 and up.
+    function Unit([double]$N) {
+        $i = 0
+        while ($N -ge 1024 -and $i -lt 3) { $N /= 1024; $i++ }
+        $i
+    }
+    # $N bytes in unit $U: 12.3 MiB.
+    function Size([double]$N, [int]$U) {
+        if ($U -eq 0) { return "$([long]$N) B" }
+        '{0} {1}' -f ($N / [math]::Pow(1024, $U)).ToString('0.0', $inv), $units[$U]
+    }
+    # The progress line: a bar under the status text, 12.3/45.6 MiB, the
+    # rate; narrower than the console, so it never wraps.
+    function BarLine([long]$Got, [long]$Total, [double]$Secs) {
+        $room = (Columns) - 1
+        $count = if ($Total -gt 0) {
+            $u = Unit $Total
+            if ($u -eq 0) { "$Got/$Total B" }
+            else { '{0}/{1} {2}' -f (Size $Got $u).Split(' ')[0], (Size $Total $u).Split(' ')[0], $units[$u] }
+        } else { Size $Got (Unit $Got) }
+        $tail = if ($Secs -ge 0.5) { "$count  $(Size ($Got / $Secs) (Unit ($Got / $Secs)))/s" } else { $count }
+        $inner = [math]::Min(30, $room - 13 - 3 - $tail.Length)
+        if ($Total -le 0 -or $inner -lt 10) { return (' ' * 13) + $tail }
+        $done = [int][math]::Floor([math]::Min($Got, $Total) / $Total * $inner)
+        $fill = if ($done -eq 0) { '' } elseif ($done -eq $inner) { '=' * $inner } else { ('=' * ($done - 1)) + '>' }
+        '{0}[{1}{2}{3}{4}] {5}' -f (' ' * 13), $sgr.Status, $fill, $(if ($fill) { $sgr.Reset } else { '' }), (' ' * ($inner - $done)), $tail
+    }
+    # Download as Download does, with a progress line on a console: a
+    # chunked copy, redrawn at most five times a second (the host's own
+    # bar slows Windows PowerShell 5.1 down many times), then erased.
+    function DownloadShown([string]$Uri, [string]$OutFile) {
+        if (-not $shown) { return Download $Uri $OutFile }
+        try {
+            $resp = ([Net.WebRequest]::Create($Uri)).GetResponse()
+        } catch {
+            $x = $_.Exception
+            while ($x.InnerException -and $x -isnot [Net.WebException]) { $x = $x.InnerException }
+            $r = if ($x -is [Net.WebException]) { $x.Response } else { $null }
+            if ($r -and [int]$r.StatusCode -eq 404) { return $false }
+            if ($r) { throw "cannot download ${Uri}: HTTP $([int]$r.StatusCode)" }
+            throw "cannot download $Uri (no network, or the host is unreachable?): $($x.Message)"
+        }
+        try {
+            $in = $resp.GetResponseStream()
+            $out = [IO.File]::Create($OutFile)
+            $buf = New-Object byte[] 65536
+            $got = [long]0
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $last = [long]-1000
+            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                $out.Write($buf, 0, $n)
+                $got += $n
+                if ($clock.ElapsedMilliseconds - $last -ge 200) {
+                    $last = $clock.ElapsedMilliseconds
+                    [Console]::Write("`r" + (BarLine $got $resp.ContentLength $clock.Elapsed.TotalSeconds))
+                }
+            }
+        } catch {
+            throw "cannot download $Uri (the connection broke?): $($_.Exception.Message)"
+        } finally {
+            if ($out) { $out.Dispose() }
+            if ($in) { $in.Dispose() }
+            $resp.Close()
+            [Console]::Write("`r" + (' ' * ((Columns) - 1)) + "`r")
+        }
+        return $true
+    }
+
     try {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) "nabi-install-$([Guid]::NewGuid())"
         New-Item -ItemType Directory $tmp | Out-Null
@@ -161,7 +235,7 @@ function Main([string]$Archive, [string]$Key) {
                     Status 'Downloading' "nabi $Version ($triple)"
                     Note "from $url"
                     $Archive = Join-Path $tmp 'nabi.zip'
-                    if (-not (Download $url $Archive)) {
+                    if (-not (DownloadShown $url $Archive)) {
                         # No such host, or no such version.
                         if ($supported -contains $triple) {
                             throw "nabi $Version has no release archive at $url; check the version (-Version, NABI_VERSION)"

@@ -55,21 +55,26 @@ pub fn fetch(
         ));
     }
     let url = format!("{api}/api/v1/packages/{}/{}/download", e.name, e.version);
-    if !quiet {
-        nabic_core::term::status("Downloading", &format!("{} {}", e.name, e.version));
-    }
     let root = cache(home);
     let tmp = root.join(format!(".tmp-{sum}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|x| Miss::Bad(format!("{}: {x}", tmp.display())))?;
-    let r = unpack(&tmp, &url, e, sum, &dir);
+    let show = format!("{} {}", e.name, e.version);
+    let r = unpack(&tmp, &url, e, sum, &dir, (!quiet).then_some(show.as_str()));
     let _ = std::fs::remove_dir_all(&tmp);
     r.map(|()| dir)
 }
 
-fn unpack(tmp: &Path, url: &str, e: &Entry, sum: &str, dir: &Path) -> Result<(), Miss> {
+fn unpack(
+    tmp: &Path,
+    url: &str,
+    e: &Entry,
+    sum: &str,
+    dir: &Path,
+    show: Option<&str>,
+) -> Result<(), Miss> {
     let file = tmp.join("source.tar.gz");
-    let bytes = native::fetch(url, &file).map_err(Miss::Absent)?;
+    let bytes = native::fetch(url, &file, show).map_err(Miss::Absent)?;
     let got = hex(&sha256(&bytes));
     if got != sum {
         return Err(Miss::Bad(format!(

@@ -26,6 +26,7 @@ use crate::manifest::{self, NativeDep, NativeSource};
 use crate::registry;
 use crate::semver::{Req, Version};
 use nabi_toolchain::net::{curl_flags, https_or_local};
+use nabi_toolchain::progress;
 use nabic_core::hash::{hex, sha256};
 use nabic_nabion::{Decoder, Doc, Kind, Value};
 use nabic_target::{ObjectFormat, TargetSpec};
@@ -316,7 +317,8 @@ pub fn dir_of(loc: &str) -> String {
 }
 
 /// Bytes at `loc`: `http(s)://` via curl (into `tmp`), else a file.
-pub(crate) fn fetch(loc: &str, tmp: &Path) -> Result<Vec<u8>, String> {
+/// `show`: a download's `Downloading` line, with a bar on a terminal.
+pub(crate) fn fetch(loc: &str, tmp: &Path, show: Option<&str>) -> Result<Vec<u8>, String> {
     let file = if remote(loc) {
         if !https_or_local(loc) {
             return Err(format!(
@@ -324,14 +326,17 @@ pub(crate) fn fetch(loc: &str, tmp: &Path) -> Result<Vec<u8>, String> {
                  as https://<host>/<path>"
             ));
         }
-        let out = Command::new("curl")
-            .arg("-fsSL")
-            .args(curl_flags(loc))
-            .arg("-o")
-            .arg(tmp)
-            .arg(loc)
-            .output()
-            .map_err(|e| format!("cannot run `curl` (is it installed?): {e}"))?;
+        let out = progress::curl(
+            Command::new("curl")
+                .arg("-fsSL")
+                .args(curl_flags(loc))
+                .arg("-o")
+                .arg(tmp)
+                .arg(loc),
+            tmp,
+            show,
+        )
+        .map_err(|e| format!("cannot run `curl` (is it installed?): {e}"))?;
         if !out.status.success() {
             return Err(format!(
                 "cannot download {loc}: {}",
@@ -389,7 +394,7 @@ pub fn direct(
             ));
         }
         let tmp = scratch(home, want)?;
-        let bytes = fetch(loc, &tmp);
+        let bytes = fetch(loc, &tmp, None);
         let _ = std::fs::remove_file(&tmp);
         let bytes = bytes?;
         check_hash(&bytes, want, &format!("native package `{name}`"), loc)?;
@@ -445,18 +450,14 @@ pub fn unpack(
             "{what} needs {loc}, but --offline is set (it is not in the cache)"
         ));
     }
-    if !quiet && remote(&loc) {
-        nabic_core::term::status(
-            "Downloading",
-            &format!("{} {} ({triple})", e.name, e.version),
-        );
-    }
+    let show = format!("{} {} ({triple})", e.name, e.version);
+    let show = (!quiet).then_some(show.as_str());
     let tmp = scratch(home, &a.sha256)?;
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let done = (|| {
         let archive = tmp.join("archive");
-        let bytes = fetch(&loc, &archive)?;
+        let bytes = fetch(&loc, &archive, show)?;
         check_hash(&bytes, &a.sha256, &what, &loc)?;
         std::fs::write(&archive, &bytes).map_err(|e| format!("{}: {e}", archive.display()))?;
         let files = tmp.join("files");
@@ -829,7 +830,7 @@ mod tests {
     #[test]
     fn https_only() {
         let tmp = std::env::temp_dir().join("nabi-native-https-only");
-        let err = fetch("http://example.com/zz.tar.gz", &tmp).unwrap_err();
+        let err = fetch("http://example.com/zz.tar.gz", &tmp, None).unwrap_err();
         assert!(err.contains("must be an https:// URL"), "{err}");
         assert!(!tmp.exists());
     }
