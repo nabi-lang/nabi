@@ -380,7 +380,8 @@ pub(crate) unsafe fn host_main(argc: i32, argv: *const *const u8) -> i32 {
         if argc > 0 {
             set_session_dir(cstr(*argv));
         }
-        *CTL.get() = libc::dup(0);
+        // Not for the cells' children.
+        *CTL.get() = libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 0);
         let nul = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
         (*STDIN.get()).0 = nul;
         // The cells' stdin.
@@ -413,7 +414,7 @@ pub(crate) unsafe fn host_main(argc: i32, argv: *const *const u8) -> i32 {
         let mut verdict = [0i32; 2];
         // SAFETY: plain OS calls; `ir` is `malloc`ed.
         unsafe {
-            if libc::pipe(verdict.as_mut_ptr()) != 0 {
+            if crate::os::cloexec::pipe(&mut verdict) != 0 {
                 return 1;
             }
             ctl_print(format_args!("pid {}\n", libc::getpid()));

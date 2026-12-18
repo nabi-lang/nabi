@@ -24,7 +24,10 @@ pub extern "C" fn nabi_net_socket(family: i32, kind: i32, proto: i32) -> i32 {
     // the start.
     #[cfg(target_env = "p2")]
     let ty = ty | libc::SOCK_NONBLOCK;
+    #[cfg(unix)]
+    let fd = crate::os::cloexec::socket(af, ty, proto);
     // SAFETY: plain libc call.
+    #[cfg(target_env = "p2")]
     let fd = unsafe { libc::socket(af, ty, proto) };
     if fd < 0 {
         return -errno();
@@ -107,7 +110,7 @@ pub extern "C" fn nabi_net_accept(fd: i32, out: *mut u8) -> i32 {
     let c = loop {
         // SAFETY: valid out-pointers.
         #[cfg(unix)]
-        let c = unsafe { libc::accept(fd, (&raw mut ss).cast(), &raw mut len) };
+        let c = unsafe { crate::os::cloexec::accept(fd, (&raw mut ss).cast(), &raw mut len) };
         // SAFETY: as above; no `fcntl` on preview 2 sockets.
         #[cfg(target_env = "p2")]
         let c =

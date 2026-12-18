@@ -38,6 +38,48 @@ impl Parser<'_> {
         })
     }
 
+    /// An arm body `e` with what follows it: `= value` makes it an
+    /// assignment; `op= value` is rejected, a compound assignment has no
+    /// expression form (3.4.3), but kept as one for the later passes.
+    fn arm_tail(&mut self, e: Expr) -> Option<Expr> {
+        if matches!(self.peek(), TokenKind::Eq) {
+            return self.assign_tail(e);
+        }
+        let Some(op) = compound_assign_op(self.peek()) else {
+            return Some(e);
+        };
+        let span = e.span;
+        self.bump();
+        let value = self.parse_expr()?;
+        let write = format!(
+            "{{ {} {op}= {}; }}",
+            self.text_in(e.span),
+            self.text_in(value.span)
+        );
+        self.error_help(
+            Code::INVALID_ASSIGNMENT,
+            span,
+            "a compound assignment is a statement, not an expression",
+            format!("make it a statement in a block: `{write}`"),
+        );
+        Some(Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![Stmt {
+                    kind: StmtKind::CompoundAssign {
+                        target: e,
+                        op: format!("{op}="),
+                        value,
+                    },
+                    span,
+                }],
+                trailing: None,
+                span,
+                label: None,
+            }),
+            span,
+        })
+    }
+
     /// Arm body. `return` / `break` / `continue` / `throw` are statements,
     /// so `none => return 0,` wraps one in a block.
     pub(crate) fn parse_arm_body(&mut self) -> Option<Expr> {
@@ -109,19 +151,11 @@ impl Parser<'_> {
                 // `{ .. }.len() + 1`: a postfix link made it an operand.
                 self.seed = Some(e);
                 let e = self.parse_expr()?;
-                return if matches!(self.peek(), TokenKind::Eq) {
-                    self.assign_tail(e)
-                } else {
-                    Some(e)
-                };
+                return self.arm_tail(e);
             }
             _ => {
                 let e = self.parse_expr()?;
-                return if matches!(self.peek(), TokenKind::Eq) {
-                    self.assign_tail(e)
-                } else {
-                    Some(e)
-                };
+                return self.arm_tail(e);
             }
         };
         Some(Expr {

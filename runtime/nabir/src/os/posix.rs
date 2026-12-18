@@ -15,6 +15,9 @@
 //!   and allocate no GC memory meanwhile; the
 //!   caller roots every GC argument.
 
+#[cfg(unix)]
+pub(crate) mod cloexec;
+
 mod copy;
 mod crypto;
 mod env;

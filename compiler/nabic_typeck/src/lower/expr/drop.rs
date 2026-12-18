@@ -454,7 +454,11 @@ pub(crate) fn transfer_glue(
         );
     }
     let at = |i: usize| u32::try_from(i).expect("index overflow");
-    let local = ctx.declare(None, ty.clone());
+    // A struct with its own `drop` is one owner to the affine check:
+    // reading its fields one by one would move it again and again.
+    let own = matches!(ty, HirTy::Struct(_)) && ctx.has_trait(&ty, ctx.lang("drop_method"));
+    let name = own.then(|| crate::lower::affine::XFER.to_string());
+    let local = ctx.declare(name, ty.clone());
     let v = hir_local(local, &ty, span);
     let part =
         |ctx: &mut LowerCtx<'_>, e: HirExpr| transfer_glue(ctx, e, memo, method, span, depth + 1);

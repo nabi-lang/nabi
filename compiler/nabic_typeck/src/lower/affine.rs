@@ -80,6 +80,10 @@ const WIPED: &[&str] = &[
 /// its file, which the run closes).
 const VIEWS: &[&str] = &["std::process::Command"];
 
+/// The local a hand-off copy takes its source apart from
+/// (`transfer_glue`): not followed, its parts are owned.
+pub(crate) const XFER: &str = "#xfer";
+
 /// Name prefix of a release flag (`#own<local>`) and of the binding it
 /// guards (`#rel<local>`).
 const OWN: &str = "#own";

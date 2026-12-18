@@ -1,0 +1,18 @@
+// expect-error: 11:14: a compound assignment is a statement, not an expression
+// expect-error: help: make it a statement in a block: `{ m += 1; }`
+
+// A plain assignment may be an arm body (3.4.5); a compound assignment
+// has no expression form (3.4.3), so the arm takes a block.
+fn main() {
+    let n = 0;
+    let m = 0;
+    match 1 {
+        1 => n = 1,
+        _ => m += 1,
+    }
+    match 2 {
+        2 => { m += 1; }
+        _ => {}
+    }
+    println(f"{n} {m}");
+}

@@ -304,6 +304,11 @@ impl<'a> Walk<'_, 'a, '_> {
             .unwrap_or(&value.ty)
             .clone();
         let affine = self.c.shape(&ty).is_some();
+        // A hand-off copy's source: it moves in whole and is taken apart
+        // into the copy, which owns what it held.
+        if self.local_name_raw(local) == Some(XFER) {
+            return self.expr(value, st, Mode::Move).0;
+        }
         // A capture read out of a closure's or coroutine's environment.
         if let (Some(env), HirExprKind::TupleField { target, index, .. }) =
             (self.env_local, &value.kind)
@@ -673,6 +678,9 @@ impl<'a> Walk<'_, 'a, '_> {
             HirExprKind::Local(l) => {
                 if self.root_of.contains_key(l) {
                     return Val::Alias;
+                }
+                if self.local_name_raw(*l) == Some(XFER) {
+                    return Val::Owned;
                 }
                 match self.inits.get(l) {
                     Some(i) if self.local_name(*l).is_none() => self.origin(i, depth + 1),

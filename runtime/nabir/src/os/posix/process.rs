@@ -147,11 +147,10 @@ fn open_pty(cols: u16, rows: u16) -> Result<[i32; 2], i32> {
     // SAFETY: plain libc calls on our own fds; the name is copied by
     // `open` before the lock is released.
     unsafe {
-        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        let m = cloexec::openpt();
         if m < 0 {
             return Err(errno());
         }
-        libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC);
         if libc::grantpt(m) < 0 || libc::unlockpt(m) < 0 {
             let e = errno();
             libc::close(m);
@@ -360,18 +359,19 @@ unsafe fn fork_exec(
     // SAFETY: plain calls; the child makes only async-signal-safe ones
     // before exec or `_exit`.
     unsafe {
-        if libc::pipe(ep.as_mut_ptr()) < 0 {
+        if cloexec::pipe(&mut ep) < 0 {
             return Err(errno());
-        }
-        for fd in ep {
-            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         }
         let mut all: libc::sigset_t = core::mem::zeroed();
         let mut old: libc::sigset_t = core::mem::zeroed();
         libc::sigfillset(&raw mut all);
         libc::pthread_sigmask(libc::SIG_SETMASK, &raw const all, &raw mut old);
-        let pid = libc::fork();
-        if pid == 0 {
+        // The child never returns from the closure.
+        let (pid, fe) = cloexec::spawning(|| {
+            let pid = libc::fork();
+            if pid != 0 {
+                return (pid, errno());
+            }
             for sig in 1..65 {
                 let mut sa: libc::sigaction = core::mem::zeroed();
                 if libc::sigaction(sig, ptr::null(), &raw mut sa) == 0
@@ -387,8 +387,7 @@ unsafe fn fork_exec(
             let e = child_setup(path, av, env, cwd, modes, ends, pgid, l, tty);
             libc::write(ep[1], (&raw const e).cast(), 4);
             libc::_exit(127);
-        }
-        let fe = errno();
+        });
         libc::pthread_sigmask(libc::SIG_SETMASK, &raw const old, ptr::null_mut());
         libc::close(ep[1]);
         if pid < 0 {
@@ -468,12 +467,12 @@ pub extern "C" fn nabi_os_spawn(
                 for (i, m) in modes.iter().enumerate() {
                     if *m == -3 {
                         let mut p = [0i32; 2];
-                        if libc::pipe(p.as_mut_ptr()) < 0 {
+                        // Close-on-exec from the start, or a child that
+                        // another thread starts meanwhile holds it open;
+                        // `dup2` onto 0..3 clears it on the child's copy.
+                        if cloexec::pipe(&mut p) < 0 {
                             return -errno();
                         }
-                        // `dup2` onto 0..3 clears it on the child's copy.
-                        libc::fcntl(p[0], libc::F_SETFD, libc::FD_CLOEXEC);
-                        libc::fcntl(p[1], libc::F_SETFD, libc::FD_CLOEXEC);
                         ends[i] = if i == 0 { [p[0], p[1]] } else { [p[1], p[0]] };
                     }
                 }
@@ -606,14 +605,16 @@ unsafe fn spawn(
         } else if fork {
             forked(ends)
         } else {
-            rc = posix_spawnp(
-                &raw mut pid,
-                *av,
-                &raw const fa,
-                &raw const at,
-                av.cast(),
-                env.cast(),
-            );
+            rc = cloexec::spawning(|| {
+                posix_spawnp(
+                    &raw mut pid,
+                    *av,
+                    &raw const fa,
+                    &raw const at,
+                    av.cast(),
+                    env.cast(),
+                )
+            });
             if rc != 0 { -rc } else { pid }
         };
         posix_spawn_file_actions_destroy(&raw mut fa);
@@ -957,11 +958,8 @@ pub extern "C" fn nabi_os_signal_install(sig: i32, read_end: *mut u8) -> i32 {
         let mut p = [0i32; 2];
         // SAFETY: `p` is writable; fcntl on our own fds.
         unsafe {
-            if libc::pipe(p.as_mut_ptr()) < 0 {
+            if cloexec::pipe(&mut p) < 0 {
                 return -errno();
-            }
-            for fd in p {
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             }
             let fl = libc::fcntl(p[1], libc::F_GETFL);
             libc::fcntl(p[1], libc::F_SETFL, fl | libc::O_NONBLOCK);
