@@ -49,16 +49,31 @@ import { dirname } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { _setArgs } from '@bytecodealliance/preview2-shim/cli';
-import { _setPreopens } from '@bytecodealliance/preview2-shim/filesystem';
+import { _setPreopens, types } from '@bytecodealliance/preview2-shim/filesystem';
 _setArgs(process.argv.slice(2));
 _setPreopens({ '/': '/' });
+// wasi-libc opens a writable file with mutate-directory, which the shim
+// refuses ("unsupported") unless it enforces the flag, and enforced it
+// denies a directory opened for reading what wasmtime gives it (its
+// preopen's rights). Unenforced, the flag means nothing: drop it.
+const openAt = types.Descriptor.prototype.openAt;
+types.Descriptor.prototype.openAt = function (pathFlags, path, openFlags, flags) {
+  return openAt.call(this, pathFlags, path, openFlags, { ...flags, mutateDirectory: false });
+};
 const mod = await import('./main.js');
 rmSync(dirname(fileURLToPath(import.meta.url)), { recursive: true, force: true });
+// A preview 3 command exports wasi:cli/run@0.3 beside wasi-libc's 0.2
+// one, which jco names `run`: the program is the 0.3 one.
+const run = Object.entries(mod).find(([k]) => k.startsWith('wasi:cli/run@0.3'))?.[1] ?? mod.run;
 let code = 0;
 try {
-  await mod.run.run();
+  await run.run();
 } catch (e) {
-  console.error(e);
+  // run's err (main's non-zero exit; the code is lost) is a
+  // ComponentError without payload: exit 1 as wasmtime does.
+  if (e?.constructor?.name !== 'ComponentError' || e.payload !== undefined) {
+    console.error(e);
+  }
   code = 1;
 }
 await Promise.all([process.stdout, process.stderr].map(
