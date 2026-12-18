@@ -1,0 +1,101 @@
+// `task-runner`: run tasks from a NABION file in dependency order, many
+// at once. Exit 0 when every task passed, the first failed task's exit
+// code otherwise, 2 on a bad command line or task file.
+
+mod helper;
+mod run;
+mod screen;
+
+use core::io;
+use std::env;
+use task_runner::graph::Schedule;
+use task_runner::{LoadError, TaskFile};
+
+const USAGE: str = "usage: task-runner [-f <file>] [-j <n>] [-k] [--list] [<task>..]
+  -f, --file <file>   the task file (default tasks.nabion)
+  -j, --jobs <n>      run at most n tasks at once (default: the CPU count)
+  -k, --keep-going    after a failure, go on with the tasks that do not need it
+  --list              print the tasks and what they need, then exit
+with no task named, the file's `default` tasks run";
+
+/// What the command line asked for.
+struct Opts {
+    file: str = "tasks.nabion";
+    jobs: usize;
+    keep_going: bool = false;
+    list: bool = false;
+    targets: List<str> = [];
+}
+
+/// The options in `args`, or a message saying what is wrong.
+fn parse(args: List<str>) -> Opts | str {
+    let o = Opts { jobs: task::cpu_count() };
+    let i = 0;
+    while i < args.len() {
+        let a = args[i];
+        let value = if i + 1 < args.len() { args[i + 1] } else { "" };
+        match a {
+            "-f" | "--file" if value != "" => {
+                o.file = value;
+                i += 1;
+            },
+            "-j" | "--jobs" if value != "" => {
+                o.jobs = (try? value.parse::<usize>()) ?? 0;
+                if o.jobs == 0 { return f"-j wants a count of 1 or more, not {value:?}"; }
+                i += 1;
+            },
+            "-k" | "--keep-going" => o.keep_going = true,
+            "--list" => o.list = true,
+            "-h" | "--help" => return "",
+            _ if a.starts_with("-") => return f"unknown option {a:?}",
+            _ => o.targets.push(a),
+        }
+        i += 1;
+    }
+    o
+}
+
+fn main() -> i32 {
+    let args = env::args();
+    // The task file's commands run this same program in helper mode, so
+    // they work alike on every OS.
+    if args.len() > 1 && args[1] == "--helper" { return helper::main(args[2:].to_list()); }
+
+    let o = match parse(args[1:].to_list()) {
+        o: Opts => o,
+        msg: str => {
+            if msg != "" { eprintln(f"task-runner: {msg}"); }
+            eprintln(USAGE);
+            return 2;
+        },
+    };
+    let file = try TaskFile::load(o.file) catch e: LoadError {
+        eprintln(f"task-runner: {o.file}: {e}");
+        return 2;
+    };
+    let graph = try file.graph() catch e: LoadError {
+        eprintln(f"task-runner: {o.file}: {e}");
+        return 2;
+    };
+    if o.list {
+        for (name, t) in file.tasks {
+            let needs = if t.deps.is_empty() { "" } else { f"  (needs {t.deps.join(", ")})" };
+            println(f"{name}{needs}");
+        }
+        return 0;
+    }
+    let targets = if o.targets.is_empty() { file.default } else { o.targets };
+    if targets.is_empty() {
+        eprintln(f"task-runner: name a task; {o.file} has no `default`");
+        return 2;
+    }
+    let sched = try Schedule::new(graph, targets, o.jobs, o.keep_going) catch e {
+        eprintln(f"task-runner: {e}");
+        return 2;
+    };
+    // A live status area only for a person watching: piped or in CI, the
+    // output is plain lines.
+    let live = io::stdout().is_terminal();
+    let color = live && !((try? env::var("NO_COLOR")) is str);
+    run::run(file, sched, live, color)
+}

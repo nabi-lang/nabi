@@ -1,0 +1,279 @@
+//! An encrypted file vault: named entries in one file, each sealed with
+//! ChaCha20-Poly1305 under a key derived from a password by Argon2id,
+//! and the whole file signed with Ed25519.
+//!
+//! The file, integers little-endian:
+//!
+//! ```text
+//! magic "NABIVLT1" | memory_kib: u32 | iterations: u32 | lanes: u32
+//! | salt: 16 | public key: 32 | verifier: 32 | count: u32
+//! | count * (name_len: u16 | name | nonce: 12 | len: u32 | sealed)
+//! | signature: 64
+//! ```
+//!
+//! The signature covers every byte before it, so it is checked with
+//! the public key in the header alone, without the password (`verify`).
+//! The verifier, a keyed BLAKE2b of the header, tells a wrong password
+//! from a tampered file. Each entry's associated data is the header and
+//! its name, so an entry moved to another name or vault does not open.
+
+mod format;
+
+use pkg::format::{Cursor, put_u16, put_u32};
+use core::convert::AsBytes;
+use core::crypto::argon2::Params;
+use core::crypto::ed25519::{SigningKey, VerifyingKey};
+use core::crypto::{Aead, AeadAlgorithm, Blake2b, HashAlgorithm, Secret, argon2, constant_time_eq, hkdf};
+use core::encoding::hex;
+use std::random;
+
+const MAGIC: str = "NABIVLT1";
+const SALT_LEN: usize = 16;
+const NONCE_LEN: usize = 12;
+const SIG_LEN: usize = 64;
+/// Magic, the three costs, the salt and the public key.
+const PREFIX_LEN: usize = 8 + 12 + SALT_LEN + 32;
+
+/// Longest entry name, in bytes.
+pub const MAX_NAME: usize = 255;
+
+/// Why a vault operation failed.
+#[derive(Debug)]
+pub enum VaultError {
+    /// The OS refused a read or write.
+    Io(IoError),
+    /// `init` over a file that is already there.
+    Exists(str),
+    /// The password does not open this vault.
+    WrongPassword,
+    /// The signature does not match: the file changed after it was
+    /// written, or it is not a vault.
+    Tampered,
+    /// No entry of this name.
+    NoEntry(str),
+    /// A name that is empty, too long or holds a control character.
+    BadName(str),
+    /// Bad costs or a malformed argument to a primitive.
+    Value(ValueError),
+}
+
+impl Display for VaultError {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(match self {
+            VaultError::Io(e) => f"{e}",
+            VaultError::Exists(p) => f"{p} already exists; pick another path or remove it first",
+            VaultError::WrongPassword => "wrong password",
+            VaultError::Tampered => "the vault file was modified or is not a vault: its signature does not match",
+            VaultError::NoEntry(n) => f"no entry named {n:?}; `vault list` shows the names",
+            VaultError::BadName(n) => f"bad name {n:?}: names are 1 to {MAX_NAME} bytes, no control characters",
+            VaultError::Value(e) => f"{e}",
+        })
+    }
+}
+
+impl Error for VaultError {}
+
+/// One sealed entry, as stored.
+struct Entry {
+    name: str;
+    nonce: List<u8>;
+    sealed: List<u8>;
+}
+
+/// An open vault: the keys, and the entries still sealed.
+pub struct Vault {
+    path: str;
+    /// The header up to and with the public key: every entry's
+    /// associated data starts with it.
+    prefix: List<u8>;
+    verifier: List<u8>;
+    aead: Aead;
+    signer: SigningKey;
+    entries: List<Entry>;
+}
+
+/// The three keys a password gives: the entry cipher, the signing key
+/// and the verifier's MAC key.
+struct Keys {
+    aead: Aead;
+    signer: SigningKey;
+    mac: Secret;
+}
+
+impl Vault {
+    /// A new, empty vault at `path`, written at once. Throws `Exists`
+    /// rather than overwrite a file.
+    pub fn create(path: str, password: Secret, params: Params) throws (VaultError) -> Vault {
+        if std::fs::exists(path) { throw VaultError::Exists(path); }
+        let salt = random::bytes(SALT_LEN);
+        let keys = try derive(password, salt[:], params);
+        let prefix: List<u8> = List::with_capacity(PREFIX_LEN);
+        prefix.extend(MAGIC.as_bytes());
+        put_u32(prefix, params.memory_kib());
+        put_u32(prefix, params.iterations());
+        put_u32(prefix, params.parallelism());
+        prefix.extend(salt);
+        prefix.extend(keys.signer.verifying_key().to_bytes());
+        let verifier = check_value(keys.mac, prefix[:]);
+        let v = Vault { path, prefix, verifier, aead: keys.aead, signer: keys.signer, entries: [] };
+        try v.save();
+        v
+    }
+
+    /// Open the vault at `path` with `password`. The signature is
+    /// checked first (`Tampered`), then the password (`WrongPassword`).
+    pub fn open(path: str, password: Secret) throws (VaultError) -> Vault {
+        let data = try std::fs::read(path) catch e: IoError { throw VaultError::Io(e); };
+        _ = try check_signature(data[:]);
+        let c = Cursor::new(data[0:data.len() - SIG_LEN]);
+        let prefix = (c.take(PREFIX_LEN) ?? throw VaultError::Tampered).to_list();
+        let verifier = (c.take(32) ?? throw VaultError::Tampered).to_list();
+        let pc = Cursor::new(prefix[8:PREFIX_LEN]);
+        let params = try Params::new(pc.u32() ?? 0u32, pc.u32() ?? 0u32, pc.u32() ?? 0u32) catch _ {
+            throw VaultError::Tampered;
+        };
+        let salt = pc.take(SALT_LEN) ?? throw VaultError::Tampered;
+
+        let keys = try derive(password, salt, params);
+        // The verifier is a MAC: compared in constant time, so the time
+        // taken says nothing about how many leading bytes matched.
+        if !constant_time_eq(check_value(keys.mac, prefix[:]), verifier) {
+            throw VaultError::WrongPassword;
+        }
+
+        let entries: List<Entry> = [];
+        let n = c.u32() ?? throw VaultError::Tampered;
+        for _ in 0u32..n {
+            let len = c.u16() ?? throw VaultError::Tampered;
+            let name = c.take(len as usize) ?? throw VaultError::Tampered;
+            let name = try str::from_utf8(name) catch _ { throw VaultError::Tampered; };
+            let nonce = (c.take(NONCE_LEN) ?? throw VaultError::Tampered).to_list();
+            let len = c.u32() ?? throw VaultError::Tampered;
+            let sealed = (c.take(len as usize) ?? throw VaultError::Tampered).to_list();
+            entries.push(Entry { name, nonce, sealed });
+        }
+        if !c.at_end() { throw VaultError::Tampered; }
+        Vault { path, prefix, verifier, aead: keys.aead, signer: keys.signer, entries }
+    }
+
+    /// The entry names and their plaintext sizes, sorted by name.
+    pub fn list(self) -> List<(str, usize)> {
+        let out: List<(str, usize)> = self.entries.iter().map(|e| (e.name, e.sealed.len() - 16)).collect();
+        out.sort_by_key(|e| e.0);
+        out
+    }
+
+    /// The contents of `name`.
+    pub fn get(self, name: str) throws (VaultError) -> List<u8> {
+        let e = self.find(name) ?? throw VaultError::NoEntry(name);
+        let opened = try self.aead.open(e.nonce, self.aad(name), e.sealed) catch e: ValueError {
+            throw VaultError::Value(e);
+        };
+        // The signature held, so a failed tag means a bug, not an attack;
+        // report it the same way all the same.
+        opened ?? throw VaultError::Tampered
+    }
+
+    /// Seal `data` as `name`, replacing an entry of that name. `save`
+    /// writes it.
+    pub fn put<B: AsBytes>(ref self, name: str, data: B) throws (VaultError) {
+        if name.is_empty() || name.len() > MAX_NAME || name.chars().any(|c| c.is_control()) {
+            throw VaultError::BadName(name);
+        }
+        // A fresh random nonce per seal: a key never sees one twice.
+        let nonce = random::bytes(NONCE_LEN);
+        let sealed = try self.aead.seal(nonce, self.aad(name), data) catch e: ValueError {
+            throw VaultError::Value(e);
+        };
+        _ = self.remove(name);
+        self.entries.push(Entry { name, nonce, sealed });
+    }
+
+    /// Drop `name`; whether it was there. `save` writes it.
+    #[discardable]
+    pub fn remove(ref self, name: str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.name != name);
+        self.entries.len() != before
+    }
+
+    /// Sign and write the vault, replacing the file atomically.
+    pub fn save(self) throws (VaultError) {
+        let out: List<u8> = [];
+        out.extend(self.prefix);
+        out.extend(self.verifier);
+        put_u32(out, self.entries.len() as u32);
+        for e in self.entries {
+            put_u16(out, e.name.len() as u16);
+            out.extend(e.name.as_bytes());
+            out.extend(e.nonce);
+            put_u32(out, e.sealed.len() as u32);
+            out.extend(e.sealed);
+        }
+        out.extend(self.signer.sign(out[:]));
+        try std::fs::write_atomic(self.path, out) catch e: IoError { throw VaultError::Io(e); };
+    }
+
+    /// The key that checks this vault's signature, as hex.
+    pub fn public_key(self) -> str { hex::encode(self.prefix[PREFIX_LEN - 32:PREFIX_LEN]) }
+
+    fn find(self, name: str) -> Entry | none {
+        for e in self.entries {
+            if e.name == name { return e; }
+        }
+        none
+    }
+
+    fn aad(self, name: str) -> List<u8> {
+        let a = self.prefix.clone();
+        a.extend(name.as_bytes());
+        a
+    }
+}
+
+/// Check the signature of the vault at `path` with the public key in
+/// its header: no password needed. The key, as hex.
+pub fn verify(path: str) throws (VaultError) -> str {
+    let data = try std::fs::read(path) catch e: IoError { throw VaultError::Io(e); };
+    hex::encode(try check_signature(data[:]))
+}
+
+/// The public key of `data` once its signature checks out.
+fn check_signature(data: Slice<u8>) throws (VaultError) -> [u8; 32] {
+    if data.len() < PREFIX_LEN + 32 + 4 + SIG_LEN || data[0:8] != MAGIC.as_bytes() {
+        throw VaultError::Tampered;
+    }
+    let key = try VerifyingKey::from_bytes(data[PREFIX_LEN - 32:PREFIX_LEN]) catch _ {
+        throw VaultError::Tampered;
+    };
+    let body = data.len() - SIG_LEN;
+    if !key.verify(data[0:body], data[body:data.len()]) { throw VaultError::Tampered; }
+    key.to_bytes()
+}
+
+/// Argon2id stretches the password into a master key; HKDF splits that
+/// into one key per use, so no key serves two algorithms.
+fn derive(password: Secret, salt: Slice<u8>, params: Params) throws (VaultError) -> Keys {
+    try {
+        let master = try argon2::derive(password, salt, params, 32);
+        let prk = hkdf::extract(HashAlgorithm::Sha256, salt, master);
+        master.wipe();
+        let enc = try hkdf::expand(HashAlgorithm::Sha256, prk, "nabi vault v1 encrypt", 32);
+        let seed = try hkdf::expand(HashAlgorithm::Sha256, prk, "nabi vault v1 sign", 32);
+        let mac = try hkdf::expand(HashAlgorithm::Sha256, prk, "nabi vault v1 verifier", 32);
+        prk.wipe();
+        let keys = Keys { aead: try Aead::new(AeadAlgorithm::ChaCha20Poly1305, enc), signer: try SigningKey::from_seed(seed), mac };
+        enc.wipe();
+        seed.wipe();
+        keys
+    } catch e: ValueError {
+        throw VaultError::Value(e);
+    }
+}
+
+/// The verifier: BLAKE2b keyed with `mac` over the header prefix.
+fn check_value(mac: Secret, prefix: Slice<u8>) -> List<u8> {
+    let h = try! Blake2b::new_keyed(mac, 32);
+    h.update(prefix);
+    h.finish()
+}

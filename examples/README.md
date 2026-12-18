@@ -27,6 +27,8 @@ for the browser too (`.github/workflows/examples.yml`).
 | [wasm-glue](wasm-glue) | number and plural formatting through the browser's `Intl` | a package's own JS glue (`js: { modules }`), JS objects as handles freed by `Drop`, a plain fallback on other targets |
 | [hot-reload](hot-reload) | rabbits and foxes on a timer, edited while it runs | `nabi run --hot`, `reload::State` keeping state through a type change, `reload::point`, `before_reload` and `on_reload` hooks, `--ticks N` for plain runs |
 | [plugins](plugins) | a host calling two plugin packages | `std::plugin`, `plugin: true` dependencies built beside the program, a type shared through a common package, checked `get`, closures from a plugin, `unload` |
+| [vault](vault) | an encrypted file vault with a password | `core::crypto`: Argon2id, HKDF, ChaCha20-Poly1305 with random nonces, an Ed25519-signed file, `Secret` and `constant_time_eq`, a no-echo prompt in raw mode |
+| [task-runner](task-runner) | a make-like parallel task runner | `std::process` with piped output, threads and a channel, a dependency DAG that names its cycles, `-j` and `--keep-going`, a live status area via `std::terminal` |
 
 ```sh
 cd examples/grep
