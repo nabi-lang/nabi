@@ -8,8 +8,9 @@
 # its root as /, 8 MiB of engine stack, room for the corpus's threads
 # (iwasm's default cluster is 4) and of the host's environment what a
 # case reads: iwasm's command line takes at most 8 variables, so only
-# PATH, HOME, TZ, TMPDIR and the NABI* ones (not the harness's
-# NABI_TEST_* nor nabic's build-time NABI_COMMIT_INFO and NABI_HOST).
+# PATH, HOME, PWD (the runtime starts in it), TZ, TMPDIR and the NABI*
+# ones (not the harness's NABI_TEST_* nor nabic's build-time
+# NABI_COMMIT_INFO and NABI_HOST).
 # More than 8 run under IWASM_WIDE, a build of the same release with
 # room for 64 (interpreter only; scripts/test/wasi.sh makes it), or
 # fail without one.
@@ -35,7 +36,7 @@ nl='
 # its lines from the next variable's.
 IFS=$nl
 k=0
-for kv in $(env | grep -E '^(PATH|HOME|TZ|TMPDIR|NABI[A-Z0-9_]*)=' |
+for kv in $(env | grep -E '^(PATH|HOME|PWD|TZ|TMPDIR|NABI[A-Z0-9_]*)=' |
   grep -v -E '^(NABI_TEST_[A-Z0-9_]*|NABI_COMMIT_INFO|NABI_HOST)='); do
   set -- "$@" "--env=$kv"
   k=$((k + 1))
