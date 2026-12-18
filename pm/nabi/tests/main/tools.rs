@@ -12,6 +12,7 @@ mod hot;
 mod jupyter;
 mod lsp;
 mod output;
+mod plugin;
 mod repl;
 mod run;
 mod session;

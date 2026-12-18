@@ -1,0 +1,10 @@
+// expect-error: cannot find function `nope` in this scope
+// forbid-warning: no error reaches this `catch`
+// forbid-warning: this `catch` arm never runs
+
+// A callee that does not resolve may throw anything: the `catch` is
+// not flagged as unreached on top of the error.
+fn main() {
+    try nope() catch e { println(e); };
+    try nope() catch e: IoError { println(e); } catch _ { println("other"); };
+}

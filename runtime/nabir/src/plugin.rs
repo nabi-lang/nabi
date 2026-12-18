@@ -43,6 +43,9 @@ struct Module {
     /// The OS handle; null for the host.
     os: *mut core::ffi::c_void,
     path: Str,
+    /// Name and version, kept once it is unloaded: its texts go with it.
+    name: Str,
+    version: Str,
     era: u32,
     state: u8,
     /// Load order.
@@ -59,6 +62,8 @@ const EMPTY: Module = Module {
     desc: ptr::null(),
     os: ptr::null_mut(),
     path: Slice::EMPTY,
+    name: Slice::EMPTY,
+    version: Slice::EMPTY,
     era: 0,
     state: FREE,
     seq: 0,
@@ -245,7 +250,8 @@ const fn items<T>(s: &Slice<T>) -> &'static [T] {
     unsafe { core::slice::from_raw_parts(s.ptr, s.len) }
 }
 
-/// A copy of `b` that lives on (module paths).
+/// A copy of `b` the module table owns (a path, a kept name): freed by
+/// [`drop_texts`] when its slot is taken again.
 fn keep(b: &[u8]) -> Str {
     let mut m = MBuf::new();
     m.extend(b);
@@ -255,6 +261,18 @@ fn keep(b: &[u8]) -> Str {
     };
     core::mem::forget(m);
     s
+}
+
+/// Free the texts slot `m` owns. Nothing outside the loader lock holds
+/// them: `raw_info` copies them out under it.
+fn drop_texts(m: &mut Module) {
+    for s in [&mut m.path, &mut m.name, &mut m.version] {
+        if s.len != 0 {
+            // SAFETY: an `MBuf` block `keep` made (an empty one has none).
+            unsafe { libc::free(s.ptr.cast_mut().cast()) };
+        }
+        *s = Slice::EMPTY;
+    }
 }
 
 const fn handle(i: usize, m: &Module) -> usize {
@@ -671,6 +689,9 @@ fn admit(
     };
     t.seq += 1;
     let era = (t.mods[idx].era.wrapping_add(1) & ((1 << ERA_BITS) - 1)).max(1);
+    // Handles of the slot's last plugin no longer match it: nothing reads
+    // its texts again.
+    drop_texts(&mut t.mods[idx]);
     let ranges = os::ranges(h, desc.cast());
     t.mods[idx] = Module {
         desc,
@@ -687,6 +708,7 @@ fn admit(
         let m = &mut table().mods[idx];
         m.state = FREE;
         os::close(m.os);
+        drop_texts(m);
         Err(f)
     };
     if let Err(f) = check_needs(idx) {
@@ -735,11 +757,10 @@ pub(crate) unsafe fn raw_find(
 }
 
 fn find(h: usize, path: &[u8], sig: u64, want: usize) -> Result<usize, Fail> {
-    let gone = || Fail::new(kind::NOT_LOADED, b"");
-    let i = by_handle(h).ok_or_else(gone)?;
+    let i = by_handle(h).ok_or_else(|| Fail::new(kind::NOT_LOADED, b""))?;
     let md = &table().mods[i];
     if md.state != LOADED {
-        return Err(gone());
+        return Err(Fail::new(kind::NOT_LOADED, bytes(&info(md, 0))));
     }
     // SAFETY: a loaded descriptor.
     let desc = unsafe { &*md.desc };
@@ -838,8 +859,9 @@ pub unsafe extern "C" fn nabi_plugin_near(
     };
     lock();
     let mut n = 0;
-    if let Some(i) = by_handle(h) {
-        // SAFETY: a registered descriptor.
+    let mapped = by_handle(h).filter(|&k| matches!(table().mods[k].state, LOADED | RETIRED));
+    if let Some(i) = mapped {
+        // SAFETY: a mapped module's descriptor.
         let d = unsafe { &*table().mods[i].desc };
         near(d, path, &mut |p| {
             let sep = usize::from(n != 0);
@@ -856,33 +878,37 @@ pub unsafe extern "C" fn nabi_plugin_near(
     n
 }
 
-/// Plugin `h`'s name (0), version (1) or path (2) into `out`; 0 on
-/// success.
-///
-/// # Safety
-/// `out` is writable.
-pub(crate) unsafe fn raw_info(h: usize, what: usize, out: *mut Str) -> i32 {
+/// A copy of plugin `h`'s name (0), version (1) or path (2), made under
+/// the loader lock: the table's own texts go when the slot is taken
+/// again. `None` once the slot holds another plugin.
+pub(crate) fn raw_info(h: usize, what: usize) -> Option<MBuf<u8>> {
     lock();
     let r = by_handle(h).map(|i| {
-        let m = &table().mods[i];
-        // SAFETY: a registered descriptor.
-        let d = unsafe { &*m.desc };
-        match what {
-            0 => d.name,
-            1 => items(&d.provides)
-                .first()
-                .map_or(Slice::EMPTY, |p| p.version),
-            _ => m.path,
-        }
+        let mut m = MBuf::new();
+        m.extend(bytes(&info(&table().mods[i], what)));
+        m
     });
     LOCK.unlock();
-    match r {
-        Some(s) => {
-            // SAFETY: caller contract.
-            unsafe { out.write(s) };
-            0
-        }
-        None => 1,
+    r
+}
+
+/// Module `m`'s name (0), version (1) or path (2): from its descriptor
+/// while mapped, the copies kept at unload after.
+fn info(m: &Module, what: usize) -> Str {
+    if what >= 2 {
+        return m.path;
+    }
+    if m.desc.is_null() {
+        return if what == 0 { m.name } else { m.version };
+    }
+    // SAFETY: a mapped module's descriptor.
+    let d = unsafe { &*m.desc };
+    if what == 0 {
+        d.name
+    } else {
+        items(&d.provides)
+            .first()
+            .map_or(Slice::EMPTY, |p| p.version)
     }
 }
 
@@ -1052,8 +1078,13 @@ fn free_dead() {
         world::unlock();
         IMAGES[i].1.store(0, Ordering::Release);
         IMAGES[i].0.store(0, Ordering::Release);
+        let name = keep(bytes(&info(&m, 0)));
+        let version = keep(bytes(&info(&m, 1)));
         os::close(m.os);
         t.mods[i] = Module {
+            path: m.path,
+            name,
+            version,
             era: m.era,
             state: UNLOADED,
             ..EMPTY
@@ -1417,6 +1448,66 @@ mod tests {
         assert_eq!(why, b"waves uses it; unload waves first");
         assert_eq!(unload(hb).0, 0);
         assert_eq!(nabi_plugin_state(hb), 2);
+        // Unloaded, it still answers: its name kept, lookups refused.
+        let info_of = |what| raw_info(hb, what).expect("its slot").as_slice().to_vec();
+        assert_eq!(info_of(0), b"waves");
+        assert_eq!(info_of(2), b"test.plugin");
+        assert_eq!(unload(hb).0, 0, "unloading again is a no-op");
+        // SAFETY: plain arguments.
+        unsafe {
+            let go = b"waves::go";
+            let mut err = core::mem::zeroed::<PluginErr>();
+            assert_eq!(
+                raw_find(hb, go.as_ptr(), go.len(), 0, sym::FN_VALUE, &raw mut err),
+                0
+            );
+            assert_eq!((err.kind, bytes(&err.a)), (kind::NOT_LOADED, &b"waves"[..]));
+            err.free();
+            let mut out = [0u8; 16];
+            assert_eq!(
+                nabi_plugin_near(hb, go.as_ptr(), go.len(), out.as_mut_ptr(), 16),
+                0
+            );
+            assert_eq!(nabi_plugin_types(hb, 0), 0);
+        }
+
+        // Its slot taken again: the old handle names no plugin, and the
+        // texts it had are freed, not read.
+        let slot = hb >> ERA_BITS;
+        let mut fillers = Vec::new();
+        let hn = loop {
+            let tide = module(Spec {
+                flags: flags::PLUGIN,
+                name: "tide",
+                ..Spec::default()
+            });
+            let at = admit_locked(tide).unwrap_or_else(|_| panic!("tide"));
+            if at >> ERA_BITS == slot {
+                break at;
+            }
+            fillers.push(at);
+            assert!(fillers.len() < MAX, "slot {slot} never taken again");
+        };
+        assert_ne!(hn, hb);
+        assert!(raw_info(hb, 0).is_none(), "the old handle names no plugin");
+        assert_eq!(raw_info(hn, 0).expect("tide").as_slice(), b"tide");
+        assert_eq!(raw_info(hn, 2).expect("tide").as_slice(), b"test.plugin");
+        // SAFETY: plain arguments.
+        unsafe {
+            let go = b"tide::go";
+            let mut err = core::mem::zeroed::<PluginErr>();
+            assert_eq!(
+                raw_find(hb, go.as_ptr(), go.len(), 0, sym::FN_VALUE, &raw mut err),
+                0
+            );
+            assert_eq!((err.kind, err.a.len), (kind::NOT_LOADED, 0));
+            err.free();
+        }
+        assert_eq!(unload(hb).0, 0, "the old handle unloads nothing");
+        assert_eq!(nabi_plugin_state(hn), 0, "the new plugin stays");
+        for h in fillers.into_iter().chain([hn]) {
+            assert_eq!(unload(h).0, 0);
+        }
 
         // An object of its types keeps it until it is dropped; what its
         // statics hold does not.

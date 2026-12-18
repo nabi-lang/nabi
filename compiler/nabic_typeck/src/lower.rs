@@ -156,6 +156,7 @@ impl ClosureSink {
             mono_sigs: std::cell::RefCell::new(HashMap::default()),
             mono_depth: std::cell::Cell::new(0),
             uninferred: std::cell::Cell::new(0),
+            unresolved: std::cell::Cell::new(0),
             plain_evals: std::cell::Cell::new(0),
             any_tags: std::cell::RefCell::new(Vec::new()),
             ref_out: std::cell::RefCell::new(HashMap::default()),
@@ -410,6 +411,9 @@ pub struct ClosureSink {
     /// Bumped by each "type annotations needed" failure, so an unannotated
     /// `let` knows to look at later uses.
     uninferred: std::cell::Cell<u32>,
+    /// Bumped by each value left untyped by a type name reported later
+    /// (`HirTy::Path`): an error is coming, though none is out yet.
+    unresolved: std::cell::Cell<u32>,
     /// Bumped by each compile-time evaluation that enters a plain
     /// function: its body is no part of the interface, so a lowering
     /// that did makes no incremental unit.

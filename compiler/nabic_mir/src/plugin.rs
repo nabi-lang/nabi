@@ -50,6 +50,10 @@ pub struct Hot {
     /// This version, and the one it was checked against (driver).
     pub version: u64,
     pub base_version: u64,
+    /// A hash of each own function's source, by path (driver).
+    pub bodies: Vec<(String, u64)>,
+    /// The functions new or changed against the base, by path (driver).
+    pub changed: Vec<String>,
 }
 
 /// One struct or enum of a hot package.

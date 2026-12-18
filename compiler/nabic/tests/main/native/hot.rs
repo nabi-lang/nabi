@@ -107,6 +107,10 @@ fn hot_plugin_and_layout() {
         layout.contains(r#"Variant { name: "Idle", tag: 0, fields: [] }"#),
         "{layout}"
     );
+    assert!(
+        layout.contains(r#"Function { path: "game::step", hash: ""#),
+        "{layout}"
+    );
     ok(&nabic(&dir, "app", &[]));
     let app = dir
         .join("app/target/debug")

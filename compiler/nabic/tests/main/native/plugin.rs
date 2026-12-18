@@ -618,12 +618,26 @@ fn unload_holding(p: plugin::Plugin) {
     println(add(2));
 }
 
+/// A `PluginError` is an `Error`: an untyped `throws` passes it on.
+fn open() throws -> plugin::Plugin {
+    try plugin::load(plugin::file("temp"))
+}
+
 fn main() {
-    let p = try plugin::load(plugin::file("temp")) catch e { println(e); return; };
+    let p = try open() catch e { println(e); return; };
     unload_holding(p);
     println(plugin::loaded().len());
     let _ = try p.get::<fn(i32) -> i32>("temp::id") catch _ { println("not found after unload"); |x| x };
     println(plugin::wait_unloaded(p, 5000u64));
+    // Unmapped, it still answers.
+    let at = p.path().ends_with(plugin::file("temp"));
+    println(f"{p.name()} {at}");
+    println(p.types().len());
+    let _ = try p.get::<fn(i32) -> i32>("temp::id") catch e { println(e); |x| x };
+    match p.unload() {
+        plugin::Unload::Done => println("done"),
+        _ => println("not done"),
+    }
 }
 "#,
             ),
@@ -633,7 +647,7 @@ fn main() {
     ok(&out);
     assert_eq!(
         text(&out.stdout),
-        "6\npending\n7\n0\nnot found after unload\ntrue\n"
+        "6\npending\n7\n0\nnot found after unload\ntrue\ntemp true\n0\nplugin temp is unloaded; load it again with `plugin::load`\ndone\n"
     );
 }
 

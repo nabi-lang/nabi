@@ -718,7 +718,7 @@ pub(crate) fn field_access(
         HirTy::Struct(id) => *id,
         HirTy::Unknown => return target_h,
         // An unknown type name: reported where it is written.
-        HirTy::Path(_) => return poison(span),
+        HirTy::Path(_) => return ctx.unresolved_expr(span),
         other => {
             let e = ctx.error_expr(
                 Code::NO_FIELD,

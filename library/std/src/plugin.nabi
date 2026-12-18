@@ -16,7 +16,9 @@ use core::reflect::TypeInfo;
 use std::env;
 use std::path::Path;
 
-/// A loaded plugin. Copies name the same plugin.
+/// A loaded plugin. Copies name the same plugin. Unloaded, it still
+/// gives its name, version and path (empty once a later load reuses its
+/// place); `get` and `get_static` throw `PluginError::NotLoaded`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Plugin {
     h: usize;
@@ -113,6 +115,8 @@ impl Display for PluginError {
     fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(self.message()) }
 }
 
+impl Error for PluginError {}
+
 /// The file name a plugin package `name` builds to on this target:
 /// `libname.dylib`, `libname.so` or `name.dll`.
 pub fn file(name: str) -> str {
@@ -126,7 +130,8 @@ pub fn file(name: str) -> str {
 }
 
 /// The path of plugin `name`'s file beside this program's executable:
-/// where `nabi build` puts a `plugin: true` dependency.
+/// where `nabi build` puts a `plugin: true` dependency (`nabi test`, beside
+/// the test program too).
 pub fn beside(name: str) -> str {
     let exe = try env::current_exe() catch _ { return file(name); };
     match exe.parent() {

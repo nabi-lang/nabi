@@ -6,8 +6,9 @@
 //! refusals are compile errors.
 
 use nabic_core::HashMap;
-use nabic_diagnostic::{Code, NabiDiagnostic, Span};
+use nabic_diagnostic::{Code, NabiDiagnostic, SourceMap, Span};
 use nabic_ir_common::typedesc::{FieldDesc, TypeDesc};
+use nabic_lexer::{Lexer, Token, TokenKind as K};
 use nabic_mir::{MirModule, MirTy};
 use nabic_nabion::{Decoder, Doc, Kind, Value};
 use std::path::{Path, PathBuf};
@@ -87,11 +88,17 @@ struct Layout {
     target: String,
     types: Vec<Ty>,
     statics: Vec<(String, String)>,
+    /// A hash of each own function's tokens, by path.
+    functions: Vec<(String, u64)>,
 }
 
 /// Before codegen: pin the hot packages' hashes, number the version,
 /// and check it against `--hot-base`. The errors refuse the version.
-pub(crate) fn prepare(mir: &mut MirModule, hot: &Hot) -> Result<(), Vec<NabiDiagnostic>> {
+pub(crate) fn prepare(
+    mir: &mut MirModule,
+    hot: &Hot,
+    files: &SourceMap,
+) -> Result<(), Vec<NabiDiagnostic>> {
     let Some(own) = mir.link.lib.clone() else {
         return Ok(());
     };
@@ -119,6 +126,10 @@ pub(crate) fn prepare(mir: &mut MirModule, hot: &Hot) -> Result<(), Vec<NabiDiag
         })?),
         None => None,
     };
+    let bodies = bodies(mir, files);
+    if let Some(h) = &mut mir.plugin.hot {
+        h.bodies = bodies;
+    }
     let now = of(mir);
     let mut errors = Vec::new();
     if let Some(b) = &base {
@@ -130,8 +141,71 @@ pub(crate) fn prepare(mir: &mut MirModule, hot: &Hot) -> Result<(), Vec<NabiDiag
     if let Some(h) = &mut mir.plugin.hot {
         h.base_version = base.as_ref().map_or(0, |b| b.version);
         h.version = h.base_version + 1;
+        if let Some(b) = &base {
+            h.changed = changed(&b.functions, &now.functions);
+        }
     }
     Ok(())
+}
+
+/// The hot package's own functions, each with a hash of its tokens
+/// from `fn` to the end of its body: equal while its text is but for
+/// spacing and comments.
+fn bodies(mir: &MirModule, files: &SourceMap) -> Vec<(String, u64)> {
+    let (Some(_), Some(own)) = (&mir.plugin.hot, mir.link.lib.as_deref()) else {
+        return Vec::new();
+    };
+    let mut lexed: HashMap<u32, Vec<Token>> = HashMap::default();
+    // By where it starts: a function value's code shares its function's.
+    let mut found: HashMap<(u32, u32), (String, u64)> = HashMap::default();
+    for f in &mir.functions {
+        let path = f.path();
+        if !nabic_mir::Link::owns(own, path) {
+            continue;
+        }
+        let file = f.span.file;
+        let tokens = lexed.entry(file).or_insert_with(|| {
+            files.file(file).map_or_else(Vec::new, |(_, text)| {
+                Lexer::new(text, String::new()).lex_all().0
+            })
+        });
+        let Ok(i) = tokens.binary_search_by_key(&f.span.start, |t| t.span.start) else {
+            continue;
+        };
+        if tokens[i].kind != K::Fn {
+            continue;
+        }
+        let mut h = 0;
+        let mut depth = 0u32;
+        for t in &tokens[i..] {
+            h = nabic_core::hash::fnv_add(h, format!("{:?}\0", t.kind).as_bytes());
+            match t.kind {
+                K::LBrace => depth += 1,
+                K::RBrace if depth <= 1 => break,
+                K::RBrace => depth -= 1,
+                K::Semi if depth == 0 => break,
+                K::Eof => break,
+                _ => {}
+            }
+        }
+        let e = found
+            .entry((file, f.span.start))
+            .or_insert_with(|| (path.to_owned(), h));
+        if path.len() < e.0.len() {
+            path.clone_into(&mut e.0);
+        }
+    }
+    let mut out: Vec<(String, u64)> = found.into_values().collect();
+    out.sort();
+    out
+}
+
+/// The paths in `now` that `base` lacks or hashed otherwise.
+fn changed(base: &[(String, u64)], now: &[(String, u64)]) -> Vec<String> {
+    now.iter()
+        .filter(|(p, h)| !base.iter().any(|(q, g)| q == p && g == h))
+        .map(|(p, _)| p.clone())
+        .collect()
 }
 
 /// The `.layout` text of `mir` (after `prepare`).
@@ -202,6 +276,16 @@ fn write(l: &Layout) -> String {
         .iter()
         .map(|(p, t)| Value::record(Some("Static"), vec![("path", text(p)), ("ty", text(t))]))
         .collect();
+    let functions = l
+        .functions
+        .iter()
+        .map(|(p, h)| {
+            Value::record(
+                Some("Function"),
+                vec![("path", text(p)), ("hash", text(&format!("{h:016x}")))],
+            )
+        })
+        .collect();
     let root = Value::record(
         Some("Layout"),
         vec![
@@ -211,6 +295,7 @@ fn write(l: &Layout) -> String {
             ("target", text(&l.target)),
             ("types", Value::new(Kind::List(types))),
             ("statics", Value::new(Kind::List(statics))),
+            ("functions", Value::new(Kind::List(functions))),
         ],
     );
     nabic_nabion::to_string(&root) + "\n"
@@ -274,6 +359,7 @@ fn of(mir: &MirModule) -> Layout {
         .collect();
     statics.sort();
     Layout {
+        functions: hot.bodies.clone(),
         version: hot.version,
         pkg8: link.hash_of(&format!("{own}::")).to_owned(),
         package: own,
@@ -341,7 +427,16 @@ fn read(p: &Path) -> Result<Layout, String> {
         let one = item.record("Static")?;
         statics.push((word(one.req("path")?)?, word(one.req("ty")?)?));
     }
+    let mut functions = Vec::new();
+    let listed = root.opt("functions").map(|d| d.list()).transpose()?;
+    for item in listed.unwrap_or_default() {
+        let one = item.record("Function")?;
+        let hash = word(one.req("hash")?)?;
+        let hash = u64::from_str_radix(&hash, 16).map_err(|e| format!("{shown}: {e}"))?;
+        functions.push((word(one.req("path")?)?, hash));
+    }
     Ok(Layout {
+        functions,
         version: root.req("version")?.int()?,
         package: word(root.req("package")?)?,
         pkg8: word(root.req("pkg8")?)?,
@@ -659,6 +754,7 @@ mod tests {
                 variants: vec![],
             }],
             statics: vec![("game::COUNT".into(), "Prim(I32)".into())],
+            functions: vec![("game::step".into(), 0x0123_4567_89ab_cdef)],
         };
         let dir = std::env::temp_dir().join(format!("nabi-hot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
