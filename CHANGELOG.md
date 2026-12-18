@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.2.5 (2026-12-18)
+
+<!-- begin summary -->
+Summary: Download progress bars, faster SIMD mask reductions, safe plugins after unload, child processes that never inherit other threads' pipes, and seven new examples.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `nabi toolchain update`, package downloads and the installers show a download progress bar (#378)
+- `Mask::any`, `all` and `count` compile to a single vector reduction (#383)
+- A child process no longer inherits pipes another thread is creating, and a `process::Child` can be moved into a thread (#381)
+- Plugins are safe to call after unload, and hot reload names the changed functions (#382)
+<!-- end highlights -->
+
+### Added
+
+- Seven examples: hot-reload, plugins, vault, task-runner, curve-fit, mandelbrot, component (#379)
+- `nabi toolchain update`, package downloads and the nabi.sh / install.ps1 installers show a download progress bar on a terminal (#378)
+
+### Changed
+
+- `Mask::any`, `all` and `count` compile to a single vector reduction, so SIMD loops that exit on a mask run faster than scalar (#383)
+
+### Fixed
+
+- `node nabi.mjs app.wasm | head` and `nabi run --target wasm32-unknown-unknown | head` end quietly (SIGPIPE, as native) instead of printing an EPIPE stack trace (#373)
+- A const or static path used as a match pattern says to compare in a guard (`x if x == m::K`) instead of "cannot find enum variant" (#374)
+- No "only available when its cfg holds" note for a module that another `#[cfg]` declaration of the same name keeps (#374)
+- A tuple assignment as a match arm body says to write it in a block (`{ (a, b) = v; }`) instead of "invalid assignment target" (#374)
+- `nabi test` builds README doc tests in a package with both a library and a program instead of reporting every library item as defined twice (#380)
+- A child process no longer inherits pipes or sockets another thread is creating at the same moment, so its pipes reach end of file when it exits (#381)
+- A `process::Child` (or another struct with its own drop) can be moved into a thread closure (#381)
+- A compound assignment as a match arm body says to write it in a block instead of "expected pattern" (#381)
+- Calling `name()`, `version()` or `path()` on an unloaded plugin no longer crashes, and `get` on it says to load it again (#382)
+- `PluginError` implements `Error`, so plugin calls can use `try` in any throwing function (#382)
+- `plugin::beside` finds `plugin: true` dependencies under `nabi test` (#382)
+- Hot reload names the changed functions ("Applied game v2: 1 function") and fills `Reload.functions` (#382)
+- `-q` and the other output and lock flags reach the build of `plugin: true` dependencies (#382)
+- No spurious warnings or follow-on errors after an unresolved function or type (#382)
+
+<!-- silent: #370 #372 #375 #376 #377 -->
+
 ## 0.2.4 (2026-12-17)
 
 <!-- begin summary -->
