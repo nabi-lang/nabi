@@ -1,0 +1,126 @@
+// What the run looks like. Plain: one line per task output line, start
+// and end, task stderr to stderr. Live, on a terminal: the same lines
+// scroll above a status area at the bottom (one line per running task
+// and a count) that is erased and redrawn with ANSI escapes.
+
+use std::terminal;
+use task_runner::graph::{Counts, Schedule, State};
+
+const SPIN: str = "-\\|/";
+
+pub struct Screen {
+    names: List<str>;
+    /// The longest name, for aligned prefixes.
+    width: usize;
+    live: bool;
+    color: bool;
+    /// Lines of status area on the screen now.
+    drawn: usize;
+    frame: usize;
+}
+
+impl Screen {
+    pub fn new(names: List<str>, live: bool, color: bool) -> Screen {
+        let width = names.iter().map(|n| n.chars().count()).max() ?? 0;
+        Screen { names, width, live, color, drawn: 0, frame: 0 }
+    }
+
+    /// Task `i` started `cmd`.
+    pub fn started(ref self, i: usize, cmd: str) {
+        let text = if self.live { self.paint("2", f"{self.prefix(i)} $ {cmd}") } else { f"[start] {self.names[i]}: {cmd}" };
+        self.log(text, false);
+    }
+
+    /// Task `i` wrote `text`, to stderr when `err`.
+    pub fn line(ref self, i: usize, err: bool, text: str) {
+        let p = self.prefix(i);
+        let p = if err { self.paint("31", p) } else { self.paint("36", p) };
+        self.log(f"{p} {text}", err);
+    }
+
+    /// Task `i` ended after `took`: failed when there is a `why`.
+    pub fn ended(ref self, i: usize, why: str | none, took: Duration) {
+        let t = secs(took);
+        let text = match why {
+            w: str => self.paint("31", f"[fail] {self.names[i]}: {w} after {t}"),
+            none => self.paint("32", f"[done] {self.names[i]} in {t}"),
+        };
+        self.log(text, why is str);
+    }
+
+    /// Redraw the status area: each running task and how long it has
+    /// run, then the counts.
+    pub fn draw(ref self, s: Schedule, started: List<Instant>) {
+        if !self.live { return; }
+        self.clear();
+        let cols = match terminal::size() {
+            sz: terminal::Size => (sz.cols as usize).max(20),
+            none => 80,
+        };
+        self.frame += 1;
+        let spin = SPIN.chars().nth(self.frame % 4) ?? '-';
+        let out = "";
+        let n = 0;
+        for i in 0..self.names.len() {
+            if s.state(i) != State::Running { continue; }
+            out = out + fit(f" {spin} {self.names[i]:<{self.width}}  {secs(started[i].elapsed())}", cols) + "\n";
+            n += 1;
+        }
+        out = out + self.paint("1", fit(counts(s.counts()), cols)) + "\n";
+        print(out);
+        self.drawn = n + 1;
+    }
+
+    /// The last line: what ran and what did not.
+    pub fn summary(ref self, c: Counts) {
+        self.clear();
+        let line = counts(c);
+        if c.failed > 0 || c.waiting > 0 { eprintln(line); } else { println(line); }
+    }
+
+    /// `text` above the status area, to stderr when `err` and not live.
+    fn log(ref self, text: str, err: bool) {
+        self.clear();
+        if err && !self.live { eprintln(text); } else { println(text); }
+    }
+
+    /// Erase the status area: up to its first line, then clear to the
+    /// end of the screen.
+    fn clear(ref self) {
+        if self.drawn > 0 {
+            print(f"\r\x1b[{self.drawn}A\x1b[J");
+            self.drawn = 0;
+        }
+    }
+
+    fn prefix(self, i: usize) -> str { f"{self.names[i]:<{self.width}} |" }
+
+    /// `text` in SGR style `sgr`, when colors are on.
+    fn paint(self, sgr: str, text: str) -> str {
+        if self.color { f"\x1b[{sgr}m{text}\x1b[0m" } else { text }
+    }
+}
+
+/// `[3/9] 2 running, 3 passed, 1 failed, 2 skipped, 1 not started`.
+fn counts(c: Counts) -> str {
+    let s = f"[{c.passed + c.failed}/{c.total}] {c.running} running, {c.passed} passed, {c.failed} failed";
+    if c.skipped > 0 { s = s + f", {c.skipped} skipped"; }
+    if c.waiting > 0 && c.running == 0 { s = s + f", {c.waiting} not started"; }
+    s
+}
+
+/// `d` as seconds with one decimal.
+fn secs(d: Duration) -> str { f"{d.as_secs_f64():.1}s" }
+
+/// At most `cols - 1` characters of `s`, so a line never wraps and the
+/// area's line count stays true.
+fn fit(s: str, cols: usize) -> str {
+    let out = "";
+    let n = 0;
+    for c in s.chars() {
+        if n + 1 >= cols { break; }
+        out = out + c.to_str();
+        n += 1;
+    }
+    out
+}

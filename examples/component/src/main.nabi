@@ -1,0 +1,46 @@
+//! textstats: line, word and character counts and the most frequent
+//! words of a text. Built for `wasm32-wasip2` it is a WebAssembly
+//! component that also exports them through the WIT world in
+//! `src/wit/textstats.wit`; built for anything else it is only the
+//! program.
+//!
+//!     textstats [FILE...]    (standard input without a file)
+
+#[cfg(target_os = "wasi")]
+mod component;
+mod stats;
+
+use std::env;
+use std::fs;
+
+fn report(name: str, text: str) {
+    let s = stats::summarize(text);
+    println(f"{name}: {s.lines} lines, {s.words} words, {s.chars} chars, {s.bytes} bytes, longest {s.longest:?}");
+    let top: List<str> = [];
+    for (w, n) in stats::top_words(text, 5) {
+        top.push(f"{w} {n}");
+    }
+    println(f"  top: {top.join(", ")}");
+}
+
+fn main() -> i32 {
+    let files = env::args().iter().skip(1).collect::<List<str>>();
+    if files.is_empty() {
+        let bytes = try io::stdin().read_to_end() catch e {
+            eprintln(f"textstats: {e}");
+            return 1;
+        };
+        report("stdin", str::from_utf8_lossy(bytes));
+        return 0;
+    }
+    let status = 0;
+    for f in files {
+        let text = try fs::read_to_str(f) catch e {
+            eprintln(f"textstats: {e}");
+            status = 1;
+            continue;
+        };
+        report(f, text);
+    }
+    status
+}

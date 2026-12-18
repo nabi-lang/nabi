@@ -1,0 +1,27 @@
+package example:textstats;
+
+interface types {
+    /// Counts over a whole text.
+    record summary {
+        lines: u32,
+        words: u32,
+        chars: u32,
+        bytes: u32,
+        longest: string,
+    }
+
+    /// A word and how often it occurs.
+    record frequency {
+        word: string,
+        count: u32,
+    }
+}
+
+world textstats {
+    use types.{summary, frequency};
+
+    /// Lines, words, characters, bytes and the longest word of `text`.
+    export summarize: func(text: string) -> summary;
+    /// The `n` most frequent words, lowercased, most frequent first.
+    export top-words: func(text: string, n: u32) -> list<frequency>;
+}

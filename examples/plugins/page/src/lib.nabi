@@ -1,0 +1,61 @@
+//! The types the host and its plugins pass to each other. Both sides
+//! depend on this package, so `page::Page` is one type on both: a
+//! plugin takes it from the program that loads it.
+
+/// A titled text, one entry a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub title: str;
+    pub lines: List<str>;
+}
+
+/// One remark a plugin makes about a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub by: str;
+    pub text: str;
+}
+
+impl Page {
+    /// A page from `text`: the first line is the title, blank lines go.
+    pub fn parse(text: str) -> Page {
+        let title = "";
+        let lines: List<str> = [];
+        for l in text.split("\n") {
+            let l = l.trim();
+            if l == "" {
+                continue;
+            }
+            if title == "" {
+                title = l;
+            } else {
+                lines.push(l);
+            }
+        }
+        Page { title, lines }
+    }
+
+    /// Its words, split at white space.
+    pub fn words(self) -> List<str> {
+        let out: List<str> = [];
+        for l in self.lines {
+            for w in l.split_whitespace() {
+                out.push(w);
+            }
+        }
+        out
+    }
+}
+
+impl Display for Page {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(f"# {self.title}");
+        for l in self.lines {
+            try f.write_str(f"\n{l}");
+        }
+    }
+}
+
+impl Display for Note {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(f"[{self.by}] {self.text}") }
+}

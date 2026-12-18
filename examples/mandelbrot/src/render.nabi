@@ -1,0 +1,168 @@
+// Escape-time rendering of the Mandelbrot and Julia sets, four ways:
+// one pixel at a time, four pixels per `f64x4`, and each of those with
+// the rows spread over the cores by `core::par`. All four give the
+// same counts, bit for bit.
+
+#[cfg(test)]
+mod benches;
+#[cfg(test)]
+mod tests;
+
+use core::par;
+use core::simd::f64x4;
+
+/// Which set: `z <- z^2 + c` from `z = 0` with `c` the pixel
+/// (Mandelbrot), or from `z` the pixel with `c` fixed (Julia).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Set {
+    Mandelbrot,
+    Julia { re: f64; im: f64; },
+}
+
+/// A `w x h` window of the complex plane `span` wide around
+/// `(cx, cy)`, iterated at most `max_iter` times per pixel.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub set: Set = Set::Mandelbrot;
+    pub cx: f64 = -0.5;
+    pub cy: f64 = 0.0;
+    pub span: f64 = 3.0;
+    pub w: usize = 800;
+    pub h: usize = 600;
+    pub max_iter: u32 = 500;
+}
+
+impl View {
+    /// The real part at column `x`.
+    pub fn re(self, x: usize) -> f64 { self.cx + (x as f64 - self.w as f64 / 2.0) * (self.span / self.w as f64) }
+
+    /// The imaginary part at row `y` (up is positive).
+    pub fn im(self, y: usize) -> f64 { self.cy - (y as f64 - self.h as f64 / 2.0) * (self.span / self.w as f64) }
+}
+
+/// Iterations before `z` leaves the radius-2 disc, `max` if it stays.
+pub fn escape(zr: f64, zi: f64, cr: f64, ci: f64, max: u32) -> u32 {
+    let (x, y) = (zr, zi);
+    let n = 0u32;
+    while n < max {
+        let (x2, y2) = (x * x, y * y);
+        if x2 + y2 > 4.0 {
+            break;
+        }
+        y = 2.0 * x * y + ci;
+        x = x2 - y2 + cr;
+        n += 1;
+    }
+    n
+}
+
+/// `escape` for four points at once. A lane that has left the disc is
+/// frozen by the mask and stops counting; the loop ends when none is
+/// left. The arithmetic is the scalar one, lane by lane.
+pub fn escape4(zr: f64x4, zi: f64x4, cr: f64x4, ci: f64x4, max: u32) -> f64x4 {
+    let (x, y) = (zr, zi);
+    let (zero, one, two, four) = (f64x4::splat(0.0), f64x4::splat(1.0), f64x4::splat(2.0), f64x4::splat(4.0));
+    let n = zero;
+    let i = 0u32;
+    while i < max {
+        let (x2, y2) = (x * x, y * y);
+        let live = (x2 + y2) .<= four;
+        // Not `!live.any()`: that is a lane loop with a yield check,
+        // which costs more than the scalar version saves. The sum of the
+        // step is straight-line code.
+        let step = live.select(one, zero);
+        if step.reduce_sum() == 0.0 {
+            break;
+        }
+        n += step;
+        y = live.select(two * x * y + ci, y);
+        x = live.select(x2 - y2 + cr, x);
+        i += 1;
+    }
+    n
+}
+
+/// The count at pixel `(x, y)`.
+pub fn pixel(v: View, x: usize, y: usize) -> u32 {
+    match v.set {
+        Set::Mandelbrot => escape(0.0, 0.0, v.re(x), v.im(y), v.max_iter),
+        Set::Julia { re, im } => escape(v.re(x), v.im(y), re, im, v.max_iter),
+    }
+}
+
+/// The counts of row `y`, a pixel at a time.
+pub fn row_scalar(v: View, y: usize) -> List<u32> {
+    let out: List<u32> = List::with_capacity(v.w);
+    for x in 0..v.w { out.push(pixel(v, x, y)); }
+    out
+}
+
+/// The counts of row `y`, four pixels at a time; a ragged end goes
+/// through `escape`.
+pub fn row_simd(v: View, y: usize) -> List<u32> {
+    let out: List<u32> = List::with_capacity(v.w);
+    let im = f64x4::splat(v.im(y));
+    let (zr, zi, cr, ci) = match v.set {
+        Set::Mandelbrot => (f64x4::splat(0.0), f64x4::splat(0.0), f64x4::splat(0.0), im),
+        Set::Julia { re, im: c } => (f64x4::splat(0.0), im, f64x4::splat(re), f64x4::splat(c)),
+    };
+    let x = 0;
+    while x + 4 <= v.w {
+        let re = f64x4::from_array([v.re(x), v.re(x + 1), v.re(x + 2), v.re(x + 3)]);
+        let n = match v.set {
+            Set::Mandelbrot => escape4(zr, zi, re, ci, v.max_iter),
+            Set::Julia { .. } => escape4(re, zi, cr, ci, v.max_iter),
+        };
+        for k in n.to_array() { out.push(k as u32); }
+        x += 4;
+    }
+    for i in x..v.w { out.push(pixel(v, i, y)); }
+    out
+}
+
+/// Rows `0..h` through `row`, joined.
+fn rows(v: View, row: fn(View, usize) -> List<u32>) -> List<u32> {
+    let out: List<u32> = List::with_capacity(v.w * v.h);
+    for y in 0..v.h { out.extend(row(v, y)); }
+    out
+}
+
+/// Rows `0..h` through `row`, spread over the cores, joined in order.
+fn par_rows(v: View, row: fn(View, usize) -> List<u32> + Send + Sync) -> List<u32> {
+    let parts = par::map(0..v.h, |y| row(v, y));
+    let out: List<u32> = List::with_capacity(v.w * v.h);
+    for p in parts { out.extend(p); }
+    out
+}
+
+/// The whole image, one pixel at a time on one core.
+pub fn scalar(v: View) -> List<u32> { rows(v, row_scalar) }
+
+/// The whole image, four pixels at a time on one core.
+pub fn simd(v: View) -> List<u32> { rows(v, row_simd) }
+
+/// The whole image, one pixel at a time on every core.
+pub fn par_scalar(v: View) -> List<u32> { par_rows(v, row_scalar) }
+
+/// The whole image, four pixels at a time on every core.
+pub fn par_simd(v: View) -> List<u32> { par_rows(v, row_simd) }
+
+/// A binary PPM of `counts`: points in the set black, the rest shaded
+/// by how fast they left.
+pub fn ppm(v: View, counts: List<u32>) -> List<u8> {
+    let out: List<u8> = List::with_capacity(v.w * v.h * 3 + 32);
+    out.extend(f"P6\n{v.w} {v.h}\n255\n".as_bytes());
+    for n in counts {
+        if n >= v.max_iter {
+            out.extend([0u8, 0u8, 0u8]);
+            continue;
+        }
+        // A cosine palette over the square root of the count.
+        let t = (n as f64).sqrt() * 0.35;
+        for phase in [0.0, 0.33, 0.67] {
+            let c = 0.5 + 0.5 * (6.283185307179586 * (t + phase)).cos();
+            out.push((c * 255.0) as u8);
+        }
+    }
+    out
+}

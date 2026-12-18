@@ -1,0 +1,20 @@
+// The example build: `nabi run` runs `default`. Each command is a program
+// and its arguments, no shell; `{self}` is task-runner itself, whose
+// `--helper` mode stands in for real work on every OS.
+TaskFile {
+    default: ["all"],
+    tasks: {
+        "toolchain": Task { run: ["nabi", "--version"] },
+        "fetch": Task { run: ["{self}", "--helper", "work", "fetch", "3", "300"] },
+        "docs": Task { run: ["{self}", "--helper", "work", "docs", "6", "250"], deps: ["fetch"] },
+        "core": Task { run: ["{self}", "--helper", "work", "core", "5", "300"], deps: ["fetch"] },
+        "cli": Task { run: ["{self}", "--helper", "work", "cli", "4", "250"], deps: ["fetch"] },
+        "link": Task { run: ["{self}", "--helper", "work", "link", "2", "300"], deps: ["core", "cli"] },
+        "test": Task { run: ["{self}", "--helper", "work", "test", "4", "200"], deps: ["link"] },
+        "all": Task { deps: ["toolchain", "docs", "test"] },
+        // `nabi run -- release` fails at `sign`; add `-k` to see the rest go on.
+        "sign": Task { run: ["{self}", "--helper", "fail", "3", "sign: no signing key configured"], deps: ["link"] },
+        "upload": Task { run: ["{self}", "--helper", "work", "upload", "2", "200"], deps: ["sign"] },
+        "release": Task { deps: ["all", "upload"] },
+    },
+}

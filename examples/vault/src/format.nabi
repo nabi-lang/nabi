@@ -1,0 +1,43 @@
+// Little-endian integers in and out of byte buffers.
+
+/// A read position in a byte slice. Each read is `none` past the end.
+pub struct Cursor {
+    b: Slice<u8>;
+    at: usize;
+}
+
+impl Cursor {
+    pub const fn new(b: Slice<u8>) -> Cursor { Cursor { b, at: 0 } }
+
+    /// The next `n` bytes.
+    pub fn take(ref self, n: usize) -> Slice<u8> | none {
+        if self.b.len() - self.at < n { return none; }
+        let s = self.b[self.at:self.at + n];
+        self.at += n;
+        s
+    }
+
+    pub fn u16(ref self) -> u16 | none {
+        let s = self.take(2)?;
+        (s[0] as u16) | ((s[1] as u16) << 8)
+    }
+
+    pub fn u32(ref self) -> u32 | none {
+        let s = self.take(4)?;
+        u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+    }
+
+    /// Whether every byte has been read.
+    pub const fn at_end(self) -> bool { self.at == self.b.len() }
+}
+
+/// Append `n`, little-endian.
+pub fn put_u16(b: List<u8>, n: u16) {
+    b.push(n as u8);
+    b.push((n >> 8) as u8);
+}
+
+/// Append `n`, little-endian.
+pub fn put_u32(b: List<u8>, n: u32) {
+    for i in 0..4 { b.push((n >> (8 * i)) as u8); }
+}

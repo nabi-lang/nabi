@@ -1,0 +1,243 @@
+//! The dependency graph and the schedule over it. No processes here:
+//! `Schedule` only says which task may start next, so the order and
+//! the failure rules are tested on their own.
+
+/// Why a set of tasks cannot be ordered.
+#[derive(Debug, PartialEq)]
+pub enum GraphError {
+    /// A task names a dependency that is not a task.
+    UnknownDep { task: str; dep: str; },
+    /// A target that is not a task.
+    UnknownTask(str),
+    /// The same task twice.
+    Duplicate(str),
+    /// Tasks that need each other: each needs the next, and the last is
+    /// the first again.
+    Cycle(List<str>),
+}
+
+impl Display for GraphError {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(match self {
+            GraphError::UnknownDep { task, dep } => f"task {task:?} needs {dep:?}, which is not a task",
+            GraphError::UnknownTask(t) => f"no task named {t:?}; `--list` shows them",
+            GraphError::Duplicate(t) => f"task {t:?} is defined twice",
+            GraphError::Cycle(path) => f"dependency cycle: {path.join(" -> ")}; remove one of these dependencies",
+        })
+    }
+}
+
+impl Error for GraphError {}
+
+/// Tasks by index, in the order given, and their dependencies.
+pub struct Graph {
+    names: List<str>;
+    deps: List<List<usize>>;
+    index: Dict<str, usize>;
+}
+
+impl Graph {
+    /// The graph of `tasks`, each a name and the names it needs. Throws
+    /// on an unknown dependency or a cycle, naming it.
+    pub fn new(tasks: List<(str, List<str>)>) throws (GraphError) -> Graph {
+        let g = Graph { names: [], deps: [], index: Dict::new() };
+        for (name, _) in tasks {
+            if g.index.contains_key(name) { throw GraphError::Duplicate(name); }
+            _ = g.index.insert(name, g.names.len());
+            g.names.push(name);
+        }
+        for (name, deps) in tasks {
+            let ds: List<usize> = [];
+            for d in deps {
+                ds.push(g.index.get(d) ?? throw GraphError::UnknownDep { task: name, dep: d });
+            }
+            g.deps.push(ds);
+        }
+        if let c: List<usize> = g.find_cycle() {
+            throw GraphError::Cycle(c.iter().map(|i| g.names[i]).collect());
+        }
+        g
+    }
+
+    /// The number of tasks.
+    pub const fn len(self) -> usize { self.names.len() }
+
+    /// The name of task `i`.
+    pub fn name(self, i: usize) -> str { self.names[i] }
+
+    /// The tasks task `i` needs.
+    pub fn deps(self, i: usize) -> List<usize> { self.deps[i] }
+
+    /// The index of `name`.
+    pub fn find(self, name: str) -> usize | none { self.index.get(name) }
+
+    /// Which tasks `targets` need, themselves included.
+    pub fn needed(self, targets: List<str>) throws (GraphError) -> List<bool> {
+        let want = List::filled(self.len(), false);
+        let stack: List<usize> = [];
+        for t in targets {
+            stack.push(self.find(t) ?? throw GraphError::UnknownTask(t));
+        }
+        while let i: usize = stack.pop() {
+            if want[i] { continue; }
+            want[i] = true;
+            stack.extend(self.deps[i]);
+        }
+        want
+    }
+
+    /// Some cycle, as task indices with the first repeated at the end.
+    fn find_cycle(self) -> List<usize> | none {
+        // 0: not seen, 1: on the current path, 2: finished.
+        let color = List::filled(self.len(), 0u8);
+        let path: List<usize> = [];
+        for i in 0..self.len() {
+            if color[i] == 0u8 {
+                if let c: List<usize> = self.visit(i, color, path) { return c; }
+            }
+        }
+        none
+    }
+
+    /// Depth-first from `i`; a dependency already on `path` closes a
+    /// cycle.
+    fn visit(self, i: usize, color: List<u8>, path: List<usize>) -> List<usize> | none {
+        color[i] = 1u8;
+        path.push(i);
+        for d in self.deps[i] {
+            if color[d] == 1u8 {
+                let at = path.iter().position(|p| p == d) ?? 0;
+                let c = path[at:].to_list();
+                c.push(d);
+                return c;
+            }
+            if color[d] == 0u8 {
+                if let c: List<usize> = self.visit(d, color, path) { return c; }
+            }
+        }
+        _ = path.pop();
+        color[i] = 2u8;
+        none
+    }
+}
+
+/// Where a task is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    /// Not started: its dependencies are not done, or no slot is free.
+    Waiting,
+    Running,
+    Passed,
+    Failed,
+    /// Never to start: a dependency failed.
+    Skipped,
+}
+
+/// Task counts by state, over the tasks the targets need.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Counts {
+    pub total: usize;
+    pub waiting: usize;
+    pub running: usize;
+    pub passed: usize;
+    pub failed: usize;
+    pub skipped: usize;
+}
+
+/// Which task starts next: at most `jobs` at once, each once its
+/// dependencies passed, in the graph's order. After a failure no task
+/// starts, or with `keep_going` only those not depending on it.
+pub struct Schedule {
+    graph: Graph;
+    want: List<bool>;
+    state: List<State>;
+    jobs: usize;
+    keep_going: bool;
+    running: usize;
+    stopped: bool;
+}
+
+impl Schedule {
+    /// A schedule for `targets` and what they need.
+    pub fn new(graph: Graph, targets: List<str>, jobs: usize, keep_going: bool) throws (GraphError) -> Schedule {
+        let want = try graph.needed(targets);
+        let state = List::filled(graph.len(), State::Waiting);
+        Schedule { graph, want, state, jobs: if jobs == 0 { 1 } else { jobs }, keep_going, running: 0, stopped: false }
+    }
+
+    /// The graph scheduled.
+    pub fn graph(self) -> Graph { self.graph }
+
+    /// A task to start now, marked running; `none` when every slot is
+    /// taken, nothing is ready, or a failure stopped the run.
+    pub fn next(ref self) -> usize | none {
+        if self.stopped || self.running >= self.jobs { return none; }
+        for i in 0..self.graph.len() {
+            if self.want[i] && self.state[i] == State::Waiting && self.ready(i) {
+                self.state[i] = State::Running;
+                self.running += 1;
+                return i;
+            }
+        }
+        none
+    }
+
+    /// Task `i` ended: passed when `ok`. A failure skips everything that
+    /// depends on it.
+    pub fn finish(ref self, i: usize, ok: bool) {
+        assert(self.state[i] == State::Running, "finish of a task that is not running");
+        self.running -= 1;
+        self.state[i] = if ok { State::Passed } else { State::Failed };
+        if ok { return; }
+        if !self.keep_going { self.stopped = true; }
+        // Skip the waiting tasks that need a failed one, until no more
+        // change: the graph is a DAG, so a pass per level is enough.
+        let changed = true;
+        while changed {
+            changed = false;
+            for t in 0..self.graph.len() {
+                if self.want[t] && self.state[t] == State::Waiting
+                    && self.graph.deps(t).iter().any(|d| self.state[d] == State::Failed || self.state[d] == State::Skipped)
+                {
+                    self.state[t] = State::Skipped;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    /// Whether the run is over: nothing running and nothing to start.
+    pub fn is_done(self) -> bool {
+        if self.running > 0 { return false; }
+        if self.stopped { return true; }
+        for i in 0..self.graph.len() {
+            if self.want[i] && self.state[i] == State::Waiting && self.ready(i) { return false; }
+        }
+        true
+    }
+
+    /// The state of task `i`.
+    pub fn state(self, i: usize) -> State { self.state[i] }
+
+    /// Whether the targets need task `i`.
+    pub fn wanted(self, i: usize) -> bool { self.want[i] }
+
+    /// The counts of the needed tasks by state.
+    pub fn counts(self) -> Counts {
+        let c = Counts { total: 0, waiting: 0, running: 0, passed: 0, failed: 0, skipped: 0 };
+        for i in 0..self.graph.len() {
+            if !self.want[i] { continue; }
+            c.total += 1;
+            match self.state[i] {
+                State::Waiting => { c.waiting += 1; },
+                State::Running => { c.running += 1; },
+                State::Passed => { c.passed += 1; },
+                State::Failed => { c.failed += 1; },
+                State::Skipped => { c.skipped += 1; },
+            }
+        }
+        c
+    }
+
+    fn ready(self, i: usize) -> bool { self.graph.deps(i).iter().all(|d| self.state[d] == State::Passed) }
+}

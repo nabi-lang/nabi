@@ -1,0 +1,134 @@
+// Running the schedule: one thread per running task owns its child and
+// reads its stdout, a second thread its stderr, and all of them report
+// to the main thread through one channel. The main thread alone touches
+// the schedule and the screen.
+
+use pkg::screen::Screen;
+use core::io::{BufReader, Close};
+use std::env;
+use std::path::Path;
+use std::process::{ChildStderr, ChildStdout, Command, Stdio};
+use std::thread;
+use task_runner::TaskFile;
+use task_runner::graph::Schedule;
+
+/// Held while a child is spawned.
+static SPAWN: Mutex<i32> = Mutex::new(0);
+
+/// What the task threads tell the main thread.
+enum Event {
+    /// A line a task wrote; `err` for stderr.
+    Line { task: usize; err: bool; text: str; },
+    /// A task ended: its exit code (1 when it could not start or a
+    /// signal ended it) and, when it failed, why.
+    Exit { task: usize; code: i32; why: str | none; },
+    /// Time to redraw the status area.
+    Tick,
+}
+
+/// Run `sched` to its end; the exit code for the whole run.
+pub fn run(file: TaskFile, sched: Schedule, live: bool, color: bool) -> i32 {
+    let g = sched.graph();
+    let names: List<str> = (0..g.len()).map(|i| g.name(i)).collect();
+    let screen = Screen::new(names, live, color);
+    // `{self}` in a command is this program, for the helper mode.
+    let me = match try? env::current_exe() {
+        p: Path => p.as_str(),
+        none => "task-runner",
+    };
+    let (tx, rx) = channel::<Event>();
+    if live {
+        let ticks = tx.clone();
+        thread::spawn([move ticks] || {
+            // Ends with the process.
+            loop {
+                thread::sleep(Duration::ms(100));
+                try ticks.send(Event::Tick) catch _ { break; };
+            }
+        })
+            .detach();
+    }
+
+    let started: List<Instant> = List::filled(g.len(), Instant::now());
+    let first_code = 0;
+    loop {
+        while let i: usize = sched.next() {
+            let run = file.tasks[g.name(i)].run;
+            let argv: List<str> = run.iter().map(|a| a.replace("{self}", me)).collect();
+            started[i] = Instant::now();
+            if argv.is_empty() {
+                // A group: nothing to run once its dependencies passed.
+                sched.finish(i, true);
+                continue;
+            }
+            screen.started(i, run.join(" ").replace("{self}", "task-runner"));
+            spawn(i, argv, tx.clone());
+        }
+        if sched.is_done() { break; }
+        screen.draw(sched, started);
+        match rx.recv() ?? break {
+            Event::Line { task, err, text } => screen.line(task, err, text),
+            Event::Exit { task, code, why } => {
+                sched.finish(task, why is none);
+                screen.ended(task, why, started[task].elapsed());
+                if why is str && first_code == 0 { first_code = code; }
+            },
+            Event::Tick => {},
+        }
+    }
+    screen.summary(sched.counts());
+    first_code
+}
+
+/// Start task `i` on a thread of its own; its lines and its end go to
+/// `tx`.
+fn spawn(i: usize, argv: List<str>, tx: Sender<Event>) {
+    thread::spawn([move argv, move tx] || {
+        let cmd = Command::new(argv[0]).args(argv[1:].to_list()).stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Piped);
+        // One spawn at a time: a child started by another thread at the
+        // same moment could inherit this one's pipe ends, and the EOF
+        // here would wait for that child to exit (see README).
+        let child = try {
+            using _gate = SPAWN.lock() { try cmd.spawn() }
+        } catch e: IoError {
+            _ = try? tx.send(Event::Exit { task: i, code: 1, why: f"cannot run {argv[0]:?}: {e}" });
+            return;
+        };
+        // Both pipes drained at once: a child blocked on a full stderr
+        // pipe would never finish its stdout.
+        let err = child.take_stderr();
+        let etx = tx.clone();
+        let errs = thread::spawn([move err, move etx] || {
+            if let e: ChildStderr = err { pump(i, true, e, etx); }
+        });
+        if let o: ChildStdout = child.take_stdout() { pump(i, false, o, tx); }
+        _ = try? errs.join();
+        let ev = try {
+            let st = try child.wait();
+            if st.success() {
+                Event::Exit { task: i, code: 0, why: none }
+            } else {
+                Event::Exit { task: i, code: st.code() ?? 1, why: f"{st}" }
+            }
+        } catch e: IoError {
+            Event::Exit { task: i, code: 1, why: f"waiting for it: {e}" }
+        };
+        _ = try? tx.send(ev);
+    })
+        .detach();
+}
+
+/// Send each line of `stream` to `tx` until it ends. Bytes that are not
+/// UTF-8 are replaced, not an error.
+fn pump<R: Read + Close>(i: usize, err: bool, stream: R, tx: Sender<Event>) {
+    let r = BufReader::new(stream);
+    let buf: List<u8> = [];
+    loop {
+        buf.clear();
+        let n = try r.read_until(10u8, buf) catch _ { 0 };
+        if n == 0 { break; }
+        let text = str::from_utf8_lossy(buf).trim_end_matches("\n").trim_end_matches("\r");
+        _ = try? tx.send(Event::Line { task: i, err, text });
+    }
+    try r.into_inner().close() catch _ {};
+}

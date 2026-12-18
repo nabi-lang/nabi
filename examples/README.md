@@ -25,6 +25,13 @@ for the browser too (`.github/workflows/examples.yml`).
 | [sdl-window](sdl-window) | a window with a square steered by keys and mouse | the `sdl` package's events, 2D drawing through `sdl::sys`, `using`, `--frames N` for headless runs |
 | [webgpu-triangle](webgpu-triangle) | a WGSL triangle on the desktop and in the browser | the `webgpu` package, a host module picked by `cfg`, a dependency for some targets only, wasm32 with JS glue |
 | [wasm-glue](wasm-glue) | number and plural formatting through the browser's `Intl` | a package's own JS glue (`js: { modules }`), JS objects as handles freed by `Drop`, a plain fallback on other targets |
+| [hot-reload](hot-reload) | rabbits and foxes on a timer, edited while it runs | `nabi run --hot`, `reload::State` keeping state through a type change, `reload::point`, `before_reload` and `on_reload` hooks, `--ticks N` for plain runs |
+| [plugins](plugins) | a host calling two plugin packages | `std::plugin`, `plugin: true` dependencies built beside the program, a type shared through a common package, checked `get`, closures from a plugin, `unload` |
+| [vault](vault) | an encrypted file vault with a password | `core::crypto`: Argon2id, HKDF, ChaCha20-Poly1305 with random nonces, an Ed25519-signed file, `Secret` and `constant_time_eq`, a no-echo prompt in raw mode |
+| [task-runner](task-runner) | a make-like parallel task runner | `std::process` with piped output, threads and a channel, a dependency DAG that names its cycles, `-j` and `--keep-going`, a live status area via `std::terminal` |
+| [curve-fit](curve-fit) | a damped oscillation fitted to noisy data | `optimize`'s Levenberg-Marquardt with an `autodiff` Jacobian, a covariance from `linalg`, a delta-method band, a `plot` SVG with residuals |
+| [mandelbrot](mandelbrot) | a Mandelbrot and Julia renderer writing a PPM image | `core::simd` lanes and masks, `core::par` over rows, tests that the versions agree, `#[bench]` scalar against simd against parallel |
+| [component](component) | a text-statistics WASI component | `ffi::wit::export` and `#[wit::export]` for `wasm32-wasip2`, `wasmtime --invoke`, the same logic as a native program through `cfg` |
 
 ```sh
 cd examples/grep

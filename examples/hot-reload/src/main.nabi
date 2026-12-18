@@ -1,0 +1,62 @@
+//! A meadow of rabbits and foxes, ticking on a timer, made to be edited
+//! while it runs under `nabi run --hot`. The rules are in world.nabi
+//! and the drawing in view.nabi: change either and save, and the next
+//! tick uses the new code with the animals the meadow has now.
+//!
+//!     hot-reload [--ticks N] [--ms N]
+//!
+//! `--ticks` stops after N ticks (default: forever under `--hot`, 120
+//! otherwise); `--ms` is the time between ticks (100). Outside `nabi run --hot` the reload calls do nothing and
+//! the program runs as any other.
+
+mod view;
+mod world;
+
+use core::time::Duration;
+use std::env;
+use std::reload;
+use std::thread;
+
+struct Options {
+    ticks: i64 = -1;
+    ms: i64 = 100;
+}
+
+fn options() -> Options {
+    let o = Options {};
+    let a = env::args();
+    let i = 1usize;
+    while i + 1 < a.len() {
+        let v = a[i + 1];
+        match a[i] {
+            "--ticks" => o.ticks = try? v.parse::<i64>() ?? o.ticks,
+            "--ms" => o.ms = try? v.parse::<i64>() ?? o.ms,
+            f => eprintln(f"hot-reload: unknown option {f}"),
+        }
+        i += 2;
+    }
+    if o.ticks < 0 {
+        o.ticks = if reload::active() { i64::MAX } else { 120 };
+    }
+    o
+}
+
+// `main`'s loop is old code for the whole session: it only calls
+// functions, and never holds a `World` in a local, so a change to
+// `World`'s fields can apply at `reload::point()`.
+fn main() {
+    let o = options();
+    let meadow = world::meadow();
+    view::hooks(meadow);
+    let t = 0i64;
+    while t < o.ticks {
+        world::tick(meadow);
+        println(view::line(meadow));
+        reload::point();
+        if o.ms > 0 {
+            thread::sleep(Duration::ms(o.ms));
+        }
+        t += 1;
+    }
+    println(view::summary(meadow));
+}

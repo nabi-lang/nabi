@@ -85,7 +85,8 @@ jobs:
             echo "::error::examples failing:$failed"
             exit 1
           fi
-      # The examples that also run in the browser, built for it once.
+      # The examples that also run in the browser, built for it once, and
+      # the WASI component.
       - name: Build the wasm32 examples
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
@@ -96,6 +97,7 @@ jobs:
             (cd "examples/$name" && nabi build --target=wasm32-unknown-unknown) || failed="$failed $name"
             echo "::endgroup::"
           done
+          (cd examples/component && nabi build --target=wasm32-wasip2) || failed="$failed component"
           if [ -n "$failed" ]; then
             echo "::error::wasm32 examples failing:$failed"
             exit 1

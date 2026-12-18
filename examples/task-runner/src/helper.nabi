@@ -1,0 +1,40 @@
+// Helper mode, `task-runner --helper <op> ..`: small jobs for the
+// example task file. Shell commands differ between sh and cmd.exe; this
+// program runs the same on Linux, macOS and Windows.
+
+use core::io;
+use std::thread;
+
+const USAGE: str = "helper ops: work <label> <steps> <ms> | fail <code> <message>";
+
+pub fn main(args: List<str>) -> i32 {
+    let op = (args.first() ?? "", args.len());
+    match op {
+        ("work", 4) => {
+            let steps = (try? args[2].parse::<i64>()) ?? 1;
+            let ms = (try? args[3].parse::<i64>()) ?? 100;
+            for k in 1..=steps {
+                thread::sleep(Duration::ms(ms));
+                say(f"{args[1]}: step {k}/{steps}");
+            }
+            eprintln(f"{args[1]}: done after {steps * ms} ms");
+            0
+        },
+        ("fail", 3) => {
+            say("about to fail");
+            eprintln(args[2]);
+            (try? args[1].parse::<i32>()) ?? 1
+        },
+        _ => {
+            eprintln(USAGE);
+            2
+        },
+    }
+}
+
+/// One line to stdout, flushed at once: stdout into a pipe is buffered,
+/// and the runner shows lines as they come.
+fn say(line: str) {
+    println(line);
+    try io::stdout().flush() catch _ {};
+}

@@ -1,0 +1,167 @@
+//! The graph and the schedule, without processes.
+
+use pkg::graph::{Counts, Graph, GraphError, Schedule, State};
+use pkg::{LoadError, TaskFile};
+
+/// A graph of `(name, deps)` pairs that must be valid.
+fn graph(tasks: List<(str, List<str>)>) -> Graph { try! Graph::new(tasks) }
+
+/// The error `Graph::new` throws for `tasks`.
+fn error(tasks: List<(str, List<str>)>) -> GraphError {
+    try {
+        _ = try Graph::new(tasks);
+        panic("expected a graph error")
+    } catch e: GraphError {
+        e
+    }
+}
+
+/// Start every task that may start now; their names.
+fn start(ref s: Schedule) -> List<str> {
+    let out: List<str> = [];
+    while let i: usize = s.next() { out.push(s.graph().name(i)); }
+    out
+}
+
+fn finish(ref s: Schedule, name: str, ok: bool) {
+    let i = s.graph().find(name) ?? panic(name);
+    s.finish(i, ok);
+}
+
+fn state(s: Schedule, name: str) -> State { s.state(s.graph().find(name) ?? panic(name)) }
+
+/// A diamond: `top` needs `left` and `right`, both need `base`.
+fn diamond() -> Graph {
+    graph([("base", []), ("left", ["base"]), ("right", ["base"]), ("top", ["left", "right"])])
+}
+
+#[test]
+fn runs_in_dependency_order() {
+    let s = try! Schedule::new(diamond(), ["top"], 8, false);
+    assert_eq(start(ref s), ["base"]);
+    finish(ref s, "base", true);
+    assert_eq(start(ref s), ["left", "right"]);
+    finish(ref s, "right", true);
+    assert_eq(start(ref s), List::<str>::new());
+    finish(ref s, "left", true);
+    assert_eq(start(ref s), ["top"]);
+    assert(!s.is_done());
+    finish(ref s, "top", true);
+    assert(s.is_done());
+    assert_eq(s.counts(), Counts { total: 4, waiting: 0, running: 0, passed: 4, failed: 0, skipped: 0 });
+}
+
+#[test]
+fn respects_the_job_limit() {
+    let g = graph([("a", []), ("b", []), ("c", []), ("d", [])]);
+    let s = try! Schedule::new(g, ["a", "b", "c", "d"], 2, false);
+    assert_eq(start(ref s), ["a", "b"]);
+    finish(ref s, "b", true);
+    assert_eq(start(ref s), ["c"]);
+    assert_eq(s.counts().running, 2);
+}
+
+#[test]
+fn runs_only_what_targets_need() {
+    let s = try! Schedule::new(diamond(), ["left"], 8, false);
+    assert_eq(start(ref s), ["base"]);
+    finish(ref s, "base", true);
+    assert_eq(start(ref s), ["left"]);
+    finish(ref s, "left", true);
+    assert(s.is_done());
+    assert_eq(s.counts().total, 2);
+    assert(!s.wanted(s.graph().find("top") ?? 0));
+}
+
+#[test]
+fn stops_at_the_first_failure() {
+    let g = graph([("a", []), ("b", []), ("c", ["a"]), ("d", [])]);
+    let s = try! Schedule::new(g, ["b", "c", "d"], 2, false);
+    assert_eq(start(ref s), ["a", "b"]);
+    finish(ref s, "a", false);
+    // `b` still runs to its end, but nothing new starts.
+    assert_eq(start(ref s), List::<str>::new());
+    assert(!s.is_done());
+    finish(ref s, "b", true);
+    assert(s.is_done());
+    assert_eq(state(s, "c"), State::Skipped);
+    assert_eq(state(s, "d"), State::Waiting);
+    assert_eq(s.counts(), Counts { total: 4, waiting: 1, running: 0, passed: 1, failed: 1, skipped: 1 });
+}
+
+#[test]
+fn keeps_going_past_a_failure() {
+    let g = graph([("a", []), ("b", ["a"]), ("c", ["b"]), ("d", []), ("e", ["d"])]);
+    let s = try! Schedule::new(g, ["c", "e"], 1, true);
+    assert_eq(start(ref s), ["a"]);
+    finish(ref s, "a", false);
+    // Everything after `a` is skipped, transitively; the rest runs.
+    assert_eq(state(s, "b"), State::Skipped);
+    assert_eq(state(s, "c"), State::Skipped);
+    assert_eq(start(ref s), ["d"]);
+    finish(ref s, "d", true);
+    assert_eq(start(ref s), ["e"]);
+    finish(ref s, "e", true);
+    assert(s.is_done());
+    assert_eq(s.counts(), Counts { total: 5, waiting: 0, running: 0, passed: 2, failed: 1, skipped: 2 });
+}
+
+#[test]
+fn names_the_cycle() {
+    let e = error([("ok", []), ("a", ["ok", "b"]), ("b", ["c"]), ("c", ["a"])]);
+    assert_eq(e, GraphError::Cycle(["a", "b", "c", "a"]));
+    assert_eq(f"{e}", "dependency cycle: a -> b -> c -> a; remove one of these dependencies");
+    assert_eq(error([("self", ["self"])]), GraphError::Cycle(["self", "self"]));
+}
+
+#[test]
+fn rejects_unknown_and_duplicate_names() {
+    assert_eq(error([("a", ["nope"])]), GraphError::UnknownDep { task: "a", dep: "nope" });
+    assert_eq(error([("a", []), ("a", [])]), GraphError::Duplicate("a"));
+    let missing = try {
+        _ = try Schedule::new(diamond(), ["top", "nope"], 1, false);
+        false
+    } catch e: GraphError {
+        e == GraphError::UnknownTask("nope")
+    };
+    assert(missing);
+}
+
+#[test]
+fn reads_a_task_file() {
+    let f = try! TaskFile::parse("TaskFile {
+        default: [\"all\"],
+        tasks: {
+            \"gen\": Task { run: [\"{self}\", \"--helper\", \"work\", \"gen\", \"1\", \"1\"] },
+            \"build\": Task { run: [\"nabi\", \"build\"], deps: [\"gen\"] },
+            \"all\": Task { deps: [\"build\"] },
+        },
+    }");
+    assert_eq(f.default, ["all"]);
+    assert_eq(f.tasks["all"].run.len(), 0);
+    let g = try! f.graph();
+    assert_eq(g.len(), 3);
+    assert_eq(g.deps(g.find("build") ?? 0), [g.find("gen") ?? 0]);
+}
+
+#[test]
+fn reports_a_cycle_in_a_task_file() {
+    let f = try! TaskFile::parse("TaskFile { tasks: { \"a\": Task { deps: [\"b\"] }, \"b\": Task { deps: [\"a\"] } } }");
+    let caught = try {
+        _ = try f.graph();
+        false
+    } catch e: LoadError {
+        f"{e}" == "dependency cycle: a -> b -> a; remove one of these dependencies"
+    };
+    assert(caught);
+}
+
+#[test]
+fn ships_a_valid_task_file() {
+    // The example file next to the package, read from the test's
+    // working directory (the package root).
+    let f = try! TaskFile::load("tasks.nabion");
+    let g = try! f.graph();
+    let s = try! Schedule::new(g, f.default, 4, false);
+    assert(s.counts().total > 1);
+}

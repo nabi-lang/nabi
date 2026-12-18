@@ -1,0 +1,67 @@
+//! A make-like task runner: tasks with dependencies read from a NABION
+//! file, ordered as a DAG and run in parallel.
+
+pub mod graph;
+
+use pkg::graph::{Graph, GraphError};
+use std::nabion;
+use std::nabion::NabionError;
+
+/// One task: a program and its arguments, and the tasks that must
+/// finish first. A task without `run` only groups its dependencies.
+/// A misspelled field is an error, not a silent default.
+#[derive(Nabion, Debug)]
+#[nabion(deny_unknown_fields)]
+pub struct Task {
+    pub run: List<str> = [];
+    pub deps: List<str> = [];
+}
+
+/// A task file.
+#[derive(Nabion, Debug)]
+#[nabion(deny_unknown_fields)]
+pub struct TaskFile {
+    /// What runs when no task is named.
+    pub default: List<str> = [];
+    pub tasks: Dict<str, Task>;
+}
+
+/// Why a task file cannot be used.
+#[derive(Debug)]
+pub enum LoadError {
+    Io(IoError),
+    Syntax(NabionError),
+    Graph(GraphError),
+}
+
+impl Display for LoadError {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(match self {
+            LoadError::Io(e) => f"{e}",
+            LoadError::Syntax(e) => f"{e}",
+            LoadError::Graph(e) => f"{e}",
+        })
+    }
+}
+
+impl Error for LoadError {}
+
+impl TaskFile {
+    /// The task file in `text`.
+    pub fn parse(text: str) throws (LoadError) -> TaskFile {
+        try nabion::from_str::<TaskFile>(text) catch e: NabionError { throw LoadError::Syntax(e); }
+    }
+
+    /// The task file at `path`.
+    pub fn load(path: str) throws (LoadError) -> TaskFile {
+        let text = try std::fs::read_to_str(path) catch e: IoError { throw LoadError::Io(e); };
+        try TaskFile::parse(text)
+    }
+
+    /// The dependency graph, in file order; unknown names and cycles
+    /// are errors.
+    pub fn graph(self) throws (LoadError) -> Graph {
+        let edges: List<(str, List<str>)> = self.tasks.iter().map(|(name, t)| (name, t.deps)).collect();
+        try Graph::new(edges) catch e: GraphError { throw LoadError::Graph(e); }
+    }
+}

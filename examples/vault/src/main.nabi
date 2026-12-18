@@ -1,0 +1,118 @@
+// `vault`: an encrypted file vault. Exit 0 on success, 1 on an error,
+// 2 on a usage error.
+
+mod password;
+
+use core::crypto::argon2::Params;
+use core::io;
+use std::env;
+use std::fs;
+use vault::{Vault, VaultError};
+
+const USAGE: str = "usage: vault [--vault <file>] [--password-file <file>] <command>
+commands:
+  init                 create an empty vault
+  put <name> <file>    store a file under a name (replaces one of that name)
+  get <name> [<file>]  write an entry to a file, or to stdout
+  rm <name>            delete an entry
+  list                 the names and their sizes
+  verify               check the signature; needs no password
+the password: --password-file, else $VAULT_PASSWORD, else asked on the terminal";
+
+/// What the command line asked for.
+struct Opts {
+    vault: str;
+    password_file: str | none;
+    command: List<str>;
+}
+
+fn parse(args: List<str>) -> Opts | none {
+    let o = Opts { vault: (try? env::var("VAULT_FILE")) ?? "secrets.vault", password_file: none, command: [] };
+    let i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--vault" if i + 1 < args.len() && o.command.is_empty() => {
+                o.vault = args[i + 1];
+                i += 1;
+            },
+            "--password-file" if i + 1 < args.len() && o.command.is_empty() => {
+                o.password_file = args[i + 1];
+                i += 1;
+            },
+            a if a.starts_with("-") && a != "-" && o.command.is_empty() => return none,
+            a => o.command.push(a),
+        }
+        i += 1;
+    }
+    if o.command.is_empty() { none } else { o }
+}
+
+fn main() -> i32 {
+    let o = parse(env::args()[1:].to_list()) ?? {
+        eprintln(USAGE);
+        return 2;
+    };
+    let cmd = o.command;
+    try {
+        match (cmd[0], cmd.len()) {
+            ("init", 1) => {
+                let pw = try password::get(o.password_file, true);
+                let v = try Vault::create(o.vault, pw, Params::recommended());
+                pw.wipe();
+                println(f"created {o.vault}");
+                println(f"public key {v.public_key()}");
+            },
+            ("put", 3) => {
+                let data = try fs::read(cmd[2]) catch e: IoError { throw VaultError::Io(e); };
+                let v = try open(o);
+                try v.put(cmd[1], data);
+                try v.save();
+                println(f"stored {cmd[1]} ({data.len()} bytes)");
+            },
+            ("get", 2) | ("get", 3) => {
+                let data = try open(o).get(cmd[1]);
+                if cmd.len() == 3 {
+                    try fs::write(cmd[2], data) catch e: IoError { throw VaultError::Io(e); };
+                } else {
+                    let out = io::stdout();
+                    try {
+                        try out.write_all(data);
+                        try out.flush();
+                    } catch e: IoError {
+                        throw VaultError::Io(e);
+                    };
+                }
+            },
+            ("rm", 2) => {
+                let v = try open(o);
+                if !v.remove(cmd[1]) { throw VaultError::NoEntry(cmd[1]); }
+                try v.save();
+                println(f"removed {cmd[1]}");
+            },
+            ("list", 1) => {
+                for (name, size) in try open(o).list() { println(f"{size:>10}  {name}"); }
+            },
+            ("verify", 1) => {
+                let key = try vault::verify(o.vault);
+                println(f"signature ok, public key {key}");
+            },
+            _ => {
+                eprintln(USAGE);
+                return 2;
+            },
+        }
+        0
+    } catch e: VaultError {
+        eprintln(f"vault: {e}");
+        1
+    } catch e: password::NoPassword {
+        eprintln(f"vault: {e}");
+        1
+    }
+}
+
+/// The vault `o` names, opened with the password. The password is a
+/// `Secret`: wiped when it is released.
+fn open(o: Opts) throws (VaultError | password::NoPassword) -> Vault {
+    try Vault::open(o.vault, try password::get(o.password_file, false))
+}

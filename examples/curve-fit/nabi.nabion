@@ -1,0 +1,12 @@
+Package {
+    name: "curve-fit",
+    version: "0.1.0",
+    nabi_version: "0.2.4",
+    toolchain: "0.2",
+    deps: {
+        "autodiff": Dep::version("^0.2.0"),
+        "optimize": Dep::version("^0.2.0"),
+        "linalg": Dep::version("^0.2.0"),
+        "plot": Dep::version("^0.2.0"),
+    },
+}

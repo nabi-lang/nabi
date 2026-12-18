@@ -1,0 +1,135 @@
+//! A vault on a real file: round trip, a wrong password, tampering.
+
+use pkg::{Vault, VaultError};
+use core::crypto::Secret;
+use core::crypto::argon2::Params;
+use std::path::Path;
+
+/// Cheap costs, so the tests run fast; the CLI uses
+/// `Params::recommended()`.
+fn params() -> Params { try! Params::new(64u32, 1u32, 1u32) }
+
+/// A fresh vault path, unique to this test and process.
+fn scratch(name: str) -> str {
+    let p = std::env::temp_dir().join(Path::new(f"vault-{name}-{std::process::id()}.vault")).as_str();
+    try std::fs::remove_file(p) catch _ {};
+    p
+}
+
+fn pw(s: str) -> Secret { Secret::new(s) }
+
+/// A vault at `p` holding two entries.
+fn filled(p: str) throws (VaultError) {
+    let v = try Vault::create(p, pw("correct horse"), params());
+    try v.put("note", "top secret");
+    try v.put("empty", "");
+    try v.save();
+}
+
+/// Flip one bit of the byte at `at` (from the end when negative).
+fn flip(p: str, at: i64) {
+    let b = try! std::fs::read(p);
+    let i = if at < 0 { (b.len() as i64 + at) as usize } else { at as usize };
+    b[i] = b[i] ^ 1u8;
+    try! std::fs::write(p, b);
+}
+
+/// Whether opening `p` fails with `Tampered`.
+fn tampered(p: str) -> bool {
+    try {
+        _ = try Vault::open(p, pw("correct horse"));
+        false
+    } catch e: VaultError {
+        e is VaultError::Tampered
+    }
+}
+
+#[test]
+fn round_trip() throws (VaultError) {
+    let p = scratch("round");
+    try filled(p);
+    let v = try Vault::open(p, pw("correct horse"));
+    assert_eq(try v.get("note"), "top secret".as_bytes().to_list());
+    assert_eq(try v.get("empty"), List::<u8>::new());
+    assert_eq(v.list(), [("empty", 0), ("note", 10)]);
+    // Replace one, drop the other, and read it back again.
+    try v.put("note", "rotated");
+    assert(v.remove("empty"));
+    assert(!v.remove("empty"));
+    try v.save();
+    let v = try Vault::open(p, pw("correct horse"));
+    assert_eq(v.list(), [("note", 7)]);
+    assert_eq(try pkg::verify(p), v.public_key());
+}
+
+#[test]
+fn wrong_password() throws (VaultError) {
+    let p = scratch("password");
+    try filled(p);
+    let wrong = try {
+        _ = try Vault::open(p, pw("battery staple"));
+        false
+    } catch e: VaultError {
+        e is VaultError::WrongPassword
+    };
+    assert(wrong);
+    // The signature does not depend on the password.
+    _ = try pkg::verify(p);
+}
+
+#[test]
+fn detects_tampering() throws (VaultError) {
+    let p = scratch("tamper");
+    try filled(p);
+    // The last bytes of the last sealed entry, before the signature.
+    flip(p, -65);
+    assert(tampered(p));
+    flip(p, -65);
+    assert(!tampered(p));
+    // The salt: a changed header is caught by the signature too.
+    flip(p, 25);
+    assert(tampered(p));
+    let caught = try {
+        _ = try pkg::verify(p);
+        false
+    } catch e: VaultError {
+        e is VaultError::Tampered
+    };
+    assert(caught);
+}
+
+#[test]
+fn detects_truncation() throws (VaultError) {
+    let p = scratch("short");
+    try filled(p);
+    let b = try! std::fs::read(p);
+    try! std::fs::write(p, b[0:b.len() - 1]);
+    assert(tampered(p));
+    try! std::fs::write(p, "not a vault");
+    assert(tampered(p));
+}
+
+#[test]
+fn rejects_bad_names() throws (VaultError) {
+    let p = scratch("names");
+    let v = try Vault::create(p, pw("pw"), params());
+    for name in ["", "tab\there", "x".repeat(256)] {
+        let rejected = false;
+        try v.put(name, "x") catch VaultError::BadName(_) { rejected = true; };
+        assert(rejected);
+    }
+}
+
+#[test]
+fn refuses_to_overwrite() throws (VaultError) {
+    let p = scratch("exists");
+    try filled(p);
+    let refused = try {
+        _ = try Vault::create(p, pw("other"), params());
+        false
+    } catch e: VaultError {
+        e is VaultError::Exists
+    };
+    assert(refused);
+    _ = try Vault::open(p, pw("correct horse"));
+}
