@@ -9,7 +9,7 @@
 
 pub use nabi_manifest::pin::{PIN_FORMS, ToolchainReq, admits, builds_with, series};
 
-use crate::{VERSION, home, manifest, net, sign};
+use crate::{VERSION, home, manifest, net, progress, sign};
 use nabi_manifest::pin::pin_matches;
 use nabic_core::term::{self, Role, Stream};
 use std::ffi::OsString;
@@ -592,26 +592,40 @@ fn check_signed(
 }
 
 /// Download `url` to `to`; `what` says what to do when it fails.
-fn curl(url: &str, to: &Path, what: &str) -> Result<(), String> {
-    run(
+/// `show`: the `Downloading` line's text, with a bar on a terminal.
+fn curl(url: &str, to: &Path, what: &str, show: Option<&str>) -> Result<(), String> {
+    let out = progress::curl(
         Command::new("curl")
             .arg("-fsSL")
             .args(net::curl_flags(url))
             .arg("-o")
             .arg(to)
             .arg(url),
-        &format!("curl {url}"),
+        to,
+        show,
     )
-    .map(drop)
-    .map_err(|e| format!("{e}\n{what}"))
+    .map_err(|e| format!("cannot run curl {url}: {e}\n{what}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "curl {url} failed:\n{}\n{what}",
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        ));
+    }
+    Ok(())
 }
 
 /// Unpack `from` (a directory, `.tar[.gz]`, `.zip`, or a URL of one) into
 /// `tmp`; returns the toolchain's top directory. A download must match
 /// the signed `SHA256SUMS` beside it (`check_signed`), or nothing is
 /// installed. A local archive is checked the same way when `SHA256SUMS`
-/// is beside it, else against its `.sha256` if there is one.
-fn unpack(from: &str, tmp: &Path, key: Option<&Path>) -> Result<PathBuf, String> {
+/// is beside it, else against its `.sha256` if there is one. `show`: a
+/// download's `Downloading` line.
+fn unpack(
+    from: &str,
+    tmp: &Path,
+    key: Option<&Path>,
+    show: Option<&str>,
+) -> Result<PathBuf, String> {
     let mut archive = PathBuf::from(from);
     if from.contains("://") && !from.starts_with("file://") {
         if !net::https_or_local(from) {
@@ -628,9 +642,9 @@ fn unpack(from: &str, tmp: &Path, key: Option<&Path>) -> Result<PathBuf, String>
         let unsigned = "a release is installed only with its signed SHA256SUMS and \
                         SHA256SUMS.minisig; check the version, or install an archive \
                         you checked yourself with `--from <file>`";
-        curl(from, &archive, "check the version and the network")?;
-        curl(&format!("{base}/SHA256SUMS"), &sums, unsigned)?;
-        curl(&format!("{base}/SHA256SUMS.minisig"), &sig, unsigned)?;
+        curl(from, &archive, "check the version and the network", show)?;
+        curl(&format!("{base}/SHA256SUMS"), &sums, unsigned, None)?;
+        curl(&format!("{base}/SHA256SUMS.minisig"), &sig, unsigned, None)?;
         check_signed(&archive, name, [&sums, &sig], base, key)?;
     } else if archive.is_file() {
         let dir = archive.parent().unwrap_or_else(|| Path::new("."));
@@ -748,12 +762,13 @@ fn stage(
     version: &str,
     from: &str,
     key: Option<&Path>,
+    show: Option<&str>,
 ) -> Result<(Scratch, PathBuf, String), String> {
     std::fs::create_dir_all(root(home)).map_err(|e| e.to_string())?;
     let tmp = Scratch(root(home).join(format!(".tmp-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&tmp.0);
     std::fs::create_dir_all(&tmp.0).map_err(|e| format!("{}: {e}", tmp.0.display()))?;
-    let top = unpack(from, &tmp.0, key)?;
+    let top = unpack(from, &tmp.0, key, show)?;
     let full = verify(&top, version)?;
     Ok((tmp, top, full))
 }
@@ -778,7 +793,7 @@ fn place(home: &Path, tmp: &Scratch, top: &Path, full: &str) -> Result<String, S
 }
 
 fn install(home: &Path, version: &str, from: &str, key: Option<&Path>) -> Result<String, String> {
-    let (tmp, top, full) = stage(home, version, from, key)?;
+    let (tmp, top, full) = stage(home, version, from, key, None)?;
     place(home, &tmp, &top, &full)
 }
 
@@ -1032,10 +1047,9 @@ fn download(
     key: Option<&Path>,
 ) -> Result<(), String> {
     let url = format!("{dist}/download/v{full}/nabi-{full}-{HOST}.{ARCHIVE}");
-    if !quiet {
-        term::status("Downloading", &format!("nabi {full} ({HOST})"));
-    }
-    let (tmp, top, _) = stage(home, full, &url, key)?;
+    let show = format!("nabi {full} ({HOST})");
+    let show = (!quiet).then_some(show.as_str());
+    let (tmp, top, _) = stage(home, full, &url, key, show)?;
     place(home, &tmp, &top, full)?;
     Ok(())
 }
