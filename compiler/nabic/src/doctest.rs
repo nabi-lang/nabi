@@ -478,12 +478,14 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
     let dir = out_dir(a, Some(lib)).join("harness").join("doc");
     let _ = std::fs::remove_dir_all(&dir);
     create_dir(&dir);
-    // The library, as the blocks' dependency under its name.
+    // The library, as the blocks' dependency under its name. A package
+    // with an executable has it mounted already, for that side's
+    // harness: drop it first, or the library builds against itself.
+    let name = lib_name(lib);
+    a.externs.retain(|(n, _)| *n != name);
     let archive = build_lib(a, lib, None);
-    a.externs.push((
-        lib_name(lib),
-        nabic_interface::nabihir::companions(&archive).0,
-    ));
+    a.externs
+        .push((name, nabic_interface::nabihir::companions(&archive).0));
     // Each block sees the library's public items by their names.
     let glob = format!("use {}::*;", lib_name(lib));
     let mut cases = Vec::new();

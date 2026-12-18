@@ -260,3 +260,41 @@ fn lib_and_main_packages() {
          library; a program is installed with `nabi install`",
     );
 }
+
+/// README.md's nabi blocks are doc tests on the library, built once
+/// whether or not an executable sits beside it; an executable-only
+/// package has no library to test them on, so they are not run.
+#[test]
+fn readme_doc_tests() {
+    let root = scratch("readme-doc-tests");
+    let home = root.join("home");
+    let readme = "# lb\n\n```nabi\nassert(lb::g::E::A == E::A);\n```\n";
+    for (name, lib, main) in [("lb", true, true), ("lo", true, false), ("bo", false, true)] {
+        let dir = root.join(name);
+        write(
+            &dir.join("nabi.nabion"),
+            &format!("Package {{ name: \"{name}\", deps: {{}} }}\n"),
+        );
+        if lib {
+            write(&dir.join("src/lib.nabi"), "pub mod g;\npub use g::E;\n");
+            write(
+                &dir.join("src/g.nabi"),
+                "#[derive(Debug, PartialEq)]\npub enum E { A }\n",
+            );
+        }
+        if main {
+            write(&dir.join("src/main.nabi"), "fn main() {}\n");
+        }
+        write(
+            &dir.join("README.md"),
+            &readme.replace("lb::", &format!("{name}::")),
+        );
+        let out = nabi(&home, &dir, &["-q", "test"]);
+        let s = ok(&out);
+        assert!(
+            s.contains("test doc README.md:3 ... ok") == lib,
+            "{name}: {s}\n{}",
+            text(&out.stderr)
+        );
+    }
+}
