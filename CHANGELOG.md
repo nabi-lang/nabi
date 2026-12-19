@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.5 (2026-12-18)
+## 0.2.5 (2026-12-19)
 
 <!-- begin summary -->
 Summary: Download progress bars, faster SIMD mask reductions, safe plugins after unload, child processes that never inherit other threads' pipes, and seven new examples.
@@ -41,7 +41,7 @@ Summary: Download progress bars, faster SIMD mask reductions, safe plugins after
 - `-q` and the other output and lock flags reach the build of `plugin: true` dependencies (#382)
 - No spurious warnings or follow-on errors after an unresolved function or type (#382)
 
-<!-- silent: #370 #372 #375 #376 #377 -->
+<!-- silent: #370 #372 #375 #376 #377 #385 -->
 
 ## 0.2.4 (2026-12-17)
 
