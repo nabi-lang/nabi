@@ -60,6 +60,10 @@ impl Em<'_> {
                 }
                 let r = self.src(self.x, *c, K::I8, false);
                 self.dpi(Cond::AL, Op::Cmp, true, 0, r, Imm::small(0));
+                if self.opt && matches!(next, Some(Inst::Label(n)) if n == t) {
+                    self.b(Cond::EQ, *f);
+                    return;
+                }
                 self.b(Cond::NE, *t);
                 if !matches!(next, Some(Inst::Label(n)) if n == f) {
                     self.b(Cond::AL, *f);

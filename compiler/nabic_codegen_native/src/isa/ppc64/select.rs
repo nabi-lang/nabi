@@ -93,6 +93,10 @@ impl Em<'_> {
                 }
                 let r = self.src(*c, K::I8, false, R11);
                 self.cmp_imm(r, 0);
+                if self.opt && matches!(next, Some(Inst::Label(n)) if n == t) {
+                    self.br(Cond::t(EQ), *f);
+                    return;
+                }
                 self.br(Cond::f(EQ), *t);
                 if !matches!(next, Some(Inst::Label(n)) if n == f) {
                     self.j(*f);

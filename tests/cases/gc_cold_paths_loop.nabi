@@ -1,0 +1,59 @@
+// gc-stress: 50
+// expect-exit: 0
+// expect-stdout:
+// 5000 87482500 6247500
+// 1024 s1023 s0 6681
+
+// Above -O0 the slow paths of polls, allocations and write barriers sit
+// after the function's return. Loops that allocate, store references
+// into old lists and poll on every way round keep their values right
+// whenever a collection runs from one of those paths.
+extern "C" {
+    fn nabi_gc_collect();
+}
+
+#[inline(never)]
+fn churn(n: i64) -> (i64, i64, i64) {
+    let keep: List<List<i64>> = [];
+    let total = 0;
+    let i = 0;
+    while i < n {
+        let row = [i, i * 2, i * 3];
+        if i % 2 == 0 {
+            keep.push(row);
+        }
+        total += row[0] + row[1] + row[2] + row[0];
+        i += 1;
+    }
+    let s = 0;
+    for r in keep {
+        s += r[0];
+    }
+    (n, total, s)
+}
+
+#[inline(never)]
+fn relink(xs: List<str>) -> i64 {
+    let k: i64 = 0;
+    let len = 0;
+    while k < 5000 {
+        let j = (k * 7 + 3) & 1023;
+        xs[(k & 1023) as usize] = xs[j as usize];
+        xs[j as usize] = f"s{j}";
+        len += xs[(k & 1023) as usize].len() as i64;
+        k += 1;
+    }
+    len / 3
+}
+
+fn main() {
+    let (n, t, s) = churn(5000);
+    println(f"{n} {t} {s}");
+    let xs: List<str> = [];
+    for i in 0..1024 {
+        xs.push(f"s{i}");
+    }
+    unsafe { nabi_gc_collect() };
+    let l = relink(xs);
+    println(f"{xs.len()} {xs[1023]} {xs[0]} {l}");
+}

@@ -443,6 +443,10 @@ pub fn loop_heads(f: &Func) -> Vec<bool> {
     let mut heads = vec![false; f.labels as usize];
     for (n, i) in f.insts.iter().enumerate() {
         if let Inst::Label(l) = i {
+            // Cold from here on: its jumps back are no loops.
+            if f.tail == Some(*l) {
+                break;
+            }
             at[*l as usize] = n;
         }
         let (ls, k, _) = succs(i);

@@ -476,6 +476,9 @@ pub struct Func {
     /// Labels of rarely run blocks (slow paths of polls, allocation,
     /// barriers).
     pub cold: Vec<Label>,
+    /// The first block of the rarely run ones `place::cold` moved to the
+    /// end: what follows is cold to the end.
+    pub tail: Option<Label>,
     /// Pointer arguments its direct calls pass that the callee keeps
     /// no longer than the call, known from the convention (by-address
     /// arguments and results).
@@ -615,6 +618,7 @@ impl Func {
             gc_frame: self.gc_frame.clone(),
             gc_maps: self.gc_maps.clone(),
             cold: self.cold.clone(),
+            tail: self.tail,
             byref: self.byref.clone(),
             caps: self.caps.clone(),
             cold_fns: self.cold_fns.clone(),

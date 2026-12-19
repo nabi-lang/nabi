@@ -193,6 +193,8 @@ struct Em<'a> {
     saves: Saves,
     /// Above `-O0`: branch layout may invert conditions.
     opt: bool,
+    /// By label: a loop head (`regalloc::loop_heads`).
+    heads: Vec<bool>,
     /// An index scaling `lir::scaled` left to the add after it.
     scaled: Option<(Mem, V, u32)>,
     /// `-g` above `-O0`: the slot parts whose waiting store went out, and
@@ -262,6 +264,13 @@ pub fn emit(obj: &mut Obj, f: &Func) {
     };
     let (waits, escaped) = waitable(f);
     let start = obj.sect(Sect::Text).align_to(16);
+    // Loop heads 16-byte aligned above `-O0`: where a loop sits in the
+    // fetch blocks otherwise moves its speed by tens of percent.
+    let heads = if f.opt {
+        crate::regalloc::loop_heads(f)
+    } else {
+        Vec::new()
+    };
     let text = obj.asm.is_some();
     // Above `-O0` label branches are laid out twice: first all rel32,
     // then with rel8 wherever `relax::relax` finds it reaches (all rel32
@@ -289,6 +298,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             saved_xmm: ra.saved_fp.clone(),
             saves: Saves::default(),
             opt: f.opt,
+            heads: heads.clone(),
             scaled: None,
             stored: Vec::new(),
             plan: plan.take(),
@@ -663,6 +673,7 @@ mod tests {
             saved_xmm: Vec::new(),
             saves: Saves::default(),
             opt: false,
+            heads: Vec::new(),
             scaled: None,
             stored: Vec::new(),
             plan: None,
