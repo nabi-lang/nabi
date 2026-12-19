@@ -514,6 +514,12 @@ mod tests {
                         );
                         leaves(&u.tree, &mut names);
                     }
+                    // What a dropped `use` would have bound.
+                    nabic_ast::Item::Extern(e)
+                        if e.items.is_empty()
+                            && e.attrs.iter().all(|a| {
+                                a.path.first().map(String::as_str) == Some(nabic_ast::CFG_OFF_ATTR)
+                            }) => {}
                     _ => panic!("{triple}: the prelude holds `pub use`s only"),
                 }
             }

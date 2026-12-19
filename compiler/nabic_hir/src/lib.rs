@@ -10,7 +10,7 @@ mod codec;
 mod dropped;
 mod print;
 
-pub use dropped::{CfgDropped, cfg_dropped, cfg_preds, note_dropped};
+pub use dropped::{CfgDropped, cfg_dropped, cfg_preds, note_dropped, use_names};
 pub use print::{instance, print_hir};
 
 use nabic_core::DefId;

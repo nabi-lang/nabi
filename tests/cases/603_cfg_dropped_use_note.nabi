@@ -1,0 +1,25 @@
+// expect-error: 22:5: cannot find function `one` in this scope
+// expect-error: note: `one` is only available on plan9 (`#[cfg(target_os = "plan9")]`)
+// expect-error: 23:5: cannot find function `two` in this scope
+// expect-error: note: `two` is only available on plan9 (`#[cfg(target_os = "plan9")]`)
+// expect-error: 24:5: cannot find function `renamed` in this scope
+// expect-error: note: `renamed` is only available on plan9 (`#[cfg(target_os = "plan9")]`)
+
+// A `use` `#[cfg]` dropped names what it would have bound; a name
+// another, kept `use` binds gets no note.
+mod lib { pub fn one() -> i32 { 1 } pub fn two() -> i32 { 2 } pub fn three() -> i32 { 3 } }
+
+#[cfg(target_os = "plan9")]
+use lib::{one, two};
+#[cfg(target_os = "plan9")]
+use lib::three as renamed;
+#[cfg(target_os = "plan9")]
+use lib::three;
+#[cfg(not(target_os = "plan9"))]
+use lib::three;
+
+let c =
+    one() +
+    two() +
+    renamed() +
+    three();

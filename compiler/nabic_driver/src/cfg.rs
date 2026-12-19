@@ -3,7 +3,8 @@
 //! subtree. Members and statements are dropped by the parser.
 //!
 //! A dropped item leaves an empty `extern` block marked `CFG_OFF_ATTR` in
-//! its place (the parser marks an impl's dropped methods on the impl), so
+//! its place (one per name a dropped `use` binds; the parser marks an
+//! impl's dropped methods on the impl), so
 //! not-found errors can say where it exists (`nabic_hir::note_dropped`).
 
 pub use nabic_parser::CfgEnv;
@@ -144,6 +145,11 @@ fn stand_ins(item: &Item) -> Vec<Item> {
                 .collect()
         }
         Item::Mod(m) => vec![block(vec!["mod".to_owned()], &m.name, &[])],
+        Item::Use(u) => {
+            let mut names = Vec::new();
+            nabic_hir::use_names(&u.tree, &mut names);
+            names.iter().map(|n| block(Vec::new(), n, &[])).collect()
+        }
         Item::Extern(e) => e
             .items
             .iter()
