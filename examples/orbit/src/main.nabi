@@ -70,9 +70,11 @@ fn main() throws {
     let period: Time = tu * (ups[ups.len() - 1] - ups[0]) / (ups.len() - 1) as f64;
 
     // Kepler's third law from the initial state alone: vis-viva for a,
-    // then T = 2π sqrt(a³/mu).
-    let a: Length = 1.0 / (2.0 / PERIGEE - speed.squared() / mu);
-    let third_law: Time = 2.0 * f64::PI * √(a.powi::<3>() / mu);
+    // then T = 2π sqrt(a³/mu). The plain numbers stay right of the
+    // quantities: a number on the left fails to build beside autodiff,
+    // as in the playground.
+    let a: Length = PERIGEE / (2.0 - (PERIGEE * speed.squared() / mu).value);
+    let third_law: Time = √(a.powi::<3>() / mu) * (2.0 * f64::PI);
 
     let far: Length = lu * mean_radius(sol.y_events[1]);
     let near: Length = lu * mean_radius(sol.y_events[2]);
@@ -94,11 +96,11 @@ fn main() throws {
     let one = (sol.sol)(linspace(0.0, (third_law / tu).value, 400));
     let path: Length<Matrix<f64>> = m.array(one[0:2, :]) .* lu.value_in(m);
     try draw(path.values_in(km) ./ 1e3, sol.t .* tu.value_in(d), drift);
-    println("wrote orbit.svg");
 }
 
 /// The orbit (`xy`, `[2, n]` in 10³ km) beside the energy drift over
-/// `days`.
+/// `days`, saved to `orbit.svg`; in the browser, which has no files
+/// (the playground), shown in the page instead.
 fn draw(xy: Matrix<f64>, days: Vector<f64>, drift: Vector<f64>) throws {
     let (x, y) = (xy[0, :], xy[1, :]);
     let path = plot::axes()
@@ -113,5 +115,11 @@ fn draw(xy: Matrix<f64>, days: Vector<f64>, drift: Vector<f64>) throws {
         .hline(0.0).dash(plot::Dash::Dotted)
         .xlabel("time [d]").ylabel("$(E - E_0) / |E_0|$")
         .title("Energy drift, DOP853");
-    try (path | check).title("Earth-Moon two-body problem").size(960.0, 440.0).save("orbit.svg");
+    let fig = (path | check).title("Earth-Moon two-body problem").size(960.0, 440.0);
+    if cfg!(target_family = "wasm") {
+        display(fig);
+    } else {
+        try fig.save("orbit.svg");
+        println("wrote orbit.svg");
+    }
 }

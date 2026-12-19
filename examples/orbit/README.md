@@ -45,3 +45,6 @@ the relative energy error, which oscillates once per orbit and drifts
 by about 1e-11 a year (DOP853 is not symplectic; `ode::symplectic`
 would keep it bounded). The last digits of the drift differ between
 aarch64 and x86_64.
+
+In the [playground](https://playground.nabi-lang.org/#example=orbit),
+which has no files, the drawing is shown in the page instead.

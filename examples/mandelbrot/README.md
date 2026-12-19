@@ -29,6 +29,10 @@ Output:
 800x600, 500 iterations max, 12 cores: 11.0 ms, 107815 points inside -> mandelbrot.ppm
 ```
 
+In the [playground](https://playground.nabi-lang.org/#example=mandelbrot),
+which has no files, it renders an 80x60 view and prints it as text, a
+character a pixel on every other row (`render::text`).
+
 ## Benchmarks
 
 ```sh

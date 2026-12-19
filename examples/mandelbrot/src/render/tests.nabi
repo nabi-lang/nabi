@@ -1,7 +1,7 @@
 // The four renderers agree pixel for pixel, and a few points have
 // known counts.
 
-use pkg::render::{Set, View, escape, escape4, par_scalar, par_simd, scalar, simd};
+use pkg::render::{Set, View, escape, escape4, par_scalar, par_simd, scalar, simd, text};
 use core::simd::f64x4;
 
 /// Small views, with widths that leave a ragged end for `row_simd`.
@@ -45,4 +45,14 @@ fn known_points() {
     assert_eq(escape(0.0, 0.0, 1.0, 0.0, 100), 3);
     let n = escape4(f64x4::splat(0.0), f64x4::splat(0.0), f64x4::from_array([0.0, -1.0, 1.0, 3.0]), f64x4::splat(0.0), 100);
     assert(n.to_array() == [100.0, 100.0, 3.0, 1.0]);
+}
+
+#[test]
+fn text_has_a_character_a_pixel_on_every_other_row() {
+    let v = View { w: 40, h: 30, max_iter: 100 };
+    let lines: List<str> = text(v, simd(v)).lines().collect();
+    assert_eq(lines.len(), 15);
+    for l in lines { assert_eq(l.chars().count(), 40); }
+    // The middle of the main cardioid is in the set.
+    assert(lines[7].contains("@"));
 }

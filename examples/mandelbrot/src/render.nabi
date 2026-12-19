@@ -166,3 +166,24 @@ pub fn ppm(v: View, counts: List<u32>) -> List<u8> {
     }
     out
 }
+
+/// `counts` as text, one character a pixel on every other row (a
+/// character is about twice as tall as it is wide): `@` in the set, the
+/// rest denser the longer they stayed, on a log scale.
+pub fn text(v: View, counts: List<u32>) -> str {
+    let ramp: List<char> = " .:-=+*#%".chars().collect();
+    let out = StrBuf::new();
+    for y in (1..v.h).step_by(2) {
+        for x in 0..v.w {
+            let n = counts[y * v.w + x];
+            if n >= v.max_iter {
+                out.push('@');
+                continue;
+            }
+            let k = ((n as f64).ln_1p() / (v.max_iter as f64).ln_1p() * ramp.len() as f64) as usize;
+            out.push(ramp[k.min(ramp.len() - 1)]);
+        }
+        out.push('\n');
+    }
+    out.to_str()
+}
