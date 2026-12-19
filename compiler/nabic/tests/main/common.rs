@@ -120,9 +120,10 @@
 //!     `clang --target=<the target's C triple>`), e.g. with `-isystem`
 //!     for a cross sysroot's headers.
 //!   - `NABI_TEST_PREBUILT=1` - `libnabir.a` (and for `nabi`'s tests nabic)
-//!     is built already, so no test runs `cargo build`: under nextest,
-//!     one process per test, a concurrent build relinks the archive
-//!     while another test links against it.
+//!     is built already (under `--release` in release too), so no test
+//!     runs `cargo build`: under nextest, one process per test, a
+//!     concurrent build relinks the archive while another test links
+//!     against it.
 //!   - `NABI_TEST_CASE_TIMEOUT=<seconds>` - the limit of every build and
 //!     run of a case without `// timeout:` (wasmtime under load).
 //!   - `NABI_TEST_TMP=<dir>` - where each test binary's scratch root
@@ -209,13 +210,23 @@ pub fn setup() -> Env {
             return true;
         }
         let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        Command::new(cargo)
-            .args(["build", "-p", "nabir"])
-            .args(rust_target().map(|t| format!("--target={t}")))
-            .current_dir(&workspace)
-            .status()
-            .expect("spawn cargo build -p nabir")
-            .success()
+        let build = |profile: &str, target: Option<String>| {
+            Command::new(&cargo)
+                .args(["build", "-p", "nabir", "--profile", profile])
+                .args(target.map(|t| format!("--target={t}")))
+                .current_dir(&workspace)
+                .status()
+                .expect("spawn cargo build -p nabir")
+                .success()
+        };
+        // A nabic run without `--nabir` takes the host archive beside
+        // itself: under `cargo test --release` that is target/release.
+        let beside = Path::new(NABIC)
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|p| p.to_str())
+            .filter(|&p| p != "debug");
+        build("dev", rust_target()) && beside.is_none_or(|p| build(p, None))
     });
     assert!(ok, "cargo build -p nabir failed");
     let target =
@@ -246,14 +257,18 @@ pub fn scratch_root(workspace: &Path) -> PathBuf {
 }
 
 /// Scratch-directory suffix, so runs at different `NABI_TEST_OPT` levels
-/// don't share build outputs.
+/// don't share build outputs: the flags joined without blanks (`-O2-g`).
 pub fn opt_suffix() -> String {
-    env::var("NABI_TEST_OPT").unwrap_or_default()
+    opt_flags().concat()
 }
 
 /// `NABI_TEST_OPT`'s flags (`-O2 -g`: two).
 pub fn opt_flags() -> Vec<String> {
-    opt_suffix().split_whitespace().map(str::to_owned).collect()
+    env::var("NABI_TEST_OPT")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `opt_flags()` for the case `source`: without the level when its
@@ -272,7 +287,9 @@ fn case_opt_flags(source: &str) -> Vec<String> {
 
 /// Built above `-O0` (`NABI_TEST_OPT`).
 pub fn optimized() -> bool {
-    !matches!(opt_suffix().as_str(), "" | "-O0")
+    opt_flags()
+        .iter()
+        .any(|a| (a.starts_with("-O") && a != "-O0") || a == "--release")
 }
 
 /// What a case's time limit covers.
