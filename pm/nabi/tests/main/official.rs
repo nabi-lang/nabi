@@ -68,7 +68,7 @@ pub(crate) fn publish(
     let text: String = read(&index.join(&file))
         .lines()
         .map(|l| {
-            if !l.contains(&format!("version: \"{v}\"")) {
+            if !l.contains(&format!(", version: \"{v}\"")) {
                 return format!("{l}\n");
             }
             let l = l.replace(", yanked:", &format!(", archive: {}, yanked:", q(&sum)));
