@@ -63,6 +63,10 @@ impl Em<'_> {
         match i {
             Inst::Label(l) => {
                 self.flush(None);
+                if self.heads.get(*l as usize) == Some(&true) {
+                    let at = self.start as usize + self.a.pos();
+                    self.a.nops(at.next_multiple_of(16) - at);
+                }
                 self.labels[*l as usize] = Some(self.a.pos());
                 self.held.clear();
             }

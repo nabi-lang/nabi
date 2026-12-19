@@ -937,6 +937,35 @@ impl Asm {
         self.rec(at, "ret", [Op::No; 3]);
     }
 
+    /// `n` bytes of `nop`s, the long forms (`0f 1f /0`) through a
+    /// memory operand an assembler encodes the same way.
+    pub fn nops(&mut self, mut n: usize) {
+        const RAX: Gpr = Gpr(0);
+        const RSP: Gpr = Gpr(4);
+        while n > 0 {
+            let at = self.pos();
+            let (sz, addr) = match n {
+                1 | 2 => {
+                    self.b(0x90);
+                    self.rec(at, "nop", [Op::No; 3]);
+                    n -= 1;
+                    continue;
+                }
+                3 => (Sz::D, Addr::Bd(RAX, 0)),
+                4 => (Sz::D, Addr::Bd(RAX, 1)),
+                5 => (Sz::D, Addr::Bd(RSP, 1)),
+                6 => (Sz::W, Addr::Bd(RSP, 1)),
+                7 => (Sz::D, Addr::Bd(RAX, 0x100)),
+                8 => (Sz::D, Addr::Bd(RSP, 0x100)),
+                _ => (Sz::W, Addr::Bd(RSP, 0x100)),
+            };
+            let pre = (sz == Sz::W).then_some(0x66);
+            self.legacy(pre, false, false, &[0x0f, 0x1f], 0, Ea::M(addr));
+            self.rec(at, "nop", [rm_op(Rm::M(addr), sz), Op::No, Op::No]);
+            n -= self.pos() - at;
+        }
+    }
+
     pub fn ud2(&mut self) {
         let at = self.pos();
         self.code.extend_from_slice(&[0x0f, 0x0b]);

@@ -161,6 +161,14 @@ fn cases() -> Vec<Case> {
         (|a| a.pop_rbp(), &[0x5d], "pop\trbp", None),
         (|a| a.ret(), &[0xc3], "ret", None),
         (|a| a.ud2(), &[0x0f, 0x0b], "ud2", None),
+        (|a| a.nops(1), &[0x90], "nop", None),
+        (|a| a.nops(3), &[0x0f, 0x1f, 0x00], "nop\tdword ptr [rax]", None),
+        (|a| a.nops(4), &[0x0f, 0x1f, 0x40, 0x01], "nop\tdword ptr [rax + 0x1]", None),
+        (|a| a.nops(5), &[0x0f, 0x1f, 0x44, 0x24, 0x01], "nop\tdword ptr [rsp + 0x1]", None),
+        (|a| a.nops(6), &[0x66, 0x0f, 0x1f, 0x44, 0x24, 0x01], "nop\tword ptr [rsp + 0x1]", None),
+        (|a| a.nops(7), &[0x0f, 0x1f, 0x80, 0x00, 0x01, 0x00, 0x00], "nop\tdword ptr [rax + 0x100]", None),
+        (|a| a.nops(8), &[0x0f, 0x1f, 0x84, 0x24, 0x00, 0x01, 0x00, 0x00], "nop\tdword ptr [rsp + 0x100]", None),
+        (|a| a.nops(9), &[0x66, 0x0f, 0x1f, 0x84, 0x24, 0x00, 0x01, 0x00, 0x00], "nop\tword ptr [rsp + 0x100]", None),
         (|a| a.fld(Sz::D, Addr::Bd(Gpr(4), -8)), &[0xd9, 0x44, 0x24, 0xf8], "fld\tdword ptr [rsp - 0x8]", None),
         (|a| a.fld(Sz::Q, Addr::Bd(Gpr(10), 16)), &[0x41, 0xdd, 0x42, 0x10], "fld\tqword ptr [r10 + 0x10]", None),
         (|a| a.fstp(Sz::D, Addr::Bd(Gpr(11), 0)), &[0x41, 0xd9, 0x1b], "fstp\tdword ptr [r11]", None),
@@ -428,6 +436,23 @@ fn forms_match_the_reference_assembler() {
         f(&mut b);
         assert_eq!(b.code, bytes);
         assert_eq!(b.lines(&l), [] as [(u32, std::string::String); 0]);
+    }
+}
+
+/// Padding of any length is that many bytes of whole `nop`s.
+#[test]
+fn nops_fill_exactly() {
+    for n in 0..40 {
+        let mut a = Asm::new(true);
+        a.nops(n);
+        assert_eq!(a.code.len(), n);
+        let l = Listing {
+            name: "f",
+            code: &a.code,
+            labels: Vec::new(),
+            relocs: &a.relocs,
+        };
+        assert!(a.lines(&l).iter().all(|(_, t)| t.starts_with("nop")));
     }
 }
 
