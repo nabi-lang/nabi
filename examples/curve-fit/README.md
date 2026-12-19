@@ -47,6 +47,9 @@ wrote fit.svg
 curve above, and the residuals with error bars of the residual sigma
 below.
 
+In the [playground](https://playground.nabi-lang.org/#example=curve-fit),
+which has no files, the drawing is shown in the page instead.
+
 ## Test
 
 ```sh

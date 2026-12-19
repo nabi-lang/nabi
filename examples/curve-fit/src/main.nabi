@@ -38,11 +38,11 @@ fn main() throws {
     }
 
     try draw(d, f, truth);
-    println("wrote fit.svg");
 }
 
 /// Data with the fit and its 2-sigma band over the truth, and the
-/// residuals below.
+/// residuals below, saved to `fit.svg`; in the browser, which has no
+/// files (the playground), shown in the page instead.
 fn draw(d: Data, f: fit::Fit, truth: Vector<f64>) throws {
     let t = linspace(0.0, 10.0, 400);
     let y = t.map(|ti| model(ti, f.params));
@@ -58,5 +58,11 @@ fn draw(d: Data, f: fit::Fit, truth: Vector<f64>) throws {
         .errorbar(d.t, f.residuals, Array::full([d.t.len()], f.s2.sqrt())).marker(plot::Marker::Circle)
         .hline(0.0).dash(plot::Dash::Dotted)
         .xlabel("$t$").ylabel("residual");
-    try (top / low).title("Damped oscillation, Levenberg-Marquardt").size(720.0, 620.0).save("fit.svg");
+    let fig = (top / low).title("Damped oscillation, Levenberg-Marquardt").size(720.0, 620.0);
+    if cfg!(target_family = "wasm") {
+        display(fig);
+    } else {
+        try fig.save("fit.svg");
+        println("wrote fit.svg");
+    }
 }

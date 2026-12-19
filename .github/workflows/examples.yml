@@ -85,14 +85,14 @@ jobs:
             echo "::error::examples failing:$failed"
             exit 1
           fi
-      # The examples that also run in the browser, built for it once, and
-      # the WASI component.
+      # The examples that also run in the browser (the playground runs
+      # the first five), built for it once, and the WASI component.
       - name: Build the wasm32 examples
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
           failed=""
-          for name in wasm-glue webgpu-triangle; do
+          for name in args-derive game-loop orbit curve-fit mandelbrot wasm-glue webgpu-triangle; do
             echo "::group::$name"
             (cd "examples/$name" && nabi build --target=wasm32-unknown-unknown) || failed="$failed $name"
             echo "::endgroup::"
