@@ -1,0 +1,16 @@
+// nabic-arg: --extern units=tests/cases/607_scalar_left_dep_units --extern duals=tests/cases/607_scalar_left_dep_duals
+// expect-exit: 0
+// expect-stdout:
+// 0.0005
+// 0.5
+
+// Two packages with scalar-left impls of one operator: each applies only
+// to its own type.
+use units::*;
+
+fn main() {
+    let x = 2.0 / 4.0km;
+    println(x.v);
+    let d: duals::D<1> = duals::D { re: 4.0, du: [1.0] };
+    println((2.0 / d).re);
+}

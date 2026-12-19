@@ -1,0 +1,8 @@
+//! `f64 / Q<f64, L>` on a quantity with a value type and a dimension.
+pub struct Q<V, const L: i32> { pub v: V; }
+impl<const L: i32> ops::Div<Q<f64, L>> for f64 {
+    type Output = Q<f64, { -L }>;
+    fn div(self, rhs: Q<f64, L>) -> Q<f64, { -L }> { Q { v: self / rhs.v } }
+}
+#[literal(number "km")]
+pub const fn km(n: f64) -> Q<f64, 1> { Q { v: n * 1000.0 } }

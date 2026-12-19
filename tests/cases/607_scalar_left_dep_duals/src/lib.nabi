@@ -1,0 +1,6 @@
+//! `f64 / D<N>` on a type with a const length parameter.
+pub struct D<const N: usize> { pub re: f64; pub du: [f64; N]; }
+impl<const N: usize> ops::Div<D<N>> for f64 {
+    type Output = D<N>;
+    fn div(self, rhs: D<N>) -> D<N> { D { re: self / rhs.re, du: rhs.du } }
+}
