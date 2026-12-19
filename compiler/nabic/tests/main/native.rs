@@ -308,11 +308,7 @@ fn printing_display_and_blank_line() {
         .arg(env.workspace.join("library/std/src/lib.nabi"))
         .arg("--nabir")
         .arg(&env.nabir)
-        .args(
-            std::env::var("NABI_TEST_OPT")
-                .ok()
-                .filter(|o| !o.is_empty()),
-        )
+        .args(crate::common::opt_flags())
         .arg("-o")
         .arg(&exe)
         .output()

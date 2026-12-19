@@ -50,11 +50,7 @@ fn stack_overflow_is_reported() {
         .arg(env.workspace.join("library/std/src/lib.nabi"))
         .arg("--nabir")
         .arg(&env.nabir)
-        .args(
-            std::env::var("NABI_TEST_OPT")
-                .ok()
-                .filter(|o| !o.is_empty()),
-        )
+        .args(crate::common::opt_flags())
         .arg("-o")
         .arg(&exe)
         .output()
@@ -112,11 +108,7 @@ fn big_frame_overflow_is_reported() {
         .arg(&env.bootstrap)
         .arg("--nabir")
         .arg(&env.nabir)
-        .args(
-            std::env::var("NABI_TEST_OPT")
-                .ok()
-                .filter(|o| !o.is_empty()),
-        )
+        .args(crate::common::opt_flags())
         .arg("-o")
         .arg(&exe)
         .output()
@@ -179,11 +171,7 @@ fn shutdown_stops_other_threads() {
         .arg(env.workspace.join("library/std/src/lib.nabi"))
         .arg("--nabir")
         .arg(&env.nabir)
-        .args(
-            std::env::var("NABI_TEST_OPT")
-                .ok()
-                .filter(|o| !o.is_empty()),
-        )
+        .args(crate::common::opt_flags())
         .arg("-o")
         .arg(&exe)
         .output()

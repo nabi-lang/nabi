@@ -246,14 +246,18 @@ pub fn scratch_root(workspace: &Path) -> PathBuf {
 }
 
 /// Scratch-directory suffix, so runs at different `NABI_TEST_OPT` levels
-/// don't share build outputs.
+/// don't share build outputs: the flags joined without blanks (`-O2-g`).
 pub fn opt_suffix() -> String {
-    env::var("NABI_TEST_OPT").unwrap_or_default()
+    opt_flags().concat()
 }
 
 /// `NABI_TEST_OPT`'s flags (`-O2 -g`: two).
 pub fn opt_flags() -> Vec<String> {
-    opt_suffix().split_whitespace().map(str::to_owned).collect()
+    env::var("NABI_TEST_OPT")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `opt_flags()` for the case `source`: without the level when its
@@ -272,7 +276,9 @@ fn case_opt_flags(source: &str) -> Vec<String> {
 
 /// Built above `-O0` (`NABI_TEST_OPT`).
 pub fn optimized() -> bool {
-    !matches!(opt_suffix().as_str(), "" | "-O0")
+    opt_flags()
+        .iter()
+        .any(|a| (a.starts_with("-O") && a != "-O0") || a == "--release")
 }
 
 /// What a case's time limit covers.
