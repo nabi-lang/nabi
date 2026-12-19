@@ -120,7 +120,7 @@
 //!     `clang --target=<the target's C triple>`), e.g. with `-isystem`
 //!     for a cross sysroot's headers.
 //!   - `NABI_TEST_PREBUILT=1` - `libnabir.a` (and for `nabi`'s tests nabic)
-//!     is built already, so no test runs `cargo build`: under nextest,
+//!     is built already (in nabic's profile), so no test runs `cargo build`: under nextest,
 //!     one process per test, a concurrent build relinks the archive
 //!     while another test links against it.
 //!   - `NABI_TEST_CASE_TIMEOUT=<seconds>` - the limit of every build and
@@ -204,13 +204,21 @@ pub fn setup() -> Env {
     // race on the archive file.
     #[allow(clippy::items_after_statements)]
     static BUILT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // The profile nabic was built in (`debug`, `release`, ...): a nabic run
+    // without `--nabir` takes the archive beside itself.
+    let profile = Path::new(NABIC)
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|p| p.to_str())
+        .unwrap_or("debug");
     let ok = *BUILT.get_or_init(|| {
         if env::var_os("NABI_TEST_PREBUILT").is_some() {
             return true;
         }
         let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         Command::new(cargo)
-            .args(["build", "-p", "nabir"])
+            .args(["build", "-p", "nabir", "--profile"])
+            .arg(if profile == "debug" { "dev" } else { profile })
             .args(rust_target().map(|t| format!("--target={t}")))
             .current_dir(&workspace)
             .status()
@@ -222,7 +230,7 @@ pub fn setup() -> Env {
         env::var_os("CARGO_TARGET_DIR").map_or_else(|| workspace.join("target"), PathBuf::from);
     let nabir = target
         .join(rust_target().unwrap_or_default())
-        .join("debug")
+        .join(profile)
         .join(spec().runtime_lib());
     assert!(
         nabir.exists(),
