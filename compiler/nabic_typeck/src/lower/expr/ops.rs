@@ -1712,6 +1712,13 @@ pub(crate) fn generic_op_by_rhs<'e>(
                     })
                     .collect();
                 if !open.is_empty() {
+                    // `impl<const N: usize> Div<D<N>> for f64` is not one
+                    // for a `Q<f64, 0>` operand: `N` must not bind to `f64`.
+                    let mut mcx = LowerCtx::new(ctx.env, &subst, None, ctx.here());
+                    mcx.current_module.clone_from(&gi.module);
+                    if mcx.other_template(arg, &crate::lower::infer::resolve(ctx, &rhs.ty)) {
+                        continue;
+                    }
                     unify_param_ty_with(arg, &rhs.ty, &open, &mut subst, ctx);
                 }
                 let mut rcx = LowerCtx::new(ctx.env, &subst, None, ctx.here());

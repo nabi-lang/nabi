@@ -1,0 +1,40 @@
+// expect-exit: 0
+// expect-stdout:
+// 0.5
+// -1
+// 4
+// 0.25 2
+
+// A scalar-left impl on another generic type does not apply: `f64 / Q<f64, 1>`
+// skips `impl<const N: usize> Div<D<N>> for f64` instead of binding `N = f64`.
+pub struct Q<V, const L: i32> { v: V; }
+impl<const L: i32> ops::Div<Q<f64, L>> for f64 {
+    type Output = Q<f64, { -L }>;
+    fn div(self, rhs: Q<f64, L>) -> Q<f64, { -L }> { Q { v: self / rhs.v } }
+}
+impl<const L: i32> ops::Mul<Q<f64, L>> for f64 {
+    type Output = Q<f64, L>;
+    fn mul(self, rhs: Q<f64, L>) -> Q<f64, L> { Q { v: self * rhs.v } }
+}
+
+pub struct D<const N: usize> { re: f64; du: [f64; N]; }
+impl<const N: usize> ops::Div<D<N>> for f64 {
+    type Output = D<N>;
+    fn div(self, rhs: D<N>) -> D<N> { D { re: self / rhs.re, du: rhs.du } }
+}
+impl<const N: usize> ops::Mul<D<N>> for f64 {
+    type Output = D<N>;
+    fn mul(self, rhs: D<N>) -> D<N> { D { re: self * rhs.re, du: rhs.du } }
+}
+
+fn level<const L: i32>(_q: Q<f64, L>) -> i32 { L }
+
+fn main() {
+    let q: Q<f64, 1> = Q { v: 4.0 };
+    let r = 2.0 / q;
+    println(r.v);
+    println(level(r));
+    println((1.0 * q).v);
+    let d: D<2> = D { re: 4.0, du: [1.0, 2.0] };
+    println(f"{(1.0 / d).re} {(0.5 * d).re}");
+}

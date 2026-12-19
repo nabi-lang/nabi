@@ -704,6 +704,27 @@ impl<'a> LowerCtx<'a> {
         ))
     }
 
+    /// Whether `t`, written in this context's module, is a generic type
+    /// other than `ty`'s (`Rev<I>` against `List<i32>`, `T<N>` against
+    /// `GcBuf<f64>`): binding its parameters from `ty`'s arguments would
+    /// instantiate a bogus type.
+    pub(crate) fn other_template(&self, t: &Ty, ty: &HirTy) -> bool {
+        let AstTyKind::Path(p) = &t.kind else {
+            return false;
+        };
+        let name = match ty {
+            HirTy::Struct(id) => self.struct_def(*id).name,
+            HirTy::Enum(id) => self.enum_def(*id).name,
+            HirTy::GcBuf(_) => resolve::GC_BUF.to_owned(),
+            _ => return false,
+        };
+        if p.segments.last().is_none_or(|s| s.generics.is_empty()) {
+            return false;
+        }
+        let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
+        self.canon_type(&segs).as_deref() != Some(enum_base_name(&name))
+    }
+
     /// The impl's type-parameter bindings when generic impl `gi` covers
     /// `ty`: `ty` matches its target and meets its bounds.
     pub(crate) fn generic_impl_subst(
@@ -768,23 +789,8 @@ impl<'a> LowerCtx<'a> {
         let mut rcx = LowerCtx::new(self.env, &subst, None, self.here());
         rcx.current_module.clone_from(&gi.module);
         rcx.set_bounds(&gi.generics, &gi.where_clause);
-        // Another generic struct's arguments (`List<i32>` against `Rev<I>`,
-        // `T<N>` against `GcBuf<f64>`) would instantiate a bogus struct.
-        if let AstTyKind::Path(p) = &gi.self_ty.kind {
-            let name = match ty {
-                HirTy::Struct(id) => Some(self.struct_def(*id).name),
-                HirTy::Enum(id) => Some(self.enum_def(*id).name),
-                HirTy::GcBuf(_) => Some(resolve::GC_BUF.to_owned()),
-                _ => None,
-            };
-            if let Some(name) =
-                name.filter(|_| p.segments.last().is_some_and(|s| !s.generics.is_empty()))
-            {
-                let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
-                if rcx.canon_type(&segs).as_deref() != Some(enum_base_name(&name)) {
-                    return Err(None);
-                }
-            }
+        if rcx.other_template(&gi.self_ty, ty) {
+            return Err(None);
         }
         let target = rcx.resolve_ast_ty(&gi.self_ty);
         // `impl<const N: usize> Tr for fn(L<N>) -> f64` takes a `fn` value
