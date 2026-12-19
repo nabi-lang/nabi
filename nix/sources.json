@@ -1,8 +1,8 @@
 {
-  "version": "0.2.4",
+  "version": "0.2.5",
   "archives": {
-    "aarch64-darwin": { "url": "https://github.com/nabi-lang/nabi/releases/download/v0.2.4/nabi-0.2.4-aarch64-apple-darwin.tar.xz", "sha256": "31a6fd39ded6370429c40bbe9c5cb175e4d16593a95fedefe6830441bb2739c0" },
-    "aarch64-linux": { "url": "https://github.com/nabi-lang/nabi/releases/download/v0.2.4/nabi-0.2.4-aarch64-unknown-linux-musl.tar.xz", "sha256": "12916f1909df53dcc7a5846ac0f8c74aad3cce2bc43497666ef034b1a04be5f3" },
-    "x86_64-linux": { "url": "https://github.com/nabi-lang/nabi/releases/download/v0.2.4/nabi-0.2.4-x86_64-unknown-linux-musl.tar.xz", "sha256": "6703d6551def73c1d5ea95f23b14faf31680d68b6cd342e04587627c74ab5912" }
+    "aarch64-darwin": { "url": "https://github.com/nabi-lang/nabi/releases/download/v0.2.5/nabi-0.2.5-aarch64-apple-darwin.tar.xz", "sha256": "f72d09b1a04285a7afca2a2bde8d2771bfb52c1e841aecf8bc8fc6aa5128986a" },
+    "aarch64-linux": { "url": "https://github.com/nabi-lang/nabi/releases/download/v0.2.5/nabi-0.2.5-aarch64-unknown-linux-musl.tar.xz", "sha256": "4df75b2adbd37008f5467271361a367890d06b942caa402db2d154356a79c76a" },
+    "x86_64-linux": { "url": "https://github.com/nabi-lang/nabi/releases/download/v0.2.5/nabi-0.2.5-x86_64-unknown-linux-musl.tar.xz", "sha256": "11d1b2774fd69b355a71e6288e34274342b29b3d362289f749b22bcc58b695a8" }
   }
 }
