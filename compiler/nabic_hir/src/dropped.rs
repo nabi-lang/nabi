@@ -40,6 +40,41 @@ pub fn cfg_preds(attrs: &[nabic_ast::Attribute]) -> Vec<AttrArg> {
         .collect()
 }
 
+/// The names `use` tree `t` binds: each leaf's alias or last segment
+/// (`a::{self}` binds `a`); globs and `as _` bind none.
+pub fn use_names(t: &nabic_ast::UseTree, out: &mut Vec<String>) {
+    use_names_in(t, None, out);
+}
+
+fn use_names_in(t: &nabic_ast::UseTree, parent: Option<&str>, out: &mut Vec<String>) {
+    let last = t.prefix.segments.last().map(|s| s.name.as_str());
+    match &t.kind {
+        nabic_ast::UseTreeKind::Simple(alias) => {
+            let bound = match (alias.as_deref(), last) {
+                (Some(a), _) => Some(a),
+                (None, Some("self")) => t
+                    .prefix
+                    .segments
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .map(|s| s.name.as_str())
+                    .or(parent),
+                (None, l) => l,
+            };
+            if let Some(n) = bound.filter(|n| *n != "_") {
+                out.push(n.to_owned());
+            }
+        }
+        nabic_ast::UseTreeKind::Group(children) => {
+            for c in children {
+                use_names_in(c, last.or(parent), out);
+            }
+        }
+        nabic_ast::UseTreeKind::Glob | nabic_ast::UseTreeKind::GlobRecursive => {}
+    }
+}
+
 /// What the `CFG_OFF_ATTR` markers among `items` (with their modules)
 /// say was dropped. A name another, kept item still declares (`mod sys`
 /// once per target) is left out: it exists, so no note names its cfg.
@@ -50,6 +85,8 @@ pub fn cfg_dropped<'a>(
     // (module, owner, name, is_mod) of each kept declaration.
     let mut kept: std::collections::HashSet<(&str, Option<String>, &str, bool)> =
         std::collections::HashSet::new();
+    // (module, name) of each kept `use`'s binding.
+    let mut kept_uses: std::collections::HashSet<(&str, String)> = std::collections::HashSet::new();
     for (module, item) in items {
         let impl_ty = match item {
             nabic_ast::Item::Impl(d) => Some(nabic_ast::print::print_ty(&d.self_ty)),
@@ -72,6 +109,13 @@ pub fn cfg_dropped<'a>(
             }
             nabic_ast::Item::Mod(m) => {
                 kept.insert((module, None, &m.name, true));
+            }
+            nabic_ast::Item::Use(u) => {
+                let mut names = Vec::new();
+                use_names(&u.tree, &mut names);
+                for n in names {
+                    kept_uses.insert((module, n));
+                }
             }
             other => {
                 if let Some(n) = other.name() {
@@ -110,12 +154,16 @@ pub fn cfg_dropped<'a>(
         }
     }
     out.retain(|d| {
-        !kept.contains(&(
+        let key = (
             d.module.as_str(),
             d.owner.clone(),
             d.name.as_str(),
             d.is_mod,
-        ))
+        );
+        let bound_by_use = !d.is_mod
+            && d.owner.is_none()
+            && kept_uses.contains(&(d.module.as_str(), d.name.clone()));
+        !kept.contains(&key) && !bound_by_use
     });
     out
 }
