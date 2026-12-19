@@ -22,6 +22,7 @@ mod lower;
 mod maps;
 mod module;
 mod obj;
+mod place;
 mod plugin;
 mod regalloc;
 mod relax;

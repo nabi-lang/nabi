@@ -1,0 +1,51 @@
+// run-env: NABI_BACKTRACE=1
+// skip-target: powerpc64le-unknown-linux-gnu riscv32imac-unknown-none-elf wasm32-wasip2 wasm32-wasip1-threads wasm32-unknown-unknown
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at *
+// expect-stderr: sum 24 at 5
+// expect-stderr: stack backtrace:
+// expect-stderr: 0: pick
+// expect-stderr: at *909_6_3_cold_block_backtrace.nabi:39
+// expect-stderr: 1: main
+// expect-stderr: at *909_6_3_cold_block_backtrace.nabi:50
+// expect-stderr: note: some details are omitted, run with `NABI_BACKTRACE=full` for a verbose backtrace.
+// expect-stdout:
+// 3.0 10
+// 13
+
+// Above -O0 the blocks of a loop's checks that fail, and its poll's
+// slow path, sit after the function's return: a panic from there still
+// names the line of its check and unwinds through the caller, and the
+// loop's values stay right across the polls.
+use core::simd::f32x4;
+
+#[inline(never)]
+fn dot(xs: List<f32>, n: usize) -> f32 {
+    let acc = f32x4::splat(0.0);
+    let i = 0;
+    while i + 4 <= n {
+        acc += f32x4::load(xs, i) * f32x4::load(xs, i);
+        i += 4;
+    }
+    acc.reduce_sum()
+}
+
+#[inline(never)]
+fn pick(xs: List<i64>, idx: List<usize>) -> i64 {
+    let s = 0;
+    for k in 0..idx.len() {
+        s += xs[idx[k]];
+        if s > 20 {
+            panic(f"sum {s} at {k}");
+        }
+    }
+    s
+}
+
+fn main() {
+    let fs: List<f32> = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let xs: List<i64> = [1, 2, 3, 4];
+    println(f"{dot(fs, 4):.1} {pick(xs, [0, 1, 2, 3])}");
+    println(f"{pick(xs, [3, 3, 3, 0])}");
+    println(f"{pick(xs, [3, 3, 3, 3, 3, 3])}");
+}

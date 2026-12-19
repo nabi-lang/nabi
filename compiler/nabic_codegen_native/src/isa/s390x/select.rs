@@ -45,6 +45,10 @@ impl Em<'_> {
                 }
                 let r = self.reg(*c, K::I8, false, self.x);
                 self.a.rre(Rre::Ltgr, self.x, r);
+                if self.opt && matches!(next, Some(Inst::Label(n)) if n == t) {
+                    self.jcc(NE ^ ALWAYS, *f);
+                    return;
+                }
                 self.jcc(NE, *t);
                 if !matches!(next, Some(Inst::Label(n)) if n == f) {
                     self.j(*f);

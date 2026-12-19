@@ -95,6 +95,10 @@ impl Em<'_> {
                     self.ld(EAX, *c, K::I8, false);
                     self.a.test(Sz::B, gr(EAX), Gpr(EAX));
                 }
+                if self.opt && matches!(next, Some(Inst::Label(n)) if n == t) {
+                    self.jcc(Cond::E, *f);
+                    return;
+                }
                 self.jcc(Cond::NE, *t);
                 if !matches!(next, Some(Inst::Label(n)) if n == f) {
                     self.jmp(*f);

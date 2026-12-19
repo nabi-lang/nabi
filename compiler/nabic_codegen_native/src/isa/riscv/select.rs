@@ -76,6 +76,10 @@ impl Em<'_> {
                     return;
                 }
                 let r = self.reg(*c, K::I8, false, T0);
+                if self.opt && matches!(next, Some(Inst::Label(n)) if n == t) {
+                    self.br(BEQ, r, ZERO, *f);
+                    return;
+                }
                 self.br(BNE, r, ZERO, *t);
                 if !matches!(next, Some(Inst::Label(n)) if n == f) {
                     self.j(*f);

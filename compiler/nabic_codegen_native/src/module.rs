@@ -494,6 +494,10 @@ pub fn compile(
         if let Some(d) = &mut f.debug {
             d.opt = f.track;
         }
+        // Not wasm32: it rebuilds structured control flow from the labels.
+        if opt && obj.wasm.is_none() {
+            crate::place::cold(f);
+        }
         emit(&mut obj, f);
         if let (Some(l), Some(r)) = (&mut lines, obj.fns.last().filter(|r| r.sym == f.sym)) {
             l.add(&obj.syms[f.sym as usize].name, r, &f.files, sources);
