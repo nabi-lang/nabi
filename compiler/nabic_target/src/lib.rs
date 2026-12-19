@@ -511,6 +511,19 @@ impl TargetSpec {
         format!("{}{}{sim}", self.c_target, self.deployment_target)
     }
 
+    /// The OS C code sees: `wasi` wherever wasi-libc is the C library,
+    /// `wasm32-unknown-unknown` included (it links wasip1's libc.a, which
+    /// `nabi.mjs` serves in the browser, and wasi-libc's headers stop
+    /// without `__wasi__`); else `os`.
+    #[must_use]
+    pub fn c_os(&self) -> &str {
+        if self.libc == Libc::WasiLibc {
+            "wasi"
+        } else {
+            &self.os
+        }
+    }
+
     /// A browser module: a wasm reactor (`_initialize`, then exports),
     /// not a command.
     #[must_use]

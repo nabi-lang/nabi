@@ -23,7 +23,7 @@ pub fn target_info(spec: &TargetSpec, triple: &str) -> Result<Target, String> {
     Target::new(&TargetInfo {
         triple,
         arch: &spec.arch,
-        os: &spec.os,
+        os: spec.c_os(),
         env: &spec.env,
         vendor: &spec.vendor,
         pointer_width: spec.pointer_width,

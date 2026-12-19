@@ -166,7 +166,7 @@ fn bind(a: &Args, header: &str, spec: &TargetSpec) -> (String, String) {
         info: nabicc_bindgen::TargetInfo {
             triple: &triple,
             arch: &spec.arch,
-            os: &spec.os,
+            os: spec.c_os(),
             env: &spec.env,
             vendor: &spec.vendor,
             pointer_width: spec.pointer_width,
