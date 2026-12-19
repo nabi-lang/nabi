@@ -989,6 +989,21 @@ fn android_predefines() {
     );
 }
 
+/// Every wasm32 target links wasi-libc, the browser's too, so its C sees
+/// `__wasi__`, which wasi-libc's headers need.
+#[test]
+fn wasm32_on_wasi_libc_is_wasi() {
+    for name in [
+        "wasm32-unknown-unknown",
+        "wasm32-wasip2",
+        "wasm32-wasip1-threads",
+    ] {
+        let spec = nabic_target::TargetSpec::resolve_any(Some(name)).unwrap();
+        let t = crate::unit::target_info(&spec, &spec.c_triple()).unwrap();
+        assert!(t.predefines().contains("#define __wasi__ 1"), "{name}");
+    }
+}
+
 /// gcc's and clang's armv7 triples name the armv7 target of their C
 /// library: a musl one is not taken for glibc.
 #[test]
