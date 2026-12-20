@@ -65,7 +65,7 @@ fn cross_targets_link_from_the_sysroot() {
         "fn main() -> i32 {\n    println(\"ok\");\n    0\n}\n",
     )
     .unwrap();
-    // Not built by default: no runtime, unless `targets/build.sh` made one.
+    // No runtime unless `targets/build.sh` made one.
     let s390x = "s390x-unknown-linux-gnu";
     let built = Path::new(NABIC)
         .parent()
@@ -1242,13 +1242,13 @@ fn in_progress_targets_need_the_opt_in() {
     let android = "nabic: error: target `aarch64-linux-android` (64-bit ARM Android devices) is in \
                    progress: it is not tested on real hardware yet and comes in a later release; \
                    for now build for the emulator with `--target x86_64-linux-android`";
-    let riscv = "nabic: error: target `riscv64gc-unknown-linux-gnu` (64-bit RISC-V Linux) is in \
-                 progress: it is not tested on real hardware yet and comes in a later release; no \
-                 supported target stands in for it yet";
+    let riscv = "nabic: error: target `riscv32imac-unknown-none-elf` (32-bit RISC-V bare metal) is \
+                 in progress: it is not tested on real hardware yet and comes in a later release; \
+                 no supported target stands in for it yet";
     for (t, want) in [
         ("aarch64-apple-ios", ios),
         ("aarch64-linux-android", android),
-        ("riscv64gc-unknown-linux-gnu", riscv),
+        ("riscv32imac-unknown-none-elf", riscv),
     ] {
         let out = nabic_supported(&dir, &["build", "h.nabi", "--target", t]);
         assert_exit(&out, 1);
@@ -1267,14 +1267,17 @@ fn in_progress_targets_need_the_opt_in() {
         .filter(|t| !nabic_target::in_progress(t))
         .collect();
     assert_eq!(names, supported);
-    assert!(!names.contains(&"s390x-unknown-linux-gnu"), "{list}");
+    assert!(!names.contains(&"riscv32imac-unknown-none-elf"), "{list}");
     assert!(names.contains(&"aarch64-apple-ios-sim"), "{list}");
-    for arm in [
+    for t in [
         "armv7-unknown-linux-gnueabihf",
         "armv7-unknown-linux-musleabihf",
+        "riscv64gc-unknown-linux-gnu",
+        "powerpc64le-unknown-linux-gnu",
+        "s390x-unknown-linux-gnu",
     ] {
-        assert!(names.contains(&arm), "{list}");
-        let out = nabic_supported(&dir, &["--print", "target-spec", "--target", arm]);
+        assert!(names.contains(&t), "{list}");
+        let out = nabic_supported(&dir, &["--print", "target-spec", "--target", t]);
         assert_exit(&out, 0);
     }
 }
@@ -1293,7 +1296,7 @@ fn in_progress_opt_in_builds_them() {
             "h.nabi",
             "--emit=obj",
             "--target",
-            "riscv64gc-unknown-linux-gnu",
+            "riscv32imac-unknown-none-elf",
             "-o",
             "h.o",
         ],
@@ -1302,4 +1305,29 @@ fn in_progress_opt_in_builds_them() {
     let o = fs::read(dir.join("h.o")).unwrap();
     // ELF, EM_RISCV.
     assert_eq!((&o[..4], [o[18], o[19]]), (&b"\x7fELF"[..], [243, 0]));
+}
+
+/// A build for a target tested under qemu only says so once, as a note;
+/// `-q` leaves it out.
+#[test]
+fn qemu_only_targets_note_it() {
+    let dir = scratch("qemu_only");
+    put(dir.join("h.nabi"), "fn main() {}\n").unwrap();
+    let t = "s390x-unknown-linux-gnu";
+    let args = ["build", "h.nabi", "--emit=obj", "--target", t, "-o", "h.o"];
+    let out = nabic_supported(&dir, &args);
+    assert_exit(&out, 0);
+    let err = text(&out.stderr);
+    let notes: Vec<&str> = err.lines().filter(|l| l.contains("qemu")).collect();
+    assert_eq!(
+        notes,
+        [
+            "        note: target `s390x-unknown-linux-gnu` (IBM Z Linux) is tested under qemu \
+          only, not yet on real hardware"
+        ],
+        "{err}"
+    );
+    let out = nabic_supported(&dir, &[&["-q"][..], &args].concat());
+    assert_exit(&out, 0);
+    assert_eq!(text(&out.stderr), "");
 }

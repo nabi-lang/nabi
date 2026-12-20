@@ -209,13 +209,40 @@ fn in_progress_targets_are_refused() {
         e.starts_with("target `x86_64-apple-darwin` (Intel Macs) is in progress"),
         "{e}"
     );
-    let e = TargetSpec::resolve(Some("s390x-unknown-linux-gnu")).unwrap_err();
+    let e = TargetSpec::resolve(Some("riscv32imac-unknown-none-elf")).unwrap_err();
     assert!(
         e.ends_with("; no supported target stands in for it yet"),
         "{e}"
     );
     assert!(crate::available().all(|t| !crate::in_progress(t)));
-    assert_eq!(crate::available().count(), 17);
+    assert_eq!(crate::available().count(), 20);
+}
+
+/// riscv64gc, powerpc64le and s390x are supported, tested under qemu
+/// only: `--target` takes them without the opt-in, and each has its note.
+#[test]
+fn qemu_only_targets_are_supported() {
+    for (t, what) in [
+        ("riscv64gc-unknown-linux-gnu", "64-bit RISC-V Linux"),
+        ("powerpc64le-unknown-linux-gnu", "64-bit POWER Linux"),
+        ("s390x-unknown-linux-gnu", "IBM Z Linux"),
+    ] {
+        assert!(!crate::in_progress(t), "{t}");
+        assert!(crate::available().any(|a| a == t), "{t}");
+        assert!(TargetSpec::resolve(Some(t)).is_ok(), "{t}");
+        assert_eq!(
+            crate::qemu_only(t).as_deref(),
+            Some(
+                format!(
+                    "target `{t}` ({what}) is tested under qemu only, not yet on real hardware"
+                )
+                .as_str()
+            )
+        );
+    }
+    for t in ["x86_64-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf"] {
+        assert!(crate::qemu_only(t).is_none(), "{t}");
+    }
 }
 
 /// The armv7 targets are supported: `--target` takes them without the

@@ -194,10 +194,12 @@ and `filter`). Each job runs the `integration::` and `differential::` corpora un
 - `qemu` (linux-x64), per target, level (`-O0`, `-O2`) and shard (2): `i686-unknown-linux-gnu` natively with
   the 32-bit loader (`libc6-i386`); `armv7-unknown-linux-gnueabihf`, `riscv64gc-unknown-linux-gnu`,
   `powerpc64le-unknown-linux-gnu` and `s390x-unknown-linux-gnu` under qemu-user (`NABI_TEST_RUNNER=qemu-<arch>
-  -L /usr/<triple>`, binfmt for the programs a case starts). riscv64gc, powerpc64le and s390x are in progress,
-  not supported: the job sets `NABI_IN_PROGRESS_TARGETS=1`, the maintainers' switch that lets `--target` take
-  them. armv7 is supported: before a release its corpora, and those of `armv7-unknown-linux-musleabihf`, also
-  run natively on an arm64 machine whose CPU runs AArch32 code (Neoverse N1), with no runner.
+  -L /usr/<triple>`, binfmt for the programs a case starts). All five are supported. riscv64gc, powerpc64le and
+  s390x are tested here and nowhere else: under qemu only, not yet on real hardware (nabic notes it on a build
+  for them, `nabic_target::qemu_only`). The lane stays nightly, not in pull requests or the merge queue: each
+  target takes four jobs (two levels, two shards), each with a five-hour limit. armv7 also runs natively
+  before a release: its corpora, and those of `armv7-unknown-linux-musleabihf`, on an arm64 machine whose CPU
+  runs AArch32 code (Neoverse N1), with no runner.
 - `i686-windows` (windows-2022), per level and shard (2): `i686-pc-windows-msvc` natively (WOW64) at `-O0`,
   `-O2` and `-O2 -g`.
 - `freebsd` (linux-x64): `x86_64-unknown-freebsd` at `-O2` in a FreeBSD 14.4 VM under KVM
