@@ -70,11 +70,9 @@ fn main() throws {
     let period: Time = tu * (ups[ups.len() - 1] - ups[0]) / (ups.len() - 1) as f64;
 
     // Kepler's third law from the initial state alone: vis-viva for a,
-    // then T = 2π sqrt(a³/mu). The plain numbers stay right of the
-    // quantities: a number on the left fails to build beside autodiff,
-    // as in the playground.
+    // then T = 2π sqrt(a³/mu).
     let a: Length = PERIGEE / (2.0 - (PERIGEE * speed.squared() / mu).value);
-    let third_law: Time = √(a.powi::<3>() / mu) * (2.0 * f64::PI);
+    let third_law: Time = 2.0 * f64::PI * √(a.powi::<3>() / mu);
 
     let far: Length = lu * mean_radius(sol.y_events[1]);
     let near: Length = lu * mean_radius(sol.y_events[2]);
