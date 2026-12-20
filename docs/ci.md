@@ -13,7 +13,7 @@ is `Test corpus (linux-x64, -O0, 1/4)`, `cross` is `Test corpus (linux-x64, x86_
 | Event | Hosts | Jobs |
 |---|---|---|
 | pull request | linux-x64, windows-x64 | `check`, `test`, `corpus` at `-O0` |
-| merge queue (`merge_group`), push to `main` | linux-x64, linux-arm64, macos-arm64, windows-x64 | `check`, `test`, `corpus` at `-O0` |
+| merge queue (`merge_group`), push to `main` | linux-x64, linux-arm64, macos-arm64, windows-x64, windows-arm64 | `check`, `test`, `corpus` at `-O0` |
 | nightly (`schedule`, 21:00 UTC), manual run | every host | `check`, `test`, `corpus` at `-O0` and `-O2`, `cross-link`, `cross`, `bindgen`, `dist` |
 
 A push to `main` that the merge queue already passed runs `lint` only.
@@ -21,7 +21,7 @@ A push to `main` that the merge queue already passed runs `lint` only.
 A manual run (`workflow_dispatch`) takes `hosts` (all, or some of `linux-x64 linux-arm64 macos-arm64
 windows-x64 windows-arm64`), `jobs` (all, or some of `gate cross bindgen dist`; `none`: plan only) and `filter`
 (`NABI_TEST_FILTER`: the integration cases to run; the differential suites always run). Hosts: `ubuntu-24.04` x86_64, `ubuntu-24.04-arm` aarch64, `macos-26`
-arm64, `windows-2022` x86_64, `windows-11-arm` aarch64 (nightly and manual runs only). Intel macOS is not a target.
+arm64, `windows-2022` x86_64, `windows-11-arm` aarch64. Intel macOS is not a target.
 
 ## Jobs
 
