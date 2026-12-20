@@ -210,13 +210,14 @@ if [ "$(uname -s)" = Linux ] && [ -z "$static" ]; then
     [ -z "$v" ] || bad="$bad${f#"$stage"/}: $(echo $v)\n"
   done
   # Runtime $1's undefined symbols as the stubs in $2 bind them (`@?`:
-  # they have none), but the linker's and ld.so's.
+  # they have none), but the linker's and ld.so's (`.TOC.`: ppc64's
+  # TOC base, which the linker defines).
   rt_check() {
     v=$({
       readelf --dyn-syms --wide "$2/libc.so" "$2/libm.so" |
         awk '$8 ~ /@@/ { split($8, s, "@@"); print "D", s[1], s[2] }'
       "$tools/llvm-nm" -P --defined-only "$2/libc_nonshared.a" | awk 'NF > 2 { print "D", $1, "GLIBC_2.0" }'
-      "$tools/llvm-nm" -P "$1" | awk '$2 == "U" && $1 !~ /^(_GLOBAL_OFFSET_TABLE_|_DYNAMIC|_+tls_get_addr)$/ { print "U", $1 }'
+      "$tools/llvm-nm" -P "$1" | awk '$2 == "U" && $1 !~ /^(_GLOBAL_OFFSET_TABLE_|_DYNAMIC|_+tls_get_addr|\.TOC\.)$/ { print "U", $1 }'
     } | awk '$1 == "D" { v[$2] = $3; next } { print $2 "@" ($2 in v ? v[$2] : "?") }' | newer)
     [ -z "$v" ] || bad="$bad${1#"$stage"/}: $(echo $v)\n"
   }

@@ -13,7 +13,7 @@ mod builtin;
 #[cfg(test)]
 mod tests;
 
-pub use builtin::{BUILTIN, IN_PROGRESS_VAR, available, in_progress, in_progress_on};
+pub use builtin::{BUILTIN, IN_PROGRESS_VAR, available, in_progress, in_progress_on, qemu_only};
 
 use nabic_nabion::{Decoder, Kind, Value};
 use std::path::Path;

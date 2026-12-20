@@ -6,10 +6,9 @@
 #
 # Default: every shipped target the host can build (Apple ones only on
 # macOS, and not the host's: its runtime is lib/libnabir.a). The targets
-# in progress (riscv64gc, powerpc64le, s390x, riscv32imac,
-# aarch64-linux-android, aarch64-apple-ios, x86_64-apple-darwin) are not
-# shipped: name them to build their files, and build with
-# NABI_IN_PROGRESS_TARGETS=1.
+# in progress (riscv32imac, aarch64-linux-android, aarch64-apple-ios,
+# x86_64-apple-darwin) are not shipped: name them to build their files,
+# and build with NABI_IN_PROGRESS_TARGETS=1.
 #
 # Per target:
 #   libnabir.a (Windows: nabir.lib)  the runtime, localized by
@@ -52,6 +51,7 @@ TARGETS="aarch64-apple-darwin aarch64-apple-ios-sim x86_64-unknown-linux-gnu
 aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 x86_64-pc-windows-msvc aarch64-pc-windows-msvc i686-unknown-linux-gnu
 i686-pc-windows-msvc armv7-unknown-linux-gnueabihf armv7-unknown-linux-musleabihf
+riscv64gc-unknown-linux-gnu powerpc64le-unknown-linux-gnu s390x-unknown-linux-gnu
 wasm32-wasip2 wasm32-wasip1-threads wasm32-unknown-unknown x86_64-linux-android
 x86_64-unknown-freebsd"
 GLIBC=2.36-9+deb12u14

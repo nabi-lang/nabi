@@ -418,6 +418,11 @@ pub fn with_defaults(mut a: Args) -> Args {
                 term::label(Stream::Stderr, Role::Warning)
             );
         }
+        if !a.quiet
+            && let Some(n) = nabic_target::qemu_only(&t.name)
+        {
+            term::note(&n);
+        }
     }
     a
 }

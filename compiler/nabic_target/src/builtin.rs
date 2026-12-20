@@ -50,21 +50,6 @@ const IN_PROGRESS: &[(&str, &str, &str)] = &[
         "for now build for the emulator with `--target x86_64-linux-android`",
     ),
     (
-        "riscv64gc-unknown-linux-gnu",
-        "64-bit RISC-V Linux",
-        "no supported target stands in for it yet",
-    ),
-    (
-        "powerpc64le-unknown-linux-gnu",
-        "64-bit POWER Linux",
-        "no supported target stands in for it yet",
-    ),
-    (
-        "s390x-unknown-linux-gnu",
-        "IBM Z Linux",
-        "no supported target stands in for it yet",
-    ),
-    (
         "riscv32imac-unknown-none-elf",
         "32-bit RISC-V bare metal",
         "no supported target stands in for it yet",
@@ -105,6 +90,23 @@ fn refusal(name: &str) -> Option<String> {
     Some(format!(
         "target `{name}` ({what}) is in progress: it is not tested on real hardware yet \
          and comes in a later release; {now}"
+    ))
+}
+
+/// Supported targets tested under qemu only, not yet on real hardware:
+/// the name and what it is.
+const QEMU_ONLY: &[(&str, &str)] = &[
+    ("riscv64gc-unknown-linux-gnu", "64-bit RISC-V Linux"),
+    ("powerpc64le-unknown-linux-gnu", "64-bit POWER Linux"),
+    ("s390x-unknown-linux-gnu", "IBM Z Linux"),
+];
+
+/// The note for `name`, a supported target tested under qemu only.
+#[must_use]
+pub fn qemu_only(name: &str) -> Option<String> {
+    let &(_, what) = QEMU_ONLY.iter().find(|(n, _)| *n == name)?;
+    Some(format!(
+        "target `{name}` ({what}) is tested under qemu only, not yet on real hardware"
     ))
 }
 

@@ -38,6 +38,8 @@ the README's "Building from source" shows.
 The targets in progress (the spec's 0.6.2) stay in the code but `--target`
 refuses them. To build or test one, set `NABI_IN_PROGRESS_TARGETS=1`; the
 test harness sets it on its own for a `NABI_TEST_TARGET` in progress.
+riscv64gc, powerpc64le and s390x Linux are supported but tested under qemu
+only (nightly.yml's `qemu`); a run on real hardware is welcome.
 
 ## Checks
 

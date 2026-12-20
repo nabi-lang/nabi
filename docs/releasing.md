@@ -225,8 +225,8 @@ exception, since their runtime is made with Apple's linker:
 
 | Archive | Build targets it covers |
 |---|---|
-| `aarch64-apple-darwin` | all 17 |
-| the other seven | all but `aarch64-apple-darwin` and `aarch64-apple-ios-sim` (15) |
+| `aarch64-apple-darwin` | all 20 |
+| the other seven | all but `aarch64-apple-darwin` and `aarch64-apple-ios-sim` (18) |
 
 `targets/build.sh`'s `TARGETS` is what goes in: `scripts/check/targets.sh`
 fails when a build target is missing there, and `scripts/check/archive.sh`

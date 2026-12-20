@@ -97,8 +97,8 @@ jobs:
 
   # Linux targets no runner has, under qemu-user from linux-x64 (i686 runs
   # natively with the 32-bit loader). Sharded: emulation is slow.
-  # riscv64gc, powerpc64le and s390x are in progress: maintainer-only,
-  # built with NABI_IN_PROGRESS_TARGETS. armv7 (glibc and musl) also runs
+  # riscv64gc, powerpc64le and s390x run nowhere else: qemu is all their
+  # testing until real hardware. armv7 (glibc and musl) also runs
   # natively on a maintainer's AArch32-capable arm64 box before a release.
   qemu:
     needs: [plan]
@@ -126,7 +126,6 @@ jobs:
       NABI_TEST_OPT: ${{ matrix.opt != '-O0' && matrix.opt || '' }}
       NABI_TEST_SHARD: ${{ matrix.shard }}/2
       NABI_TEST_CASE_TIMEOUT: "1200"
-      NABI_IN_PROGRESS_TARGETS: "1"
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
