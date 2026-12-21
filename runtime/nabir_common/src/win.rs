@@ -791,6 +791,7 @@ unsafe extern "system" {
     pub fn GetOverlappedResult(h: HANDLE, ov: *mut OVERLAPPED, n: *mut DWORD, wait: BOOL) -> BOOL;
     pub fn CreateEventW(sa: *mut c_void, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
     pub fn SetEvent(h: HANDLE) -> BOOL;
+    pub fn ResetEvent(h: HANDLE) -> BOOL;
     pub fn CreateNamedPipeW(
         name: *const u16,
         open_mode: DWORD,
