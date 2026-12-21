@@ -129,6 +129,7 @@ pub(crate) fn candidates(f: &Func, regs: &Regs, ops: &Ops) -> (Vec<Cand>, Vec<bo
     for v in f.debug.iter().filter(|_| !f.track).flat_map(|d| &d.vars) {
         opaque[v.slot as usize] = true;
     }
+    let fused = regs.fused.map_or_else(Vec::new, |g| g(f));
     // A part a call or return moves through no register `Regs` names (an
     // x87 result) is reached in memory.
     let mut odd = |m: &Mem, loc: Loc, ret: bool| {
@@ -218,7 +219,7 @@ pub(crate) fn candidates(f: &Func, regs: &Regs, ops: &Ops) -> (Vec<Cand>, Vec<bo
                     || size <= regs.vec && matches!(size, 16 | 32));
             let int = !fk && matches!(size, 1 | 2 | 4 | 8) && size <= regs.word;
             let pair = regs.pairs && !fk && size == 2 * regs.word;
-            if fp || int || pair {
+            if (fp || int || pair) && !fused.contains(&(s, o)) {
                 out.push(((s, o), size, fp));
             } else {
                 full[s as usize] = false;
@@ -445,12 +446,14 @@ pub(crate) fn union(a: &Ranges, b: &Ranges) -> Ranges {
 }
 
 /// Each candidate's live ranges (an instruction's operands and results
-/// overlap), whether it lives across a call, and the integer registers
-/// `clobber` says the instructions of its ranges take.
+/// overlap, but a first operand dying where `reuse` says the result may
+/// take its register), whether it lives across a call, and the integer
+/// registers `clobber` says the instructions of its ranges take.
 pub(crate) fn ranges(
     f: &Func,
     lv: &Live,
     clobber: Option<&dyn Fn(&Inst) -> u64>,
+    reuse: Option<fn(&Inst) -> Option<Mem>>,
 ) -> (Vec<Ranges>, Vec<bool>, Vec<u64>) {
     let Live {
         cands,
@@ -504,9 +507,19 @@ pub(crate) fn ranges(
                     }
                 }
             }
+            // The first operand, when the result may take its register.
+            let first = reuse
+                .filter(|_| at > s)
+                .and_then(|r| r(&f.insts[at]))
+                .and_then(|m| match m {
+                    Mem::Frame(sl, o) => Some((sl, o)),
+                    Mem::Ind(..) => None,
+                });
             for &x in &uses[at] {
                 if open[x] == usize::MAX {
-                    open[x] = at;
+                    // Dead past here: its register is free for the result.
+                    let dies = first == Some(cands[x].0) && !defs[at].contains(&x);
+                    open[x] = if dies { at - 1 } else { at };
                     opened.push(x);
                 }
             }

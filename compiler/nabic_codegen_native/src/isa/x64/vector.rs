@@ -269,7 +269,16 @@ impl Em<'_> {
                         let op = if v.w == 8 { Sse::Sqrtpd } else { Sse::Sqrtps };
                         self.xop(op, d, a);
                     }
-                    VUn::Abs => unreachable!("no lane magnitudes here"),
+                    VUn::Abs => {
+                        // Of the bytes widened for a dot product: the
+                        // greater of `a` and `0 - a`.
+                        debug_assert_eq!(v.w, 2);
+                        let t = SCRATCH;
+                        self.xop(Sse::Pxor, t, t);
+                        self.xop(Sse::Psubw, t, a);
+                        self.xop(Sse::Pmaxsw, t, a);
+                        self.movdqa(d, t);
+                    }
                     VUn::SignMask => match v.w {
                         1 => {
                             let t = if d == a { SCRATCH } else { d };
@@ -298,7 +307,14 @@ impl Em<'_> {
                 self.movdqa(d, a);
                 self.a.pshift(pshift(op, v.w), Xmm(d), n);
             }
-            VOp::Dot { .. } => unreachable!("no dot products here"),
+            VOp::Dot { acc, a, b, .. } => {
+                // The products of each pair of 2-byte lanes summed into a
+                // 4-byte one; the bytes were widened as they were signed.
+                let t = SCRATCH;
+                self.movdqa(t, x(a));
+                self.xop(Sse::Pmaddwd, t, x(b));
+                self.xop(Sse::Paddd, x(acc), t);
+            }
             VOp::Fma { dst, a, b, c } => {
                 // vfmadd231 adds into its destination: a copy of `c`.
                 let op = if v.w == 8 {
@@ -585,6 +601,16 @@ impl Em<'_> {
 
     /// `d = a op b`, `t` a scratch register.
     fn vbin(&mut self, w: u32, op: VBin, d: u32, a: u32, b: u32, t: u32) {
+        if w == 4 && op == VBin::Mul && self.obj.sse41 {
+            // pmulld, commutative.
+            let (x, y) = if d == b { (b, a) } else { (a, b) };
+            self.movdqa(d, x);
+            self.a.sse38(Avx::Pmulld, Xmm(d), Xmm(y));
+            return;
+        }
+        if w == 4 && matches!(op, VBin::Mul | VBin::MulHiU) {
+            return self.mul32(d, a, b, t, op == VBin::MulHiU);
+        }
         let pd = w == 8;
         let fp = |ps, pd_| if pd { pd_ } else { ps };
         let i = wi(w);
@@ -655,6 +681,66 @@ impl Em<'_> {
             self.movdqa(d, a);
             emit(self, d, b);
         }
+    }
+}
+
+impl Em<'_> {
+    /// `d` = the low (`hi`: high) halves of the unsigned products of the
+    /// 4-byte lanes of `a` and `b`, `t` scratch: `pmuludq` of the even
+    /// lanes and of the odd ones moved down, the halves picked and
+    /// interleaved. `d` may be `a` or `b`; then the other is turned and
+    /// turned back in place for the odd lanes.
+    fn mul32(&mut self, d: u32, a: u32, b: u32, t: u32, hi: bool) {
+        // [x1 x1 x3 x3]; [x1 x0 x3 x2]; the low (high) dwords of each
+        // 8-byte product to the bottom.
+        const ODD: u8 = 0xf5;
+        const SWAP: u8 = 0xb1;
+        let (a, b) = if d == b { (b, a) } else { (a, b) };
+        let pick = if hi { 0x0d } else { 0x08 };
+        self.a.sse_ri(Sse::Pshufd, Xmm(t), Xmm(a), ODD);
+        if d == a && a == b {
+            self.xop(Sse::Pmuludq, t, t);
+            self.xop(Sse::Pmuludq, d, d);
+        } else if d == a {
+            self.xop(Sse::Pmuludq, d, b);
+            self.a.sse_ri(Sse::Pshufd, Xmm(b), Xmm(b), SWAP);
+            self.xop(Sse::Pmuludq, t, b);
+            self.a.sse_ri(Sse::Pshufd, Xmm(b), Xmm(b), SWAP);
+        } else {
+            self.a.sse_ri(Sse::Pshufd, Xmm(d), Xmm(b), ODD);
+            self.xop(Sse::Pmuludq, t, d);
+            self.movdqa(d, a);
+            self.xop(Sse::Pmuludq, d, b);
+        }
+        self.a.sse_ri(Sse::Pshufd, Xmm(d), Xmm(d), pick);
+        self.a.sse_ri(Sse::Pshufd, Xmm(t), Xmm(t), pick);
+        self.xop(Sse::Punpckldq, d, t);
+    }
+
+    /// `mul32` in AVX2 (`signed`: of signed lanes, `vpmuldq`), by
+    /// 128-bit halves as the shuffles work.
+    fn avx_mul32(&mut self, d: Xmm, a: Xmm, b: Xmm, hi: bool, signed: bool) {
+        let (a, b) = if d == b { (b, a) } else { (a, b) };
+        let t = Xmm(SCRATCH);
+        let mul = if signed { Avx::Pmuldq } else { Avx::Pmuludq };
+        let pick = if hi { 0x0d } else { 0x08 };
+        self.a.vex_ri(Avx::Pshufd, true, t, a, 0xf5);
+        if d == a && a == b {
+            self.a.vex_rrr(mul, true, t, t, t);
+            self.a.vex_rrr(mul, true, d, d, d);
+        } else if d == a {
+            self.a.vex_rrr(mul, true, d, a, b);
+            self.a.vex_ri(Avx::Pshufd, true, b, b, 0xb1);
+            self.a.vex_rrr(mul, true, t, t, b);
+            self.a.vex_ri(Avx::Pshufd, true, b, b, 0xb1);
+        } else {
+            self.a.vex_ri(Avx::Pshufd, true, d, b, 0xf5);
+            self.a.vex_rrr(mul, true, t, t, d);
+            self.a.vex_rrr(mul, true, d, a, b);
+        }
+        self.a.vex_ri(Avx::Pshufd, true, d, d, pick);
+        self.a.vex_ri(Avx::Pshufd, true, t, t, pick);
+        self.a.vex_rrr(Avx::Punpckldq, true, d, d, t);
     }
 }
 
@@ -781,7 +867,7 @@ impl Em<'_> {
                         let op = if w8 { Avx::Sqrtpd } else { Avx::Sqrtps };
                         self.a.vex_rr(op, true, d, a, false);
                     }
-                    VUn::Abs => unreachable!("no lane magnitudes here"),
+                    VUn::Abs => self.a.vex_rr(Avx::Pabsw, true, d, a, false),
                     VUn::SignMask => match v.w {
                         2 | 4 => {
                             let op = if v.w == 2 {
@@ -804,7 +890,11 @@ impl Em<'_> {
             VOp::Shift { op, dst, a, n } => {
                 self.a.vex_shift(pshift(op, v.w), true, x(dst), x(a), n);
             }
-            VOp::Dot { .. } => unreachable!("no dot products here"),
+            VOp::Dot { acc, a, b, .. } => {
+                let t = Xmm(SCRATCH);
+                self.a.vex_rrr(Avx::Pmaddwd, true, t, x(a), x(b));
+                self.a.vex_rrr(Avx::Paddd, true, x(acc), x(acc), t);
+            }
             VOp::Fma { dst, a, b, c } => {
                 let op = if w8 {
                     Avx::Vfmadd231pd
@@ -876,6 +966,9 @@ impl Em<'_> {
             VBin::FDiv => fp(Avx::Divps, Avx::Divpd),
             VBin::FMin => fp(Avx::Minps, Avx::Minpd),
             VBin::FMax => fp(Avx::Maxps, Avx::Maxpd),
+            VBin::MulHiS | VBin::MulHiU if w == 4 => {
+                return self.avx_mul32(d, a, b, true, op == VBin::MulHiS);
+            }
             VBin::MulHiS => Avx::Pmulhw,
             VBin::MulHiU => Avx::Pmulhuw,
             VBin::FEq | VBin::FNe | VBin::FLt | VBin::FLe => {

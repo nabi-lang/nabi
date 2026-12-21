@@ -119,6 +119,12 @@ impl Em<'_> {
                 }
             },
             Inst::Copy { dst, src, size } => {
+                if self.opt
+                    && let Some(e) = ext_load(i, next, &self.waits)
+                {
+                    self.folded = Some(e);
+                    return;
+                }
                 if let Some(k) = scalar(*size) {
                     // One scalar's bytes: a move.
                     let f = if k == K::I64 { K::F64 } else { K::F32 };
@@ -246,11 +252,12 @@ impl Em<'_> {
                     (Bin::Add | Bin::Sub, V::I(i)) => Some(*i as i32),
                     _ => None,
                 };
-                let ra = self.reg(*a, *k, *signed, &[]);
+                // 32-bit operations read only the low halves: unextended.
+                let ra = self.reg(*a, *k, false, &[]);
                 let rb = match imm {
                     Some(_) => None,
                     None if b == a => Some(ra),
-                    None => Some(self.reg(*b, *k, *signed, &[ra])),
+                    None => Some(self.reg(*b, *k, false, &[ra])),
                 };
                 let rd = self
                     .dst_r(*dst)
@@ -287,7 +294,14 @@ impl Em<'_> {
                     (K::I32, Bin::Add | Bin::Sub, V::I(i)) => Some(*i as i32),
                     _ => None,
                 };
-                if imm.is_none() {
+                // `mul` reads its other operand where it is.
+                let umul = *op == Bin::Mul && !*signed && matches!(k, K::I64 | K::I32);
+                let rb = if umul {
+                    self.reg(*b, *k, false, &[RAX, RDX])
+                } else {
+                    RCX
+                };
+                if imm.is_none() && !umul {
                     self.load(RCX, *b, *k, *signed);
                 }
                 self.load(RAX, *a, *k, *signed);
@@ -304,8 +318,8 @@ impl Em<'_> {
                             }
                             Bin::Add | Bin::Sub => self.alu(alu(*op), w, RAX, RCX),
                             _ if *signed => self.a.imul(s, Gpr(RAX), Rm::r(RCX)),
-                            // mul rcx: rdx:rax; OF / CF when the high half is used.
-                            _ => self.a.un(enc::Un::Mul, s, Rm::r(RCX)),
+                            // mul rb: rdx:rax; OF / CF when the high half is used.
+                            _ => self.a.un(enc::Un::Mul, s, Rm::r(rb)),
                         }
                         let cc = match (op, signed) {
                             (_, true) | (Bin::Mul, false) => Cond::O,

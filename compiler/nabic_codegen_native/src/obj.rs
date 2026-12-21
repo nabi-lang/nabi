@@ -286,6 +286,8 @@ pub struct Obj {
     pub bmi: bool,
     /// x86-64 F16C: `f16` <-> `f32` conversions inline.
     pub f16c: bool,
+    /// x86-64 SSE4.1: `pmulld` in vector loops.
+    pub sse41: bool,
     /// arm64 LSE atomics (ARMv8.1 `ldadd`, `swp`, `cas`); without them
     /// read-modify-writes are `ldaxr` / `stlxr` loops.
     pub lse: bool,

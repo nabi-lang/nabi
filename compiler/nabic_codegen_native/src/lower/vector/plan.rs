@@ -339,12 +339,20 @@ impl FnLower<'_, '_> {
             })
             .collect();
         let w = lane_width(self, &body, &skipped, &carried)?;
-        // Products of bytes summed: lanes of bytes, `sdot` / `udot`.
+        // Products of bytes summed: lanes of bytes, `sdot` / `udot`; on
+        // `x86_64` bytes widened to 2-byte lanes, `pmaddwd`.
         let dot = w == 4
-            && isa == Isa::A64
-            && self.c.t.cpu_features().has("dotprod")
+            && match isa {
+                Isa::A64 => self.c.t.cpu_features().has("dotprod"),
+                Isa::X64 { .. } => true,
+                _ => false,
+            }
             && dot_shape(&body, &skipped, &reductions);
-        let w = if dot { 1 } else { w };
+        let w = match isa {
+            _ if !dot => w,
+            Isa::A64 => 1,
+            _ => 2,
+        };
         let checks = self.c.overflow_checks;
         // Elements every lane may read: those an access in a block every
         // iteration runs reads, and those a bounds check the vector loop

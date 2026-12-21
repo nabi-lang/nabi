@@ -92,6 +92,7 @@ pub fn compile(
         obj.lzcnt = f.has("lzcnt");
         obj.bmi = f.has("bmi");
         obj.f16c = f.has("f16c");
+        obj.sse41 = f.has("sse4.1");
     }
     if t.arch == "aarch64" {
         let f = t.cpu_features();

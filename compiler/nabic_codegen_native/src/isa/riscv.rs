@@ -85,6 +85,8 @@ const REGS64: Regs = Regs {
     saved_pairs: false,
     saves_all: false,
     clobber: Some(clobber64),
+    fused: None,
+    reuse: None,
 };
 
 /// What `i`'s sequence takes of `a0`-`a5` on riscv64 (beyond the moves of
@@ -122,6 +124,8 @@ const REGS32: Regs = Regs {
     saved_pairs: false,
     saves_all: false,
     clobber: None,
+    fused: None,
+    reuse: None,
 };
 /// Stack probe interval.
 const PAGE: u32 = 4096;

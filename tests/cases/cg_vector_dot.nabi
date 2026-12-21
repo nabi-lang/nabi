@@ -1,8 +1,8 @@
 // Sums of products of bytes (`s += (a[i] as i32) * (b[i] as i32)`),
-// vectorized four products to a lane where the target has dot
-// products (arm64 `dotprod`, `-O2`): the scalar loop's sums for every
-// length from 0 to 33 and every start; a checked sum that would
-// overflow runs scalar again and panics at the element that overflows.
+// vectorized (`-O2`) four products to a lane with arm64 `dotprod`, two
+// with x86_64 `pmaddwd`: the scalar loop's sums for every length from
+// 0 to 33 and every start; a checked sum that would overflow runs
+// scalar again and panics at the element that overflows.
 // expect-exit: 101
 // expect-stderr: thread 'main' panicked at tests/cases/cg_vector_dot.nabi:17:9:
 // expect-stderr: attempt to add with overflow

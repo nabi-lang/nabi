@@ -85,6 +85,8 @@ pub enum Sse {
     Maxpd,
     Pmulhw,
     Pmulhuw,
+    Pmuludq,
+    Pmaddwd,
 }
 
 impl Sse {
@@ -170,6 +172,8 @@ impl Sse {
             Self::Maxpd => (P66, 0x5f, "maxpd", Ptr::X),
             Self::Pmulhw => (P66, 0xe5, "pmulhw", Ptr::X),
             Self::Pmulhuw => (P66, 0xe4, "pmulhuw", Ptr::X),
+            Self::Pmuludq => (P66, 0xf4, "pmuludq", Ptr::X),
+            Self::Pmaddwd => (P66, 0xf5, "pmaddwd", Ptr::X),
         }
     }
 }
@@ -323,6 +327,11 @@ pub enum Avx {
     Maxpd,
     Pmulhw,
     Pmulhuw,
+    Pmuludq,
+    Pmuldq,
+    Pmaddwd,
+    Punpckldq,
+    Pabsw,
     /// `dst += a * b`, rounded once (FMA).
     Vfmadd231ps,
     Vfmadd231pd,
@@ -423,6 +432,11 @@ impl Avx {
             Self::Maxpd => (P66, M0F, false, 0x5f, "vmaxpd"),
             Self::Pmulhw => (P66, M0F, false, 0xe5, "vpmulhw"),
             Self::Pmulhuw => (P66, M0F, false, 0xe4, "vpmulhuw"),
+            Self::Pmuludq => (P66, M0F, false, 0xf4, "vpmuludq"),
+            Self::Pmuldq => (P66, M38, false, 0x28, "vpmuldq"),
+            Self::Pmaddwd => (P66, M0F, false, 0xf5, "vpmaddwd"),
+            Self::Punpckldq => (P66, M0F, false, 0x62, "vpunpckldq"),
+            Self::Pabsw => (P66, M38, false, 0x1d, "vpabsw"),
             Self::Vfmadd231ps => (P66, M38, false, 0xb8, "vfmadd231ps"),
             Self::Vfmadd231pd => (P66, M38, true, 0xb8, "vfmadd231pd"),
             Self::Vfmadd231ss => (P66, M38, false, 0xb9, "vfmadd231ss"),
@@ -456,6 +470,23 @@ impl Asm {
         let at = self.pos();
         self.legacy(pre, false, false, &[0x0f, opc], dst.0, src.into());
         self.rec(at, mn, [Op::X(dst, false), xrm_op(src, ptr), Op::No]);
+    }
+
+    /// The legacy (SSE4.1) form of a `66 0F 38` VEX op: `op dst, src`
+    /// (`pmulld`).
+    pub fn sse38(&mut self, op: Avx, dst: Xmm, src: Xmm) {
+        let (pp, map, _, opc, mn) = op.enc();
+        debug_assert!(pp == P66 && map == M38);
+        let at = self.pos();
+        self.legacy(
+            Some(0x66),
+            false,
+            false,
+            &[0x0f, 0x38, opc],
+            dst.0,
+            Ea::R(src.0),
+        );
+        self.rec(at, &mn[1..], [Op::X(dst, false), Op::X(src, false), Op::No]);
     }
 
     /// `op m, src` (the store forms).

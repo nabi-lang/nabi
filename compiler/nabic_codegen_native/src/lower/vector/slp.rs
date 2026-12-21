@@ -226,6 +226,8 @@ impl<'f> Block<'_, 'f> {
                 });
                 if let (true, Some(v)) = (*op_ty == ty && same, vbin(*op, self.p, self.checks))
                     && self.isa.bin(v, self.w)
+                    // SSE2's 4-byte products take more than four `imul`.
+                    && !(v == VBin::Mul && self.w == 4 && matches!(self.isa, Isa::X64 { .. }))
                 {
                     let mark = (self.claim.len(), self.nodes.len());
                     let (ls, rs): (Vec<Operand>, Vec<Operand>) = defs

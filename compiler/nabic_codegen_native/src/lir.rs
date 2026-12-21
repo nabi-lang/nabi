@@ -875,7 +875,8 @@ pub enum VOp {
     },
     /// Each 4-byte lane of `acc` plus the products of the four byte
     /// lanes of `a` and `b` in it, `signed` or not (arm64 `sdot` /
-    /// `udot`, the loop's lanes bytes).
+    /// `udot`, the loop's lanes bytes); on `x86_64` of the two 2-byte
+    /// lanes, bytes widened to them (`pmaddwd`).
     Dot {
         acc: VReg,
         a: VReg,

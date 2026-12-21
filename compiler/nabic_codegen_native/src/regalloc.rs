@@ -91,7 +91,18 @@ pub struct Regs {
     /// The integer registers (bit `n`: register `n`) an instruction's
     /// sequence takes as scratch: no value lives in one where it runs.
     pub clobber: Option<fn(&Inst) -> u64>,
+    /// Temporaries the emitter folds into the instruction that reads
+    /// them (an index scaled by the add after it, a load the extension
+    /// after it reads in place): never written, they take no register.
+    pub fused: Option<Fused>,
+    /// The operand of an instruction whose register its result may take
+    /// where the operand dies there: the emitter reads it before it
+    /// writes the result (a two-address `mov rd, ra; op rd, rb`).
+    pub reuse: Option<fn(&Inst) -> Option<Mem>>,
 }
+
+/// `Regs::fused`: the `(slot, offset)` parts.
+pub type Fused = fn(&Func) -> Vec<(Slot, u32)>;
 
 /// Where an allocated part lives.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -816,6 +827,8 @@ mod tests {
         saved_pairs: false,
         saves_all: false,
         clobber: None,
+        fused: None,
+        reuse: None,
     };
 
     const fn int(n: u8) -> Part {
@@ -1002,6 +1015,8 @@ mod tests {
         saved_pairs: false,
         saves_all: false,
         clobber: None,
+        fused: None,
+        reuse: None,
     };
 
     /// On a 32-bit target an 8-byte integer a loop works on takes two
@@ -1411,7 +1426,7 @@ mod tests {
             ],
         );
         let lv = live(&f, &T);
-        let (rs, crosses, _) = ranges(&f, &lv, None);
+        let (rs, crosses, _) = ranges(&f, &lv, None, None);
         let at = |s: Slot| lv.cands.iter().position(|c| c.0 == (s, 0)).unwrap();
         assert_eq!(rs[at(0)], [(0, 1), (5, 7)]);
         assert_eq!(rs[at(1)], [(2, 4)]);
@@ -1419,6 +1434,41 @@ mod tests {
         let a = allocate(&f, &ONE);
         assert_eq!(a.get(m(0)).map(|r| r.reg), Some(9));
         assert_eq!(a.get(m(1)).map(|r| r.reg), Some(9));
+    }
+
+    /// A first operand dying where `Regs::reuse` names it ends before the
+    /// instruction: its result may take its register. One that lives on
+    /// still meets the result.
+    #[test]
+    fn result_takes_dying_first_operand() {
+        fn first(i: &Inst) -> Option<Mem> {
+            match *i {
+                Inst::Bin { a: V::M(m), .. } => Some(m),
+                _ => None,
+            }
+        }
+        let f = func(
+            4,
+            vec![
+                add(0, V::I(1), V::I(2)),
+                add(1, V::I(3), V::I(4)),
+                add(2, V::M(m(0)), V::M(m(1))),
+                add(3, V::M(m(1)), V::M(m(2))),
+                Inst::Ret {
+                    vals: vec![(int(0), V::M(m(3))), (int(1), V::M(m(1)))],
+                },
+            ],
+        );
+        let lv = live(&f, &T);
+        let at = |s: Slot| lv.cands.iter().position(|c| c.0 == (s, 0)).unwrap();
+        let (rs, ..) = ranges(&f, &lv, None, None);
+        assert_eq!(rs[at(0)], [(0, 2)]);
+        let (rs, ..) = ranges(&f, &lv, None, Some(first));
+        assert_eq!(rs[at(0)], [(0, 1)]);
+        assert_eq!(rs[at(1)], [(1, 4)]);
+        assert_eq!(rs[at(2)], [(2, 3)]);
+        assert!(!overlap(&rs[at(0)], &rs[at(2)]));
+        assert!(overlap(&rs[at(1)], &rs[at(3)]));
     }
 
     /// A hot loop over `x` (slot 1), then one over `v` (slot 0), which
@@ -1618,7 +1668,7 @@ mod tests {
         );
         f.gc_frame = Some((4, vec![3]));
         let lv = live(&f, &T);
-        let (rs, crosses, _) = ranges(&f, &lv, None);
+        let (rs, crosses, _) = ranges(&f, &lv, None, None);
         let at = |s: Slot| lv.cands.iter().position(|c| c.0 == (s, 0));
         assert!(at(3).is_none());
         let v = at(0).unwrap();
