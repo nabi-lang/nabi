@@ -519,6 +519,7 @@ unsafe extern "system" {
     pub fn FlsAlloc(callback: Option<unsafe extern "system" fn(*mut c_void)>) -> DWORD;
     pub fn FlsFree(index: DWORD) -> BOOL;
     pub fn FlsSetValue(index: DWORD, value: *mut c_void) -> BOOL;
+    pub fn FlsGetValue(index: DWORD) -> *mut c_void;
 
     pub fn VirtualAlloc(addr: *mut c_void, size: usize, kind: DWORD, protect: DWORD)
     -> *mut c_void;
@@ -791,6 +792,7 @@ unsafe extern "system" {
     pub fn GetOverlappedResult(h: HANDLE, ov: *mut OVERLAPPED, n: *mut DWORD, wait: BOOL) -> BOOL;
     pub fn CreateEventW(sa: *mut c_void, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
     pub fn SetEvent(h: HANDLE) -> BOOL;
+    pub fn ResetEvent(h: HANDLE) -> BOOL;
     pub fn CreateNamedPipeW(
         name: *const u16,
         open_mode: DWORD,
