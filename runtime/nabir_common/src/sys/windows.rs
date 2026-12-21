@@ -798,13 +798,13 @@ pub fn fill_wide(mut f: impl FnMut(*mut u16, DWORD) -> DWORD) -> Result<Wide, i3
 
 #[cfg(test)]
 mod tests {
-    extern crate std;
-
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
     use std::vec::Vec;
+
+    extern crate std;
 
     // The condvar alone would wake a 300 us wait after 1 to 2 ms.
     #[test]
