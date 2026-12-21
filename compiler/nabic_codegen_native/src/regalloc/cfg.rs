@@ -28,6 +28,61 @@ pub(crate) const SPLIT_MIN: u64 = 8 * UNIT;
 /// loop works on, not one read once on the way.
 pub const PAIR_MIN: u64 = 12 * UNIT;
 
+/// A function's dominator tree (`Cfg::doms`).
+pub(crate) struct Doms {
+    pub pred: Vec<Vec<usize>>,
+    /// Blocks reached from the entry, in postorder.
+    pub post: Vec<usize>,
+    /// By block: its place in `post`.
+    pub po: Vec<usize>,
+    /// By block: reached from the entry.
+    pub seen: Vec<bool>,
+    pub idom: Vec<usize>,
+}
+
+impl Doms {
+    /// Whether every path from the entry to `b` passes `h`.
+    pub fn dominates(&self, h: usize, mut b: usize) -> bool {
+        loop {
+            if b == h {
+                return true;
+            }
+            let up = self.idom[b];
+            if up == usize::MAX || up == b {
+                return false;
+            }
+            b = up;
+        }
+    }
+
+    /// Natural loops, merged by head: the blocks of each, by head.
+    pub fn loops(&self, succ: &[Vec<usize>]) -> HashMap<usize, Bits> {
+        let nb = succ.len();
+        let mut bodies: HashMap<usize, Bits> = HashMap::default();
+        for b in 0..nb {
+            if !self.seen[b] {
+                continue;
+            }
+            for &h in &succ[b] {
+                if !self.dominates(h, b) {
+                    continue;
+                }
+                let body = bodies.entry(h).or_insert_with(|| Bits::new(nb));
+                body.set(h);
+                let mut work = vec![b];
+                while let Some(x) = work.pop() {
+                    if body.has(x) {
+                        continue;
+                    }
+                    body.set(x);
+                    work.extend(self.pred[x].iter().copied().filter(|&p| self.seen[p]));
+                }
+            }
+        }
+        bodies
+    }
+}
+
 /// A function's blocks.
 pub struct Cfg {
     /// Block starts; a block ends where the next starts.
@@ -114,8 +169,9 @@ impl Cfg {
         out
     }
 
-    /// Each block's runs per run of the function.
-    pub(crate) fn block_freqs(&self, f: &Func) -> (Vec<f64>, Vec<(usize, Bits)>) {
+    /// Predecessors, postorder from the entry and immediate dominators
+    /// (Cooper, Harvey, Kennedy).
+    pub(crate) fn doms(&self) -> Doms {
         let nb = self.starts.len();
         let mut pred: Vec<Vec<usize>> = vec![Vec::new(); nb];
         for (b, ss) in self.succ.iter().enumerate() {
@@ -123,7 +179,6 @@ impl Cfg {
                 pred[s].push(b);
             }
         }
-        // Reverse postorder from the entry.
         let mut post = Vec::with_capacity(nb);
         let mut seen = vec![false; nb];
         let mut stack = vec![(0usize, 0usize)];
@@ -144,7 +199,6 @@ impl Cfg {
         for (n, &b) in post.iter().enumerate() {
             po[b] = n;
         }
-        // Immediate dominators (Cooper, Harvey, Kennedy).
         let none = usize::MAX;
         let mut idom = vec![none; nb];
         if nb > 0 {
@@ -180,37 +234,23 @@ impl Cfg {
                 }
             }
         }
-        let dominates = |h: usize, mut b: usize| loop {
-            if b == h {
-                return true;
-            }
-            if idom[b] == none || idom[b] == b {
-                return false;
-            }
-            b = idom[b];
-        };
-        // Natural loops, merged by header.
-        let mut bodies: HashMap<usize, Bits> = HashMap::default();
-        for b in 0..nb {
-            if !seen[b] {
-                continue;
-            }
-            for &h in &self.succ[b] {
-                if !dominates(h, b) {
-                    continue;
-                }
-                let body = bodies.entry(h).or_insert_with(|| Bits::new(nb));
-                body.set(h);
-                let mut work = vec![b];
-                while let Some(x) = work.pop() {
-                    if body.has(x) {
-                        continue;
-                    }
-                    body.set(x);
-                    work.extend(pred[x].iter().copied().filter(|&p| seen[p]));
-                }
-            }
+        Doms {
+            pred,
+            post,
+            po,
+            seen,
+            idom,
         }
+    }
+
+    /// Each block's runs per run of the function.
+    pub(crate) fn block_freqs(&self, f: &Func) -> (Vec<f64>, Vec<(usize, Bits)>) {
+        let nb = self.starts.len();
+        let none = usize::MAX;
+        let d = self.doms();
+        let (post, po) = (&d.post, &d.po);
+        // Natural loops, merged by header.
+        let mut bodies = d.loops(&self.succ);
         // Loops innermost first; each block's innermost loop.
         let mut heads: Vec<(Vec<usize>, usize)> = bodies
             .iter()

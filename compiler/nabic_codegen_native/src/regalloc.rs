@@ -435,24 +435,59 @@ fn forbidden(
     out
 }
 
-/// By label: the target of a jump from below it (a loop head), unless
-/// it starts a cold block.
+/// By label: the target of a jump up from a block in the same natural
+/// loop (the top of the loop as laid out), and the labels right before
+/// it; not a cold one, nor one only the cold tail jumps up to. A jump up
+/// out of every loop, as to a return placed above a loop's exit test, is
+/// no loop.
 #[must_use]
 pub fn loop_heads(f: &Func) -> Vec<bool> {
-    let mut at = vec![usize::MAX; f.labels as usize];
     let mut heads = vec![false; f.labels as usize];
+    // Most functions have no jump up at all.
+    let mut at = vec![usize::MAX; f.labels as usize];
+    let mut up = false;
+    let mut cut = f.insts.len();
     for (n, i) in f.insts.iter().enumerate() {
-        if let Inst::Label(l) = i {
+        match i {
             // Cold from here on: its jumps back are no loops.
-            if f.tail == Some(*l) {
+            Inst::Label(l) if f.tail == Some(*l) => {
+                cut = n;
                 break;
             }
-            at[*l as usize] = n;
+            Inst::Label(l) => at[*l as usize] = n,
+            _ => {
+                let (ls, k, _) = succs(i);
+                up |= ls[..k].iter().any(|l| at[*l as usize] < n);
+            }
         }
-        let (ls, k, _) = succs(i);
-        for l in &ls[..k] {
-            if at[*l as usize] < n {
-                heads[*l as usize] = true;
+    }
+    if !up {
+        return heads;
+    }
+    let cfg = Cfg::new(f);
+    let d = cfg.doms();
+    let loops = d.loops(&cfg.succ);
+    // Blocks are in layout order: `t <= b` is a jump up.
+    for (b, ss) in cfg.succ.iter().enumerate() {
+        if cfg.starts[b] >= cut {
+            break;
+        }
+        for &t in ss {
+            if t > b || !loops.values().any(|x| x.has(b) && x.has(t)) {
+                continue;
+            }
+            // Labels right before the target share its address: the
+            // padding goes before the first, so no jump to any of them
+            // runs it.
+            let s = cfg.starts[t];
+            let mut k = s;
+            while k > 0 && matches!(f.insts[k - 1], Inst::Label(_) | Inst::Line(..)) {
+                k -= 1;
+            }
+            for i in &f.insts[k..=s] {
+                if let Inst::Label(l) = i {
+                    heads[*l as usize] = true;
+                }
             }
         }
     }
@@ -1630,5 +1665,85 @@ mod tests {
         assert!(a.get(m(3)).is_none() && !a.gone(3));
         let (g, a) = prepare(&f, &T);
         assert!(a.get(m(3)).is_none() && !a.gone(3), "{:?}", g.insts);
+    }
+
+    /// A return placed above a loop's exit test is jumped up to but is
+    /// no loop's top: it is in no loop.
+    #[test]
+    fn return_above_exit_is_no_loop() {
+        let f = func(
+            2,
+            vec![
+                Inst::Jmp(2),
+                Inst::Label(1),
+                Inst::Ret { vals: Vec::new() },
+                Inst::Label(2),
+                lt(1, m(0)),
+                Inst::Br {
+                    c: V::M(m(1)),
+                    t: 3,
+                    f: 1,
+                },
+                Inst::Label(3),
+                add(0, V::M(m(0)), V::I(1)),
+                Inst::Jmp(2),
+            ],
+        );
+        assert_eq!(loop_heads(&f), vec![false, false, true, false]);
+    }
+
+    /// Labels right before a loop's top share its padding: it goes before
+    /// them all, so no jump to any of them runs it.
+    #[test]
+    fn labels_before_a_head_share_it() {
+        let f = func(
+            2,
+            vec![
+                Inst::Jmp(3),
+                Inst::Label(1),
+                Inst::Label(2),
+                add(0, V::M(m(0)), V::I(1)),
+                lt(1, m(0)),
+                Inst::Br {
+                    c: V::M(m(1)),
+                    t: 2,
+                    f: 3,
+                },
+                Inst::Label(3),
+                lt(1, m(0)),
+                Inst::Br {
+                    c: V::M(m(1)),
+                    t: 1,
+                    f: 0,
+                },
+                Inst::Label(0),
+                Inst::Ret { vals: Vec::new() },
+            ],
+        );
+        assert_eq!(loop_heads(&f), vec![false, true, true, false]);
+    }
+
+    /// A loop with its test last: the body the test jumps up to is its
+    /// top, not the test, which the body falls into each time round.
+    #[test]
+    fn test_last_pads_the_top() {
+        let f = func(
+            2,
+            vec![
+                Inst::Jmp(1),
+                Inst::Label(2),
+                add(0, V::M(m(0)), V::I(1)),
+                Inst::Label(1),
+                lt(1, m(0)),
+                Inst::Br {
+                    c: V::M(m(1)),
+                    t: 2,
+                    f: 3,
+                },
+                Inst::Label(3),
+                Inst::Ret { vals: Vec::new() },
+            ],
+        );
+        assert_eq!(loop_heads(&f), vec![false, false, true, false]);
     }
 }
