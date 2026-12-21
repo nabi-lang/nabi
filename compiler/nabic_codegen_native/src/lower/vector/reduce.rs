@@ -327,8 +327,9 @@ impl Builder<'_, '_, '_> {
     }
 
     /// `acc = acc + a * b` (a `p`), `a` `b` lanes of bytes widened
-    /// (`signed`): four products into each 4-byte lane; `checked`, with
-    /// the sum of the magnitudes as the partial sums' bound.
+    /// (`signed`): four products into each 4-byte lane (two, of bytes in
+    /// 2-byte lanes); `checked`, with the sum of the magnitudes as the
+    /// partial sums' bound.
     pub(crate) fn dot_acc(
         &mut self,
         acc: LocalId,

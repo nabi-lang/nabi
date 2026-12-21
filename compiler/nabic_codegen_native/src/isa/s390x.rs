@@ -103,6 +103,8 @@ const REGS: Regs = Regs {
     saved_pairs: false,
     saves_all: true,
     clobber: Some(clobber),
+    fused: None,
+    reuse: None,
 };
 
 /// What `i`'s sequence takes of the allocator's registers: an atomic

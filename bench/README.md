@@ -30,7 +30,7 @@ some of them (same algorithm, same output). Not run by CI.
 | `vecfsum`        | float sums with `-C float-reassoc`, `f64` and `f32`, a dot product and a sum of the positive elements: lanes summed apart | |
 | `vecfminmax`     | float min / max reductions (`min` / `max` and a test), `f64` and `f32`: vector reductions that leave NaNs and zeros to the scalar loop | |
 | `veccheckedmul`  | checked products, `i16` and `u32` by a constant, of two `i16` lists: vector multiplies testing each product's high half | |
-| `vecdot8`        | dot products of `i8` (checked `i32` sum) and `u8` (wrapping `u32`): byte lanes, four products to a lane with arm64 `dotprod` | |
+| `vecdot8`        | dot products of `i8` (checked `i32` sum) and `u8` (wrapping `u32`): byte lanes, four products to a lane with arm64 `dotprod`, two with x86_64 `pmaddwd` | |
 | `arrayindex`     | `Array` elements by index: `a[i]` of rank 1 and `a[i, j]` of rank 2, `usize` counters | |
 | `arrayiter`      | `Array` walks: `for x in a`, `sum`, `to_list`, `map`, `copy`, `==`, a transposed view | |
 | `arrayreduce`    | `Array` reductions: `sum`, `mean`, `var`, `min` / `max` / `argmax`, whole and along each axis, `cumsum` | |

@@ -101,6 +101,8 @@ const SYSV: Regs = Regs {
     saved_pairs: false,
     saves_all: false,
     clobber: None,
+    fused: Some(fused),
+    reuse: Some(reuse),
 };
 
 /// Windows x64: `rsi rdi` callee-saved too; `xmm6`..`xmm15` are
@@ -127,7 +129,84 @@ const WIN: Regs = Regs {
     saved_pairs: false,
     saves_all: false,
     clobber: None,
+    fused: Some(fused),
+    reuse: Some(reuse),
 };
+
+/// The temporaries `Em::inst` folds into the instruction after the one
+/// writing them (`Regs::fused`).
+fn fused(f: &Func) -> Vec<(u32, u32)> {
+    let (waits, _) = waitable(f);
+    let mut out = Vec::new();
+    for (n, i) in f.insts.iter().enumerate() {
+        let next = f.insts.get(n + 1);
+        let t = crate::lir::scaled(i, next, &waits, 3)
+            .map(|s| s.0)
+            .or_else(|| ext_load(i, next, &waits).map(|e| e.0));
+        if let Some(Mem::Frame(s, o)) = t {
+            out.push((s, o));
+        }
+    }
+    out
+}
+
+/// The first operand of a two-address operation, which `Em::bin` and
+/// the in-place `Ovf` copy into the result before reading the second
+/// (`Regs::reuse`).
+const fn reuse(i: &Inst) -> Option<Mem> {
+    match *i {
+        Inst::Bin {
+            op: Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor,
+            a: V::M(m),
+            ..
+        }
+        | Inst::Bin {
+            op: Bin::Shl | Bin::Shr | Bin::Rotl,
+            a: V::M(m),
+            k: K::I8 | K::I16 | K::I32 | K::I64,
+            ..
+        }
+        | Inst::Ovf {
+            op: Bin::Add | Bin::Sub | Bin::Mul,
+            a: V::M(m),
+            ..
+        } => Some(m),
+        _ => None,
+    }
+}
+
+/// `t = <k at src>` (a load of 1, 2 or 4 bytes) that only the integer
+/// widening `next` to 4 or 8 bytes reads: `(t, src, k)`, one `movsx` /
+/// `movzx` from memory.
+fn ext_load(i: &Inst, next: Option<&Inst>, waits: &Waits) -> Option<(Mem, Mem, K)> {
+    let Inst::Copy {
+        dst: t @ Mem::Frame(ts, to),
+        src: src @ Mem::Ind(ps, _),
+        size: size @ (1 | 2 | 4),
+    } = *i
+    else {
+        return None;
+    };
+    let Some(Inst::Conv {
+        conv: Conv::Int { .. },
+        from,
+        to: wide,
+        a: V::M(a),
+        dst,
+    }) = next
+    else {
+        return None;
+    };
+    let reads_t = |m: &Mem| matches!(*m, Mem::Ind(s, _) if s == ts);
+    (*a == t
+        && from.size() == size
+        && matches!(wide, K::I32 | K::I64)
+        && wide.size() > size
+        && !reads_t(dst)
+        && ts != ps
+        && waits.get(&(ts, to)) == Some(&(size, 1)))
+    .then_some((t, src, *from))
+}
 
 /// `i` as a `k` immediate extended by `signed` (as `Em::load` does).
 const fn ext(i: i64, k: K, signed: bool) -> i64 {
@@ -197,6 +276,8 @@ struct Em<'a> {
     heads: Vec<bool>,
     /// An index scaling `lir::scaled` left to the add after it.
     scaled: Option<(Mem, V, u32)>,
+    /// A load `ext_load` left to the widening after it.
+    folded: Option<(Mem, Mem, K)>,
     /// `-g` above `-O0`: the slot parts whose waiting store went out, and
     /// the code offset past it (`locs`).
     stored: Vec<((u32, u32), u32)>,
@@ -300,6 +381,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             opt: f.opt,
             heads: heads.clone(),
             scaled: None,
+            folded: None,
             stored: Vec::new(),
             plan: plan.take(),
             sites: Vec::new(),
@@ -675,6 +757,7 @@ mod tests {
             opt: false,
             heads: Vec::new(),
             scaled: None,
+            folded: None,
             stored: Vec::new(),
             plan: None,
             sites: Vec::new(),
@@ -799,5 +882,60 @@ mod tests {
             e.here(at);
         });
         assert_eq!(code, [0xe9, 0, 0, 0, 0]);
+    }
+
+    /// Above `-O0` a byte loaded only to be widened is one `movsx` from
+    /// memory, its temporary in no register.
+    #[test]
+    fn widened_load_folds() {
+        let mut obj = Obj::new(true, true, false);
+        let sym = obj.sym("f");
+        let byte = |s| Mem::Frame(s, 0);
+        let f = Func {
+            sym,
+            slots: vec![(8, 8), (1, 1), (4, 4)],
+            insts: vec![
+                Inst::Param {
+                    part: crate::lir::Part {
+                        loc: Loc::Int(0),
+                        k: K::I64,
+                        signed: false,
+                    },
+                    dst: byte(0),
+                },
+                Inst::Copy {
+                    dst: byte(1),
+                    src: Mem::Ind(0, 16),
+                    size: 1,
+                },
+                Inst::Conv {
+                    conv: Conv::Int { signed: true },
+                    from: K::I8,
+                    to: K::I32,
+                    dst: byte(2),
+                    a: V::M(byte(1)),
+                },
+                Inst::Ret {
+                    vals: vec![(
+                        crate::lir::Part {
+                            loc: Loc::Int(0),
+                            k: K::I32,
+                            signed: true,
+                        },
+                        V::M(byte(2)),
+                    )],
+                },
+            ],
+            opt: true,
+            ..Func::default()
+        };
+        assert_eq!(fused(&f), [(1, 0)]);
+        emit(&mut obj, &f);
+        let code = obj.sect(Sect::Text).data.clone();
+        // movsx r32, byte ptr [r + 0x10]
+        let at = code.windows(2).position(|w| w == [0x0f, 0xbe]);
+        let modrm = at.map(|i| code[i + 2]);
+        assert!(modrm.is_some_and(|m| m >> 6 == 1), "{code:x?}");
+        assert_eq!(code.windows(2).filter(|w| *w == [0x0f, 0xbe]).count(), 1);
     }
 }

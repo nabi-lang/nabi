@@ -169,11 +169,24 @@ impl Builder<'_, '_, '_> {
                     from_ty: MirTy::Prim(a),
                     to_ty: MirTy::Prim(_),
                 } if self.pred.is_none() => {
-                    // A byte widened for a product: its lane as it is.
-                    let (r, f) = self.val(source, &MirTy::Prim(*a))?;
-                    if f != Form::Num {
-                        return Err(());
-                    }
+                    // A byte widened for a product: its lane as it is, or
+                    // as it was loaded widened.
+                    let r = if self.w == 1 {
+                        let (r, f) = self.val(source, &MirTy::Prim(*a))?;
+                        if f != Form::Num {
+                            return Err(());
+                        }
+                        r
+                    } else {
+                        let Operand::Copy(l) = source else {
+                            return Err(());
+                        };
+                        let &(r, signed) = self.widened.get(l).ok_or(())?;
+                        if signed != a.is_signed_int() {
+                            return Err(());
+                        }
+                        r
+                    };
                     self.dotcast.insert(t, (r, a.is_signed_int()));
                     return Ok(());
                 }

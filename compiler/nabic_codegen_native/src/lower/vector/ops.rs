@@ -33,7 +33,11 @@ impl Builder<'_, '_, '_> {
                 } else {
                     (VBin::MulHiU, self.konst(0)?)
                 };
-                let h = self.bin(hi, a, b)?;
+                let h = if signed && !self.isa.bin(hi, self.w) {
+                    self.mul_hi_s(a, b)?
+                } else {
+                    self.bin(hi, a, b)?
+                };
                 let e = self.bin(VBin::Eq, h, fit)?;
                 self.not(e)?
             }
@@ -58,6 +62,18 @@ impl Builder<'_, '_, '_> {
         };
         self.bail(ovf)?;
         Ok(r)
+    }
+
+    /// The signed high halves of `a * b` from the unsigned ones: each
+    /// less the other operand where one is negative.
+    fn mul_hi_s(&mut self, a: VReg, b: VReg) -> Result<VReg, No> {
+        let h = self.bin(VBin::MulHiU, a, b)?;
+        let sa = self.sign_mask(a)?;
+        let sb = self.sign_mask(b)?;
+        let x = self.bin(VBin::And, sa, b)?;
+        let y = self.bin(VBin::And, sb, a)?;
+        let h = self.bin(VBin::Sub, h, x)?;
+        self.bin(VBin::Sub, h, y)
     }
 
     /// The carry out of `r = a + b` per lane, as sign bits: `(a & b) |

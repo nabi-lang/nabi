@@ -121,6 +121,8 @@ const REGS: Regs = Regs {
     saved_pairs: true,
     saves_all: false,
     clobber: None,
+    fused: None,
+    reuse: None,
 };
 
 /// Every prologue (before the frame's `sub sp`, undone via `fp`): `stp

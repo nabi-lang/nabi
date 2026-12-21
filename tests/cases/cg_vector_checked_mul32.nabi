@@ -1,0 +1,103 @@
+// Vectorized checked products of 4-byte lanes (`-O2`; on x86_64 from
+// `pmuludq`, the signed high halves made from the unsigned ones): both
+// operands of either sign, products at the ends of the range, every
+// length from 0 to 40; a product just past the range is left to the
+// scalar loop, which panics at it.
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/cg_vector_checked_mul32.nabi:22:17:
+// expect-stderr: attempt to multiply with overflow
+// expect-stdout:
+// i32 41 u32 41 k 41
+// -2147483648 2147483647 0 -46340
+
+fn prod(ys: List<i32>, xs: List<i32>, zs: List<i32>) {
+    let n = ys.len().min(xs.len()).min(zs.len());
+    for i in 0..n {
+        ys[i] = xs[i] * zs[i];
+    }
+}
+
+fn prod_at(ys: List<i32>, xs: List<i32>, zs: List<i32>) {
+    for i in 0..ys.len() {
+        ys[i] = xs[i] * zs[i];
+    }
+}
+
+fn uprod(ys: List<u32>, xs: List<u32>, zs: List<u32>) {
+    let n = ys.len().min(xs.len()).min(zs.len());
+    for i in 0..n {
+        ys[i] = xs[i] * zs[i];
+    }
+}
+
+fn scale(ys: List<i32>, xs: List<i32>, k: i32) {
+    for i in 0..ys.len().min(xs.len()) {
+        ys[i] = k * xs[i];
+    }
+}
+
+fn next(s: u64) -> u64 {
+    s.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+}
+
+fn main() -> i32 {
+    let vals: List<i64> = [
+        0, 1, -1, 2, -2, 3, 7, -9, 46340, -46340, 46341, -46341, 65535, 65536, -65536, 32768,
+        -32768, 32767, 2147483647, -2147483647, -2147483648, 1073741824, -1073741824, 99999, -99999,
+    ];
+    let seed: u64 = 5;
+    let (ci, cu, ck) = (0, 0, 0);
+    for n in 0..41 {
+        let xs: List<i32> = List::filled(n, 0);
+        let zs: List<i32> = List::filled(n, 0);
+        let uxs: List<u32> = List::filled(n, 0u32);
+        let uzs: List<u32> = List::filled(n, 0u32);
+        for i in 0..n {
+            seed = next(seed);
+            let x = vals[((seed >> 33) % vals.len() as u64) as usize];
+            let z = vals[((seed >> 45) % vals.len() as u64) as usize];
+            // Only products that fit: the other operand 1 where not.
+            let p = x * z;
+            xs[i] = x as i32;
+            zs[i] = if p >= -2147483648 && p <= 2147483647 { z as i32 } else { 1 };
+            let ux = (x + 2147483648) as u64;
+            let uz = ((z + 2147483648) as u64) >> ((seed >> 20) % 32);
+            uxs[i] = ux as u32;
+            uzs[i] = if ux * uz <= 4294967295u64 { uz as u32 } else { 1u32 };
+        }
+        let ys: List<i32> = List::filled(n, 7);
+        let uys: List<u32> = List::filled(n, 7u32);
+        let ks: List<i32> = List::filled(n, 7);
+        let ws: List<i32> = List::filled(n, 0);
+        for i in 0..n {
+            ws[i] = if zs[i] == -2147483648 { 5 } else { zs[i] };
+        }
+        prod(ys, xs, zs);
+        uprod(uys, uxs, uzs);
+        scale(ks, ws, -1);
+        let (gi, gu, gk) = (true, true, true);
+        for i in 0..n {
+            gi = gi && ys[i] as i64 == xs[i] as i64 * zs[i] as i64;
+            gu = gu && uys[i] as u64 == uxs[i] as u64 * uzs[i] as u64;
+            gk = gk && ks[i] as i64 == -(ws[i] as i64);
+        }
+        if gi { ci += 1; }
+        if gu { cu += 1; }
+        if gk { ck += 1; }
+    }
+    println(f"i32 {ci} u32 {cu} k {ck}");
+    let xs: List<i32> = [65536, 2147483647, 0, 46340, 1, 1, 1, 1];
+    let zs: List<i32> = [-32768, 1, -2147483648, -1, 1, 1, 1, 1];
+    let ys: List<i32> = List::filled(4, 0);
+    prod(ys, xs, zs);
+    println(f"{ys[0]} {ys[1]} {ys[2]} {ys[3]}");
+    // `-1 * i32::MIN` overflows at element 7.
+    let xs: List<i32> = List::filled(11, 2);
+    let zs: List<i32> = List::filled(11, 3);
+    xs[7] = -1;
+    zs[7] = -2147483648;
+    let ys: List<i32> = List::filled(11, 0);
+    prod_at(ys, xs, zs);
+    println("unreachable");
+    return 0;
+}

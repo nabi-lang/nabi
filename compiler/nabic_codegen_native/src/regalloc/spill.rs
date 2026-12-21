@@ -822,7 +822,7 @@ pub(crate) fn worth_caching(
 pub fn share(f: &Func, regs: &Regs, parts: &[((Slot, u32), u8)]) -> Vec<u32> {
     let cands: Vec<Cand> = parts.iter().map(|p| (p.0, 0, false)).collect();
     let lv = live_of(f, &Ops::of(f, regs.ptr), cands, Vec::new());
-    let (ranges, ..) = ranges(f, &lv, None);
+    let (ranges, ..) = ranges(f, &lv, None, None);
     let mut order: Vec<usize> = (0..parts.len()).collect();
     order.sort_by_key(|&v| (ranges[v].first().map_or(usize::MAX, |r| r.0), v));
     let mut colors: HashMap<u8, Vec<Ranges>> = HashMap::default();
@@ -848,5 +848,5 @@ pub fn share(f: &Func, regs: &Regs, parts: &[((Slot, u32), u8)]) -> Vec<u32> {
 pub fn part_ranges(f: &Func, regs: &Regs, parts: &[(Slot, u32)]) -> Vec<Ranges> {
     let cands: Vec<Cand> = parts.iter().map(|&p| (p, 0, false)).collect();
     let lv = live_of(f, &Ops::of(f, regs.ptr), cands, Vec::new());
-    ranges(f, &lv, None).0
+    ranges(f, &lv, None, None).0
 }

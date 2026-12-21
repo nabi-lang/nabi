@@ -217,11 +217,13 @@ impl Em<'_> {
             self.store(RAX, dst, k);
             return;
         }
-        // A 32-bit operation zero-extends its result.
+        // A 32-bit operation zero-extends its result, and reads only the
+        // low halves of its operands: they need no extension.
         let ext = (self.opt && k == K::I32).then_some(false);
+        let signed_in = signed && k != K::I32;
         let target = self.dst_r(dst);
         if let V::I(imm) = b {
-            let ra = self.reg(a, k, signed, &[]);
+            let ra = self.reg(a, k, signed_in, &[]);
             let rd = target.unwrap_or_else(|| self.pick(&POOL, false, &[]));
             if self.bin_imm(op, k, signed, rd, ra, imm) {
                 self.store_ext(rd, dst, k, ext);
@@ -232,13 +234,13 @@ impl Em<'_> {
         let (ra, rb) = if shift {
             // The amount in cl.
             self.load(RCX, b, k, signed);
-            (self.reg(a, k, signed, &[RCX]), RCX)
+            (self.reg(a, k, signed_in, &[RCX]), RCX)
         } else {
-            let ra = self.reg(a, k, signed, &[]);
+            let ra = self.reg(a, k, signed_in, &[]);
             let rb = if b == a {
                 ra
             } else {
-                self.reg(b, k, signed, &[ra])
+                self.reg(b, k, signed_in, &[ra])
             };
             (ra, rb)
         };
@@ -255,6 +257,17 @@ impl Em<'_> {
     pub(crate) fn lea_sib(&mut self, rd: u32, rn: u32, rm: u32, sh: u32) {
         self.w(rd, false);
         self.a.lea(Gpr(rd), Addr::Bi(Gpr(rn), Gpr(rm), sh as u8));
+    }
+
+    /// `d` = the `from` at `rm` widened to `to` (4 or 8 bytes), as
+    /// an allocated register keeps it: a 4-byte result zero-extended.
+    fn widen(&mut self, d: u32, rm: Rm, from: K, to: K, signed: bool) {
+        if to == K::I64 || !signed || from == K::I32 {
+            self.extend(d, rm, from, signed);
+        } else {
+            let sz = if from == K::I8 { Sz::B } else { Sz::W };
+            self.a.movsx(Sz::D, Gpr(d), sz, rm);
+        }
     }
 
     /// `dst = a * b + c` rounded once: `vfmadd231` into a copy of `c`.
@@ -388,6 +401,35 @@ impl Em<'_> {
     pub(crate) fn conv(&mut self, conv: Conv, from: K, to: K, dst: Mem, a: V) {
         match conv {
             Conv::Int { signed } => {
+                if let Some((t, src, k)) = self.folded.take()
+                    && a == V::M(t)
+                    && k == from
+                {
+                    // The load `ext_load` left here, extended in place.
+                    let rm = self.mem(src, R10);
+                    self.rd(src, from.size());
+                    let d = self
+                        .dst_r(dst)
+                        .unwrap_or_else(|| self.pick(&POOL, false, &[]));
+                    self.w(d, false);
+                    self.widen(d, rm, from, to, signed);
+                    self.store_ext(d, dst, to, (to == K::I32).then_some(false));
+                    return;
+                }
+                let held = match a {
+                    V::M(m) => self.ra.get(m).filter(|r| !r.fp),
+                    V::I(_) => None,
+                };
+                if let (Some(d), Some(r)) = (self.dst_r(dst), held)
+                    && to.size() > from.size()
+                    && to.size() >= 4
+                {
+                    // Register to register: the allocated one keeps
+                    // its value zero-extended.
+                    self.w(d, false);
+                    self.widen(d, Rm::r(r.reg), from, to, signed);
+                    return;
+                }
                 let r = self.reg(a, from, signed, &[]);
                 // Widened: extended as the destination's own bits.
                 let ext = (to.size() > from.size()).then_some(signed);

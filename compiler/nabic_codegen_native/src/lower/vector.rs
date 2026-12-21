@@ -33,7 +33,8 @@
 //! starting from `m`; of floats, a vector holding a NaN or a zero, which
 //! lanes would order as the scalar loop does not, is left to it, and a
 //! NaN `m` leaves the whole loop to it), sums of products of bytes (four
-//! to a lane with arm64 `dotprod`);
+//! to a lane with arm64 `dotprod`, two widened ones with `x86_64`
+//! `pmaddwd`);
 //! an accumulator may be updated on several ways (each lane adds what its
 //! way adds). A checked `+` / `-` keeps the non-negative and negative
 //! parts apart, which bound every partial sum the scalar loop would make
@@ -211,9 +212,14 @@ impl Isa {
         }
         let minmax = matches!(op, VBin::MinS | VBin::MinU | VBin::MaxS | VBin::MaxU);
         if matches!(op, VBin::MulHiS | VBin::MulHiU) {
-            // `pmulhw`; `smull` and `uzp2`; `extmul` and a shuffle.
+            // `pmulhw`; `pmuludq` (AVX2 `vpmuldq`) and shuffles; `smull`
+            // and `uzp2`; `extmul` and a shuffle. Signed 4-byte ones
+            // from SSE2's unsigned (`Builder::int_arith`).
             return match self {
-                Self::X64 { .. } | Self::I686 => w == 2,
+                Self::X64 { avx2, .. } => {
+                    w == 2 || (w == 4 && (avx2 || matches!(op, VBin::MulHiU)))
+                }
+                Self::I686 => w == 2,
                 Self::A64 | Self::S390x { .. } => w != 8,
                 Self::Wasm => w == 2 || w == 4,
                 Self::Rv => true,
@@ -229,9 +235,11 @@ impl Isa {
                 VBin::GtU => false,
                 _ => minmax && w != 8,
             },
-            // SSE2: `pmullw`, `pminub` / `pmaxub`, `pminsw` / `pmaxsw`.
+            // SSE2: `pmullw` (4-byte lanes from `pmuludq`, SSE4.1
+            // `pmulld`), `pminub` / `pmaxub`, `pminsw` / `pmaxsw`.
             Self::X64 { .. } | Self::I686 => match op {
-                VBin::Mul | VBin::MinS | VBin::MaxS => w == 2,
+                VBin::Mul => w == 2 || (w == 4 && !matches!(self, Self::I686)),
+                VBin::MinS | VBin::MaxS => w == 2,
                 VBin::Eq | VBin::GtS => w != 8,
                 VBin::MinU | VBin::MaxU => w == 1,
                 _ => false,

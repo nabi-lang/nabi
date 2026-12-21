@@ -90,6 +90,8 @@ const fn regs(int: &'static [u32]) -> Regs {
         saved_pairs: false,
         saves_all: true,
         clobber: Some(clobber),
+        fused: None,
+        reuse: None,
     }
 }
 

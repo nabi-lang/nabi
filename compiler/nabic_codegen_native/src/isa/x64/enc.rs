@@ -531,7 +531,9 @@ impl Asm {
         let at = self.pos();
         let byte = from == Sz::B;
         let opc = if byte { 0xb6 } else { 0xb7 };
-        self.legacy(None, sz.w(), byte, &[0x0f, opc], dst.0, src.into());
+        // Only a byte source register needs the REX of `spl`..`dil`.
+        let low = byte && matches!(src, Rm::R(Gpr(4..8)));
+        self.legacy(None, sz.w(), low, &[0x0f, opc], dst.0, src.into());
         self.rec(at, "movzx", [Op::G(dst, sz), rm_op(src, from), Op::No]);
     }
 
@@ -540,7 +542,9 @@ impl Asm {
         let at = self.pos();
         let byte = from == Sz::B;
         let opc = if byte { 0xbe } else { 0xbf };
-        self.legacy(None, sz.w(), byte, &[0x0f, opc], dst.0, src.into());
+        // Only a byte source register needs the REX of `spl`..`dil`.
+        let low = byte && matches!(src, Rm::R(Gpr(4..8)));
+        self.legacy(None, sz.w(), low, &[0x0f, opc], dst.0, src.into());
         self.rec(at, "movsx", [Op::G(dst, sz), rm_op(src, from), Op::No]);
     }
 

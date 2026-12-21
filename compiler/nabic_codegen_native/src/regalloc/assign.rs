@@ -59,7 +59,7 @@ pub(crate) fn allocate_with(
     let nv = cands.len();
     let n = f.insts.len();
     let clobber = |i: &Inst| regs.clobber.map_or(0, |c| c(i)) | kill(i);
-    let (ranges, crosses, kill) = ranges(f, lv, Some(&clobber));
+    let (ranges, crosses, kill) = ranges(f, lv, Some(&clobber), regs.reuse);
     let index: HashMap<(Slot, u32), usize> =
         cands.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
     let vreg = |m: Mem| match m {
