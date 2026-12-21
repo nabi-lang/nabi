@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.7 (2026-12-21)
+
+<!-- begin summary -->
+Summary: 64-bit RISC-V, POWER and IBM Z Linux become supported targets, tested under qemu.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `--target riscv64gc-unknown-linux-gnu`, `powerpc64le-unknown-linux-gnu` and `s390x-unknown-linux-gnu` work without the maintainer switch, and every archive ships their runtimes; they are tested under qemu only, and a build for one says so (#400)
+<!-- end highlights -->
+
+### Added
+
+- `riscv64gc-unknown-linux-gnu`, `powerpc64le-unknown-linux-gnu` and `s390x-unknown-linux-gnu` are supported targets, tested under qemu only (not yet on real hardware) (#400)
+
+<!-- silent: #398 #399 #401 -->
+
 ## 0.2.6 (2026-12-20)
 
 <!-- begin summary -->
