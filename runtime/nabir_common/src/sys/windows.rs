@@ -303,15 +303,27 @@ impl Cond {
     /// [`Self::wait`] for at most `ns` nanoseconds.
     pub fn wait_timeout(&self, lock: &Lock, ns: u64) {
         fine_timers();
-        let Some(w) = Alarm::take() else {
+        // Relative, in 100 ns units (0 would be an absolute time).
+        let due = -(ns.div_ceil(100).max(1) as i64);
+        // Re-arming also clears a firing left over from the last wait.
+        // SAFETY: the calling thread's own timer.
+        let armed = Alarm::get().filter(|w| unsafe {
+            win::SetWaitableTimer(
+                w.timer,
+                &raw const due,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+            ) != 0
+        });
+        let Some(w) = armed else {
             // No high-resolution timer: the condvar, to the millisecond.
             let ms = ns.div_ceil(1_000_000).min(u64::from(win::INFINITE - 1)) as DWORD;
             // SAFETY: caller holds `lock`.
             unsafe { win::SleepConditionVariableSRW(self.cv.get(), lock.0.get(), ms, 0) };
             return;
         };
-        // Relative, in 100 ns units (0 would be an absolute time).
-        let due = -(ns.div_ceil(100).max(1) as i64);
         let mut me = Timed {
             event: w.event,
             woken: false,
@@ -322,15 +334,6 @@ impl Cond {
         // released (a broadcast after that sees it) and unlinked, by us
         // or a broadcast, under `q` before it goes out of scope.
         unsafe {
-            // Re-arming also clears a firing left over from the last use.
-            win::SetWaitableTimer(
-                w.timer,
-                &raw const due,
-                0,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                0,
-            );
             self.lock_q();
             (*me_p).next = self.timed.load(Ordering::Relaxed);
             self.timed.store(me_p, Ordering::Release);
@@ -348,7 +351,6 @@ impl Cond {
             }
             self.unlock_q();
         }
-        w.put();
         lock.lock();
     }
 
@@ -404,70 +406,112 @@ impl Cond {
     }
 }
 
-/// The event and high-resolution timer a timed wait sleeps on.
+/// The calling thread's event and high-resolution timer, for its timed
+/// waits.
+///
+/// Each thread has its own pair, made on its first timed wait and closed
+/// when it ends (an FLS callback): never shared, never closed while the
+/// thread lives. A REPL rollback that puts a thread's memory back can so
+/// only bring back its own live handles, or none (a new pair is made; the
+/// old one stays open, unused).
 struct Alarm {
     event: HANDLE,
     timer: HANDLE,
 }
 
-/// Idle alarms, two handles in each word (handles fit in 32 bits);
-/// 0: empty. A slot is taken and filled with one atomic step, so a
-/// thread ended in the middle of a wait (a REPL rollback) costs one
-/// alarm, never a lock held forever.
-static IDLE: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+/// FLS slots holding the calling thread's event and timer (FLS callbacks
+/// close them at thread end).
+static EVENT_SLOT: AtomicU32 = AtomicU32::new(win::FLS_OUT_OF_INDEXES);
+static TIMER_SLOT: AtomicU32 = AtomicU32::new(win::FLS_OUT_OF_INDEXES);
+
+/// No high-resolution timers (before Windows 10 1803) or no FLS slot:
+/// timed waits keep to the condvar.
+static COARSE: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn close_slot(h: *mut c_void) {
+    // SAFETY: a handle this thread made for its slot.
+    unsafe { win::CloseHandle(h as HANDLE) };
+}
+
+/// `slot`'s FLS index, allocated on first use.
+fn fls_slot(slot: &AtomicU32) -> Option<DWORD> {
+    let s = slot.load(Ordering::Acquire);
+    if s != win::FLS_OUT_OF_INDEXES {
+        return Some(s);
+    }
+    // SAFETY: `close_slot` is a plain function.
+    let s = unsafe { win::FlsAlloc(Some(close_slot)) };
+    if s == win::FLS_OUT_OF_INDEXES {
+        return None;
+    }
+    match slot.compare_exchange(
+        win::FLS_OUT_OF_INDEXES,
+        s,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => Some(s),
+        Err(won) => {
+            // SAFETY: ours, never set.
+            unsafe { win::FlsFree(s) };
+            Some(won)
+        }
+    }
+}
+
+/// The handle in FLS slot `slot`, else one made by `make` and stored
+/// there (0: none).
+fn slot_handle(slot: DWORD, make: impl FnOnce() -> HANDLE) -> HANDLE {
+    // SAFETY: a live slot.
+    let h = unsafe { win::FlsGetValue(slot) } as HANDLE;
+    if h != 0 {
+        return h;
+    }
+    let h = make();
+    // SAFETY: a live slot; the callback closes `h` at thread end.
+    if h != 0 && unsafe { win::FlsSetValue(slot, h as *mut c_void) } == 0 {
+        // SAFETY: ours, unused.
+        unsafe { win::CloseHandle(h) };
+        return 0;
+    }
+    h
+}
 
 impl Alarm {
-    /// An idle alarm, else a new one: `None` without high-resolution
-    /// timers (before Windows 10 1803) or handles.
-    fn take() -> Option<Self> {
-        for s in &IDLE {
-            if s.load(Ordering::Relaxed) != 0 {
-                let v = s.swap(0, Ordering::Acquire);
-                if v != 0 {
-                    return Some(Self {
-                        event: (v & 0xFFFF_FFFF) as HANDLE,
-                        timer: (v >> 32) as HANDLE,
-                    });
-                }
-            }
+    /// The calling thread's pair, made on first use: `None` where timed
+    /// waits keep to the condvar.
+    fn get() -> Option<Self> {
+        if COARSE.load(Ordering::Relaxed) {
+            return None;
         }
-        // SAFETY: plain object creation; an auto-reset event, unset.
-        unsafe {
-            let event = win::CreateEventW(ptr::null_mut(), 0, 0, ptr::null());
-            if event == 0 {
-                return None;
-            }
-            let timer = win::CreateWaitableTimerExW(
+        let (Some(es), Some(ts)) = (fls_slot(&EVENT_SLOT), fls_slot(&TIMER_SLOT)) else {
+            COARSE.store(true, Ordering::Relaxed);
+            return None;
+        };
+        let mut fine = true;
+        // SAFETY: plain object creation.
+        let timer = slot_handle(ts, || unsafe {
+            let t = win::CreateWaitableTimerExW(
                 ptr::null_mut(),
                 ptr::null(),
                 win::CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                 win::TIMER_ALL_ACCESS,
             );
-            if timer == 0 {
-                win::CloseHandle(event);
-                return None;
-            }
-            Some(Self { event, timer })
+            // Before 1803 the flag is an invalid parameter.
+            fine = t != 0 || win::GetLastError() as i32 != win::ERROR_INVALID_PARAMETER;
+            t
+        });
+        if !fine {
+            COARSE.store(true, Ordering::Relaxed);
         }
-    }
-
-    /// Back to an idle slot, else closed.
-    fn put(self) {
-        if let (Ok(e), Ok(t)) = (u32::try_from(self.event), u32::try_from(self.timer)) {
-            let v = u64::from(e) | u64::from(t) << 32;
-            for s in &IDLE {
-                if s.compare_exchange(0, v, Ordering::Release, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    return;
-                }
-            }
+        if timer == 0 {
+            return None;
         }
-        // SAFETY: ours, idle.
-        unsafe {
-            win::CloseHandle(self.event);
-            win::CloseHandle(self.timer);
-        }
+        // SAFETY: as above; an auto-reset event, unset.
+        let event = slot_handle(es, || unsafe {
+            win::CreateEventW(ptr::null_mut(), 0, 0, ptr::null())
+        });
+        (event != 0).then_some(Self { event, timer })
     }
 }
 
@@ -815,7 +859,7 @@ mod tests {
     // arming it again must clear that.
     #[test]
     fn rearmed_timer_starts_unset() {
-        let w = Alarm::take().unwrap();
+        let w = Alarm::get().unwrap();
         let arm = |ns: i64| {
             let due = -(ns / 100);
             // SAFETY: our own timer.
@@ -844,6 +888,21 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
-        w.put();
+    }
+
+    // One pair per thread, the same each wait, never another thread's.
+    #[test]
+    fn alarm_per_thread() {
+        let a = Alarm::get().unwrap();
+        let b = Alarm::get().unwrap();
+        assert_eq!((a.event, a.timer), (b.event, b.timer));
+        let (e, t) = std::thread::spawn(|| {
+            let o = Alarm::get().unwrap();
+            (o.event, o.timer)
+        })
+        .join()
+        .unwrap();
+        assert_ne!(e, a.event);
+        assert_ne!(t, a.timer);
     }
 }
