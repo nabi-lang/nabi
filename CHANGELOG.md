@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.8 (2026-12-21)
+
+<!-- begin summary -->
+Summary: Faster vector and scalar loops on x86_64, and precise async timers on Windows.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- x86_64 vectorizes checked 32-bit products and byte dot products (SSE2, SSE4.1 and AVX2), and optimized scalar loops keep more values in registers: a byte dot product runs about 9x faster at the SSE2 baseline (#406)
+- `task::sleep` and other async timers on Windows wake as precisely as `thread::sleep` instead of up to a millisecond late (#405)
+<!-- end highlights -->
+
+### Changed
+
+- X86_64 vectorizes checked 32-bit products and byte dot products, and optimized scalar loops keep more values in registers (#406)
+
+### Fixed
+
+- Async task timers on Windows wake as precisely as `thread::sleep` instead of up to a millisecond late (#405)
+
+<!-- silent: #403 #404 -->
+
 ## 0.2.7 (2026-12-21)
 
 <!-- begin summary -->
