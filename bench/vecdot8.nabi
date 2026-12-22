@@ -1,7 +1,8 @@
 // Dot products of bytes over 1M elements, 300 times: `i8` into a
-// checked `i32` sum, `u8` into a wrapping `u32`. Vector loops of byte
-// lanes summing four products to a lane (`sdot` / `udot` on arm64 with
-// `dotprod`), else widened ones.
+// checked `i32` sum, `u8` into a wrapping `u32`. Vector loops summing
+// four products of byte lanes to a lane (`sdot` / `udot` on arm64 with
+// `dotprod`), or two of bytes widened to 2-byte lanes (`pmaddwd` on
+// x86_64).
 fn dot(a: List<i8>, b: List<i8>) -> i32 {
     let n = a.len().min(b.len());
     let s: i32 = 0;

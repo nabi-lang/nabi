@@ -838,7 +838,6 @@ unsafe extern "system" {
         n: u32,
         ret: *mut u32,
     ) -> NTSTATUS;
-    pub fn NtSetTimerResolution(want: u32, set: u8, actual: *mut u32) -> NTSTATUS;
     pub fn NtQueryInformationFile(
         h: HANDLE,
         iosb: *mut IO_STATUS_BLOCK,

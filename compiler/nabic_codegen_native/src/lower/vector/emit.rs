@@ -489,7 +489,7 @@ impl FnLower<'_, '_> {
                 } => {
                     // The lanes' sums fit: an entry runs `MAX_TRIPS`
                     // iterations at most, each adding four products of
-                    // bytes to a lane.
+                    // bytes to a lane (two, of bytes in 2-byte lanes).
                     let o = out.next().expect("a result");
                     let t = sum(self, o, Bin::Add, None);
                     if checked {

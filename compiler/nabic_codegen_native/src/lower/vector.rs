@@ -358,9 +358,9 @@ enum Red {
     /// floats (a float `Acc::k`) none a NaN or a zero.
     MinMax { max: bool, signed: bool },
     /// `+` of products of byte elements widened (`signed` ones) into
-    /// a 4-byte accumulator (`acc_signed`), four per lane; `checked`:
-    /// with the sum of their magnitudes, which bounds every partial sum
-    /// of the scalar loop.
+    /// a 4-byte accumulator (`acc_signed`), four per lane (two, of
+    /// bytes in 2-byte lanes); `checked`: with the sum of their
+    /// magnitudes, which bounds every partial sum of the scalar loop.
     Dot {
         checked: bool,
         signed: bool,
@@ -495,8 +495,9 @@ struct Builder<'b, 'c, 'a> {
     minmax: Vec<(LocalId, bool, bool, VReg)>,
     /// The float ones among them.
     fmm: HashSet<LocalId>,
-    /// Lanes of bytes summed four at a time into 4-byte lanes (`Dot`):
-    /// the byte elements widened (`signed`), their products.
+    /// Products of bytes summed into 4-byte lanes (`Dot`), four at a
+    /// time (two, of bytes in 2-byte lanes): the byte elements widened
+    /// (`signed`), their products.
     dot: bool,
     dotcast: HashMap<LocalId, (VReg, bool)>,
     dotmul: HashMap<LocalId, (VReg, VReg, bool)>,
