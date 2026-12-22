@@ -783,7 +783,7 @@ jobs:
       - name: Build the instrumented test archive
         run: |
           eval "$(cargo llvm-cov show-env --sh)"
-          cargo build -p nabicc -p nabils
+          cargo build -p nabicc -p nabils -p nabic_roundtrip
           cargo nextest archive --workspace --archive-file "$RUNNER_TEMP/cov-tests.tar.zst"
       - name: Upload the test archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

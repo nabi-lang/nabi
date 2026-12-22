@@ -221,6 +221,7 @@ pub(crate) fn script_target(file: &Path, env: &str) -> Result<Target, String> {
         if m.dev_deps.len() + m.lints.len() + m.features.len() > 0
             || m.lints_from.is_some()
             || !m.no_overflow_checks.is_empty()
+            || !m.codegen_backends.is_empty()
             || m.name.is_some()
             || m.version.is_some()
         {
@@ -794,6 +795,10 @@ pub(crate) fn invocation(
         // nabic picks the profile; `-C overflow-checks` beats these.
         for p in &t.ctx.manifest.no_overflow_checks {
             extra.push(format!("--no-overflow-checks-in={p}"));
+        }
+        // `-C codegen-backend` beats these too.
+        for (p, b) in &t.ctx.manifest.codegen_backends {
+            extra.push(format!("--codegen-backend-in={p}={b}"));
         }
         // `lints` go first: the command line's own `-A/-W/-D` win.
         manifest_lints = Some(push_lints(&mut extra, &t.ctx.manifest.lints));

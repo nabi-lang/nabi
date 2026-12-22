@@ -35,6 +35,7 @@ nabic_interface = { path = "compiler/nabic_interface" }
 nabic_ir_common = { path = "compiler/nabic_ir_common" }
 nabic_lexer = { path = "compiler/nabic_lexer" }
 nabic_mir = { path = "compiler/nabic_mir" }
+nabic_mirfile = { path = "compiler/nabic_mirfile" }
 nabic_mono = { path = "compiler/nabic_mono" }
 nabic_parser = { path = "compiler/nabic_parser" }
 nabic_nabion = { path = "compiler/nabic_nabion" }

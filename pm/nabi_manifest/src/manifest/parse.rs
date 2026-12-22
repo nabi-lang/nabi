@@ -103,6 +103,7 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
         }
     }
     let mut no_overflow_checks = Vec::new();
+    let mut codegen_backends = Vec::new();
     if let Some(d) = pkg.opt("profile") {
         for (k, v) in d.dict()? {
             let name = k.string()?;
@@ -113,9 +114,22 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
                 )));
             }
             let p = v.record("Profile")?;
-            p.only(&["overflow_checks"])?;
+            p.only(&["overflow_checks", "codegen_backend"])?;
             if p.opt("overflow_checks").map(|d| d.bool()).transpose()? == Some(false) {
-                no_overflow_checks.push(name);
+                no_overflow_checks.push(name.clone());
+            }
+            if let Some(d) = p.opt("codegen_backend") {
+                let b = d.string()?;
+                let ok = !b.is_empty()
+                    && b.bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+                if !ok {
+                    return Err(d.error(
+                        "`codegen_backend` is \"native\" or an installed code generator's \
+                         name (lowercase letters, digits and `-`), e.g. \"llvm\"",
+                    ));
+                }
+                codegen_backends.push((name, b));
             }
         }
     }
@@ -275,6 +289,7 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
         native,
         features,
         no_overflow_checks,
+        codegen_backends,
         c,
         js,
         warnings,

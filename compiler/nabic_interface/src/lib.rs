@@ -15,8 +15,9 @@ pub use nabic_diagnostic::{
 pub use nabic_driver::units::UnitCounts;
 pub use nabic_driver::{
     BuildOptions, CfgEnv, Demangled, EmitKind, ReplCell, ReplFn, SourceFile, Subsystem, TargetSpec,
-    TempDir, TestCase, attr_lines_pass, bootstrap_tiers, cache, cache_dir, demangle, feature_of,
-    fncache, glue, keep_partial, link_host, nabihir, repl_host, take_partial, target_env,
+    TempDir, TestCase, attr_lines_pass, bootstrap_tiers, cache, cache_dir, component, demangle,
+    feature_of, fncache, glue, keep_partial, link_host, nabihir, repl_host, take_partial,
+    target_env,
 };
 pub use nabic_parser::include::confine as confine_includes;
 pub use nabic_target::{available as available_targets, cpu as target_cpu};

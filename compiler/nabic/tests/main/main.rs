@@ -9,5 +9,6 @@ mod devtools;
 mod differential;
 mod fuzz;
 mod integration;
+mod mirfile;
 mod native;
 mod timing;

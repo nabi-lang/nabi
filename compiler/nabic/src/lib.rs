@@ -144,6 +144,11 @@ pub struct Args {
     pub overflow_checks: Option<bool>,
     /// From `nabi`: the manifest's profiles that turn overflow checks off.
     pub no_overflow_checks: Vec<String>,
+    /// `-C codegen-backend=<name>`, which beats the manifest's profiles.
+    pub codegen_backend: Option<String>,
+    /// From `nabi`: the manifest's profiles' `codegen_backend`s,
+    /// `(profile, name)`.
+    pub codegen_backends: Vec<(String, String)>,
     /// `--crate-type=cdylib`: a library package also as a C-ABI shared
     /// library.
     pub cdylib: bool,

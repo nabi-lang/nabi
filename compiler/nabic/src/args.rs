@@ -386,6 +386,16 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             "--no-overflow-checks-in" => {
                 a.no_overflow_checks.push(value(&name, inline, &mut it));
             }
+            // From `nabi`: `profile: { "<p>": { codegen_backend: "<name>" } }`.
+            "--codegen-backend-in" => {
+                let v = value(&name, inline, &mut it);
+                let Some((p, b)) = v.split_once('=') else {
+                    usage_error(&format!(
+                        "`--codegen-backend-in` takes `<profile>=<name>`, not `{v}`"
+                    ));
+                };
+                a.codegen_backends.push((p.to_owned(), b.to_owned()));
+            }
             // From `nabi`: the levels so far are this manifest's `lints`.
             "--lints-from-manifest" => {
                 let p = PathBuf::from(value(&name, inline, &mut it));
@@ -422,7 +432,7 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
     tier_aliases(&a.externs);
     hot_options(&a);
     doc_options(&a);
-    set_overflow_checks(&mut a);
+    set_profile_options(&mut a);
     // Debug builds carry debug info; `-g` adds it to release. A bench is
     // `-O2` unless a level is given.
     let output = (matches!(a.cmd.as_str(), "build" | "run" | "test")
@@ -493,13 +503,32 @@ fn hot_options(a: &Args) {
     }
 }
 
-/// Overflow checks are on in every profile; `-C overflow-checks=no` or
-/// the manifest's profile turns them off.
-pub fn set_overflow_checks(a: &mut Args) {
+/// What the manifest's profile and `-C` decide.
+///
+/// Overflow checks are on in every profile; `-C overflow-checks=no` or the profile turns them
+/// off. The code generator is `native` unless `-C codegen-backend` or the
+/// profile names another, which must be installed.
+pub fn set_profile_options(a: &mut Args) {
     let profile = if a.opts.release() { "release" } else { "debug" };
     a.opts.overflow_checks = a
         .overflow_checks
         .unwrap_or_else(|| !a.no_overflow_checks.iter().any(|p| p == profile));
+    let backend = a.codegen_backend.clone().or_else(|| {
+        a.codegen_backends
+            .iter()
+            .rev()
+            .find(|(p, _)| p == profile)
+            .map(|(_, b)| b.clone())
+    });
+    if let Some(b) = backend {
+        if let Some(why) = nabic_interface::component::missing(&b) {
+            option_error(
+                why,
+                "`-C codegen-backend=native` builds with nabic's own code generator, the default",
+            );
+        }
+        a.opts.codegen_backend = b;
+    }
 }
 
 /// `-C <v>`.
@@ -521,6 +550,9 @@ pub fn codegen_option(a: &mut Args, v: &str) {
             a.opts.float_reassoc = true;
         }
         "float-reassoc=no" | "float-reassoc=off" => a.opts.float_reassoc = false,
+        _ if v.starts_with("codegen-backend=") => {
+            a.codegen_backend = Some(v["codegen-backend=".len()..].to_owned());
+        }
         _ if v.starts_with("target-cpu=") && v.len() > 11 => {
             a.target_cpu = Some(v[11..].to_owned());
         }
@@ -550,8 +582,8 @@ pub fn codegen_option(a: &mut Args, v: &str) {
                     ),
                     "`-C` takes `overflow-checks[=yes|no]`, `icf[=yes|no]`, \
                      `float-reassoc[=yes|no]`, `gc-load-barrier[=yes|no]`, \
-                     `target-cpu=<cpu>`, `target-feature=+f1,-f2` or \
-                     `subsystem=console|windows`",
+                     `target-cpu=<cpu>`, `target-feature=+f1,-f2`, \
+                     `codegen-backend=<name>` or `subsystem=console|windows`",
                 )
             }
         },
@@ -576,13 +608,14 @@ pub fn developer_option(v: &str) {
 const DEVELOPER: [&str; 1] = ["time-passes"];
 
 /// The `-C` keys, for "did you mean".
-const CODEGEN: [&str; 7] = [
+const CODEGEN: [&str; 8] = [
     "overflow-checks",
     "icf",
     "float-reassoc",
     "gc-load-barrier",
     "target-cpu",
     "target-feature",
+    "codegen-backend",
     "subsystem",
 ];
 

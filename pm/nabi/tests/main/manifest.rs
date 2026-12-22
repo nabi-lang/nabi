@@ -296,6 +296,32 @@ fn manifest_profile_overflow_checks() {
     );
 }
 
+#[test]
+fn manifest_profile_codegen_backend() {
+    let root = scratch("backendprofile");
+    let home = root.join("home");
+    let app = root.join("app");
+    write(
+        &app.join("nabi.nabion"),
+        "Package {\n    name: \"app\",\n    \
+         profile: { \"release\": { codegen_backend: \"nonesuch\" } },\n}\n",
+    );
+    write(&app.join("src/main.nabi"), "println(\"hi\");\n");
+    assert_eq!(ok(&nabi(&home, &app, &["-q", "run"])), "hi\n");
+    fails(
+        &nabi(&home, &app, &["-q", "run", "--release"]),
+        "codegen backend `nonesuch` is not installed; run `nabi component add codegen-nonesuch`",
+    );
+    assert_eq!(
+        ok(&nabi(
+            &home,
+            &app,
+            &["-q", "run", "--release", "-C", "codegen-backend=native"]
+        )),
+        "hi\n"
+    );
+}
+
 /// `nabi build` lints through std's `using` cleanup,
 /// `File.drop__by_Drop`: that is a close, not a use that leaks.
 #[test]

@@ -22,7 +22,7 @@ pub fn path_and_filter(a: &Args) -> (&str, Option<&str>) {
 pub fn cmd_harness(mut a: Args, mode: Mode) {
     if mode == Mode::Bench && !a.opt_set {
         "2".clone_into(&mut a.opts.opt_level);
-        set_overflow_checks(&mut a);
+        set_profile_options(&mut a);
     }
     let (path, filter) = path_and_filter(&a);
     let filter = filter.map(str::to_owned);

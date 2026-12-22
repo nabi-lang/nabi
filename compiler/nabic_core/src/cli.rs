@@ -125,6 +125,10 @@ build options:
                                -simd128 on wasm32, -neon on armv7, -vsx on
                                powerpc64le: loops without vectors); the
                                binary may not run on CPUs without them
+  -C codegen-backend=<name>    the code generator of the program's code:
+                               native (nabic's own, the default) or an
+                               installed component's (nabi component add
+                               codegen-<name>)
   -C subsystem=console|windows Windows executable subsystem (default: console;
                                windows: a GUI program entered through WinMain)
   --cfg <flag | key=value>     #[cfg] flag (repeatable)
