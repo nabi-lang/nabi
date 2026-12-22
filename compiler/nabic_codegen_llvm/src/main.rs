@@ -53,8 +53,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// The LLVM it links, from `llvm-version`.
+/// The LLVM it links, from `llvm-version`; `none` for the stub.
 fn llvm_version() -> &'static str {
+    if cfg!(not(llvm)) {
+        return "none";
+    }
     include_str!("../../../llvm-version")
         .lines()
         .find(|l| !l.starts_with('#') && !l.trim().is_empty())
