@@ -629,6 +629,8 @@ fn runtime_init() {
     }
     #[cfg(target_os = "wasi")]
     os::start_dir();
+    #[cfg(windows)]
+    nabir_common::sys::init_waits();
     init_thread(true);
 }
 

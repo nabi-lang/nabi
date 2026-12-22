@@ -302,12 +302,12 @@ impl Cond {
 
     /// [`Self::wait`] for at most `ns` nanoseconds.
     pub fn wait_timeout(&self, lock: &Lock, ns: u64) {
-        fine_timers();
+        let w = Alarm::get();
         // Relative, in 100 ns units (0 would be an absolute time).
         let due = -(ns.div_ceil(100).max(1) as i64);
         // Re-arming also clears a firing left over from the last wait.
         // SAFETY: the calling thread's own timer.
-        let armed = Alarm::get().filter(|w| unsafe {
+        let armed = unsafe {
             win::SetWaitableTimer(
                 w.timer,
                 &raw const due,
@@ -315,15 +315,11 @@ impl Cond {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 0,
-            ) != 0
-        });
-        let Some(w) = armed else {
-            // No high-resolution timer: the condvar, to the millisecond.
-            let ms = ns.div_ceil(1_000_000).min(u64::from(win::INFINITE - 1)) as DWORD;
-            // SAFETY: caller holds `lock`.
-            unsafe { win::SleepConditionVariableSRW(self.cv.get(), lock.0.get(), ms, 0) };
-            return;
+            )
         };
+        if armed == 0 {
+            crate::fatal(b"nabi runtime: SetWaitableTimer failed");
+        }
         let mut me = Timed {
             event: w.event,
             woken: false,
@@ -420,13 +416,18 @@ struct Alarm {
 }
 
 /// FLS slots holding the calling thread's event and timer (FLS callbacks
-/// close them at thread end).
+/// close them at thread end). Taken by [`init_waits`], before a REPL
+/// checkpoint can save them unset.
 static EVENT_SLOT: AtomicU32 = AtomicU32::new(win::FLS_OUT_OF_INDEXES);
 static TIMER_SLOT: AtomicU32 = AtomicU32::new(win::FLS_OUT_OF_INDEXES);
 
-/// No high-resolution timers (before Windows 10 1803) or no FLS slot:
-/// timed waits keep to the condvar.
-static COARSE: AtomicBool = AtomicBool::new(false);
+/// Take the FLS slots of timed waits (runtime init; any later first use
+/// takes them too). No slot left is fatal: timed waits never fall back
+/// to the millisecond condvar.
+pub fn init_waits() {
+    fls_slot(&EVENT_SLOT);
+    fls_slot(&TIMER_SLOT);
+}
 
 unsafe extern "system" fn close_slot(h: *mut c_void) {
     // SAFETY: a handle this thread made for its slot.
@@ -434,15 +435,15 @@ unsafe extern "system" fn close_slot(h: *mut c_void) {
 }
 
 /// `slot`'s FLS index, allocated on first use.
-fn fls_slot(slot: &AtomicU32) -> Option<DWORD> {
+fn fls_slot(slot: &AtomicU32) -> DWORD {
     let s = slot.load(Ordering::Acquire);
     if s != win::FLS_OUT_OF_INDEXES {
-        return Some(s);
+        return s;
     }
     // SAFETY: `close_slot` is a plain function.
     let s = unsafe { win::FlsAlloc(Some(close_slot)) };
     if s == win::FLS_OUT_OF_INDEXES {
-        return None;
+        crate::fatal(b"nabi runtime: no FLS slot left for timed waits");
     }
     match slot.compare_exchange(
         win::FLS_OUT_OF_INDEXES,
@@ -450,80 +451,57 @@ fn fls_slot(slot: &AtomicU32) -> Option<DWORD> {
         Ordering::AcqRel,
         Ordering::Acquire,
     ) {
-        Ok(_) => Some(s),
+        Ok(_) => s,
         Err(won) => {
             // SAFETY: ours, never set.
             unsafe { win::FlsFree(s) };
-            Some(won)
+            won
         }
     }
 }
 
-/// The handle in FLS slot `slot`, else one made by `make` and stored
-/// there (0: none).
-fn slot_handle(slot: DWORD, make: impl FnOnce() -> HANDLE) -> HANDLE {
+/// The handle in FLS slot `slot`, else one made by `make` (`what` names
+/// it if that fails) and stored there.
+fn slot_handle(slot: DWORD, what: &[u8], make: impl FnOnce() -> HANDLE) -> HANDLE {
     // SAFETY: a live slot.
     let h = unsafe { win::FlsGetValue(slot) } as HANDLE;
     if h != 0 {
         return h;
     }
     let h = make();
+    if h == 0 {
+        crate::fatal(what);
+    }
     // SAFETY: a live slot; the callback closes `h` at thread end.
-    if h != 0 && unsafe { win::FlsSetValue(slot, h as *mut c_void) } == 0 {
-        // SAFETY: ours, unused.
-        unsafe { win::CloseHandle(h) };
-        return 0;
+    if unsafe { win::FlsSetValue(slot, h as *mut c_void) } == 0 {
+        crate::fatal(b"nabi runtime: FlsSetValue failed");
     }
     h
 }
 
 impl Alarm {
-    /// The calling thread's pair, made on first use: `None` where timed
-    /// waits keep to the condvar.
-    fn get() -> Option<Self> {
-        if COARSE.load(Ordering::Relaxed) {
-            return None;
-        }
-        let (Some(es), Some(ts)) = (fls_slot(&EVENT_SLOT), fls_slot(&TIMER_SLOT)) else {
-            COARSE.store(true, Ordering::Relaxed);
-            return None;
-        };
-        let mut fine = true;
-        // SAFETY: plain object creation.
-        let timer = slot_handle(ts, || unsafe {
-            let t = win::CreateWaitableTimerExW(
-                ptr::null_mut(),
-                ptr::null(),
-                win::CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                win::TIMER_ALL_ACCESS,
-            );
-            // Before 1803 the flag is an invalid parameter.
-            fine = t != 0 || win::GetLastError() as i32 != win::ERROR_INVALID_PARAMETER;
-            t
-        });
-        if !fine {
-            COARSE.store(true, Ordering::Relaxed);
-        }
-        if timer == 0 {
-            return None;
-        }
+    /// The calling thread's pair, made on first use.
+    fn get() -> Self {
+        let es = fls_slot(&EVENT_SLOT);
+        let ts = fls_slot(&TIMER_SLOT);
+        let timer = slot_handle(
+            ts,
+            b"nabi runtime: CreateWaitableTimerExW failed",
+            // SAFETY: plain object creation.
+            || unsafe {
+                win::CreateWaitableTimerExW(
+                    ptr::null_mut(),
+                    ptr::null(),
+                    win::CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    win::TIMER_ALL_ACCESS,
+                )
+            },
+        );
         // SAFETY: as above; an auto-reset event, unset.
-        let event = slot_handle(es, || unsafe {
+        let event = slot_handle(es, b"nabi runtime: CreateEventW failed", || unsafe {
             win::CreateEventW(ptr::null_mut(), 0, 0, ptr::null())
         });
-        (event != 0).then_some(Self { event, timer })
-    }
-}
-
-/// Millisecond timeouts (the condvar fallback, `Sleep`) run on the
-/// system tick (15.6 ms by default); 1 ms matches the executor's timer
-/// tick. Set once, on the first timed wait.
-fn fine_timers() {
-    static SET: AtomicBool = AtomicBool::new(false);
-    if !SET.swap(true, Ordering::Relaxed) {
-        let mut cur = 0;
-        // SAFETY: valid out-pointer; 10000 x 100 ns = 1 ms.
-        unsafe { win::NtSetTimerResolution(10_000, 1, &raw mut cur) };
+        Self { event, timer }
     }
 }
 
@@ -861,7 +839,7 @@ mod tests {
     // arming it again must clear that.
     #[test]
     fn rearmed_timer_starts_unset() {
-        let w = Alarm::get().unwrap();
+        let w = Alarm::get();
         let arm = |ns: i64| {
             let due = -(ns / 100);
             // SAFETY: our own timer.
@@ -895,16 +873,31 @@ mod tests {
     // One pair per thread, the same each wait, never another thread's.
     #[test]
     fn alarm_per_thread() {
-        let a = Alarm::get().unwrap();
-        let b = Alarm::get().unwrap();
+        let a = Alarm::get();
+        let b = Alarm::get();
         assert_eq!((a.event, a.timer), (b.event, b.timer));
         let (e, t) = std::thread::spawn(|| {
-            let o = Alarm::get().unwrap();
+            let o = Alarm::get();
             (o.event, o.timer)
         })
         .join()
         .unwrap();
         assert_ne!(e, a.event);
         assert_ne!(t, a.timer);
+    }
+
+    // Init takes both slots once; later calls and waits keep them.
+    #[test]
+    fn init_takes_slots_once() {
+        init_waits();
+        let es = EVENT_SLOT.load(Ordering::Relaxed);
+        let ts = TIMER_SLOT.load(Ordering::Relaxed);
+        assert_ne!(es, win::FLS_OUT_OF_INDEXES);
+        assert_ne!(ts, win::FLS_OUT_OF_INDEXES);
+        assert_ne!(es, ts);
+        init_waits();
+        Alarm::get();
+        assert_eq!(EVENT_SLOT.load(Ordering::Relaxed), es);
+        assert_eq!(TIMER_SLOT.load(Ordering::Relaxed), ts);
     }
 }
