@@ -22,12 +22,13 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = "binary_id(nabic::main) & test(=cli::incremental::jobs_check_the_library_the_same)"
 slow-timeout = { period = "60s", terminate-after = 15 }
 
-# Compiles about 140 cases for 14 targets twice each, with a debug
-# nabic's code generator: about a minute on a Mac, several on a loaded
-# runner.
+# Compiles about 140 cases for 14 targets twice each on every core,
+# with a debug nabic's code generator: about a minute on a Mac, several
+# on a loaded runner. Alone, so timing tests beside it keep their cores.
 [[profile.default.overrides]]
-filter = "binary_id(nabic::main) & test(=mirfile::units_compile_alike_from_their_file)"
+filter = "binary_id(nabic::main) & test(/^mirfile::(units_compile_alike_from_their_file|cases_run_through_a_component)$/)"
 slow-timeout = { period = "60s", terminate-after = 15 }
+threads-required = "num-test-threads"
 
 # nabi's tests run the nabicc and nabils beside it, and nabic's the
 # nabic-codegen-roundtrip beside nabic: binaries of packages with no
