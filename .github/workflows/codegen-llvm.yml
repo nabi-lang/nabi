@@ -50,6 +50,7 @@ jobs:
           - { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }
           - { name: macos-arm64, os: macos-26, kind: native }
           - { name: windows-x64, os: windows-2022, kind: native }
+          - { name: windows-arm64, os: windows-11-arm, kind: native }
     name: LLVM (${{ matrix.host.name }})
     runs-on: ${{ matrix.host.os }}
     timeout-minutes: 360
@@ -77,6 +78,7 @@ jobs:
           - { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }
           - { name: macos-arm64, os: macos-26, kind: native }
           - { name: windows-x64, os: windows-2022, kind: native }
+          - { name: windows-arm64, os: windows-11-arm, kind: native }
         opt: ["-O0", "-O2"]
         shard: [1, 2, 3, 4]
     name: codegen-llvm corpus (${{ matrix.host.name }}, ${{ matrix.opt }}, ${{ matrix.shard }}/4)
