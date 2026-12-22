@@ -126,6 +126,9 @@ pub struct BuildOptions {
     /// `--remap-path-prefix` and a release build's own rules
     /// (`SourceMap::set_remap`): in debug info, so in its units' keys.
     pub remap: Vec<(PathBuf, String)>,
+    /// `-C codegen-backend=<name>`: the code generator of every unit but
+    /// the glue (`crate::component`); `native` is nabic's own.
+    pub codegen_backend: String,
 }
 
 impl BuildOptions {
@@ -133,6 +136,13 @@ impl BuildOptions {
     #[must_use]
     pub fn release(&self) -> bool {
         matches!(self.opt_level.as_str(), "2" | "3" | "s")
+    }
+
+    /// A separately installed code generator compiles the units
+    /// (`-C codegen-backend`), not nabic's own.
+    #[must_use]
+    pub fn external_backend(&self) -> bool {
+        self.codegen_backend != crate::component::NATIVE
     }
 
     /// Identical code folding: in `release` unless `-C icf` says.
@@ -166,6 +176,7 @@ impl Default for BuildOptions {
             icf: None,
             float_reassoc: false,
             remap: Vec::new(),
+            codegen_backend: crate::component::NATIVE.to_owned(),
         }
     }
 }

@@ -22,13 +22,23 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = "binary_id(nabic::main) & test(=cli::incremental::jobs_check_the_library_the_same)"
 slow-timeout = { period = "60s", terminate-after = 15 }
 
-# nabi's tests run the nabicc and nabils beside it, binaries of packages
-# with no integration tests, which the archive leaves out: check builds
-# them first. One suffix of each exists on a host.
+# Compiles about 140 cases for 14 targets twice each, with a debug
+# nabic's code generator: about a minute on a Mac, several on a loaded
+# runner.
+[[profile.default.overrides]]
+filter = "binary_id(nabic::main) & test(=mirfile::units_compile_alike_from_their_file)"
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+# nabi's tests run the nabicc and nabils beside it, and nabic's the
+# nabic-codegen-roundtrip beside nabic: binaries of packages with no
+# integration tests, which the archive leaves out, so check builds them
+# first. One suffix of each exists on a host.
 [profile.default.archive]
 include = [
     { path = "debug/nabicc", relative-to = "target", on-missing = "ignore" },
     { path = "debug/nabicc.exe", relative-to = "target", on-missing = "ignore" },
     { path = "debug/nabils", relative-to = "target", on-missing = "ignore" },
     { path = "debug/nabils.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/nabic-codegen-roundtrip", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/nabic-codegen-roundtrip.exe", relative-to = "target", on-missing = "ignore" },
 ]

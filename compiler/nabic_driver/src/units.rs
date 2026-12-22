@@ -27,14 +27,18 @@ pub struct UnitCounts {
 }
 
 /// Whether `module` builds by units: a program or library with an
-/// incremental directory, or a program with the function cache; not a
-/// REPL cell. A dependency's build makes one object.
+/// incremental directory, a program with the function cache, or any
+/// build with a separately installed code generator; not a REPL cell.
+///
+/// A dependency's build makes one object.
 pub fn applies(module: &CompiledModule, opts: &BuildOptions) -> bool {
     let program = module.mir.link.lib.is_none();
     // A plugin's or host's descriptor holds the real package hashes.
     opts.repl.is_none()
         && module.mir.plugin.mode == nabic_mir::plugin::Mode::None
-        && (opts.incremental.is_some() || (program && crate::fncache::shared().is_some()))
+        && (opts.incremental.is_some()
+            || (program && crate::fncache::shared().is_some())
+            || opts.external_backend())
 }
 
 /// What `objects` built: the objects, the units compiled, how many GC
@@ -50,7 +54,17 @@ pub fn objects(
     opts: &BuildOptions,
     dir: Option<&Path>,
 ) -> Result<Objects, NabiDiagnostic> {
-    let salt = salt(opts, &module.mir.target.spec);
+    // Every unit but the glue goes to the component: its identity keys
+    // them all.
+    let component = if opts.external_backend() {
+        Some(crate::component::find(&opts.codegen_backend)?)
+    } else {
+        None
+    };
+    let mut salt = salt(opts, &module.mir.target.spec);
+    if let Some(c) = &component {
+        let _ = write!(salt, "backend {}\n{}\n", c.name, c.identity);
+    }
     if let Some(dir) = dir {
         open(dir, &salt)?;
     }
@@ -77,8 +91,9 @@ pub fn objects(
             },
         )
     });
-    let (objects, counts, keep) =
-        nabic_diagnostic::time("native", || by_native(mir, sources, opts, &plan, dir))?;
+    let (objects, counts, keep) = nabic_diagnostic::time("native", || {
+        by_unit(mir, sources, opts, &plan, dir, component.as_ref())
+    })?;
     if let Some(dir) = dir {
         prune(dir, &keep);
     }
@@ -280,16 +295,30 @@ fn in_parallel<T: Send>(
 
 type Built = (Vec<Vec<u8>>, UnitCounts, Vec<PathBuf>);
 
-/// Objects by the native backend; a unit's object is its entry, in the
-/// function cache for a standard library unit, else in `dir`.
-fn by_native(
+/// Objects by the native backend, or but the glue's by `component`; a
+/// unit's object is its entry, in the function cache for a standard
+/// library unit, else in `dir`.
+fn by_unit(
     mir: &nabic_mir::MirModule,
     sources: &SourceMap,
     opts: &BuildOptions,
     plan: &Plan,
     dir: Option<&Path>,
+    component: Option<&crate::component::Component>,
 ) -> Result<Built, NabiDiagnostic> {
     let nopts = crate::codegen::options(opts);
+    // The component's inputs, kept with `--keep`.
+    let scratch = match component {
+        Some(_) => Some(crate::TempDir::new(opts.keep_temps)?),
+        None => None,
+    };
+    let mopts = nabic_mirfile::Options {
+        opt_level: opts.opt_level.clone(),
+        overflow_checks: opts.overflow_checks,
+        load_barrier: opts.load_barrier,
+        debug: opts.debug,
+    };
+    let producer = crate::nabihir::producer();
     let shared = crate::fncache::shared();
     let cached = |u: &units::Unit| shared.filter(|_| u.std);
     let paths: Vec<Option<PathBuf>> = plan
@@ -310,7 +339,20 @@ fn by_native(
         if let Some(o) = fresh {
             return Ok((o, false));
         }
-        let o = nabic_codegen_native::compile_unit(mir, &nopts, sources, plan, i)?.object;
+        let o = match (component, &scratch) {
+            (Some(c), Some(tmp)) if !u.glue => {
+                let input = nabic_mirfile::Input {
+                    module: mir,
+                    plan,
+                    unit: i,
+                    options: &mopts,
+                    sources,
+                    producer: &producer,
+                };
+                crate::component::compile(c, &input, tmp.path())?
+            }
+            _ => nabic_codegen_native::compile_unit(mir, &nopts, sources, plan, i)?.object,
+        };
         match (cached(u), &paths[i]) {
             (Some(c), _) => c.put(crate::fncache::Kind::Object, &u.key, &o),
             (None, Some(p)) => write(p, &o)?,

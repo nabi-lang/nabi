@@ -21,7 +21,28 @@ pub fn compile(
     sources: &SourceMap,
     opts: &BuildOptions,
 ) -> Result<nabic_codegen_native::Output, NabiDiagnostic> {
+    external(opts)?;
     nabic_codegen_native::compile(mir, &options(opts), sources)
+}
+
+/// A separately installed code generator compiles codegen units
+/// (`crate::units`); a build of one object (`--emit=obj`, a plugin) has
+/// none to give it.
+fn external(opts: &BuildOptions) -> Result<(), NabiDiagnostic> {
+    if !opts.external_backend() {
+        return Ok(());
+    }
+    Err(NabiDiagnostic::error(
+        nabic_diagnostic::Code::INVALID_OPTION,
+        nabic_diagnostic::Span::DUMMY,
+        format!(
+            "codegen backend `{}` compiles the codegen units of a program or library; \
+             `--emit=obj`, `--emit=asm`, `--emit=listing`, plugins and hot-reload builds \
+             are compiled by `native`",
+            opts.codegen_backend
+        ),
+    )
+    .with_help("drop `-C codegen-backend`, or write `-C codegen-backend=native`"))
 }
 
 /// The MIR of `module` the backend compiles: optimized above `-O0`.
@@ -102,6 +123,7 @@ pub fn asm(
     } else {
         nabic_codegen_native::Text::Listing
     };
+    external(opts)?;
     if let Some(why) = nabic_codegen_native::unlisted(&module.mir, how) {
         return Err(NabiDiagnostic::error(
             nabic_diagnostic::Code::UNSUPPORTED,

@@ -26,10 +26,14 @@ nabic_target = { workspace = true }
 nabic_tools = { workspace = true }
 
 [dev-dependencies]
+# tests/main/mirfile.rs: units compiled in process and from their file.
+nabic_codegen = { workspace = true }
+nabic_codegen_native = { workspace = true }
 nabic_diagnostic = { workspace = true }
 # tests/main/fuzz: the NABIHIR decoder.
 nabic_driver = { workspace = true }
 nabic_lexer = { workspace = true }
+nabic_mirfile = { workspace = true }
 nabic_parser = { workspace = true }
 nabic_nabion = { workspace = true }
 # tests/main/fuzz/pm.rs: manifests, locks, index lines, archives.

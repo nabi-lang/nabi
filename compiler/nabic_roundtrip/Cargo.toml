@@ -1,0 +1,25 @@
+[package]
+name = "nabic_roundtrip"
+description = "A test-only code generator component: reads a unit's nabi-mir file and compiles it with nabic's own backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+# Never shipped: the corpus and the round-trip tests run it as
+# `-C codegen-backend=roundtrip` to prove the file holds everything a
+# unit's code depends on.
+[[bin]]
+name = "nabic-codegen-roundtrip"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+nabic_codegen_native = { workspace = true }
+nabic_diagnostic = { workspace = true }
+nabic_mirfile = { workspace = true }
+
+[lints]
+workspace = true

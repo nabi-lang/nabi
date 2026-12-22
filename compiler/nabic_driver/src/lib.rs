@@ -3,6 +3,7 @@
 
 pub mod cache;
 pub mod codegen;
+pub mod component;
 pub mod fncache;
 pub mod glue;
 pub mod hot;

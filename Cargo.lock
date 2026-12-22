@@ -76,12 +76,15 @@ dependencies = [
  "libc",
  "nabi_manifest",
  "nabi_resolve",
+ "nabic_codegen",
+ "nabic_codegen_native",
  "nabic_core",
  "nabic_diagnostic",
  "nabic_driver",
  "nabic_harness",
  "nabic_interface",
  "nabic_lexer",
+ "nabic_mirfile",
  "nabic_nabion",
  "nabic_parser",
  "nabic_target",
@@ -159,6 +162,7 @@ dependencies = [
  "nabic_ir_common",
  "nabic_lexer",
  "nabic_mir",
+ "nabic_mirfile",
  "nabic_mono",
  "nabic_nabion",
  "nabic_parser",
@@ -242,6 +246,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nabic_mirfile"
+version = "0.2.8"
+dependencies = [
+ "nabic_codegen",
+ "nabic_core",
+ "nabic_diagnostic",
+ "nabic_hir",
+ "nabic_ir_common",
+ "nabic_mir",
+]
+
+[[package]]
 name = "nabic_mono"
 version = "0.2.8"
 dependencies = [
@@ -271,6 +287,15 @@ dependencies = [
  "nabic_core",
  "nabic_diagnostic",
  "nabic_lexer",
+]
+
+[[package]]
+name = "nabic_roundtrip"
+version = "0.2.8"
+dependencies = [
+ "nabic_codegen_native",
+ "nabic_diagnostic",
+ "nabic_mirfile",
 ]
 
 [[package]]

@@ -41,7 +41,7 @@
 //!     dev_deps: {},
 //!     lints_from: "..",                 // ../nabi.nabion's lints first
 //!     lints: { "dead_code": "allow" },
-//!     profile: { "release": { overflow_checks: false } },
+//!     profile: { "release": { overflow_checks: false, codegen_backend: "llvm" } },
 //!     native: {                              // C libraries (`native`)
 //!         "zlib": "^1.3",                    // = Dep::native("^1.3"), prebuilt
 //!         "png": Dep::native(url: "vendor/png.nabion", sha256: "<hex>"),
@@ -410,6 +410,8 @@ pub struct Manifest {
     pub features: Features,
     /// `profile`: the profiles whose `overflow_checks` is false.
     pub no_overflow_checks: Vec<String>,
+    /// `profile`: each profile's `codegen_backend`, `(profile, name)`.
+    pub codegen_backends: Vec<(String, String)>,
     /// `lib: { kind: .. }`: what the library builds.
     pub lib: LibKind,
     /// `lib: { kind: "staticlib", xcframework: true }`: also into an
@@ -1006,6 +1008,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.no_overflow_checks, ["release"]);
+        let m = parse(
+            "{ profile: { \"release\": { codegen_backend: \"llvm\" } } }",
+            "nabi.nabion",
+        )
+        .unwrap();
+        assert_eq!(
+            m.codegen_backends,
+            [("release".to_owned(), "llvm".to_owned())]
+        );
+        let e = parse(
+            "{ profile: { \"debug\": { codegen_backend: \"LLVM\" } } }",
+            "nabi.nabion",
+        )
+        .unwrap_err();
+        assert!(e.contains("`codegen_backend` is \"native\""), "{e}");
         let e = parse(
             "{ profile: { \"dev\": { overflow_checks: false } } }",
             "nabi.nabion",

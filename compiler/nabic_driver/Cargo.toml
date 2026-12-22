@@ -16,6 +16,7 @@ nabic_hir = { workspace = true }
 nabic_ir_common = { workspace = true }
 nabic_lexer = { workspace = true }
 nabic_mir = { workspace = true }
+nabic_mirfile = { workspace = true }
 nabic_mono = { workspace = true }
 nabic_nabion = { workspace = true }
 nabic_parser = { workspace = true }
