@@ -11,7 +11,7 @@ use crate::ir::{Ir, Ty};
 use crate::sys;
 use nabic_codegen_native::foreign::{Shape, SigLocs};
 use nabic_codegen_native::lir::{K, Loc, Part, SigShape};
-use nabic_mir::Target;
+use nabic_mir::{ObjectFormat, Target};
 
 /// How one LLVM parameter or result carries its parts.
 #[derive(Clone, Debug)]
@@ -61,10 +61,16 @@ pub fn k_ty(ir: &Ir, k: K) -> Ty {
     }
 }
 
-/// The extension a scalar part takes into its register.
+/// The extension a scalar part takes into its register, as clang marks
+/// it. AAPCS64 and the Microsoft x64 ABI leave a narrow value's upper
+/// bits unspecified; Apple's arm64 ABI extends it.
 fn ext(t: &Target, p: Part) -> Option<&'static str> {
     let by = |signed: bool| Some(if signed { "signext" } else { "zeroext" });
+    let apple = t.object_format == ObjectFormat::MachO;
+    let coff = t.object_format == ObjectFormat::Coff;
     match (p.k, t.arch.as_str()) {
+        (K::I8 | K::I16, "aarch64") if !apple => None,
+        (K::I8 | K::I16, "x86_64") if coff => None,
         (K::I8 | K::I16, _) | (K::I32, "powerpc64" | "s390x") => by(p.signed),
         // RISC-V keeps 32-bit values sign-extended, unsigned ones too.
         (K::I32, "riscv64") => by(true),
