@@ -300,6 +300,9 @@ fn cases_run_through_a_component() {
         |c| c.display().to_string(),
         |case| -> Result<(), String> {
             let source = std::fs::read_to_string(case).unwrap();
+            if skipped_on_target(&source) {
+                return Ok(());
+            }
             let name = case.file_stem().unwrap().to_string_lossy().into_owned();
             let out = dir.join(exe_name(&name));
             for opt in ["-O0", "-O2"] {
