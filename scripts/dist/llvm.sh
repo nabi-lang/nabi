@@ -155,8 +155,10 @@ if [ "$(cat "$prefix/nabi-llvm-key" 2> /dev/null || true)" != "$key" ]; then
     rm -rf "$work/src"
     mkdir -p "$work/src"
     # llvm/ needs cmake/, third-party/ (siphash) and libc/'s shared
-    # headers beside it.
-    xz -dc "$tarball" | tar -C "$work/src" -xf - "$name/llvm" "$name/cmake" "$name/third-party" "$name/libc"
+    # headers beside it. Not mlgo-utils: symlinks to files after them,
+    # which Git Bash's tar cannot make.
+    xz -dc "$tarball" | tar -C "$work/src" --exclude "$name/llvm/utils/mlgo-utils" -xf - \
+      "$name/llvm" "$name/cmake" "$name/third-party" "$name/libc"
     mv "$work/src/$name" "$work/src/$version"
   fi
 
