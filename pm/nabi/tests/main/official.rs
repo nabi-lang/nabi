@@ -303,14 +303,14 @@ fn packages_component_for_offline_use() {
     let home = root.join("home");
     let index = official_index(&root, &home);
     let served = root.join("served");
-    assert!(ok(&nabi(&home, &root, &["component", "list"])).contains("packages not added"));
+    assert!(ok(&nabi(&home, &root, &["component", "list"])).contains("packages     not added"));
     fails(
         &nabi(&home, &root, &["--offline", "component", "add", "packages"]),
         "run it without --offline",
     );
     fails(
         &nabi(&home, &root, &["component", "add", "pkgs"]),
-        "there is no component `pkgs` (components: packages)",
+        "there is no component `pkgs` (components: packages, codegen-llvm)",
     );
     let out = nabi(&home, &root, &["component", "add", "packages"]);
     ok(&out);
@@ -478,7 +478,7 @@ fn toolchain_carries_official_packages() {
     ));
     assert!(!packages.exists());
     let list = ok(&tool(&exe, &bare, &root, &["component", "list"]));
-    assert!(list.contains("packages not added"), "{list}");
+    assert!(list.contains("packages     not added"), "{list}");
     fails(
         &tool(&exe, &bare, &root, &["component", "remove", "packages"]),
         "the `packages` component is not added",

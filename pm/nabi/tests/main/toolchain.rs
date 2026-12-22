@@ -1407,3 +1407,102 @@ fn script_block_pins_toolchain() {
         "a script block holds only `deps`, `native` and `toolchain`",
     );
 }
+
+/// `nabi component add codegen-llvm` puts this version's component from
+/// its release beside the toolchain's `nabic`, checked against the signed
+/// `SHA256SUMS`, and records it; `remove` takes it out again. A build
+/// without LLVM is refused.
+#[cfg(unix)]
+#[test]
+fn codegen_llvm_component() {
+    let root = scratch("codegen-llvm-component");
+    let home = root.join("home");
+    let tc = root.join("tc");
+    fake_toolchain(&tc, "0.0.0");
+    let (v, host) = (env!("CARGO_PKG_VERSION"), env!("NABI_HOST"));
+    let dist = root.join("dist");
+    let to = dist.join(format!("download/v{v}"));
+    let name = format!("nabic-codegen-llvm-{v}-{host}");
+    let release = |llvm: &str| {
+        let stage = root.join("stage");
+        let exe = stage.join(&name).join("bin/nabic-codegen-llvm");
+        write(
+            &exe,
+            &format!(
+                "#!/bin/sh\necho 'nabic-codegen-llvm {v}'; echo 'mir: 0.1'; echo 'llvm: {llvm}'\n"
+            ),
+        );
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        let file = format!("{name}.tar.xz");
+        let tar = Command::new("tar")
+            .current_dir(&stage)
+            .arg("-cJf")
+            .arg(to.join(&file))
+            .arg(&name)
+            .status()
+            .unwrap();
+        assert!(tar.success());
+        let sums = format!("{}  {file}\n", sha256_of(&to.join(&file)));
+        write(&to.join("SHA256SUMS"), &sums);
+        write(
+            &to.join("SHA256SUMS.minisig"),
+            &TEST_KEY.minisig(sums.as_bytes(), "nabi test SHA256SUMS"),
+        );
+    };
+    let url = format!("http://127.0.0.1:{}", serve_dir(dist.clone()));
+    let key = test_key(&root);
+    let run = |args: &[&str]| {
+        let mut c = Command::new(tc.join("bin/nabi"));
+        user_env(&mut c, &home.join("user"));
+        c.current_dir(&root)
+            .env("NABI_HOME", &home)
+            .env("NABI_DIST", &url)
+            .env_remove("NABI_TOOLCHAIN")
+            .args(args);
+        c.output().unwrap()
+    };
+    let placed = tc.join("bin/nabic-codegen-llvm");
+
+    release("23.1.8");
+    fails(
+        &run(&["--offline", "component", "add", "codegen-llvm"]),
+        "run it without --offline",
+    );
+    // Signed with another key than the release key: nothing goes in.
+    fails(
+        &run(&["component", "add", "codegen-llvm"]),
+        "SHA256SUMS.minisig",
+    );
+    assert!(!placed.exists());
+    fails(
+        &run(&["component", "update", "codegen-llvm", "--key", &key]),
+        "the `codegen-llvm` component is not added",
+    );
+
+    let out = run(&["component", "add", "codegen-llvm", "--key", &key]);
+    ok(&out);
+    assert!(
+        text(&out.stderr).contains("Added component codegen-llvm"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(placed.is_file());
+    assert!(read(&tc.join("lib/nabi/components.nabion")).contains("[\"bin/nabic-codegen-llvm\"]"));
+    let list = ok(&run(&["component", "list"]));
+    assert!(list.contains("codegen-llvm added: LLVM 23.1.8"), "{list}");
+
+    ok(&run(&["component", "remove", "codegen-llvm"]));
+    assert!(!placed.exists());
+    assert!(!tc.join("lib/nabi/components.nabion").exists());
+    let list = ok(&run(&["component", "list"]));
+    assert!(list.contains("codegen-llvm not added"), "{list}");
+
+    // A build without LLVM compiles nothing.
+    release("none");
+    fails(
+        &run(&["component", "add", "codegen-llvm", "--key", &key]),
+        "built without its code generator",
+    );
+    assert!(!placed.exists());
+}

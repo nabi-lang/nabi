@@ -89,11 +89,19 @@ case $packages in
     packages=/home/freebsd/packages
     ;;
 esac
+# NABI_LLVM_PREFIX: the codegen-llvm component's LLVM (dist/llvm.sh
+# --in freebsd) goes in beside the tree too.
+llvm=""
+if [ -n "${NABI_LLVM_PREFIX-}" ]; then
+  tar -C "$NABI_LLVM_PREFIX" -cf - . | $vm ssh 'set -eu; rm -rf ~/llvm; mkdir ~/llvm; tar -xf - -C ~/llvm'
+  llvm=/home/freebsd/llvm
+fi
 $vm ssh "set -eu
   export PATH=\$HOME/.cargo/bin:\$PATH CARGO_TARGET_DIR=\$HOME/target
   export NABI_COMMIT_HASH=$NABI_COMMIT_HASH NABI_COMMIT_DATE=$NABI_COMMIT_DATE
   export SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
   export NABI_MIRROR='${NABI_MIRROR-}' NABI_DIST_PACKAGES='$packages'
+  [ -z '$llvm' ] || export NABI_LLVM_PREFIX='$llvm'
   cd ~/src
   rustup toolchain install
   scripts/dist/native.sh --out ~/out" < /dev/null
@@ -113,5 +121,5 @@ $vm ssh 'set -eu
   echo "$name: installs and runs on $(freebsd-version)"' < /dev/null
 
 $vm ssh 'cd ~/out && tar -cf - .' < /dev/null | tar -xf - -C "$out"
-$vm ssh 'rm -rf ~/src ~/out ~/smoke ~/packages' < /dev/null
+$vm ssh 'rm -rf ~/src ~/out ~/smoke ~/packages ~/llvm' < /dev/null
 ls "$out"

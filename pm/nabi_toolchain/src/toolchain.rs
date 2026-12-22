@@ -1054,6 +1054,74 @@ fn download(
     Ok(())
 }
 
+/// A component's archive, a release asset beside the toolchain's
+/// (`scripts/dist/codegen-llvm.sh`).
+const COMPONENT_ARCHIVE: &str = if cfg!(windows) { "zip" } else { "tar.xz" };
+
+/// Put component `name` (`codegen-llvm`) of this toolchain into `bin`.
+///
+/// It comes `from` an archive, else from this version's release, checked
+/// against its signed `SHA256SUMS` (with `key`, else the release key); its
+/// `bin/` goes beside `nabic`. Its program, `nabic-<name>`, must say this
+/// version. The files it put.
+pub fn add_component(
+    home: &Path,
+    name: &str,
+    bin: &Path,
+    [from, key]: [Option<&str>; 2],
+    quiet: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let exe = exe_name(&format!("nabic-{name}"));
+    let file = format!("nabic-{name}-{VERSION}-{HOST}.{COMPONENT_ARCHIVE}");
+    let url = match from {
+        Some(f) => f.to_owned(),
+        None => format!("{}/download/v{VERSION}/{file}", dist(home)?),
+    };
+    std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let tmp = Scratch(home.join(format!(".tmp-component-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&tmp.0);
+    std::fs::create_dir_all(&tmp.0).map_err(|e| format!("{}: {e}", tmp.0.display()))?;
+    let show = format!("{name} {VERSION} ({HOST})");
+    let show = (from.is_none() && !quiet).then_some(show.as_str());
+    let top = unpack(&url, &tmp.0, key.map(Path::new), show)?;
+    let program = top.join("bin").join(&exe);
+    if !program.is_file() {
+        return Err(format!("{url} is not the {name} component: no bin/{exe}"));
+    }
+    let out = run(
+        Command::new(&program).arg("--version"),
+        &program.display().to_string(),
+    )?;
+    let want = format!("nabic-{name} {VERSION}");
+    if out.lines().next().map(str::trim) != Some(want.as_str()) {
+        return Err(format!(
+            "{url} is not the {name} component of toolchain {VERSION}: its `--version` says {:?}",
+            out.lines().next().unwrap_or_default()
+        ));
+    }
+    // A build without its library (`llvm: none`) compiles nothing.
+    if out.lines().any(|l| l.trim().ends_with(": none")) {
+        return Err(format!(
+            "{url} is a {name} built without its code generator (`--version`: {:?})",
+            out.trim()
+        ));
+    }
+    let mut placed = Vec::new();
+    for e in std::fs::read_dir(top.join("bin")).map_err(|e| e.to_string())? {
+        let e = e.map_err(|e| e.to_string())?;
+        let dest = bin.join(e.file_name());
+        // A new name, then a rename: a running copy is never half written.
+        let part = bin.join(format!(".{}.part", e.file_name().to_string_lossy()));
+        std::fs::copy(e.path(), &part).map_err(|err| format!("{}: {err}", part.display()))?;
+        std::fs::rename(&part, &dest).map_err(|err| {
+            let _ = std::fs::remove_file(&part);
+            format!("{}: {err}", dest.display())
+        })?;
+        placed.push(dest);
+    }
+    Ok(placed)
+}
+
 /// Check the proxies run `full` as the default (no `NABI_TOOLCHAIN`, no
 /// project).
 fn check_proxies(home: &Path, full: &str) -> Result<(), String> {

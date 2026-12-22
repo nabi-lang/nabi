@@ -255,8 +255,18 @@ dry run and `release.yml` reuses its artifacts:
      (the toolchain builds and runs a program, `nabicc` too) run on
      FreeBSD itself, and a maintainer runs the same script on any x86_64
      Linux box with KVM.
+   - every build sets up its host's static LLVM first (the `setup-llvm`
+     action, from the cache `llvm.yml` fills; FreeBSD's is copied into the
+     VM), so `dist/native.sh` also builds the `codegen-llvm`
+     component, checks it with the toolchain (a program built with
+     `-C codegen-backend=llvm` runs), and packs it apart with
+     `dist/codegen-llvm.sh`: `nabic-codegen-llvm-<version>-<triple>.tar.xz`
+     (Windows `.zip`), `bin/nabic-codegen-llvm` and LICENSE-LLVM.txt. The
+     toolchain archive carries no LLVM; `nabi component add codegen-llvm`
+     downloads the component of its own version, checked against the
+     signed `SHA256SUMS` like a toolchain.
    - each uploads its `nabi-<version>-<triple>` archives (`.tar.gz` +
-     `.tar.xz`; Windows a `.zip`), a `.sha256` beside each, a
+     `.tar.xz`; Windows a `.zip`), its component archive, a `.sha256` beside each, a
      `nabi-version` file, the commit it built and how (`packages-<name>`:
      `bundled` or `none`).
 3. `build-asset`, one job per asset: its script, then the commit and

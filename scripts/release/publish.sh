@@ -91,14 +91,16 @@ signed="nabi-$version.cdx.json SHA256SUMS SHA256SUMS.minisig"
 assets=$(jq -r --arg v "$version" '(.assets // [])[].file | gsub("\\{version\\}"; $v)' \
   "$(dirname "$0")/../../release-targets.json")
 
-# Every asset the release carries, one per line: each archive and other
-# asset, its .sha256, nabi-version, the SBOM, SHA256SUMS and its signature.
+# Every asset the release carries, one per line: each archive (toolchain
+# and component) and other asset, its .sha256, nabi-version, the SBOM,
+# SHA256SUMS and its signature.
 plan() {
   echo "$targets" | while read -r t kind; do
     [ -n "$t" ] || continue
+    # Each host's codegen-llvm component too (dist/codegen-llvm.sh).
     case $kind in
-      unix) set -- "nabi-$version-$t.tar.gz" "nabi-$version-$t.tar.xz" ;;
-      *) set -- "nabi-$version-$t.zip" ;;
+      unix) set -- "nabi-$version-$t.tar.gz" "nabi-$version-$t.tar.xz" "nabic-codegen-llvm-$version-$t.tar.xz" ;;
+      *) set -- "nabi-$version-$t.zip" "nabic-codegen-llvm-$version-$t.zip" ;;
     esac
     for a in "$@"; do
       echo "$a"

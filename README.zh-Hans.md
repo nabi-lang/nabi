@@ -38,7 +38,7 @@ Nix：
 nix profile install github:nabi-lang/nabi
 ```
 
-[下载页面](https://nabi-lang.org/zh-hans/download.html)提供发布压缩包、校验和以及交叉编译目标。每个版本的 `SHA256SUMS` 都用 minisign 签名（`keys/release.pub`，密钥 `B33E6FE61BE5314C`）；`nabi toolchain update` 不会安装任何未通过验证的内容，当 `PATH` 中有 `minisign` 时，安装脚本也会校验签名（docs/releasing.md 的“Signing”一节）。除此之外无需其他依赖：工具链自带代码生成器和链接器，并附带所有目标的运行时，因此在任何主机上都能用 `--target <triple>` 交叉编译（Apple 目标只能在 macOS 上构建；Android 目标需要 NDK）。
+[下载页面](https://nabi-lang.org/zh-hans/download.html)提供发布压缩包、校验和以及交叉编译目标。每个版本的 `SHA256SUMS` 都用 minisign 签名（`keys/release.pub`，密钥 `B33E6FE61BE5314C`）；`nabi toolchain update` 不会安装任何未通过验证的内容，当 `PATH` 中有 `minisign` 时，安装脚本也会校验签名（docs/releasing.md 的“Signing”一节）。除此之外无需其他依赖：工具链自带代码生成器和链接器，并附带所有目标的运行时，因此在任何主机上都能用 `--target <triple>` 交叉编译（Apple 目标只能在 macOS 上构建；Android 目标需要 NDK）。LLVM 代码生成器是可选的，不在工具链压缩包中：`nabi component add codegen-llvm` 从同一版本下载它，并以同样的方式校验；`-C codegen-backend=llvm`（或 nabi.nabion 中某个配置的 `codegen_backend`）用它构建。
 
 ## 快速开始
 
@@ -87,3 +87,4 @@ nabic 内含遵循各自许可证的第三方文件，列于下方。发布压�
 
 - `cc/nabicc_pp/include/` 中的内建函数头文件（`immintrin.h`、`arm_neon.h`、`intrin.h` 等）是由 `cc/nabicc_pp/intrin.py` 精简为声明的 LLVM clang 头文件：`Apache-2.0 WITH LLVM-exception`（[LICENSE-LLVM.txt](cc/nabicc_pp/include/LICENSE-LLVM.txt)；`arm_neon.h` 和 `arm_fp16.h` 带有 clang 生成时附加的 MIT 声明）；
 - `link/nabild/windows/` 中的 Windows 模块定义来自 mingw-w64（[COPYING.mingw-w64](link/nabild/windows/COPYING.mingw-w64)）。
+- 可选的 `codegen-llvm` 组件（单独的发布资产）链接了 LLVM：`Apache-2.0 WITH LLVM-exception`，其压缩包中附有 LICENSE-LLVM.txt。

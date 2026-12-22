@@ -18,6 +18,7 @@
 //! $NABI_HOME/cache/advisories/        each index's advisory list, for an hour (see `audit`)
 //! $NABI_HOME/components.nabion         optional parts `nabi component` added (see `component`)
 //! <toolchain>/lib/nabi/packages/      the official packages a release carries (see `bundle`)
+//! <toolchain>/lib/nabi/components.nabion  the files `nabi component add codegen-llvm` put in its bin/
 //! $NABI_HOME/config.nabion             `Config { toolchain: "<default>", dist: "<release server>" }`
 //! $NABI_HOME/tokens.nabion             publish tokens, per index
 //! $NABI_HOME/sources.nabion            index mirrors (see `registry`)

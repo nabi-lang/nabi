@@ -73,6 +73,12 @@ case $packages in
     ;;
 esac
 
+# NABI_LLVM_PREFIX: the codegen-llvm component's LLVM (dist/llvm.sh
+# --in gnu) goes in read-only too.
+llvm_mount=""
+[ -z "${NABI_LLVM_PREFIX-}" ] ||
+  llvm_mount="-v $(cd "$NABI_LLVM_PREFIX" && pwd):/llvm:ro -e NABI_LLVM_PREFIX=/llvm"
+
 # Rootless podman maps the container's root to the caller; docker's is
 # root, so it runs as the caller. Either way $HOME is the cache's, not
 # the euid's home rustup-init expects: no sudo here, so skip its check.
@@ -87,7 +93,7 @@ $engine run --rm $user \
   -e HOME=/cache/home -e RUSTUP_HOME=/cache/rustup -e CARGO_HOME=/cache/cargo \
   -e RUSTUP_INIT_SKIP_SUDO_CHECK=yes \
   -e NABI_CACHE=/cache/nabi -e CARGO_TARGET_DIR=/cache/target -e TMPDIR=/cache/tmp \
-  -e NABI_MIRROR="${NABI_MIRROR-}" -e NABI_DIST_PACKAGES="$packages" $packages_mount \
+  -e NABI_MIRROR="${NABI_MIRROR-}" -e NABI_DIST_PACKAGES="$packages" $packages_mount $llvm_mount \
   -e NABI_COMMIT_HASH="$NABI_COMMIT_HASH" -e NABI_COMMIT_DATE="$NABI_COMMIT_DATE" \
   -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
   "$tag" sh -euc '

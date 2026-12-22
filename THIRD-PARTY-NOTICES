@@ -52,6 +52,13 @@ Clang's intrinsic and ACLE headers (LLVM Project)
            carry the MIT notice clang generates them with)
   Text:    LICENSE-LLVM.txt
 
+LLVM 23.1.8 (LLVM Project)
+  Where:   linked into bin/nabic-codegen-llvm, the codegen-llvm component
+           (`nabi component add codegen-llvm`), a release asset of its
+           own; the toolchain archive carries none of it.
+  License: Apache-2.0 WITH LLVM-exception
+  Text:    LICENSE-LLVM.txt (in the component's archive too)
+
 mingw-w64 module definitions
   Where:   embedded in bin/nabic; the Windows import libraries it writes
            are built from them.
