@@ -75,14 +75,22 @@ runs:
         }
         fetch "$c" "https://github.com/Kitware/CMake/releases/download/v4.5.2/$c" "$cs"
         fetch "$n" "https://github.com/ninja-build/ninja/releases/download/v1.13.2/$n" "$ns"
+        # Git Bash has no unzip; Windows' own tar (bsdtar) reads zip.
+        unz() {
+          if [ "$RUNNER_OS" = Windows ]; then
+            /c/Windows/System32/tar.exe -xf "$1" -C "$2"
+          else
+            unzip -q -o "$1" -d "$2"
+          fi
+        }
         case $c in
-          *.zip) unzip -q "$tmp/$c" -d "$tmp" && d=$tmp/${c%.zip}/bin ;;
+          *.zip) unz "$tmp/$c" "$tmp" && d=$tmp/${c%.zip}/bin ;;
           *) tar -xzf "$tmp/$c" -C "$tmp" && d=$tmp/${c%.tar.gz}/CMake.app/Contents/bin ;;
         esac
-        unzip -q -o "$tmp/$n" -d "$tmp/bin"
-        p=$d:$tmp/bin
-        [ "$RUNNER_OS" = Windows ] && p="$(cygpath -w "$d");$(cygpath -w "$tmp/bin")"
-        echo "$p" | tr ':;' '\n\n' | grep . >> "$GITHUB_PATH"
+        unz "$tmp/$n" "$tmp/bin"
+        for x in "$d" "$tmp/bin"; do
+          if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$x"; else echo "$x"; fi
+        done >> "$GITHUB_PATH"
     - name: Build LLVM with dist/llvm.sh
       if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
