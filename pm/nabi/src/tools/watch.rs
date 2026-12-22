@@ -101,6 +101,12 @@ impl Watcher {
         c
     }
 
+    /// Whether the files differ from what the last poll took: a build of
+    /// that state is already stale, as a save it caught midway.
+    pub(crate) fn moved(&self) -> bool {
+        !same(&self.seen, &self.scan())
+    }
+
     fn scan(&self) -> HashMap<PathBuf, (Kind, Stamp)> {
         let mut out = HashMap::new();
         for (dir, kind) in &self.trees {
@@ -196,6 +202,12 @@ mod tests {
         touch(&dir.join("a/src/new.nabi"), "");
         assert_eq!(w.poll().sources, [0, 1]);
         assert!(w.poll().is_empty());
+        assert!(!w.moved());
+        // A save after the poll: seen as moved, and reported by the next poll.
+        touch(&lib, "pub fn f() {  }\n");
+        assert!(w.moved());
+        assert_eq!(w.poll().sources, [1]);
+        assert!(!w.moved());
         std::fs::remove_file(dir.join("a/src/new.nabi")).unwrap();
         touch(&dir.join("a/src/target/x.nabi"), "ignored");
         assert_eq!(w.poll().sources, [0]);
