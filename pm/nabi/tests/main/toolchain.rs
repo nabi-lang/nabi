@@ -1450,7 +1450,7 @@ fn codegen_llvm_component() {
             &TEST_KEY.minisig(sums.as_bytes(), "nabi test SHA256SUMS"),
         );
     };
-    let url = format!("http://127.0.0.1:{}", serve_dir(dist.clone()));
+    let url = format!("http://127.0.0.1:{}", serve_dir(dist));
     let key = test_key(&root);
     let run = |args: &[&str]| {
         let mut c = Command::new(tc.join("bin/nabi"));
