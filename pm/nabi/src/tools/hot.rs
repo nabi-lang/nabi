@@ -231,7 +231,7 @@ fn session(g: &Global, pre: &[String], rest: &[String], keys: &Keys, first: bool
             if exited {
                 return End::Restart("a source changed".to_owned());
             }
-            reload(&mut plan, &mut ch, &mut pending, &c.sources);
+            reload(&mut plan, &mut ch, &mut pending, &w, &c.sources);
         }
         std::thread::sleep(TICK);
     }
@@ -271,7 +271,13 @@ fn restart_reason(c: &Changes) -> Option<String> {
 
 /// Rebuild the hot packages `changed` sources reach and send the
 /// versions to the program.
-fn reload(plan: &mut Plan, ch: &mut Channel, pending: &mut VecDeque<Load>, changed: &[usize]) {
+fn reload(
+    plan: &mut Plan,
+    ch: &mut Channel,
+    pending: &mut VecDeque<Load>,
+    w: &Watcher,
+    changed: &[usize],
+) {
     let todo = plan.affected(changed);
     // A load still unanswered may move the base the next build diffs
     // against: give it a moment.
@@ -291,6 +297,15 @@ fn reload(plan: &mut Plan, ch: &mut Channel, pending: &mut VecDeque<Load>, chang
             return;
         };
         built.push((i, n, f));
+    }
+    // A save still going on when the poll settled (a file emptied and
+    // not yet written) built a state that is gone: drop these versions
+    // and let the next poll build what the files hold now.
+    if w.moved() {
+        for &(i, n, _) in &built {
+            plan.hot[i].next = plan.hot[i].next.min(n);
+        }
+        return;
     }
     for (i, n, f) in built {
         if let Err(e) = ch.send(&format!("load {}", f.display())) {

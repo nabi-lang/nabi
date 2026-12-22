@@ -70,6 +70,15 @@ fn until(out: &Captured, err: &Captured, secs: u64, what: &str, pred: &dyn Fn(&s
     }
 }
 
+/// Save `text` to `path` as editors do: write a file beside it, then
+/// rename it over. A plain write empties the file first, and a test
+/// stalled between the two looks like a save of an empty file.
+fn save(path: &Path, text: &str) {
+    let tmp = path.with_extension("nabi.tmp");
+    put(&tmp, text).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+}
+
 /// Ask `nabi run` to end (it reaps the program), then reap it.
 fn stop(child: &mut Reaped) {
     #[cfg(unix)]
@@ -183,13 +192,12 @@ fn applies_an_edit(name: &str, how: &[&str]) {
         o.contains("tick one 7")
     });
     // A compile error: the old code keeps running.
-    put(
+    save(
         &main,
-        GAME.replace("f\"tick one {p.hp}\"", "f\"tick {p.nope}\""),
-    )
-    .unwrap();
+        &GAME.replace("f\"tick one {p.hp}\"", "f\"tick {p.nope}\""),
+    );
     until(&out, &err, 120, "kept", &|_, e| e.contains("Kept"));
-    put(&main, GAME.replace("tick one", "tick two")).unwrap();
+    save(&main, &GAME.replace("tick one", "tick two"));
     until(&out, &err, 120, "applied edit", &|o, e| {
         o.contains("tick two 7") && e.contains("Applied")
     });
@@ -231,7 +239,7 @@ fn watch_restarts_on_an_edit() {
     until(&out, &err, 180, "first tick", &|o, _| {
         o.contains("tick one 7")
     });
-    put(&main, GAME.replace("tick one", "tick two")).unwrap();
+    save(&main, &GAME.replace("tick one", "tick two"));
     until(&out, &err, 180, "restarted run", &|o, e| {
         o.contains("tick two 7") && e.contains("Restarting")
     });
