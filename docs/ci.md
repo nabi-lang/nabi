@@ -287,3 +287,15 @@ wasmer 7.5.0, on Linux x86_64. A case a runtime cannot run says so with `// skip
 reason; `// wasm-invoke:` calls the export under jco too (`jco.sh --invoke`, typed by the
 component's WIT from wasm-tools 1.263.0). WasmEdge (no WASI preview 2 host, no wasi-threads) and
 wazero (no wasi-threads) run neither target; wasmer runs no components.
+
+## llvm.yml
+
+The static LLVM the `codegen-llvm` component (`nabic-codegen-llvm`) links: the version pinned in `llvm-version`,
+built by `scripts/dist/llvm.sh` with only the libraries of the instruction sets nabic targets, their headers and
+`llvm-config`. One build per host of `release-targets.json`, where that host's release archive is built
+(`--in gnu`, `--in musl`: `scripts/dist/llvm-{gnu,musl}.Containerfile`; `--in freebsd`: the VM), so what links it
+runs where the toolchain does. Each lands in the Actions cache under `dist/llvm.sh --key` (the version and a hash
+of the build's definition); the `setup-llvm` action restores it, builds it on a miss (an hour or more) and
+exports `NABI_LLVM_PREFIX`. The workflow runs when the pin or the build changes, in a pull request too, and
+twice a week on main, so main's caches, which every branch reads, are never idle for the seven days that evict
+them. Locally, `scripts/dist/llvm.sh` builds it under `target/llvm/<version>`.

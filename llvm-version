@@ -1,0 +1,5 @@
+# The LLVM the codegen-llvm component links statically, and the SHA-256 of
+# its llvm-project source archive (scripts/dist/llvm.sh). llvm-sys in
+# compiler/nabic_codegen_llvm/Cargo.toml binds the same major.minor
+# (231.x for 23.1).
+23.1.8 3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433

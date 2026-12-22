@@ -1,0 +1,106 @@
+name: LLVM / Static LLVM
+
+# The static LLVM nabic-codegen-llvm links (scripts/dist/llvm.sh), for
+# every host of release-targets.json, built where that host's release
+# archive is built (dist/llvm.sh --in). Each lands in the actions cache
+# under its key (dist/llvm.sh --key, the setup-llvm action), where every
+# job that links LLVM restores it: a cold build is an hour or more. Runs
+# when the pin or the build changes, and twice a week on main so the
+# caches main's runs made are never idle long enough to be evicted (seven
+# days); a pull request that changes them builds them on its own.
+on:
+  push:
+    branches: [main]
+    paths:
+      - llvm-version
+      - scripts/dist/llvm.sh
+      - scripts/dist/llvm-*.Containerfile
+      - .github/actions/setup-llvm/**
+      - .github/workflows/llvm.yml
+  pull_request:
+    paths:
+      - llvm-version
+      - scripts/dist/llvm.sh
+      - scripts/dist/llvm-*.Containerfile
+      - .github/actions/setup-llvm/**
+      - .github/workflows/llvm.yml
+  schedule:
+    - cron: "0 19 * * 1,4" # 04:00 KST
+  workflow_dispatch:
+
+concurrency:
+  group: llvm-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan hosts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read release-targets.json
+        id: targets
+        run: echo "targets=$(jq -c '[.targets[] | {name, triple, "runs-on", kind}]' release-targets.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
+    name: LLVM (${{ matrix.name }})
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 360
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the host environment
+        if: matrix.kind == 'native'
+        uses: ./.github/actions/setup-host-env
+      - name: Install qemu and enable KVM
+        if: matrix.kind == 'freebsd'
+        run: |
+          scripts/test/apt.sh qemu-system-x86 qemu-utils genisoimage
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Set up LLVM
+        id: llvm
+        uses: ./.github/actions/setup-llvm
+        with:
+          kind: ${{ matrix.kind }}
+      # What the component's build asks llvm-config, where it runs here
+      # (a musl or FreeBSD one runs only where it was built).
+      - name: Check the prefix
+        env:
+          PREFIX: ${{ steps.llvm.outputs.prefix }}
+          KIND: ${{ matrix.kind }}
+        run: |
+          v=$(sed -n 's/^\([0-9][0-9.]*\) .*/\1/p' llvm-version)
+          [ "$(cat "$PREFIX/nabi-llvm-key")" = "$(scripts/dist/llvm.sh --key)" ]
+          ls "$PREFIX/include/llvm-c/Core.h" > /dev/null
+          case $KIND in
+            native | gnu)
+              c=$PREFIX/bin/llvm-config
+              [ "$("$c" --version)" = "$v" ]
+              "$c" --link-static --libs core passes target x86 aarch64 arm riscv powerpc systemz webassembly > /dev/null
+              echo "LLVM $v: $("$c" --targets-built)"
+              ;;
+            *) echo "LLVM $v: $(find "$PREFIX/lib" -type f | wc -l) files in lib/" ;;
+          esac
