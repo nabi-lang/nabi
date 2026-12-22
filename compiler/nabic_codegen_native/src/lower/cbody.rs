@@ -60,6 +60,7 @@ impl FnLower<'_, '_> {
         // arm64).
         let from = variadic.then_some(shapes.len());
         let locs = cc::assign(self.c.conv, &shapes, ret_shape.as_ref(), sret, from);
+        self.out.shape = self.sig_shape(&shapes, ret_shape.as_ref(), &locs, from);
         self.out.pop = if abi.stdcall { locs.stack } else { locs.pop };
         self.out.sig = Some((locs.params.concat(), locs.ret.clone()));
         if variadic && self.c.conv == cc::Conv::Wasm32 {

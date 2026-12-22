@@ -172,6 +172,7 @@ impl FnLower<'_, '_> {
         let t = self.c.t;
         let (shapes, rs, lead) = self.nabi_shapes(params, ret, tls);
         let locs = cc::assign(self.c.conv, &shapes, rs.as_ref(), false, None);
+        let shape = self.sig_shape(&shapes, rs.as_ref(), &locs, None);
         let dst = match (dst, ret) {
             (_, MirTy::Unit) => None,
             (Some(d), _) => Some(d),
@@ -263,6 +264,7 @@ impl FnLower<'_, '_> {
             sret,
             variadic: false,
             pop: locs.pop,
+            shape,
         });
         if let (MirTy::Prim(PrimTy::Bool), Some(d)) = (ret, dst) {
             self.normalize_bool(d);
@@ -647,6 +649,7 @@ impl FnLower<'_, '_> {
             self.call_rt("nabi_nosp_enter", &[], None);
         }
         let pop = if abi.stdcall { locs.stack } else { locs.pop };
+        let shape = self.sig_shape(&shapes, ret_shape.as_ref(), &locs, variadic_from);
         self.push(Inst::Call {
             callee,
             args: a,
@@ -654,6 +657,7 @@ impl FnLower<'_, '_> {
             sret,
             variadic: abi.variadic,
             pop,
+            shape,
         });
         // Before anything else runs: leaving native may wait out a
         // collection, and unpinning calls the runtime.

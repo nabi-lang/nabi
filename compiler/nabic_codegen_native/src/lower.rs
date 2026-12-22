@@ -127,6 +127,10 @@ pub struct Ctx<'a> {
     /// Struct ids of `Slice` and `SliceMut`: a buffer, a start and a
     /// length (fields 0, 1, 2), the buffer holding `start..start + len`.
     pub views: &'a HashSet<u32>,
+    /// LIR for another code generator (`crate::foreign`): frames list
+    /// their root words (no stack maps), no vector code, and each
+    /// signature's shapes recorded (`lir::SigShape`).
+    pub foreign: bool,
 }
 
 impl Ctx<'_> {
@@ -1028,6 +1032,25 @@ impl<'c, 'a> FnLower<'c, 'a> {
         if self.c.opt { o } else { Order::SeqCst }
     }
 
+    /// What `locs` was placed from, for another code generator
+    /// (`Ctx::foreign`); `None` for nabic's own.
+    pub(crate) fn sig_shape(
+        &self,
+        params: &[Shape],
+        ret: Option<&Shape>,
+        locs: &cc::SigLocs,
+        variadic_from: Option<usize>,
+    ) -> Option<std::sync::Arc<crate::lir::SigShape>> {
+        self.c.foreign.then(|| {
+            std::sync::Arc::new(crate::lir::SigShape {
+                params: params.to_vec(),
+                ret: ret.cloned(),
+                sret: locs.ret.is_none(),
+                variadic_from,
+            })
+        })
+    }
+
     pub(crate) fn word_tmp(&mut self) -> Mem {
         let k = self.word();
         self.tmp_k(k)
@@ -1046,6 +1069,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
         let (shapes, rs, lead) = self.nabi_shapes(&f.param_tys, &f.ret_ty, tls);
         let locs = cc::assign(self.c.conv, &shapes, rs.as_ref(), false, None);
         self.out.sig = Some((locs.params.concat(), locs.ret.clone()));
+        self.out.shape = self.sig_shape(&shapes, rs.as_ref(), &locs, None);
         if tls {
             let s = self.out.slot(8, 8);
             self.tls = Some(s);

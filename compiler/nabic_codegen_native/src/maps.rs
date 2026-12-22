@@ -979,6 +979,7 @@ mod tests {
             sret: None,
             variadic: false,
             pop: 0,
+            shape: None,
         }
     }
 

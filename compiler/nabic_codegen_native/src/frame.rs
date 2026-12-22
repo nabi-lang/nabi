@@ -876,6 +876,7 @@ mod tests {
             sret: None,
             variadic: false,
             pop: 0,
+            shape: None,
         }
     }
 
@@ -1266,6 +1267,7 @@ mod tests {
                     sret: None,
                     variadic: false,
                     pop: 0,
+                    shape: None,
                 },
             ];
             f

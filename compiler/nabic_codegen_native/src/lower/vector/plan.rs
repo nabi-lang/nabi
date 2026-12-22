@@ -12,7 +12,7 @@ impl FnLower<'_, '_> {
         // as the scalar one.
         let size = matches!(self.c.level, crate::OptLevel::Os | crate::OptLevel::Oz);
         let cap = if size { SIZE_BODY } else { usize::MAX };
-        if !self.c.opt || Isa::of(self.c.t).is_none() {
+        if !self.c.opt || self.isa().is_none() {
             return out;
         }
         let f = self.f;

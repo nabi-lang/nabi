@@ -1,7 +1,8 @@
-//! Low-level IR between MIR and machine code. Every value lives in a frame
-//! slot; instructions load operands into scratch registers, compute and
-//! store. ISA modules only pick instructions; everything else is decided
-//! here once for all targets.
+//! Low-level IR between MIR and machine code.
+//!
+//! Every value lives in a frame slot; instructions load operands into
+//! scratch registers, compute and store. ISA modules only pick
+//! instructions; everything else is decided here once for all targets.
 
 use nabic_core::HashMap;
 
@@ -15,7 +16,7 @@ pub type Label = u32;
 pub type SymId = u32;
 
 /// Scalar kind: the size of a value in memory and its register class.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum K {
     I8,
     I16,
@@ -74,7 +75,7 @@ pub enum V {
 }
 
 /// Where a call argument / result / incoming parameter is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Loc {
     /// The `n`th integer argument / result register.
     Int(u8),
@@ -409,6 +410,8 @@ pub enum Inst {
         variadic: bool,
         /// Bytes of stack arguments the callee pops (i386).
         pop: u32,
+        /// The signature the parts were placed by (`Ctx::foreign`).
+        shape: Option<std::sync::Arc<SigShape>>,
     },
     /// An incoming parameter (first, before anything else).
     Param {
@@ -494,6 +497,21 @@ pub struct Func {
     /// arm64): bytes the prologue stores them in first (`Loc::Area`
     /// counts from there).
     pub va_save: u32,
+    /// The signature its parameters were placed by (`Ctx::foreign`).
+    pub shape: Option<std::sync::Arc<SigShape>>,
+}
+
+/// What `cc::assign` placed a signature from, for a code generator that
+/// places it again (`crate::foreign`): per parameter its shape (by-address
+/// ones as a pointer, the `nabi_tls` address last), the result's.
+#[derive(Clone, Debug)]
+pub struct SigShape {
+    pub params: Vec<crate::cc::Shape>,
+    pub ret: Option<crate::cc::Shape>,
+    /// The result goes through a hidden pointer (`Loc::Sret`).
+    pub sret: bool,
+    /// Parameters from this one on are C variadics.
+    pub variadic_from: Option<usize>,
 }
 
 /// What a callee does with a pointer argument it does not keep.
@@ -623,6 +641,7 @@ impl Func {
             caps: self.caps.clone(),
             cold_fns: self.cold_fns.clone(),
             va_save: self.va_save,
+            shape: self.shape.clone(),
         }
     }
 
@@ -666,10 +685,11 @@ impl Func {
     }
 }
 
-/// One operation on vectors of `vb` bytes, lanes of `w` bytes. A vector
-/// operand is a frame part of `vb` bytes, which a vector register may
-/// hold, or `vb` bytes through a pointer (`Mem::Ind`, at most one per
-/// instruction).
+/// One operation on vectors of `vb` bytes, lanes of `w` bytes.
+///
+/// A vector operand is a frame part of `vb` bytes, which a vector
+/// register may hold, or `vb` bytes through a pointer (`Mem::Ind`, at
+/// most one per instruction).
 #[derive(Clone, Debug)]
 pub struct Vx {
     pub op: VxOp,
@@ -774,7 +794,9 @@ pub const VIO_BOUND: u32 = 8;
 pub const VIO_BASES: u32 = 16;
 
 /// A vectorized counted loop over registers of `vb / w` lanes of `w`
-/// bytes. With the counter `iv` and the bound in `io`, each iteration
+/// bytes.
+///
+/// With the counter `iv` and the bound in `io`, each iteration
 /// runs `body` on the lanes of elements `iv .. iv + vb / w` while `iv +
 /// min_left <= bound` (unsigned) and no `VOp::Bail` leaves, then adds
 /// `vb / w` to `iv`. Before the first iteration `pre` sets up
@@ -1020,8 +1042,9 @@ impl Use {
     }
 }
 
-/// Scalar slot parts whose store may wait (`Pend`), `(slot, offset)` ->
-/// `(size, reads)`: written once, read at most once as the same bytes, in a
+/// Scalar slot parts whose store may wait (`Pend`).
+///
+/// `(slot, offset)` -> `(size, reads)`: written once, read at most once as the same bytes, in a
 /// slot with non-overlapping parts, never addressed, copied whole or
 /// described to the debugger. Also: which slots are addressed.
 pub fn waitable(f: &Func) -> (Waits, Vec<bool>) {

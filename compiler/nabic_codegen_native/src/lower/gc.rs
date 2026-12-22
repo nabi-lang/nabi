@@ -92,6 +92,7 @@ impl FnLower<'_, '_> {
             vector: false,
         });
         let locs = cc::assign(self.c.conv, &shapes, rs.as_ref(), false, None);
+        let shape = self.sig_shape(&shapes, rs.as_ref(), &locs, None);
         let args = locs
             .params
             .iter()
@@ -109,6 +110,7 @@ impl FnLower<'_, '_> {
             sret: None,
             variadic: false,
             pop: locs.pop,
+            shape,
         });
     }
 
@@ -116,11 +118,21 @@ impl FnLower<'_, '_> {
     pub(crate) fn poll(&mut self) {
         let flag = self.tls(tls_abi::YIELD_FLAG);
         let v = self.tmp_k(K::I8);
-        self.push(Inst::Mov {
-            k: K::I8,
-            dst: v,
-            src: V::M(flag),
-        });
+        if self.c.foreign {
+            // Another code generator may hoist a plain load out of a loop.
+            self.push(Inst::AtomicLoad {
+                k: K::I8,
+                dst: v,
+                ptr: flag,
+                ord: Order::Relaxed,
+            });
+        } else {
+            self.push(Inst::Mov {
+                k: K::I8,
+                dst: v,
+                src: V::M(flag),
+            });
+        }
         let (y, run) = (self.label(), self.label());
         self.push(Inst::Br {
             c: V::M(v),
@@ -798,7 +810,8 @@ impl FnLower<'_, '_> {
         }
         // A stack map needs every root word in this frame; a hot build's
         // frame lists them for the hot runtime.
-        self.maps = crate::maps::on(self.c.t)
+        self.maps = !self.c.foreign
+            && crate::maps::on(self.c.t)
             && self.c.hot.is_none()
             && roots.iter().all(|r| matches!(r, Mem::Frame(..)));
         let wb = self.pw() / 8;

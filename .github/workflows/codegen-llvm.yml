@@ -1,0 +1,111 @@
+name: CI / codegen-llvm corpus
+
+# The integration corpus with every unit but the glue compiled by
+# nabic-codegen-llvm (-C codegen-backend=llvm), at -O0 and -O2, on the
+# gate hosts. Not part of the CI gate: it runs nightly, by hand, and on a
+# pull request that changes the component, the LIR it reads
+# (compiler/nabic_codegen_native/src/foreign.rs) or the LLVM it links.
+# The LLVM comes from llvm.yml's caches (the setup-llvm action).
+on:
+  pull_request:
+    paths:
+      - compiler/nabic_codegen_llvm/**
+      - compiler/nabic_codegen_native/src/foreign.rs
+      - llvm-version
+      - scripts/dist/llvm.sh
+      - .github/actions/setup-llvm/**
+      - .github/workflows/codegen-llvm.yml
+  schedule:
+    - cron: "0 23 * * *" # 08:00 KST, after nightly.yml
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: "NABI_TEST_FILTER: the integration cases to run (empty: all)"
+        default: ""
+
+concurrency:
+  group: codegen-llvm-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Each host's LLVM, restored or built once before the shards need it.
+  llvm:
+    # The nightly schedule runs only where the repository variable NABI_NIGHTLY is `on`.
+    if: github.event_name != 'schedule' || vars.NABI_NIGHTLY == 'on'
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - { name: linux-x64, os: ubuntu-24.04, kind: gnu }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }
+          - { name: macos-arm64, os: macos-26, kind: native }
+          - { name: windows-x64, os: windows-2022, kind: native }
+    name: LLVM (${{ matrix.host.name }})
+    runs-on: ${{ matrix.host.os }}
+    timeout-minutes: 360
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the host environment
+        if: matrix.host.kind == 'native'
+        uses: ./.github/actions/setup-host-env
+      - name: Set up LLVM
+        uses: ./.github/actions/setup-llvm
+        with:
+          kind: ${{ matrix.host.kind }}
+
+  corpus:
+    needs: llvm
+    strategy:
+      fail-fast: false
+      matrix:
+        # kind: how llvm.yml builds that host's LLVM (release-targets.json).
+        host:
+          - { name: linux-x64, os: ubuntu-24.04, kind: gnu }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }
+          - { name: macos-arm64, os: macos-26, kind: native }
+          - { name: windows-x64, os: windows-2022, kind: native }
+        opt: ["-O0", "-O2"]
+        shard: [1, 2, 3, 4]
+    name: codegen-llvm corpus (${{ matrix.host.name }}, ${{ matrix.opt }}, ${{ matrix.shard }}/4)
+    runs-on: ${{ matrix.host.os }}
+    timeout-minutes: 120
+    env:
+      NABI_TEST_OPT: -C codegen-backend=llvm ${{ matrix.opt }}
+      NABI_TEST_SHARD: ${{ matrix.shard }}/4
+      NABI_TEST_FILTER: ${{ inputs.filter }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the host environment
+        uses: ./.github/actions/setup-host-env
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - name: Set up LLVM
+        uses: ./.github/actions/setup-llvm
+        with:
+          kind: ${{ matrix.host.kind }}
+      - name: Build the host C library (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          targets/build.sh "$(rustc -vV | sed -n 's/^host: //p')"
+      - name: Build nabic and nabic-codegen-llvm
+        run: |
+          cargo build -p nabic -p nabic_codegen_llvm -p nabir
+          "${CARGO_TARGET_DIR:-target}/debug/nabic-codegen-llvm" --version
+      - name: Run the integration corpus
+        run: cargo test -p nabic --test main "integration::"

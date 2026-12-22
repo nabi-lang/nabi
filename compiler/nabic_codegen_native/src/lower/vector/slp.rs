@@ -438,7 +438,7 @@ impl FnLower<'_, '_> {
     /// another plan (`combine`, `fuse`) takes.
     pub(crate) fn slp_plan(&self) -> Plan {
         let mut out = Plan::default();
-        let Some(isa) = Isa::of(self.c.t) else {
+        let Some(isa) = self.isa() else {
             return out;
         };
         let Some(vb) = straight(isa) else {

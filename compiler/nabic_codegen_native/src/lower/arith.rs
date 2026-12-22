@@ -150,13 +150,9 @@ impl FnLower<'_, '_> {
             let name = if prim == PrimTy::F32 { "fmodf" } else { "fmod" };
             let sym = self.c.sym(name);
             let shape = cc::shape(op_ty, self.c.t);
-            let locs = cc::assign(
-                self.c.conv,
-                &[shape.clone(), shape.clone()],
-                Some(&shape),
-                false,
-                None,
-            );
+            let params = [shape.clone(), shape.clone()];
+            let locs = cc::assign(self.c.conv, &params, Some(&shape), false, None);
+            let sig = self.sig_shape(&params, Some(&shape), &locs, None);
             let r = locs.ret.expect("float result in a register");
             self.push(Inst::Call {
                 callee: Callee::Sym(sym),
@@ -165,6 +161,7 @@ impl FnLower<'_, '_> {
                 sret: None,
                 variadic: false,
                 pop: 0,
+                shape: sig,
             });
             if narrow {
                 self.push(Inst::Conv {

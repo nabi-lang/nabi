@@ -24,6 +24,9 @@ pub struct Compiled {
     /// The functions that never reach a safepoint
     /// (`nabic_codegen::analysis::quiet_functions`).
     pub quiet: std::sync::Arc<HashSet<FunctionId>>,
+    /// Symbols that name code: every function's, its C entry's, those
+    /// generated here.
+    pub code: HashSet<SymId>,
 }
 
 /// One codegen unit of a plan (`nabic_codegen::units`).
@@ -42,6 +45,7 @@ pub fn compile(
     unit: Option<&UnitArgs<'_>>,
     emit: &mut dyn FnMut(&mut Obj, &Func),
     defs: bool,
+    foreign: bool,
 ) -> Compiled {
     let t = &module.target;
     let conv = cc::Conv::of(t).expect("a supported target");
@@ -365,6 +369,7 @@ pub fn compile(
         plugin,
         hot: crate::hot::State::new(module),
         views: &views,
+        foreign,
     };
     let mut funcs: Vec<(Func, bool, bool)> = Vec::new();
     // The candidates' `fresh_fns` keys, by position in `funcs`.
@@ -501,19 +506,26 @@ pub fn compile(
         }
         emit(&mut obj, f);
         if let (Some(l), Some(r)) = (&mut lines, obj.fns.last().filter(|r| r.sym == f.sym)) {
-            l.add(&obj.syms[f.sym as usize].name, r, &f.files, sources);
+            l.add(&obj.syms[f.sym as usize].name, &r.lines, &f.files, sources);
         }
         let s = &mut obj.syms[f.sym as usize];
         s.global = *global;
         s.weak = *weak;
     }
     obj.lines = lines.and_then(crate::lines::Lines::finish);
+    let code = fns
+        .values()
+        .flat_map(|s| [Some(s.sym), s.c_entry])
+        .flatten()
+        .chain(funcs.iter().map(|f| f.0.sym))
+        .collect();
     Compiled {
         obj,
         gc_types,
         errors,
         defs,
         quiet,
+        code,
     }
 }
 

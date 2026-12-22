@@ -8,8 +8,10 @@
 // dispatch matches are long by nature.
 #![allow(clippy::many_single_char_names, clippy::cognitive_complexity)]
 
+pub mod foreign;
 pub mod glue;
 pub mod hot;
+pub mod lir;
 
 mod asm;
 mod cc;
@@ -17,7 +19,6 @@ mod debug;
 mod frame;
 mod isa;
 mod lines;
-mod lir;
 mod lower;
 mod maps;
 mod module;
@@ -183,7 +184,7 @@ pub fn check(
     if unsupported(module).is_some() {
         return Ok(());
     }
-    let c = module::compile(module, opts, sources, None, &mut |_, _| {}, false);
+    let c = module::compile(module, opts, sources, None, &mut |_, _| {}, false, false);
     nabic_codegen::codegen_error(c.errors).map_or(Ok(()), Err)
 }
 
@@ -204,7 +205,7 @@ pub fn cell(
     }
     let mut opts = opts.clone();
     opts.fresh_fns = None;
-    let mut c = module::compile(module, &opts, sources, None, &mut |_, _| {}, true);
+    let mut c = module::compile(module, &opts, sources, None, &mut |_, _| {}, true, false);
     if let Some(d) = nabic_codegen::codegen_error(std::mem::take(&mut c.errors)) {
         return Err(d);
     }
@@ -287,7 +288,7 @@ fn finish(
         _ => isa::a64::emit,
     };
     let mut c = nabic_diagnostic::time("codegen", || {
-        module::compile(module, opts, sources, unit, &mut { emit }, false)
+        module::compile(module, opts, sources, unit, &mut { emit }, false, false)
     });
     // COFF: `CodeView`, which Windows debuggers read, below.
     if opts.debug && !c.obj.coff {

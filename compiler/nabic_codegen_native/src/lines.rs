@@ -12,7 +12,6 @@
 //! A row holds until the next; a row naming the line before it is left
 //! out.
 
-use crate::obj::FnRange;
 use nabic_core::HashMap;
 use nabic_core::leb::{sleb, uleb};
 use nabic_diagnostic::{SourceMap, Span};
@@ -30,12 +29,18 @@ pub struct Lines {
 }
 
 impl Lines {
-    /// Add function `name`'s rows (`f`); `files` places each scope's
-    /// positions (`Func::files`).
-    pub fn add(&mut self, name: &str, f: &FnRange, files: &[(u32, u32, u32)], sources: &SourceMap) {
+    /// Add function `name`'s rows (`FnRange::lines`, by code offset);
+    /// `files` places each scope's positions (`Func::files`).
+    pub fn add(
+        &mut self,
+        name: &str,
+        lines: &[(u32, u32, u32, u32)],
+        files: &[(u32, u32, u32)],
+        sources: &SourceMap,
+    ) {
         let scopes: HashMap<u32, (u32, u32)> = files.iter().map(|x| (x.0, (x.1, x.2))).collect();
-        let mut rows: Vec<(u32, u32, u32)> = Vec::with_capacity(f.lines.len());
-        for &(at, line, _, scope) in &f.lines {
+        let mut rows: Vec<(u32, u32, u32)> = Vec::with_capacity(lines.len());
+        for &(at, line, _, scope) in lines {
             let (file, line) = match scopes.get(&scope) {
                 Some(&(file, 0)) => (file, line),
                 Some(&place) => place,
