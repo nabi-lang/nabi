@@ -503,9 +503,12 @@ pub(crate) fn harness(
     post: &[String],
 ) -> Result<i32, String> {
     let (opts, post) = nabic_harness::take_options(cmd, post)?;
+    if let Some(backend) = &opts.cross_check {
+        return crate::cross::harness(g, pre, &post, &opts, backend);
+    }
     let inv = invocation(g, cmd, pre, &post, None)?;
     let plugins = inv.plugins.clone();
-    let (mut c, nabic) = command_of(cmd, inv)?;
+    let (mut c, nabic) = command_of(cmd, &inv)?;
     let tmp = TempEntry::dir("nabi-harness-").map_err(|e| e.to_string())?;
     let manifest = tmp.path().join("manifest");
     c.arg("--emit-harness").arg(&manifest);
@@ -520,7 +523,7 @@ pub(crate) fn harness(
     match std::fs::read_to_string(&manifest) {
         Ok(text) => {
             nabic_harness::check_version(&text)?;
-            plugins_beside_harness(&text, &plugins, &post)?;
+            plugins_beside_harness(&text, &plugins, &post, None)?;
             Ok(nabic_harness::run_manifest(
                 &text,
                 &opts,
@@ -532,9 +535,14 @@ pub(crate) fn harness(
 }
 
 /// Copy the `plugin: true` dependencies, built into the profile
-/// directory (the manifest's `outdir`), beside each executable of
-/// harness manifest `text`: `plugin::beside` looks there.
-fn plugins_beside_harness(text: &str, plugins: &[String], post: &[String]) -> Result<(), String> {
+/// directory (the manifest's `outdir`, or `from`), beside each executable
+/// of harness manifest `text`: `plugin::beside` looks there.
+pub(crate) fn plugins_beside_harness(
+    text: &str,
+    plugins: &[String],
+    post: &[String],
+    from: Option<&Path>,
+) -> Result<(), String> {
     if plugins.is_empty() {
         return Ok(());
     }
@@ -551,7 +559,7 @@ fn plugins_beside_harness(text: &str, plugins: &[String], post: &[String]) -> Re
             _ => {}
         }
     }
-    let Some(out) = out else {
+    let Some(out) = from.or(out) else {
         return Ok(());
     };
     let target = nabic_target::TargetSpec::resolve(target_arg(post))?;
@@ -614,11 +622,11 @@ pub(crate) fn nabic_command(
     post: &[String],
     in_env: Option<&str>,
 ) -> Result<(Command, PathBuf), String> {
-    command_of(cmd, invocation(g, cmd, pre, post, in_env)?)
+    command_of(cmd, &invocation(g, cmd, pre, post, in_env)?)
 }
 
 /// The nabic command running `inv`, and nabic's path.
-fn command_of(cmd: &str, inv: Invocation) -> Result<(Command, PathBuf), String> {
+pub(crate) fn command_of(cmd: &str, inv: &Invocation) -> Result<(Command, PathBuf), String> {
     let nabic = toolchain::nabic_for()?;
     let mut c = Command::new(&nabic);
     // nabic's "did you mean" knows nabi's own flags of the command too.

@@ -3,7 +3,7 @@
 //! `.nabimir` (`nabic_mirfile`) into an object, one process per unit.
 //!
 //! The component's version is the toolchain's and the nabi-mir version
-//! nabic writes; its identity (version line, file stamp) goes into every
+//! nabic writes; its identity (`--version` text, file stamp) goes into every
 //! unit's key, so a new component recompiles what the old one did.
 
 use nabic_diagnostic::{Code, Json, NabiDiagnostic, SourceMap, Span};
@@ -18,7 +18,7 @@ pub const NATIVE: &str = "native";
 pub struct Component {
     pub name: String,
     pub exe: PathBuf,
-    /// Its `--version` first line and its file's stamp.
+    /// Its `--version` text and its file's stamp.
     pub identity: String,
 }
 
@@ -115,7 +115,8 @@ fn check(name: &str) -> Result<Component, NabiDiagnostic> {
             ),
         ));
     }
-    let identity = format!("{first}\n{}", nabic_core::file_stamp(&exe));
+    // All it says of itself: a switch it reports there keys the units too.
+    let identity = format!("{}\n{}", text.trim_end(), nabic_core::file_stamp(&exe));
     Ok(Component {
         name: name.to_owned(),
         exe,

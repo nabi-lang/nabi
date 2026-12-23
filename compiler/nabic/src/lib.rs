@@ -57,6 +57,9 @@ pub struct Args {
     /// `--name`: a library build's package name.
     pub name: Option<String>,
     pub target_dir: Option<PathBuf>,
+    /// From `nabi`: `--target-subdir <dir>`, a directory under the target
+    /// directory this build keeps apart in (`nabi test --cross-check`).
+    pub target_subdir: Option<String>,
     pub cfg: Vec<String>,
     /// `--print <what>` (`cfg`, `target-list`, `target-spec`), then exit.
     pub print: Option<String>,

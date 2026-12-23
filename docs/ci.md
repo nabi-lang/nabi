@@ -302,11 +302,14 @@ them. Locally, `scripts/dist/llvm.sh` builds it under `target/llvm/<version>`.
 
 ## codegen-llvm.yml
 
-The integration corpus with every unit but the glue compiled by `nabic-codegen-llvm`
-(`NABI_TEST_OPT="-C codegen-backend=llvm"`), at `-O0` and `-O2`, four shards each, on linux-x64, linux-arm64
-(the `gnu` LLVM), macos-arm64, windows-x64 and windows-arm64. It is not part of the CI gate: it runs nightly (cron 23:00 UTC, with
+The integration corpus cross-checked against the native code generator (`NABI_TEST_CROSS=llvm`): each case is
+built with every unit but the glue compiled by `nabic-codegen-llvm` and checked as usual, then built natively,
+and each run of the two (its `gc-stress:` runs too) must exit alike and print the same stdout and stderr. At
+`-O0` and `-O2`, four shards each, on linux-x64, linux-arm64 (the `gnu` LLVM), macos-arm64, windows-x64 and
+windows-arm64, and at `-O2` under GC stress (`NABIR_GC_STRESS=50 NABIR_GC_EVAC=always`) on linux-x64 and
+linux-arm64. It is not part of the CI gate: it runs nightly (cron 23:00 UTC, with
 `NABI_NIGHTLY` on), by hand (`filter` selects cases) and on a pull request that changes the component, the LIR
-it reads (`nabic_codegen_native/src/foreign.rs`), the LLVM pin or its build. A first job per host restores or
-builds that host's LLVM, so the shards find it in the cache. Locally:
-`NABI_TEST_OPT="-C codegen-backend=llvm" cargo test -p nabic --test main integration::` with
+it reads (`nabic_codegen_native/src/foreign.rs`), the LLVM pin or its build, or the cross-check. A first job
+per host restores or builds that host's LLVM, so the shards find it in the cache. Locally:
+`NABI_TEST_CROSS=llvm cargo test -p nabic --test main integration::` with
 `nabic-codegen-llvm` built beside `nabic` (`NABI_LLVM_PREFIX`, or `target/llvm/<version>`).

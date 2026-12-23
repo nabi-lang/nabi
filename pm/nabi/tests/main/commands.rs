@@ -963,3 +963,111 @@ fn build_refuses_an_in_progress_target() {
          emulator with `--target x86_64-linux-android`",
     );
 }
+
+/// `nabic-codegen-roundtrip` beside nabic (the test-only code generator
+/// `-C codegen-backend=roundtrip` runs), built for the test.
+fn roundtrip_component() {
+    static BUILT: OnceLock<bool> = OnceLock::new();
+    build_nabic();
+    if std::env::var_os("NABI_TEST_PREBUILT").is_some() {
+        return;
+    }
+    let ok = *BUILT.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        Command::new(cargo)
+            .args(["build", "-p", "nabic_roundtrip"])
+            .current_dir(workspace())
+            .status()
+            .unwrap()
+            .success()
+    });
+    assert!(ok, "cargo build -p nabic_roundtrip failed");
+}
+
+/// `nabi test --cross-check`: the harness built by the native code
+/// generator and by `roundtrip`, each in its own directory, every case
+/// run from both. They agree; a perturbed `roundtrip`
+/// (`NABIC_ROUNDTRIP_PERTURB`, a string constant's bytes) diverges, the
+/// test named with both outcomes. What it cannot go with is a usage error.
+#[test]
+fn test_cross_check() {
+    roundtrip_component();
+    let root = scratch("test-cross-check");
+    let home = root.join("home");
+    ok(&nabi(&home, &root, &["new", "x"]));
+    let dir = root.join("x");
+    write(
+        &dir.join("src/main.nabi"),
+        "fn main() {}\n#[test]\nfn prints() { println(\"cross-me\"); eprintln(\"err\"); }\n\
+         #[test]\n#[should_panic(expected = \"no\")]\nfn panics() { panic(\"no\"); }\n\
+         #[test]\n#[ignore]\nfn later() {}\n",
+    );
+    let s = ok(&nabi(
+        &home,
+        &dir,
+        &["-q", "test", "--cross-check=roundtrip"],
+    ));
+    assert!(
+        s.contains("running 3 tests, each built by native and by roundtrip"),
+        "{s}"
+    );
+    assert!(
+        s.contains("test result: ok. 2 passed; 0 failed; 1 ignored; 0 diverged; 0 filtered out"),
+        "{s}"
+    );
+    assert!(dir.join("target/cross-roundtrip/debug/harness").is_dir());
+    assert!(dir.join("target/debug/harness").is_dir());
+
+    let out = nabi_cmd(
+        &home,
+        &dir,
+        &["-q", "test", "--cross-check=roundtrip", "print"],
+    )
+    .env("NABIC_ROUNDTRIP_PERTURB", "cross-me=CROSS-ME")
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let s = text(&out.stdout);
+    for want in [
+        "test prints ... DIVERGED",
+        "---- prints ----\nnative:     ok\nroundtrip:  ok\n",
+        "stdout differs at line 1:\nnative:     \"cross-me\\n\"\nroundtrip:  \"CROSS-ME\\n\"\n",
+        "0 passed; 0 failed; 0 ignored; 1 diverged; 2 filtered out",
+    ] {
+        assert!(s.contains(want), "lacks {want:?}:\n{s}");
+    }
+    assert!(!s.contains("stderr differs"), "{s}");
+    // The perturbed objects were keyed apart: none is reused.
+    ok(&nabi(
+        &home,
+        &dir,
+        &["-q", "test", "--cross-check=roundtrip"],
+    ));
+
+    for (args, want) in [
+        (
+            &["--cross-check=native"][..],
+            "`--cross-check` takes a code generator to compare with native",
+        ),
+        (
+            &["--cross-check=roundtrip", "--list"][..],
+            "give at most one of `--cross-check` and `--list`",
+        ),
+        (
+            &["--cross-check=roundtrip", "--format=json"][..],
+            "give at most one of `--cross-check` and `--format`",
+        ),
+        (
+            &["--cross-check=roundtrip", "-C", "codegen-backend=roundtrip"][..],
+            "give at most one of `--cross-check` and `-C codegen-backend=roundtrip`",
+        ),
+    ] {
+        let out = nabi(&home, &dir, &[&["test"][..], args].concat());
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        fails(&out, want);
+    }
+    fails(
+        &nabi(&home, &dir, &["test", "--cross-check=nonesuch"]),
+        "codegen backend `nonesuch` is not installed; run `nabi component add codegen-nonesuch`",
+    );
+}

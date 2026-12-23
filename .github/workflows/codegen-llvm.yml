@@ -1,11 +1,15 @@
 name: CI / codegen-llvm corpus
 
-# The integration corpus with every unit but the glue compiled by
-# nabic-codegen-llvm (-C codegen-backend=llvm), at -O0 and -O2, on the
-# gate hosts. Not part of the CI gate: it runs nightly, by hand, and on a
-# pull request that changes the component, the LIR it reads
-# (compiler/nabic_codegen_native/src/foreign.rs) or the LLVM it links.
-# The LLVM comes from llvm.yml's caches (the setup-llvm action).
+# The integration corpus cross-checked (NABI_TEST_CROSS=llvm): each case
+# built with every unit but the glue compiled by nabic-codegen-llvm
+# (-C codegen-backend=llvm) and checked as usual, then built natively, and
+# each run of the two must exit alike and print the same (spec 8.11.14).
+# At -O0 and -O2 on the gate hosts, and at -O2 under GC stress on Linux.
+# Not part of the CI gate: it runs nightly, by hand, and on a pull request
+# that changes the component, the LIR it reads
+# (compiler/nabic_codegen_native/src/foreign.rs), the LLVM it links or the
+# cross-check. The LLVM comes from llvm.yml's caches (the setup-llvm
+# action).
 on:
   pull_request:
     paths:
@@ -15,6 +19,8 @@ on:
       - scripts/dist/llvm.sh
       - .github/actions/setup-llvm/**
       - .github/workflows/codegen-llvm.yml
+      - compiler/nabic/tests/main/integration.rs
+      - compiler/nabic_harness/src/cross.rs
   schedule:
     - cron: "0 23 * * *" # 08:00 KST, after nightly.yml
   workflow_dispatch:
@@ -81,13 +87,30 @@ jobs:
           - { name: windows-arm64, os: windows-11-arm, kind: native }
         opt: ["-O0", "-O2"]
         shard: [1, 2, 3, 4]
-    name: codegen-llvm corpus (${{ matrix.host.name }}, ${{ matrix.opt }}, ${{ matrix.shard }}/4)
+        gc: [""]
+        # Every allocation may collect and every full collection moves
+        # what it can: a GC ref either code generator leaves unrooted
+        # across a safepoint fails.
+        include:
+          - { host: { name: linux-x64, os: ubuntu-24.04, kind: gnu }, opt: "-O2", gc: "50", shard: 1 }
+          - { host: { name: linux-x64, os: ubuntu-24.04, kind: gnu }, opt: "-O2", gc: "50", shard: 2 }
+          - { host: { name: linux-x64, os: ubuntu-24.04, kind: gnu }, opt: "-O2", gc: "50", shard: 3 }
+          - { host: { name: linux-x64, os: ubuntu-24.04, kind: gnu }, opt: "-O2", gc: "50", shard: 4 }
+          - { host: { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }, opt: "-O2", gc: "50", shard: 1 }
+          - { host: { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }, opt: "-O2", gc: "50", shard: 2 }
+          - { host: { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }, opt: "-O2", gc: "50", shard: 3 }
+          - { host: { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }, opt: "-O2", gc: "50", shard: 4 }
+    name: codegen-llvm cross-check (${{ matrix.host.name }}, ${{ matrix.opt }}${{ matrix.gc && ', GC stress' || '' }}, ${{ matrix.shard }}/4)
     runs-on: ${{ matrix.host.os }}
     timeout-minutes: 120
     env:
-      NABI_TEST_OPT: -C codegen-backend=llvm ${{ matrix.opt }}
+      NABI_TEST_OPT: ${{ matrix.opt }}
+      NABI_TEST_CROSS: llvm
       NABI_TEST_SHARD: ${{ matrix.shard }}/4
       NABI_TEST_FILTER: ${{ inputs.filter }}
+      NABIR_GC_STRESS: ${{ matrix.gc }}
+      NABIR_GC_EVAC: ${{ matrix.gc && 'always' || '' }}
+      NABI_TEST_CASE_TIMEOUT: ${{ matrix.gc && '1200' || '' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,5 +132,5 @@ jobs:
         run: |
           cargo build -p nabic -p nabic_codegen_llvm -p nabir
           "${CARGO_TARGET_DIR:-target}/debug/nabic-codegen-llvm" --version
-      - name: Run the integration corpus
+      - name: Cross-check the integration corpus
         run: cargo test -p nabic --test main "integration::"
