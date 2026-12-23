@@ -8,7 +8,7 @@
 
 use crate::common::*;
 use nabic_interface::{BuildOptions, Session};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// The targets whose objects are compared: every object format and
@@ -248,30 +248,6 @@ fn units_compile_alike_from_their_file() {
             "no unit compared on {t}"
         );
     }
-}
-
-/// `nabic-codegen-roundtrip` beside nabic, built for this test.
-fn roundtrip_component(env: &Env) -> PathBuf {
-    let profile = Path::new(NABIC)
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|p| p.to_str())
-        .unwrap_or("debug")
-        .to_owned();
-    if std::env::var_os("NABI_TEST_PREBUILT").is_none() {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let profile = if profile == "debug" { "dev" } else { &profile };
-        let ok = Command::new(cargo)
-            .args(["build", "-p", "nabic_roundtrip", "--profile", profile])
-            .current_dir(&env.workspace)
-            .status()
-            .expect("spawn cargo build -p nabic_roundtrip")
-            .success();
-        assert!(ok, "cargo build -p nabic_roundtrip failed");
-    }
-    let exe = Path::new(NABIC).with_file_name(exe_name("nabic-codegen-roundtrip"));
-    assert!(exe.is_file(), "missing {}", exe.display());
-    exe
 }
 
 #[test]
