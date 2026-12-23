@@ -364,19 +364,30 @@ impl Ir {
         Val(unsafe { sys::LLVMGetIntrinsicDeclaration(self.m, id, ts.as_ptr(), ts.len()) })
     }
 
-    pub fn flag(&self, key: &str, v: u32) {
-        let i = self.const_int(self.int(32), u64::from(v));
-        // SAFETY: a constant of this context as metadata.
+    /// Module flag `key` = `v`, merged with another module's by `how`
+    /// (`sys::FLAG_*`). Written as `llvm.module.flags` operands, not by
+    /// `LLVMAddModuleFlag`, which cannot say Max or Min.
+    pub fn flag(&self, how: u32, key: &str, v: u32) {
+        let how = self.const_int(self.int(32), u64::from(how));
+        let v = self.const_int(self.int(32), u64::from(v));
+        // SAFETY: constants and a string of this context; `ops` outlives
+        // the call; LLVM copies the names.
         unsafe {
-            let md = sys::LLVMValueAsMetadata(i.0);
-            sys::LLVMAddModuleFlag(self.m, sys::FLAG_MAX, key.as_ptr().cast(), key.len(), md);
+            let mut ops = [
+                sys::LLVMValueAsMetadata(how.0),
+                sys::LLVMMDStringInContext2(self.cx, key.as_ptr().cast(), key.len()),
+                sys::LLVMValueAsMetadata(v.0),
+            ];
+            let node = sys::LLVMMDNodeInContext2(self.cx, ops.as_mut_ptr(), ops.len());
+            let v = sys::LLVMMetadataAsValue(self.cx, node);
+            sys::LLVMAddNamedMetadataOperand(self.m, c"llvm.module.flags".as_ptr(), v);
         }
     }
 
     /// Start line-table debug info: one file, one compile unit.
     pub fn di(&self) -> Di {
-        self.flag("Debug Info Version", 3);
-        self.flag("Dwarf Version", 4);
+        self.flag(sys::FLAG_WARNING, "Debug Info Version", 3);
+        self.flag(sys::FLAG_MAX, "Dwarf Version", 4);
         let (name, producer) = ("nabi", "nabic-codegen-llvm");
         // SAFETY: the builder is freed in `di_finish`; LLVM copies the
         // strings.
