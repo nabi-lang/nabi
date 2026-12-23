@@ -2,7 +2,9 @@ name: Release / Build archives
 
 # Build the host archives and the other assets (the browser language
 # server) of one commit and verify the set (scripts/release/publish.sh
-# --dir dist); publishes nothing. macOS/Windows run
+# --dir dist); publishes nothing. Each host's build also packs the
+# codegen-llvm component (nabic-codegen-llvm-*), linked with that host's
+# static LLVM from the cache (the setup-llvm action). macOS/Windows run
 # dist/native.sh; Linux gnu/musl run the container scripts; FreeBSD runs
 # dist/freebsd.sh, dist/native.sh in a FreeBSD VM on a Linux runner (KVM).
 # release-ready dispatches it as the release dry run; release.yml reuses
@@ -85,6 +87,11 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         if: matrix.kind == 'native'
         run: rustup toolchain install && rustc -vV
+      - name: Set up LLVM
+        if: matrix.kind != 'freebsd'
+        uses: ./.github/actions/setup-llvm
+        with:
+          kind: ${{ matrix.kind }}
       - name: Build the archive with dist/native.sh
         if: matrix.kind == 'native'
         shell: bash
@@ -107,6 +114,11 @@ jobs:
             sudo tee /etc/udev/rules.d/99-kvm.rules > /dev/null
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Set up LLVM (FreeBSD)
+        if: matrix.kind == 'freebsd'
+        uses: ./.github/actions/setup-llvm
+        with:
+          kind: freebsd
       - name: Build the archive with dist/freebsd.sh
         if: matrix.kind == 'freebsd'
         run: scripts/dist/freebsd.sh --out "$PWD/dist"

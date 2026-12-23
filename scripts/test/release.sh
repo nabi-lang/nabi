@@ -115,16 +115,26 @@ release_set() {
       licenses/wasi.txt licenses/musl.txt licenses/glibc.txt licenses/freebsd.txt; do
       [ "$f" = "${2-}" ] || : > "$s/$f"
     done
+    # The codegen-llvm component, packed apart (dist/codegen-llvm.sh).
+    c=nabic-codegen-llvm-$v-$t
+    mkdir -p "$tmp/stage/$c/bin"
+    : > "$tmp/stage/$c/LICENSE-LLVM.txt"
     case $kind in
       win)
+        : > "$tmp/stage/$c/bin/nabic-codegen-llvm.exe"
         (cd "$tmp/stage" && python3 -m zipfile -c "$d/$n.zip" "$n")
+        (cd "$tmp/stage" && python3 -m zipfile -c "$d/$c.zip" "$c")
         sum "$d" "$n.zip"
+        sum "$d" "$c.zip"
         ;;
       *)
+        : > "$tmp/stage/$c/bin/nabic-codegen-llvm"
         tar -C "$tmp/stage" -czf "$d/$n.tar.gz" "$n"
         tar -C "$tmp/stage" -cJf "$d/$n.tar.xz" "$n"
+        tar -C "$tmp/stage" -cJf "$d/$c.tar.xz" "$c"
         sum "$d" "$n.tar.gz"
         sum "$d" "$n.tar.xz"
+        sum "$d" "$c.tar.xz"
         ;;
     esac
   done

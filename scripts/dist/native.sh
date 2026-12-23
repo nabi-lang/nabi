@@ -21,6 +21,11 @@
 #       THIRD-PARTY-NOTICES licenses/  what else ships, with its licenses
 #
 # plus their .sha256 and dist/nabi-version; every file is a release asset.
+# With NABI_LLVM_PREFIX (the static LLVM of llvm-version, .github/actions/
+# setup-llvm), the codegen-llvm component too, checked with the toolchain
+# and packed on its own (scripts/dist/codegen-llvm.sh):
+#
+#   dist/nabic-codegen-llvm-<version>-<triple>.tar.xz  (Windows: .zip)
 #
 #   scripts/dist/native.sh [--out <dir>]    (Windows: Git Bash in a Developer prompt)
 #
@@ -117,6 +122,11 @@ export CARGO_ENCODED_RUSTFLAGS NABI_DIST
 static=""
 case $(rustc -vV | sed -n 's/^host: //p') in *-musl) static=1 ;; esac
 cargo build --release --locked -p nabi -p nabic -p nabicc -p nabils
+tools="nabi nabic nabicc nabils"
+if [ -n "${NABI_LLVM_PREFIX-}" ]; then
+  cargo build --release --locked -p nabic_codegen_llvm
+  tools="$tools nabic-codegen-llvm"
+fi
 # The runtime as one object (fat LTO): only its exports stay global
 # (runtime/nabir/localize.sh).
 CARGO_PROFILE_RELEASE_LTO=fat cargo build --release --locked -p nabir
@@ -139,7 +149,8 @@ rm -rf "$stage" "$out/$name".tar.* "$out/$name.$ext" "$out/$name.$ext.sha256"
 mkdir -p "$stage/bin" "$stage/lib/nabi"
 # Without debug info and local symbols.
 mb() { echo "$(($(wc -c < "$1") / 1000000)) MB"; }
-for t in nabi nabic nabicc nabils; do
+# The component sits beside nabic for the checks, then goes on its own.
+for t in $tools; do
   cp "$target/$t$exe" "$stage/bin/"
   # PE has no symbol table to strip; the linker leaves debug info in the .pdb.
   [ -n "$exe" ] || strip -x "$stage/bin/$t"
@@ -256,6 +267,11 @@ printf 'fn main() -> i32 {\n    println("ok");\n    0\n}\n' > "$stage/check.nabi
 for o in -O0 -O2; do
   PATH=/usr/bin:/bin "$stage/bin/nabic$exe" -q build "$stage/check.nabi" $o -o "$stage/check$exe"
   [ -z "$run" ] || [ "$("$stage/check$exe")" = ok ]
+  if [ -f "$stage/bin/nabic-codegen-llvm$exe" ]; then
+    PATH=/usr/bin:/bin "$stage/bin/nabic$exe" -q build "$stage/check.nabi" $o -C codegen-backend=llvm \
+      -o "$stage/check$exe"
+    [ -z "$run" ] || [ "$("$stage/check$exe")" = ok ]
+  fi
   # Every shipped target the native backend generates code for links (it
   # runs only where the machine can). Android links with the NDK's
   # libraries: without ANDROID_NDK_HOME / ANDROID_NDK_ROOT (GitHub's
@@ -289,6 +305,10 @@ if [ "$ext" != zip ] && ! command -v xz > /dev/null 2>&1; then
 fi
 exts=$ext
 [ "$ext" = zip ] || exts="$ext tar.xz"
+if [ -f "$stage/bin/nabic-codegen-llvm$exe" ]; then
+  scripts/dist/codegen-llvm.sh "$out" "$version" "$triple" "$stage/bin/nabic-codegen-llvm$exe"
+  rm "$stage/bin/nabic-codegen-llvm$exe"
+fi
 scripts/dist/archive.sh "$out" "$name"
 for e in $exts; do
   (cd "$out" && $sum "$name.$e" > "$name.$e.sha256")

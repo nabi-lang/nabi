@@ -38,7 +38,7 @@ Nix：
 nix profile install github:nabi-lang/nabi
 ```
 
-[下載頁面](https://nabi-lang.org/zh-hant/download.html)提供發行封存檔、總和檢查碼與交叉編譯目標。每個版本的 `SHA256SUMS` 都以 minisign 簽署（`keys/release.pub`，金鑰 `B33E6FE61BE5314C`）；`nabi toolchain update` 不會安裝任何未通過驗證的內容，當 `PATH` 中有 `minisign` 時，安裝程式也會驗證簽章（docs/releasing.md 的「Signing」一節）。除此之外不需要其他東西：工具鏈有自己的程式碼產生器與連結器，並附上所有目標的執行環境，因此在任何主機上都能用 `--target <triple>` 交叉編譯（Apple 目標只能在 macOS 上建置；Android 目標需要 NDK）。
+[下載頁面](https://nabi-lang.org/zh-hant/download.html)提供發行封存檔、總和檢查碼與交叉編譯目標。每個版本的 `SHA256SUMS` 都以 minisign 簽署（`keys/release.pub`，金鑰 `B33E6FE61BE5314C`）；`nabi toolchain update` 不會安裝任何未通過驗證的內容，當 `PATH` 中有 `minisign` 時，安裝程式也會驗證簽章（docs/releasing.md 的「Signing」一節）。除此之外不需要其他東西：工具鏈有自己的程式碼產生器與連結器，並附上所有目標的執行環境，因此在任何主機上都能用 `--target <triple>` 交叉編譯（Apple 目標只能在 macOS 上建置；Android 目標需要 NDK）。LLVM 程式碼產生器是選用的，不在工具鏈封存檔中：`nabi component add codegen-llvm` 從同一版本下載它，並以同樣的方式驗證；`-C codegen-backend=llvm`（或 nabi.nabion 中某個設定檔的 `codegen_backend`）用它建置。
 
 ## 快速開始
 
@@ -87,3 +87,4 @@ nabic 內含依各自授權條款的第三方檔案，列於下方。發行封�
 
 - `cc/nabicc_pp/include/` 中的內建函式標頭檔（`immintrin.h`、`arm_neon.h`、`intrin.h` 等）是以 `cc/nabicc_pp/intrin.py` 精簡為宣告的 LLVM clang 標頭檔：`Apache-2.0 WITH LLVM-exception`（[LICENSE-LLVM.txt](cc/nabicc_pp/include/LICENSE-LLVM.txt)；`arm_neon.h` 與 `arm_fp16.h` 帶有 clang 產生時附加的 MIT 聲明）；
 - `link/nabild/windows/` 中的 Windows 模組定義來自 mingw-w64（[COPYING.mingw-w64](link/nabild/windows/COPYING.mingw-w64)）。
+- 選用的 `codegen-llvm` 元件（獨立的發行資產）連結了 LLVM：`Apache-2.0 WITH LLVM-exception`，其封存檔中附有 LICENSE-LLVM.txt。

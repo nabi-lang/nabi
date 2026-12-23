@@ -584,12 +584,13 @@ default the cap). `clean` empties it; the next builds fill it again.",
     },
     CmdHelp {
         name: "component",
-        summary: "optional parts (the official packages, offline)",
+        summary: "optional parts (the official packages, the LLVM code generator)",
         usage: &[
             "component list",
             "component add packages [--bundle <dir>]",
-            "component update [packages]",
-            "component remove packages",
+            "component add codegen-llvm [--from <file>] [--key <file>]",
+            "component update [packages | codegen-llvm [--key <file>]]",
+            "component remove packages | codegen-llvm",
         ],
         about: "\
 `packages` is the registry archive of the newest version (that this toolchain
@@ -598,10 +599,22 @@ a network. A release toolchain carries them; `add` downloads them into the
 cache when it does not, `update` fetches newer ones, `remove` deletes them
 (the toolchain's too). Manifests and locks still pick the versions, the
 toolchain's first. `--bundle <dir>` writes them as a toolchain's
-`lib/nabi/packages` (release builds).",
+`lib/nabi/packages` (release builds).
+
+`codegen-llvm` is the LLVM code generator, nabic-codegen-llvm, that
+`-C codegen-backend=llvm` runs. The toolchain archive does not carry it:
+`add` downloads this toolchain version's from its release, checked against
+the signed SHA256SUMS as `nabi toolchain` checks a toolchain, into the
+toolchain's bin/, beside the compiler (`--from <file>`: an archive downloaded
+before; `--key <file>`: a minisign public key file instead of the release
+key). `update` downloads it again; `remove` deletes it.",
         examples: &[
-            ("nabi component list", "whether the toolchain carries them"),
+            ("nabi component list", "what is added"),
             ("nabi --offline run", "build with no network"),
+            (
+                "nabi component add codegen-llvm",
+                "then: nabi build -C codegen-backend=llvm",
+            ),
         ],
         ..CmdHelp::EMPTY
     },

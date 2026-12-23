@@ -3,7 +3,8 @@
 #
 # Debian's packages come from one snapshot; snapshot.debian.org drops
 # requests under load, so apt retries each download. gcc is the linker
-# rustc drives; Rust comes from rust-toolchain.toml through rustup-init,
+# rustc drives; g++ has the libstdc++.a the codegen-llvm component links
+# its LLVM with. Rust comes from rust-toolchain.toml through rustup-init,
 # into the cache.
 # dist/gnu.sh passes the base it pulled (dist/image.sh).
 ARG BASE=docker.io/library/debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
@@ -20,7 +21,7 @@ RUN s="deb [check-valid-until=no] http://snapshot.debian.org/archive" && \
 	printf '%s\n' 'Acquire::Retries "10";' 'Acquire::http::Timeout "120";' >/etc/apt/apt.conf.d/80retries && \
 	apt-get update && \
 	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-		ca-certificates curl binutils gcc libc6-dev xz-utils python3 git && \
+		ca-certificates curl binutils gcc g++ libc6-dev xz-utils python3 git && \
 	rm -rf /var/lib/apt/lists/*
 
 RUN set -e; \

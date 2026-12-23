@@ -58,6 +58,10 @@ update` installs nothing that does not verify, and the installers check it when
 toolchain has its own code generator and linker and ships every target's
 runtime, so `--target <triple>` cross-compiles from any host (Apple targets
 only on macOS; Android ones need the NDK).
+The LLVM code generator is optional and not in the toolchain archive:
+`nabi component add codegen-llvm` downloads it from the same release, checked
+the same way, and `-C codegen-backend=llvm` (or a profile's `codegen_backend`
+in nabi.nabion) builds with it.
 
 ## Quick start
 
@@ -135,3 +139,6 @@ everything an archive carries, with the license texts in
 - the Windows module definitions in `link/nabild/windows/` are
   mingw-w64's
   ([COPYING.mingw-w64](link/nabild/windows/COPYING.mingw-w64)).
+- the optional `codegen-llvm` component (a release asset of its own) links
+  LLVM: `Apache-2.0 WITH LLVM-exception`, with LICENSE-LLVM.txt in its
+  archive.

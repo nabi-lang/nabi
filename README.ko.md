@@ -59,6 +59,10 @@ nix profile install github:nabi-lang/nabi
 툴체인에는 자체 코드 생성기와 링커가 있고 모든 대상의 런타임이 들어 있어서,
 어떤 호스트에서든 `--target <triple>`로 크로스 컴파일할 수 있습니다(Apple 대상은
 macOS에서만, Android 대상에는 NDK가 필요).
+LLVM 코드 생성기는 선택 사항이며 툴체인 압축 파일에는 들어 있지 않습니다.
+`nabi component add codegen-llvm`이 같은 릴리스에서 같은 방식으로 검증해 내려받고,
+`-C codegen-backend=llvm`(또는 nabi.nabion 프로필의 `codegen_backend`)으로 빌드할
+때 쓰입니다.
 
 ## 빠른 시작
 
@@ -133,3 +137,5 @@ nabic에는 각자의 라이선스를 따르는 서드파티 파일이 들어 �
   `arm_fp16.h`에는 clang이 생성할 때 붙이는 MIT 고지가 있습니다)
 - `link/nabild/windows/`의 Windows 모듈 정의는 mingw-w64의 것입니다
   ([COPYING.mingw-w64](link/nabild/windows/COPYING.mingw-w64)).
+- 선택 사항인 `codegen-llvm` 컴포넌트(별도 릴리스 자산)는 LLVM을 링크합니다:
+  `Apache-2.0 WITH LLVM-exception`, 압축 파일에 LICENSE-LLVM.txt가 들어 있습니다.
