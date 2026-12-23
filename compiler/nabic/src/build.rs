@@ -702,6 +702,10 @@ pub fn fingerprint(a: &Args, pkg: &Package, out: &Path) -> Fingerprint {
             .map_or_else(|| pkg.dir.clone(), Path::to_path_buf)
     }];
     let mut stamped = vec![PathBuf::from(&a.opts.nabir)];
+    // A code generator component: a new one rebuilds.
+    if a.opts.external_backend() {
+        stamped.extend(nabic_interface::component::path(&a.opts.codegen_backend));
+    }
     // Shipped C runtime objects, libc and linker for the target.
     if let Some(dir) = &a.opts.libc {
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)

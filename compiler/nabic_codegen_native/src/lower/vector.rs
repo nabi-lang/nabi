@@ -129,6 +129,18 @@ impl Idx {
     const IV: Self = Self { inv: None, c: 0 };
 }
 
+impl FnLower<'_, '_> {
+    /// The vector instructions this function's code may use: none for
+    /// another code generator (`Ctx::foreign`), which vectorizes itself.
+    pub(crate) fn isa(&self) -> Option<Isa> {
+        if self.c.foreign {
+            None
+        } else {
+            Isa::of(self.c.t)
+        }
+    }
+}
+
 impl Isa {
     /// The target's, if its loops are vectorized.
     pub fn of(t: &Target) -> Option<Self> {

@@ -52,7 +52,7 @@ impl FnLower<'_, '_> {
         if matches!(op, SimdOp::Any | SimdOp::All | SimdOp::Count) {
             return self.simd_mask(op, params, ret, args, dst);
         }
-        let Some(isa) = Isa::of(self.c.t) else {
+        let Some(isa) = self.isa() else {
             return false;
         };
         let (Some(d), Some((p, n))) = (dst, params.first().and_then(lanes_of)) else {
@@ -256,7 +256,7 @@ impl FnLower<'_, '_> {
     /// the emitter has none for it.
     pub(crate) fn simd_copy(&mut self, ty: &MirTy, dst: Mem, src: Mem) -> bool {
         let t = self.c.t;
-        let Some(vb) = Isa::of(t).and_then(straight) else {
+        let Some(vb) = self.isa().and_then(straight) else {
             return false;
         };
         let lanes = match ty {
@@ -300,7 +300,7 @@ impl FnLower<'_, '_> {
         dst: Mem,
     ) -> bool {
         let t = self.c.t;
-        let (Some(isa), MirTy::Prim(p)) = (Isa::of(t), elem_ty) else {
+        let (Some(isa), MirTy::Prim(p)) = (self.isa(), elem_ty) else {
             return false;
         };
         let Some(vb) = straight(isa) else {
@@ -382,7 +382,7 @@ impl FnLower<'_, '_> {
         let Some(d) = dst else { return true };
         let w = k.size();
         let mut v = *v;
-        let isa = Isa::of(t);
+        let isa = self.isa();
         if let Some(vb) = isa.and_then(straight) {
             let bytes = n * w;
             let lanes = vb / w;
@@ -522,7 +522,7 @@ impl FnLower<'_, '_> {
             return false;
         };
         let (Some(vb), Some(lk), Some(k)) = (
-            Isa::of(t).and_then(straight),
+            self.isa().and_then(straight),
             cc::scalar_k(&MirTy::Prim(p), t),
             cc::scalar_k(ret, t),
         ) else {
@@ -616,7 +616,8 @@ impl FnLower<'_, '_> {
         }
         let w = k.size();
         let bytes = n * w;
-        let vb = Isa::of(t)
+        let vb = self
+            .isa()
             .and_then(straight)
             .filter(|vb| bytes % vb == 0)
             .unwrap_or(0);

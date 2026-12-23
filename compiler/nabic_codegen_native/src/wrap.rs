@@ -70,6 +70,7 @@ impl FnLower<'_, '_> {
         );
         self.out.pop = if abi.stdcall { locs.stack } else { locs.pop };
         self.out.sig = Some((locs.params.concat(), locs.ret.clone()));
+        self.out.shape = self.sig_shape(&shapes, ret_shape.as_ref(), &locs, None);
         let sret = (abi.ret == RetAbi::Sret).then(|| {
             let m = self.word_tmp();
             let k = self.word();

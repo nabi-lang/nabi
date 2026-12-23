@@ -1,0 +1,27 @@
+[package]
+name = "nabic_codegen_llvm"
+description = "The codegen-llvm component: nabic's code generator contract over a statically linked LLVM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+# Links the static LLVM of llvm-version (scripts/dist/llvm.sh, found by
+# build.rs). Without one it builds a stub that says so: the workspace
+# builds and lints anywhere.
+[[bin]]
+name = "nabic-codegen-llvm"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+nabic_codegen_native = { workspace = true }
+nabic_core = { workspace = true }
+nabic_diagnostic = { workspace = true }
+nabic_mir = { workspace = true }
+nabic_mirfile = { workspace = true }
+
+[lints]
+workspace = true

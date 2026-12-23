@@ -114,6 +114,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nabic_codegen_llvm"
+version = "0.2.8"
+dependencies = [
+ "nabic_codegen_native",
+ "nabic_core",
+ "nabic_diagnostic",
+ "nabic_mir",
+ "nabic_mirfile",
+]
+
+[[package]]
 name = "nabic_codegen_native"
 version = "0.2.8"
 dependencies = [

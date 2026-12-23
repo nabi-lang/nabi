@@ -7,7 +7,7 @@ impl FnLower<'_, '_> {
     /// In front of the scalar loop `ch`, its vector loop when it is one;
     /// then `inner`, where the scalar loop's back edge goes.
     pub(crate) fn vectorize(&mut self, ch: &Body, inner: Label) {
-        if let Some(p) = Isa::of(self.c.t).and_then(|isa| self.plan(ch, isa)) {
+        if let Some(p) = self.isa().and_then(|isa| self.plan(ch, isa)) {
             self.vector_loop(p, inner);
         }
         self.push(Inst::Label(inner));
