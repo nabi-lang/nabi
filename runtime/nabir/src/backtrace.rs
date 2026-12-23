@@ -237,38 +237,40 @@ fn caller(fp: usize, _sp: usize, _pc: usize) -> (usize, usize, usize) {
 /// prologue as an exception would. 0s where no `.pdata` covers `pc`.
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn caller(fp: usize, sp: usize, pc: usize) -> (usize, usize, usize) {
-    use core::ffi::c_void;
-    use core::ptr::null_mut;
-
     /// `CONTEXT`: `Rsp`, `Rbp` and `Rip` are words 19, 20 and 31.
     #[repr(C, align(16))]
     struct Context([u64; 154]);
 
     unsafe extern "system" {
-        fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut c_void;
+        fn RtlLookupFunctionEntry(
+            pc: u64,
+            base: *mut u64,
+            history: *mut core::ffi::c_void,
+        ) -> *mut core::ffi::c_void;
         fn RtlVirtualUnwind(
             kind: u32,
             base: u64,
             pc: u64,
-            entry: *mut c_void,
+            entry: *mut core::ffi::c_void,
             ctx: *mut Context,
-            data: *mut *mut c_void,
+            data: *mut *mut core::ffi::c_void,
             frame: *mut u64,
-            pointers: *mut c_void,
-        ) -> *mut c_void;
+            pointers: *mut core::ffi::c_void,
+        ) -> *mut core::ffi::c_void;
     }
 
     let mut base = 0;
     // The call, not the return address: a call that ends its function
     // returns to the next one.
     // SAFETY: a lookup; the image list is the loader's.
-    let entry = unsafe { RtlLookupFunctionEntry(pc as u64 - 1, &raw mut base, null_mut()) };
+    let entry =
+        unsafe { RtlLookupFunctionEntry(pc as u64 - 1, &raw mut base, core::ptr::null_mut()) };
     if entry.is_null() {
         return (0, 0, 0);
     }
     let mut ctx = Context([0; 154]);
     (ctx.0[19], ctx.0[20], ctx.0[31]) = (sp as u64, fp as u64, pc as u64);
-    let (mut data, mut frame) = (null_mut(), 0);
+    let (mut data, mut frame) = (core::ptr::null_mut(), 0);
     // SAFETY: `entry` covers `pc`, a return address into a frame whose
     // registers `ctx` holds; it reads only that frame's stack.
     unsafe {
@@ -280,7 +282,7 @@ fn caller(fp: usize, sp: usize, pc: usize) -> (usize, usize, usize) {
             &raw mut ctx,
             &raw mut data,
             &raw mut frame,
-            null_mut(),
+            core::ptr::null_mut(),
         );
     }
     (ctx.0[20] as usize, ctx.0[31] as usize, ctx.0[19] as usize)
