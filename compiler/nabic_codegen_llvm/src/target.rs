@@ -110,7 +110,7 @@ pub fn object(
     let ir = Ir::new(name);
     mach.adopt(&ir, &triple);
     if pic {
-        ir.flag("PIC Level", 2);
+        ir.flag(sys::FLAG_MIN, "PIC Level", 2);
     }
     let mut g = Gen::new(ir, t, unit);
     g.unit(opt)?;

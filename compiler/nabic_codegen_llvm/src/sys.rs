@@ -123,8 +123,12 @@ pub const RELOC_STATIC: u32 = 1;
 pub const RELOC_PIC: u32 = 2;
 pub const OBJECT_FILE: u32 = 1;
 
-// `LLVMModuleFlagBehavior`.
+// `Module::ModFlagBehavior`, as `llvm.module.flags` spells it: the C
+// API's `LLVMModuleFlagBehavior` has neither Max nor Min, and maps a
+// value past AppendUnique through a switch with no such case.
+pub const FLAG_WARNING: u32 = 2;
 pub const FLAG_MAX: u32 = 7;
+pub const FLAG_MIN: u32 = 8;
 
 /// `LLVMAttributeFunctionIndex`.
 pub const FUNCTION_INDEX: u32 = u32::MAX;
@@ -142,14 +146,10 @@ unsafe extern "C" {
     pub fn LLVMDisposeModule(m: ModuleRef);
     pub fn LLVMSetTarget(m: ModuleRef, triple: *const c_char);
     pub fn LLVMSetModuleDataLayout(m: ModuleRef, dl: DataRef);
-    pub fn LLVMAddModuleFlag(
-        m: ModuleRef,
-        behavior: u32,
-        key: *const c_char,
-        len: usize,
-        val: *mut Value,
-    );
-    pub fn LLVMValueAsMetadata(v: ValueRef) -> *mut Value;
+    pub fn LLVMAddNamedMetadataOperand(m: ModuleRef, name: *const c_char, v: ValueRef);
+    pub fn LLVMValueAsMetadata(v: ValueRef) -> MetadataRef;
+    pub fn LLVMMetadataAsValue(c: ContextRef, md: MetadataRef) -> ValueRef;
+    pub fn LLVMMDStringInContext2(c: ContextRef, s: *const c_char, len: usize) -> MetadataRef;
     pub fn LLVMPrintModuleToString(m: ModuleRef) -> *mut c_char;
     pub fn LLVMDisposeMessage(m: *mut c_char);
     pub fn LLVMVerifyModule(m: ModuleRef, action: u32, out: *mut *mut c_char) -> Bool;

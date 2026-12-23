@@ -10,6 +10,11 @@
 //! pointers). Every function nabic emits keeps one; the walk stops at
 //! the first return address outside the table, before reading a frame
 //! it cannot trust.
+//!
+//! `x86_64` Windows steps through `.pdata` instead (`RtlVirtualUnwind`):
+//! a Win64 frame pointer may point anywhere into its frame (LLVM's sits
+//! up to 128 bytes above the stack pointer, as `UWOP_SET_FPREG` allows),
+//! not at the saved one, so the chain is not a list there.
 
 use crate::str::{NabiStr, build};
 use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
@@ -20,11 +25,16 @@ use nabir_common::header::HEADER_SIZE;
 #[unsafe(no_mangle)]
 pub static nabi_backtrace_symbols: AtomicIsize = AtomicIsize::new(1);
 
-/// Frame pointer and return address of the last panic entry's caller.
+/// Frame pointer, return address and stack pointer (past the return
+/// address; `x86_64` only) of the last panic entry's caller.
 #[repr(C)]
-pub(crate) struct Frame([AtomicUsize; 2]);
+pub(crate) struct Frame([AtomicUsize; 3]);
 
-pub(crate) static FRAME: Frame = Frame([AtomicUsize::new(0), AtomicUsize::new(0)]);
+pub(crate) static FRAME: Frame = Frame([
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+]);
 
 /// The linker's table (`nabild::trace` has the layout).
 struct Table {
@@ -182,6 +192,7 @@ const unsafe fn word(at: usize) -> u32 {
 /// Where a frame record keeps the caller's frame pointer and the return
 /// address, from the frame pointer: as each prologue nabic emits saves
 /// them.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 const RECORD: (isize, isize) = if cfg!(target_arch = "arm") {
     // push {r4-r11, lr}; mov r11, sp
     (28, 32)
@@ -209,12 +220,82 @@ unsafe fn read(at: usize) -> usize {
     unsafe { (at as *const usize).read_volatile() }
 }
 
+/// The caller of the frame at return address `pc` with frame pointer
+/// `fp` and stack pointer `sp`: its frame pointer, return address and
+/// stack pointer, as each prologue nabic emits saves them.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn caller(fp: usize, _sp: usize, _pc: usize) -> (usize, usize, usize) {
+    let next = (fp as isize + RECORD.0) as usize;
+    // SAFETY: `fp` is the frame pointer of a function nabic emitted
+    // (its `pc` is in the table), whose prologue saved both words at
+    // these offsets.
+    unsafe { (read(next), read((fp as isize + RECORD.1) as usize), 0) }
+}
+
+/// As above, by the function's unwind codes: all three registers are
+/// exact after the call returns, so the OS unwinder can undo the
+/// prologue as an exception would. 0s where no `.pdata` covers `pc`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn caller(fp: usize, sp: usize, pc: usize) -> (usize, usize, usize) {
+    /// `CONTEXT`: `Rsp`, `Rbp` and `Rip` are words 19, 20 and 31.
+    #[repr(C, align(16))]
+    struct Context([u64; 154]);
+
+    unsafe extern "system" {
+        fn RtlLookupFunctionEntry(
+            pc: u64,
+            base: *mut u64,
+            history: *mut core::ffi::c_void,
+        ) -> *mut core::ffi::c_void;
+        fn RtlVirtualUnwind(
+            kind: u32,
+            base: u64,
+            pc: u64,
+            entry: *mut core::ffi::c_void,
+            ctx: *mut Context,
+            data: *mut *mut core::ffi::c_void,
+            frame: *mut u64,
+            pointers: *mut core::ffi::c_void,
+        ) -> *mut core::ffi::c_void;
+    }
+
+    let mut base = 0;
+    // The call, not the return address: a call that ends its function
+    // returns to the next one.
+    // SAFETY: a lookup; the image list is the loader's.
+    let entry =
+        unsafe { RtlLookupFunctionEntry(pc as u64 - 1, &raw mut base, core::ptr::null_mut()) };
+    if entry.is_null() {
+        return (0, 0, 0);
+    }
+    let mut ctx = Context([0; 154]);
+    (ctx.0[19], ctx.0[20], ctx.0[31]) = (sp as u64, fp as u64, pc as u64);
+    let (mut data, mut frame) = (core::ptr::null_mut(), 0);
+    // SAFETY: `entry` covers `pc`, a return address into a frame whose
+    // registers `ctx` holds; it reads only that frame's stack.
+    unsafe {
+        RtlVirtualUnwind(
+            0,
+            base,
+            pc as u64,
+            entry,
+            &raw mut ctx,
+            &raw mut data,
+            &raw mut frame,
+            core::ptr::null_mut(),
+        );
+    }
+    (ctx.0[20] as usize, ctx.0[31] as usize, ctx.0[19] as usize)
+}
+
 /// The frames from return address `pc` in the function whose frame
-/// pointer is `fp`, outward: each return address and what the table
-/// says of it. The last is the first outside compiled code (`None`).
+/// pointer is `fp` and stack pointer `sp`, outward: each return address
+/// and what the table says of it. The last is the first outside
+/// compiled code (`None`).
 struct Walk<'t> {
     table: &'t Table,
     fp: usize,
+    sp: usize,
     pc: usize,
     left: usize,
 }
@@ -236,16 +317,12 @@ impl Iterator for Walk<'_> {
             return Some((pc, None));
         }
         let fp = self.fp;
-        let next = (fp as isize + RECORD.0) as usize;
-        // SAFETY: `fp` is the frame pointer of a function nabic emitted
-        // (its `pc` is in the table), whose prologue saved both words at
-        // these offsets.
-        let (prev, ret) = unsafe { (read(next), read((fp as isize + RECORD.1) as usize)) };
+        let (prev, ret, sp) = caller(fp, self.sp, pc);
         // Stacks grow down: a caller's frame is above, and not far.
         if prev <= fp || prev - fp > MAX_FRAME || prev % size_of::<usize>() != 0 || ret == 0 {
             self.left = 0;
         }
-        (self.fp, self.pc) = (prev, ret);
+        (self.fp, self.sp, self.pc) = (prev, sp, ret);
         Some((pc, place))
     }
 }
@@ -294,9 +371,10 @@ pub(crate) fn report() {
     let out = |parts: &[&[u8]]| {
         nabir_common::write_all(2, parts);
     };
-    let (fp, pc) = (
+    let (fp, pc, sp) = (
         FRAME.0[0].swap(0, Ordering::Relaxed),
         FRAME.0[1].swap(0, Ordering::Relaxed),
+        FRAME.0[2].swap(0, Ordering::Relaxed),
     );
     let Some(table) = Table::get().filter(|_| cfg!(nabi_frames) && pc != 0) else {
         out(&[
@@ -312,6 +390,7 @@ pub(crate) fn report() {
     let walk = Walk {
         table: &table,
         fp,
+        sp,
         pc,
         left: 1024,
     };
@@ -380,8 +459,9 @@ pub extern "C" fn nabi_backtrace_mode() -> i32 {
 /// The calling thread's frames in compiled code, innermost first: up to
 /// `cap` return addresses into the `GcBuf<usize>` `out`; how many. The
 /// stub of the same name passes the caller's frame pointer `fp` and
-/// return address `ra`; without one (no frame walk on this target)
-/// there are none.
+/// return address `ra` (`x86_64` Windows: the stack pointer past it, the
+/// return address below that); without one (no frame walk on this
+/// target) there are none.
 ///
 /// # Safety
 /// `out` must be a live `GcBuf<usize>` of at least `cap` elements.
@@ -396,10 +476,17 @@ pub unsafe extern "C" fn nabi_backtrace_capture(
     let Some(table) = Table::get().filter(|_| cfg!(nabi_frames) && !cfg!(test) && ra != 0) else {
         return 0;
     };
+    let (pc, sp) = if cfg!(all(windows, target_arch = "x86_64")) {
+        // SAFETY: the stub's stack pointer, just past the return address.
+        (unsafe { read(ra - size_of::<usize>()) }, ra)
+    } else {
+        (ra, 0)
+    };
     let walk = Walk {
         table: &table,
         fp,
-        pc: ra,
+        sp,
+        pc,
         left: cap,
     };
     let mut n = 0;
@@ -513,6 +600,8 @@ macro_rules! save {
         "mov qword ptr [rip + {frame}], rbp
          mov rax, qword ptr [rsp]
          mov qword ptr [rip + {frame} + 8], rax
+         lea rax, [rsp + 8]
+         mov qword ptr [rip + {frame} + 16], rax
          jmp {imp}\n"
     };
 }
@@ -649,7 +738,7 @@ capture!(
 #[cfg(all(not(test), nabi_frames, target_arch = "x86_64", windows))]
 capture!(
     "mov r8, rbp
-     mov r9, qword ptr [rsp]
+     lea r9, [rsp + 8]
      jmp {imp}\n"
 );
 
