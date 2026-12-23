@@ -436,14 +436,13 @@ pub fn fail_on<T>(r: Result<T, nabic_interface::NabiDiagnostic>, sources: &Sourc
     })
 }
 
-/// `<target>/[<triple>/]<profile>/`: `release` at `-O2`+ or `-Os`, else
+/// `<target>/[<subdir>/][<triple>/]<profile>/`: `release` at `-O2`+ or `-Os`, else
 /// `debug`. Without a package, `<target>` is `lone_target_dir`.
 /// [`out_dir`] without the target: what every target's build shares.
 fn root_out_dir(a: &Args, pkg: &Package) -> PathBuf {
-    a.target_dir
-        .clone()
-        .unwrap_or_else(|| pkg.target_dir())
-        .join(if a.opts.release() { "release" } else { "debug" })
+    let mut dir = a.target_dir.clone().unwrap_or_else(|| pkg.target_dir());
+    dir.extend(&a.target_subdir);
+    dir.join(if a.opts.release() { "release" } else { "debug" })
 }
 
 pub fn out_dir(a: &Args, pkg: Option<&Package>) -> PathBuf {
@@ -453,6 +452,7 @@ pub fn out_dir(a: &Args, pkg: Option<&Package>) -> PathBuf {
         .or_else(|| pkg.map(Package::target_dir))
         .or_else(|| std::env::var_os("NABI_TARGET_DIR").map(PathBuf::from))
         .unwrap_or_else(lone_target_dir);
+    dir.extend(&a.target_subdir);
     if a.target.is_some() {
         dir.push(&a.spec().name);
     }

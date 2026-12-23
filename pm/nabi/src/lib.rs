@@ -31,6 +31,7 @@ mod add;
 mod audit;
 mod cc;
 mod component;
+mod cross;
 mod debug;
 mod delegate;
 mod deps;

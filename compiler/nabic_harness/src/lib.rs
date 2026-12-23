@@ -8,6 +8,7 @@
 pub mod baseline;
 pub mod bench;
 pub mod cover;
+pub mod cross;
 pub mod junit;
 pub mod test;
 
@@ -83,6 +84,11 @@ pub const TEST_OPTIONS: &[(&str, &str)] = &[
         "count the package's lines the tests run: a summary, then lcov.info and index.html in \
          the target directory's coverage/",
     ),
+    (
+        "--cross-check=BACKEND",
+        "build the tests with the native code generator and with BACKEND (`-C \
+         codegen-backend`), run each from both and fail where they differ",
+    ),
 ];
 
 /// `nabi bench`'s runner options, for its help.
@@ -153,13 +159,17 @@ pub struct RunOptions {
     /// `test --timeout=SECS`; `Some(0)`: no limit; `None`:
     /// `NABI_TEST_TIMEOUT`, else `DEFAULT_TIMEOUT`.
     pub timeout: Option<u64>,
+    /// `test --cross-check=<backend>`: the code generator whose build is
+    /// compared with the native one's.
+    pub cross_check: Option<String>,
 }
 
 /// The runner options of `kind` (`test` or `bench`) taken out of `args`
 /// (up to `--`), and the arguments left for `nabic`.
 ///
 /// # Errors
-/// A runner option without a value or with a bad one.
+/// A runner option without a value or with a bad one, or with others it
+/// cannot go with.
 pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<String>), String> {
     let mut o = RunOptions::default();
     let mut rest = Vec::new();
@@ -206,6 +216,16 @@ pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<Stri
                         "`--timeout` takes whole seconds (0: no limit), not `{v}`: `--timeout=120`"
                     )
                 })?);
+            }
+            ("test", "--cross-check") => {
+                let v = value()?;
+                if v.is_empty() {
+                    return Err(
+                        "`--cross-check` takes a code generator's name: `--cross-check=llvm`"
+                            .to_owned(),
+                    );
+                }
+                o.cross_check = Some(v);
             }
             (_, "--list") if inline.is_none() => o.list = true,
             ("bench", "--iters" | "--samples") => {
@@ -272,6 +292,9 @@ pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<Stri
             },
             _ => rest.push(a.clone()),
         }
+    }
+    if o.cross_check.is_some() {
+        cross::conflicts(&o)?;
     }
     Ok((o, rest))
 }

@@ -77,6 +77,12 @@
 //! Environment:
 //!   - `NABI_TEST_OPT=-O2` (or `--release`, `-O3`, `-O2 -g`, ...) - build
 //!     every case at that level instead of `-O0` (flags split on blanks).
+//!   - `NABI_TEST_CROSS=<backend>` - build each integration case with
+//!     `-C codegen-backend=<backend>` and check it as usual, then build it
+//!     natively too: each run of the two (the `gc-stress:` ones as well)
+//!     must exit alike and print the same stdout and stderr, each
+//!     program's own path aside (spec 8.11.14). Not with a
+//!     `codegen-backend` in `NABI_TEST_OPT`.
 //!   - `NABI_TEST_FILTER=text` - only the integration cases whose name
 //!     contains `text`; `a,b` runs those containing any of them; empty
 //!     runs every case.
@@ -410,9 +416,32 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8
     })
 }
 
+/// `NABI_TEST_CROSS`: the code generator whose builds of the cases are
+/// compared with the native ones.
+pub fn cross_backend() -> Option<String> {
+    let b = env::var("NABI_TEST_CROSS").ok().filter(|b| !b.is_empty())?;
+    assert!(
+        !opt_flags().iter().any(|a| a.starts_with("codegen-backend")),
+        "NABI_TEST_CROSS={b} builds with both code generators: drop `-C codegen-backend` from \
+         NABI_TEST_OPT"
+    );
+    Some(b)
+}
+
 /// `nabic build <src> -o <exe>` with the harness bootstrap + runtime,
 /// within the case's [`case_timeout`].
 pub fn nabic_build(env: &Env, src: &Path, exe: &Path) -> Result<Output, String> {
+    nabic_build_by(env, src, exe, None)
+}
+
+/// [`nabic_build`] by code generator `backend` (`-C codegen-backend`;
+/// `None`: as `NABI_TEST_OPT` says).
+pub fn nabic_build_by(
+    env: &Env,
+    src: &Path,
+    exe: &Path,
+    backend: Option<&str>,
+) -> Result<Output, String> {
     let source = std::fs::read_to_string(src).unwrap_or_default();
     let mut c = Command::new(NABIC);
     // From the root, so a case's own locations read `tests/cases/..`.
@@ -429,6 +458,7 @@ pub fn nabic_build(env: &Env, src: &Path, exe: &Path) -> Result<Output, String> 
         .arg("--nabir")
         .arg(&env.nabir)
         .args(case_opt_flags(&source))
+        .args(backend.map(|b| format!("--codegen=codegen-backend={b}")))
         .args(test_target().map(|t| format!("--target={t}")))
         .envs(in_progress_env())
         // Prebuilt `--extern`s go beside the case's output.

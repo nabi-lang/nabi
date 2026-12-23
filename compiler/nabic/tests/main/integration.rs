@@ -9,6 +9,10 @@
 //! usual but not run: its program goes to `<dir>/bin/<name>` and what its
 //! runs expect to `<dir>/cases/<name>.json`, for a device to run
 //! (`targets/android`, `targets/ios`).
+//!
+//! `NABI_TEST_CROSS=<backend>`: each case is built by that code generator
+//! and checked as usual, then compared with its native build
+//! (`cross_check`).
 
 use crate::common::*;
 use std::fmt::Write as _;
@@ -23,9 +27,10 @@ fn end_to_end_cases() {
     // Without `..`: nabic shows a path under its directory relative to it.
     let cases_dir = nabic_core::real_path(workspace().join("tests/cases")).unwrap();
     let scratch = scratch_root(&env.workspace).join(format!(
-        "integration_tmp{}{}",
+        "integration_tmp{}{}{}",
         opt_suffix(),
-        test_target().unwrap_or_default()
+        test_target().unwrap_or_default(),
+        cross_backend().map_or_default(|b| format!("-cross-{b}"))
     ));
 
     let mut cases: Vec<(String, PathBuf)> = fs::read_dir(&cases_dir)
@@ -129,7 +134,9 @@ fn run_case(
     }
     let mut exe = case_dir.join(exe_name("out"));
 
-    let build = nabic_build(env, path, &exe).map_err(|e| format!("nabic: {e}"))?;
+    let cross = cross_backend();
+    let build =
+        nabic_build_by(env, path, &exe, cross.as_deref()).map_err(|e| format!("nabic: {e}"))?;
     let stderr = String::from_utf8_lossy(&build.stderr);
     if parse_expect_error(&source).is_some() {
         if build.status.success() {
@@ -240,7 +247,89 @@ fn run_case(
         check_run(&source, &exe, expected, &env)
             .map_err(|e| format!("gc-stress concurrent: {e}"))?;
     }
+    if let Some(backend) = cross.filter(|_| !reactor && plug.is_none()) {
+        cross_check(env, &source, path, &exe, &backend)?;
+    }
     Ok(true)
+}
+
+/// `NABI_TEST_CROSS`: build the case natively too, beside `exe` (its build
+/// by `backend`), and run both as `check_run` does, with the `gc-stress:`
+/// settings too. Each pair must exit alike and print the same stdout and
+/// stderr; only each program's own path, which differs, reads `<exe>`.
+/// Neither run gets `NABI_BACKTRACE`, whose frames follow each code
+/// generator's inlining.
+fn cross_check(
+    env: &Env,
+    source: &str,
+    path: &std::path::Path,
+    exe: &std::path::Path,
+    backend: &str,
+) -> Result<(), String> {
+    let native = exe.with_file_name("native").join(exe_name("out"));
+    let build = nabic_build_by(env, path, &native, None).map_err(|e| format!("nabic: {e}"))?;
+    if !build.status.success() {
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        return Err(format!(
+            "native build failed: {}",
+            build_failure(build.status, &stderr)
+        ));
+    }
+    let own: Vec<(&str, &str)> = directives(source, "run-env:")
+        .filter_map(|d| d.split_once('='))
+        .collect();
+    let mut runs = vec![("", own.clone())];
+    if let Some(n) = directive(source, "gc-stress:") {
+        let gc = [("NABIR_GC_STRESS", n.trim()), ("NABIR_GC_EVAC", "always")];
+        runs.push(("gc-stress ", own.iter().copied().chain(gc).collect()));
+        let cc = [("NABIR_GC_CONCURRENT", "always")];
+        runs.push((
+            "gc-stress concurrent ",
+            own.iter().copied().chain(gc).chain(cc).collect(),
+        ));
+    }
+    let names = ["native", backend];
+    for (what, vars) in &runs {
+        let outs = [native.as_path(), exe].map(|x| {
+            let mut c = run_command(x);
+            c.env_remove("NABI_BACKTRACE").envs(vars.iter().copied());
+            output_within(&mut c, case_timeout(source, Step::Run)).map(|o| {
+                let path = x.display().to_string();
+                let own = |b: &[u8]| String::from_utf8_lossy(b).replace(&path, "<exe>");
+                (exit_code(o.status), own(&o.stdout), own(&o.stderr))
+            })
+        });
+        let [a, b] = outs;
+        let (a, b) = (
+            a.map_err(|e| format!("{what}cross-check, native: {e}"))?,
+            b.map_err(|e| format!("{what}cross-check, {backend}: {e}"))?,
+        );
+        if a.0 != b.0 {
+            return Err(format!(
+                "{what}cross-check: exit {:?} from native, {:?} from {backend}\n    \
+                 native stderr: {:?}\n    {backend} stderr: {:?}",
+                a.0, b.0, a.2, b.2
+            ));
+        }
+        for (stream, x, y) in [("stdout", &a.1, &b.1), ("stderr", &a.2, &b.2)] {
+            if x != y {
+                let at = x
+                    .lines()
+                    .zip(y.lines())
+                    .position(|(l, r)| l != r)
+                    .unwrap_or_else(|| x.lines().count().min(y.lines().count()));
+                return Err(format!(
+                    "{what}cross-check: {stream} differs at line {}\n  {}: {:?}\n  {}: {:?}",
+                    at + 1,
+                    names[0],
+                    x.lines().nth(at),
+                    names[1],
+                    y.lines().nth(at)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `NABI_TEST_STAGE`: where the programs go instead of running.

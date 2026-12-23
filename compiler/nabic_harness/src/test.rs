@@ -9,7 +9,7 @@ use crate::{command, count, junit, ms, re_match, record};
 use nabic_diagnostic::Json;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -103,7 +103,7 @@ impl Options<'_> {
 
 /// How a test ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum End {
+pub(crate) enum End {
     Passed,
     /// Why, for the failures list (empty: its output says it).
     Failed(String),
@@ -258,7 +258,7 @@ pub fn run_with(
 }
 
 /// Names in order, digit runs by value: `doc x:9` before `doc x:10`.
-fn natural(left: &str, right: &str) -> std::cmp::Ordering {
+pub(crate) fn natural(left: &str, right: &str) -> std::cmp::Ordering {
     /// The name as text pieces and numbers.
     fn pieces(s: &str) -> Vec<(bool, &str)> {
         let mut out = Vec::new();
@@ -285,7 +285,7 @@ fn natural(left: &str, right: &str) -> std::cmp::Ordering {
     l.iter().map(key).cmp(r.iter().map(key))
 }
 
-fn timed_out(t: Duration) -> String {
+pub(crate) fn timed_out(t: Duration) -> String {
     format!(
         "timed out after {}s and was killed; raise the limit with `--timeout=SECS` (0: none)",
         t.as_secs()
@@ -300,21 +300,31 @@ fn run_one<'a>(exe: &Path, case: &'a Case, opts: &Options<'_>) -> Ran<'a> {
         output,
         took: t.elapsed(),
     };
+    if let Some(end) = settled(case, opts) {
+        return done(end, Vec::new());
+    }
+    let (end, output, _) = run_case(command_for(exe, case, opts), exe, case, opts, false);
+    done(end, output)
+}
+
+/// How `case` ends without a run: ignored, or settled at build time.
+pub(crate) fn settled(case: &Case, opts: &Options<'_>) -> Option<End> {
     if let Some(why) = case
         .ignore
         .as_ref()
         .filter(|_| opts.ignored == Ignored::Skip)
     {
-        return done(End::Ignored(why.clone()), Vec::new());
+        return Some(End::Ignored(why.clone()));
     }
-    if let Some(s) = &case.outcome {
-        let end = match s {
-            Settled::Passed => End::Passed,
-            Settled::Failed(why) => End::Failed(why.clone()),
-            Settled::Ignored(why) => End::Ignored(why.clone()),
-        };
-        return done(end, Vec::new());
-    }
+    case.outcome.as_ref().map(|s| match s {
+        Settled::Passed => End::Passed,
+        Settled::Failed(why) => End::Failed(why.clone()),
+        Settled::Ignored(why) => End::Ignored(why.clone()),
+    })
+}
+
+/// The command running `case` from `exe`.
+pub(crate) fn command_for(exe: &Path, case: &Case, opts: &Options<'_>) -> Command {
     let mut c = command(opts.runner, exe);
     c.arg(case.call.as_deref().unwrap_or(&case.name));
     nabic_core::strip_handoffs(&mut c);
@@ -323,18 +333,37 @@ fn run_one<'a>(exe: &Path, case: &'a Case, opts: &Options<'_>) -> Ran<'a> {
         let n = RUN.fetch_add(1, Ordering::Relaxed);
         c.env("NABI_COVERAGE_FILE", dir.join(format!("{n}.cov")));
     }
+    c
+}
+
+/// Run `c`, `case`'s process, and judge it: how it ended, then its
+/// output, stdout and stderr in one in the order they came, or apart.
+pub(crate) fn run_case(
+    mut c: Command,
+    exe: &Path,
+    case: &Case,
+    opts: &Options<'_>,
+    apart: bool,
+) -> (End, Vec<u8>, Vec<u8>) {
     c.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let cannot = |e: std::io::Error| End::Failed(format!("cannot run {}: {e}", exe.display()));
     let child = match c.spawn() {
         Ok(ch) => ch,
-        Err(e) => return done(cannot(e), Vec::new()),
+        Err(e) => return (cannot(e), Vec::new(), Vec::new()),
     };
-    match wait(child, opts.timeout) {
-        Err(e) => done(cannot(e), Vec::new()),
-        Ok((None, output)) => done(End::TimedOut(opts.timeout.unwrap_or_default()), output),
-        Ok((Some(status), output)) => done(judge(case, status, &output), output),
+    match wait(child, opts.timeout, apart) {
+        Err(e) => (cannot(e), Vec::new(), Vec::new()),
+        Ok((None, out, err)) => (End::TimedOut(opts.timeout.unwrap_or_default()), out, err),
+        Ok((Some(status), out, err)) => {
+            let end = if apart {
+                judge(case, status, &[&out[..], &err[..]].concat())
+            } else {
+                judge(case, status, &out)
+            };
+            (end, out, err)
+        }
     }
 }
 
@@ -366,46 +395,64 @@ fn judge(case: &Case, status: ExitStatus, output: &[u8]) -> End {
     }
 }
 
-type Waited = (Option<ExitStatus>, Vec<u8>);
+type Waited = (Option<ExitStatus>, Vec<u8>, Vec<u8>);
 
-/// Wait for `child`, collecting its stdout and stderr in the order they
-/// came; no status when it ran past `timeout` and was killed.
-fn wait(mut child: Child, timeout: Option<Duration>) -> std::io::Result<Waited> {
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    ];
-    let readers: Vec<_> = pipes
-        .into_iter()
-        .flatten()
-        .map(|mut p| {
-            let buf = Arc::clone(&buf);
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n @ 1..) = p.read(&mut chunk) {
-                    buf.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend_from_slice(&chunk[..n]);
-                }
-            })
+/// Wait for `child`, collecting its stdout and stderr: in the order they
+/// came into the first buffer, or `apart`, each into its own; no status
+/// when it ran past `timeout` and was killed.
+fn wait(mut child: Child, timeout: Option<Duration>, apart: bool) -> std::io::Result<Waited> {
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let err = if apart {
+        Arc::new(Mutex::new(Vec::new()))
+    } else {
+        Arc::clone(&out)
+    };
+    let pipe = |p: Option<Box<dyn Read + Send>>, buf: &Arc<Mutex<Vec<u8>>>| {
+        p.map(|p| (p, Arc::clone(buf)))
+    };
+    let readers: Vec<_> = [
+        pipe(
+            child
+                .stdout
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+            &out,
+        ),
+        pipe(
+            child
+                .stderr
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+            &err,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(mut p, buf)| {
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n @ 1..) = p.read(&mut chunk) {
+                buf.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(&chunk[..n]);
+            }
         })
-        .collect();
+    })
+    .collect();
     let take = |buf: &Mutex<Vec<u8>>| {
         std::mem::take(&mut *buf.lock().unwrap_or_else(PoisonError::into_inner))
+    };
+    let both = |status| {
+        let o = take(&out);
+        let e = if apart { take(&err) } else { Vec::new() };
+        (status, o, e)
     };
     let Some(limit) = timeout else {
         let status = child.wait()?;
         for r in readers {
             drop(r.join());
         }
-        return Ok((Some(status), take(&buf)));
+        return Ok(both(Some(status)));
     };
     let start = Instant::now();
     let mut nap = Duration::from_micros(100);
@@ -414,14 +461,14 @@ fn wait(mut child: Child, timeout: Option<Duration>) -> std::io::Result<Waited> 
             for r in readers {
                 drop(r.join());
             }
-            return Ok((Some(status), take(&buf)));
+            return Ok(both(Some(status)));
         }
         if start.elapsed() >= limit {
             let _ = child.kill();
             let _ = child.wait();
             // A process it started may still hold the pipes: keep what
             // came so far and leave the readers.
-            return Ok((None, take(&buf)));
+            return Ok(both(None));
         }
         std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(10));

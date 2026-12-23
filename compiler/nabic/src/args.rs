@@ -221,6 +221,16 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             }
             "--name" => a.name = Some(value(&name, inline, &mut it)),
             "--target-dir" => a.target_dir = Some(value(&name, inline, &mut it).into()),
+            // From `nabi`: a build kept apart under the target directory.
+            "--target-subdir" => {
+                let v = value(&name, inline, &mut it);
+                if v.is_empty() || v.contains(['/', '\\']) || v.starts_with('.') {
+                    usage_error(&format!(
+                        "`--target-subdir` takes a directory name, not `{v}`"
+                    ));
+                }
+                a.target_subdir = Some(v);
+            }
             "--emit-harness" => a.emit_harness = Some(value(&name, inline, &mut it).into()),
             "--c-shim" => a.c_shim = Some(value(&name, inline, &mut it).into()),
             "--allow" if a.cmd == "bindgen" => a.bind_allow.push(value(&name, inline, &mut it)),
