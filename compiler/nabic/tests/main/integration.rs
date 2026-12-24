@@ -65,12 +65,16 @@ fn end_to_end_cases() {
         "NABI_TEST_FILTER={filter:?} selects no case"
     );
     let cases = shard(cases);
+    let cross = cross_backend().map(|backend| Cross {
+        backend,
+        vars: Vec::new(),
+    });
 
     let results = par_map(
         &cases,
         |(name, _)| name.clone(),
         |(name, path)| {
-            let r = run_case(&env, name, path, &scratch);
+            let r = run_case(&env, name, path, &scratch, cross.as_ref());
             if r.is_ok() {
                 println!("ok    {name}");
                 // Only failures keep their outputs (CI disks are small).
@@ -114,12 +118,21 @@ fn shard_count() -> usize {
         .unwrap_or(1)
 }
 
+/// `NABI_TEST_CROSS`: the code generator the cases are built by and
+/// compared with their native builds, and what its builds get in their
+/// environment.
+struct Cross {
+    backend: String,
+    vars: Vec<(&'static str, &'static str)>,
+}
+
 /// Build and run one case; `Ok(false)` when it does not apply to this target.
 fn run_case(
     env: &Env,
     name: &str,
     path: &PathBuf,
     scratch: &std::path::Path,
+    cross: Option<&Cross>,
 ) -> Result<bool, String> {
     let source = fs::read_to_string(path).unwrap();
     if skipped_on_target(&source) {
@@ -134,9 +147,14 @@ fn run_case(
     }
     let mut exe = case_dir.join(exe_name("out"));
 
-    let cross = cross_backend();
-    let build =
-        nabic_build_by(env, path, &exe, cross.as_deref()).map_err(|e| format!("nabic: {e}"))?;
+    let build = nabic_build_by(
+        env,
+        path,
+        &exe,
+        cross.map(|c| c.backend.as_str()),
+        cross.map_or_default(|c| c.vars.as_slice()),
+    )
+    .map_err(|e| format!("nabic: {e}"))?;
     let stderr = String::from_utf8_lossy(&build.stderr);
     if parse_expect_error(&source).is_some() {
         if build.status.success() {
@@ -247,8 +265,8 @@ fn run_case(
         check_run(&source, &exe, expected, &env)
             .map_err(|e| format!("gc-stress concurrent: {e}"))?;
     }
-    if let Some(backend) = cross.filter(|_| !reactor && plug.is_none()) {
-        cross_check(env, &source, path, &exe, &backend)?;
+    if let Some(c) = cross.filter(|_| !reactor && plug.is_none()) {
+        cross_check(env, &source, path, &exe, &c.backend)?;
     }
     Ok(true)
 }
@@ -267,7 +285,7 @@ fn cross_check(
     backend: &str,
 ) -> Result<(), String> {
     let native = exe.with_file_name("native").join(exe_name("out"));
-    let build = nabic_build_by(env, path, &native, None).map_err(|e| format!("nabic: {e}"))?;
+    let build = nabic_build_by(env, path, &native, None, &[]).map_err(|e| format!("nabic: {e}"))?;
     if !build.status.success() {
         let stderr = String::from_utf8_lossy(&build.stderr);
         return Err(format!(
@@ -593,6 +611,46 @@ fn glob(pat: &str, line: &str) -> bool {
         }
     }
     rest.ends_with(last)
+}
+
+/// `NABI_TEST_CROSS`: a divergence the case's own checks let through is
+/// caught by the compare. A perturbed `roundtrip` (`NABIC_ROUNDTRIP_PERTURB`)
+/// prints `CROSS-ME` where native prints `cross-me`, on a stderr line
+/// `// expect-stderr: *` takes either way, so `check_run` passes and only
+/// `cross_check` can fail the case.
+#[test]
+fn cross_check_catches_divergence() {
+    if test_target().is_some() {
+        return;
+    }
+    let env = setup();
+    roundtrip_component(&env);
+    let dir = scratch("cross-diverge");
+    let src = dir.join("diverge.nabi");
+    put(
+        &src,
+        "// expect-exit: 0\n// expect-stderr: *\n// expect-stdout: ok\n\
+         fn main() {\n    println(\"ok\");\n    eprintln(\"cross-me\");\n}\n",
+    )
+    .unwrap();
+    let mut cross = Cross {
+        backend: "roundtrip".to_owned(),
+        vars: Vec::new(),
+    };
+    let r = run_case(&env, "agree", &src, &dir, Some(&cross));
+    assert_eq!(r, Ok(true));
+
+    cross.vars = vec![("NABIC_ROUNDTRIP_PERTURB", "cross-me=CROSS-ME")];
+    let r = run_case(&env, "diverge", &src, &dir, Some(&cross));
+    let e = r.expect_err("a perturbed build passed the cross-check");
+    assert!(
+        e.starts_with("cross-check: stderr differs at line 1\n"),
+        "{e}"
+    );
+    assert!(
+        e.contains("native: Some(\"cross-me\")\n  roundtrip: Some(\"CROSS-ME\")"),
+        "{e}"
+    );
 }
 
 /// A case that never ends fails at its limit instead of holding the job.

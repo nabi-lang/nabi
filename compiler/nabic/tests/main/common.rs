@@ -431,16 +431,17 @@ pub fn cross_backend() -> Option<String> {
 /// `nabic build <src> -o <exe>` with the harness bootstrap + runtime,
 /// within the case's [`case_timeout`].
 pub fn nabic_build(env: &Env, src: &Path, exe: &Path) -> Result<Output, String> {
-    nabic_build_by(env, src, exe, None)
+    nabic_build_by(env, src, exe, None, &[])
 }
 
 /// [`nabic_build`] by code generator `backend` (`-C codegen-backend`;
-/// `None`: as `NABI_TEST_OPT` says).
+/// `None`: as `NABI_TEST_OPT` says), with `vars` in nabic's environment.
 pub fn nabic_build_by(
     env: &Env,
     src: &Path,
     exe: &Path,
     backend: Option<&str>,
+    vars: &[(&str, &str)],
 ) -> Result<Output, String> {
     let source = std::fs::read_to_string(src).unwrap_or_default();
     let mut c = Command::new(NABIC);
@@ -461,12 +462,37 @@ pub fn nabic_build_by(
         .args(backend.map(|b| format!("--codegen=codegen-backend={b}")))
         .args(test_target().map(|t| format!("--target={t}")))
         .envs(in_progress_env())
+        .envs(vars.iter().copied())
         // Prebuilt `--extern`s go beside the case's output.
         .arg("--target-dir")
         .arg(exe.with_file_name("target"))
         .arg("-o")
         .arg(exe);
     output_within(&mut c, case_timeout(&source, Step::Build))
+}
+
+/// `nabic-codegen-roundtrip` beside nabic, built for the tests.
+pub fn roundtrip_component(env: &Env) -> PathBuf {
+    let profile = Path::new(NABIC)
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|p| p.to_str())
+        .unwrap_or("debug")
+        .to_owned();
+    if env::var_os("NABI_TEST_PREBUILT").is_none() {
+        let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let profile = if profile == "debug" { "dev" } else { &profile };
+        let ok = Command::new(cargo)
+            .args(["build", "-p", "nabic_roundtrip", "--profile", profile])
+            .current_dir(&env.workspace)
+            .status()
+            .expect("spawn cargo build -p nabic_roundtrip")
+            .success();
+        assert!(ok, "cargo build -p nabic_roundtrip failed");
+    }
+    let exe = Path::new(NABIC).with_file_name(exe_name("nabic-codegen-roundtrip"));
+    assert!(exe.is_file(), "missing {}", exe.display());
+    exe
 }
 
 /// `nabic check src`, with the build's library and target.
