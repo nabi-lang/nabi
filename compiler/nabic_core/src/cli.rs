@@ -129,6 +129,11 @@ build options:
                                native (nabic's own, the default) or an
                                installed component's (nabi component add
                                codegen-<name>)
+  -C codegen-backend-mix=<name>
+                               a testing aid: that component compiles about
+                               half the units (picked by unit key), native
+                               the rest, so calls, unwinding and GC roots
+                               cross between the two
   -C subsystem=console|windows Windows executable subsystem (default: console;
                                windows: a GUI program entered through WinMain)
   --cfg <flag | key=value>     #[cfg] flag (repeatable)

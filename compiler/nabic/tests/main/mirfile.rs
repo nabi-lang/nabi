@@ -4,7 +4,8 @@
 //! made from its file read back is the object nabic makes in process, and
 //! the file read back writes the same bytes again. Then a few cases built
 //! end to end through `nabic-codegen-roundtrip` (`compiler/nabic_roundtrip`)
-//! run as they do natively.
+//! run as they do natively, and mixed with the native code generator
+//! (`-C codegen-backend-mix`) link the native program.
 
 use crate::common::*;
 use nabic_interface::{BuildOptions, Session};
@@ -318,6 +319,113 @@ fn cases_run_through_a_component() {
     );
     let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `-C codegen-backend-mix=roundtrip`: about half the units through the
+/// component, whose objects are the native ones, so the program is the
+/// native build's byte for byte. A pure build's units are not reused, a
+/// second mixed build's are.
+#[test]
+fn a_mixed_build_is_the_native_build() {
+    if test_target().is_some() {
+        return;
+    }
+    let env = setup();
+    roundtrip_component(&env);
+    let dir = scratch("mix");
+    let (mut by, mut native) = (0, 0);
+    for name in ON_ALL {
+        let case = workspace().join(format!("tests/cases/{name}.nabi"));
+        if skipped_on_target(&std::fs::read_to_string(&case).unwrap()) {
+            continue;
+        }
+        for opt in ["-O0", "-O2"] {
+            // The same output, so the program's own paths agree.
+            let target = dir.join(format!("{name}{opt}"));
+            let out = target.join(exe_name(name));
+            let build = |mix: bool| {
+                let o = Command::new(NABIC)
+                    .current_dir(&env.workspace)
+                    .env("NABI_FN_CACHE", "0")
+                    .args(["build", "-vv", opt])
+                    .args(if mix { MIX } else { &[] })
+                    .arg(&case)
+                    .arg("--bootstrap")
+                    .arg(&env.bootstrap)
+                    .arg("--bootstrap")
+                    .arg(env.workspace.join("library/std/src/lib.nabi"))
+                    .arg("--bootstrap")
+                    .arg(env.workspace.join("library/bare/src/lib.nabi"))
+                    .arg("--nabir")
+                    .arg(&env.nabir)
+                    .arg("--target-dir")
+                    .arg(&target)
+                    .arg("-o")
+                    .arg(&out)
+                    .output()
+                    .unwrap();
+                assert_exit(&o, 0);
+                let log = text(&o.stderr);
+                let units: Vec<String> = log
+                    .lines()
+                    .filter_map(|l| Some(l.split_once("Compiled unit ")?.1.to_owned()))
+                    .collect();
+                (std::fs::read(&out).unwrap(), units)
+            };
+            let (pure, all) = build(false);
+            let (mixed, units) = build(true);
+            assert!(pure == mixed, "{name} {opt}: the mixed build differs");
+            assert_eq!(units.len(), all.len(), "{name} {opt}: {units:?}");
+            for u in units.iter().filter(|u| !u.starts_with("<glue>")) {
+                if u.ends_with(" by roundtrip") {
+                    by += 1;
+                } else {
+                    native += 1;
+                }
+            }
+            let (again, units) = build(true);
+            assert!(
+                again == mixed && units.is_empty(),
+                "{name} {opt}: {units:?}"
+            );
+        }
+    }
+    assert!(
+        by > 0 && native > 0,
+        "{by} units by roundtrip, {native} native"
+    );
+}
+
+/// A mixed build's options (`a_mixed_build_is_the_native_build`).
+const MIX: &[&str] = &["-C", "codegen-backend-mix=roundtrip"];
+
+#[test]
+fn mix_options_say_what_to_write() {
+    let src = scratch("mixopts").join("a.nabi");
+    put(&src, "fn main() {}\n").unwrap();
+    for (args, want) in [
+        (
+            &["-C", "codegen-backend-mix=native"][..],
+            "`-C codegen-backend-mix=native` mixes nabic's own code generator with itself",
+        ),
+        (
+            &["-C", "codegen-backend-mix=nonesuch"][..],
+            "codegen backend `nonesuch` is not installed",
+        ),
+        (
+            &["-C", "codegen-backend=x", "-C", "codegen-backend-mix=y"][..],
+            "give one of `-C codegen-backend` and `-C codegen-backend-mix`",
+        ),
+    ] {
+        let out = Command::new(NABIC)
+            .arg("build")
+            .args(args)
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert_exit(&out, 2);
+        assert!(text(&out.stderr).contains(want), "{}", text(&out.stderr));
+    }
 }
 
 #[test]

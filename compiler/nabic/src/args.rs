@@ -517,12 +517,17 @@ fn hot_options(a: &Args) {
 ///
 /// Overflow checks are on in every profile; `-C overflow-checks=no` or the profile turns them
 /// off. The code generator is `native` unless `-C codegen-backend` or the
-/// profile names another, which must be installed.
+/// profile names another, which must be installed; `-C codegen-backend-mix`
+/// names one for about half the units.
 pub fn set_profile_options(a: &mut Args) {
     let profile = if a.opts.release() { "release" } else { "debug" };
     a.opts.overflow_checks = a
         .overflow_checks
         .unwrap_or_else(|| !a.no_overflow_checks.iter().any(|p| p == profile));
+    if let Some(m) = a.codegen_mix.clone() {
+        mix_option(a, m);
+        return;
+    }
     let backend = a.codegen_backend.clone().or_else(|| {
         a.codegen_backends
             .iter()
@@ -539,6 +544,37 @@ pub fn set_profile_options(a: &mut Args) {
         }
         a.opts.codegen_backend = b;
     }
+}
+
+/// `-C codegen-backend-mix=<name>`: alone, and of an installed component.
+fn mix_option(a: &mut Args, name: String) {
+    if let Some(b) = a
+        .codegen_backend
+        .as_ref()
+        .filter(|b| *b != nabic_interface::component::NATIVE)
+    {
+        option_error(
+            format!(
+                "`-C codegen-backend={b}` compiles every unit and \
+                 `-C codegen-backend-mix={name}` about half of them"
+            ),
+            "give one of `-C codegen-backend` and `-C codegen-backend-mix`",
+        );
+    }
+    if name == nabic_interface::component::NATIVE {
+        option_error(
+            "`-C codegen-backend-mix=native` mixes nabic's own code generator with itself",
+            "name an installed code generator, as in `-C codegen-backend-mix=llvm`",
+        );
+    }
+    if let Some(why) = nabic_interface::component::missing(&name) {
+        option_error(
+            why,
+            "`-C codegen-backend-mix` mixes in an installed code generator",
+        );
+    }
+    a.opts.codegen_backend = name;
+    a.opts.codegen_mix = true;
 }
 
 /// `-C <v>`.
@@ -562,6 +598,9 @@ pub fn codegen_option(a: &mut Args, v: &str) {
         "float-reassoc=no" | "float-reassoc=off" => a.opts.float_reassoc = false,
         _ if v.starts_with("codegen-backend=") => {
             a.codegen_backend = Some(v["codegen-backend=".len()..].to_owned());
+        }
+        _ if v.starts_with("codegen-backend-mix=") => {
+            a.codegen_mix = Some(v["codegen-backend-mix=".len()..].to_owned());
         }
         _ if v.starts_with("target-cpu=") && v.len() > 11 => {
             a.target_cpu = Some(v[11..].to_owned());
@@ -593,7 +632,8 @@ pub fn codegen_option(a: &mut Args, v: &str) {
                     "`-C` takes `overflow-checks[=yes|no]`, `icf[=yes|no]`, \
                      `float-reassoc[=yes|no]`, `gc-load-barrier[=yes|no]`, \
                      `target-cpu=<cpu>`, `target-feature=+f1,-f2`, \
-                     `codegen-backend=<name>` or `subsystem=console|windows`",
+                     `codegen-backend=<name>`, `codegen-backend-mix=<name>` or \
+                     `subsystem=console|windows`",
                 )
             }
         },
@@ -618,7 +658,7 @@ pub fn developer_option(v: &str) {
 const DEVELOPER: [&str; 1] = ["time-passes"];
 
 /// The `-C` keys, for "did you mean".
-const CODEGEN: [&str; 8] = [
+const CODEGEN: [&str; 9] = [
     "overflow-checks",
     "icf",
     "float-reassoc",
@@ -626,6 +666,7 @@ const CODEGEN: [&str; 8] = [
     "target-cpu",
     "target-feature",
     "codegen-backend",
+    "codegen-backend-mix",
     "subsystem",
 ];
 

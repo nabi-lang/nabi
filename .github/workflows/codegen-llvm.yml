@@ -4,7 +4,11 @@ name: CI / codegen-llvm corpus
 # built with every unit but the glue compiled by nabic-codegen-llvm
 # (-C codegen-backend=llvm) and checked as usual, then built natively, and
 # each run of the two must exit alike and print the same (spec 8.11.14).
-# At -O0 and -O2 on the gate hosts, and at -O2 under GC stress on Linux.
+# Then the same mixed (NABI_TEST_MIX=llvm, -C codegen-backend-mix=llvm):
+# about half of each case's units by nabic-codegen-llvm, the rest native,
+# so calls, unwinding and GC roots cross between the two. Both in each
+# job, at -O0 and -O2 on the gate hosts, and at -O2 under GC stress on
+# Linux.
 # Not part of the CI gate: it runs nightly, by hand, and on a pull request
 # that changes the component, the LIR it reads
 # (compiler/nabic_codegen_native/src/foreign.rs), the LLVM it links or the
@@ -20,7 +24,9 @@ on:
       - .github/actions/setup-llvm/**
       - .github/workflows/codegen-llvm.yml
       - compiler/nabic/tests/main/integration.rs
+      - compiler/nabic/tests/main/common.rs
       - compiler/nabic_harness/src/cross.rs
+      - compiler/nabic_driver/src/units.rs
   schedule:
     - cron: "0 23 * * *" # 08:00 KST, after nightly.yml
   workflow_dispatch:
@@ -100,12 +106,11 @@ jobs:
           - { host: { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }, opt: "-O2", gc: "50", shard: 2 }
           - { host: { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }, opt: "-O2", gc: "50", shard: 3 }
           - { host: { name: linux-arm64, os: ubuntu-24.04-arm, kind: gnu }, opt: "-O2", gc: "50", shard: 4 }
-    name: codegen-llvm cross-check (${{ matrix.host.name }}, ${{ matrix.opt }}${{ matrix.gc && ', GC stress' || '' }}, ${{ matrix.shard }}/4)
+    name: codegen-llvm cross-check and mix (${{ matrix.host.name }}, ${{ matrix.opt }}${{ matrix.gc && ', GC stress' || '' }}, ${{ matrix.shard }}/4)
     runs-on: ${{ matrix.host.os }}
     timeout-minutes: 120
     env:
       NABI_TEST_OPT: ${{ matrix.opt }}
-      NABI_TEST_CROSS: llvm
       NABI_TEST_SHARD: ${{ matrix.shard }}/4
       NABI_TEST_FILTER: ${{ inputs.filter }}
       NABIR_GC_STRESS: ${{ matrix.gc }}
@@ -133,4 +138,11 @@ jobs:
           cargo build -p nabic -p nabic_codegen_llvm -p nabir
           "${CARGO_TARGET_DIR:-target}/debug/nabic-codegen-llvm" --version
       - name: Cross-check the integration corpus
+        env:
+          NABI_TEST_CROSS: llvm
         run: cargo test -p nabic --test main "integration::"
+      - name: Mix-check the integration corpus
+        if: ${{ !cancelled() }}
+        env:
+          NABI_TEST_MIX: llvm
+        run: cargo test -p nabic --test main "integration::end_to_end_cases"

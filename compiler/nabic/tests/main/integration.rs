@@ -12,7 +12,8 @@
 //!
 //! `NABI_TEST_CROSS=<backend>`: each case is built by that code generator
 //! and checked as usual, then compared with its native build
-//! (`cross_check`).
+//! (`cross_check`). `NABI_TEST_MIX=<backend>`: the same, each case built
+//! with `-C codegen-backend-mix=<backend>`.
 
 use crate::common::*;
 use std::fmt::Write as _;
@@ -30,7 +31,8 @@ fn end_to_end_cases() {
         "integration_tmp{}{}{}",
         opt_suffix(),
         test_target().unwrap_or_default(),
-        cross_backend().map_or_default(|b| format!("-cross-{b}"))
+        cross_backend()
+            .map_or_default(|(b, mix)| { format!("-{}-{b}", if mix { "mix" } else { "cross" }) })
     ));
 
     let mut cases: Vec<(String, PathBuf)> = fs::read_dir(&cases_dir)
@@ -65,8 +67,9 @@ fn end_to_end_cases() {
         "NABI_TEST_FILTER={filter:?} selects no case"
     );
     let cases = shard(cases);
-    let cross = cross_backend().map(|backend| Cross {
+    let cross = cross_backend().map(|(backend, mix)| Cross {
         backend,
+        mix,
         vars: Vec::new(),
     });
 
@@ -118,12 +121,34 @@ fn shard_count() -> usize {
         .unwrap_or(1)
 }
 
-/// `NABI_TEST_CROSS`: the code generator the cases are built by and
-/// compared with their native builds, and what its builds get in their
-/// environment.
+/// `NABI_TEST_CROSS`, `NABI_TEST_MIX`: the code generator the cases are
+/// built by (`mix`: about half their units) and compared with their native
+/// builds, and what its builds get in their environment.
 struct Cross {
     backend: String,
+    mix: bool,
     vars: Vec<(&'static str, &'static str)>,
+}
+
+impl Cross {
+    /// The `-C` value of its builds.
+    fn codegen(&self) -> String {
+        let key = if self.mix {
+            "codegen-backend-mix"
+        } else {
+            "codegen-backend"
+        };
+        format!("{key}={}", self.backend)
+    }
+
+    /// Its builds' name in a cross-check's failure.
+    fn label(&self) -> String {
+        if self.mix {
+            format!("{} mixed", self.backend)
+        } else {
+            self.backend.clone()
+        }
+    }
 }
 
 /// Build and run one case; `Ok(false)` when it does not apply to this target.
@@ -151,7 +176,7 @@ fn run_case(
         env,
         path,
         &exe,
-        cross.map(|c| c.backend.as_str()),
+        cross.map(Cross::codegen).as_deref(),
         cross.map_or_default(|c| c.vars.as_slice()),
     )
     .map_err(|e| format!("nabic: {e}"))?;
@@ -266,17 +291,17 @@ fn run_case(
             .map_err(|e| format!("gc-stress concurrent: {e}"))?;
     }
     if let Some(c) = cross.filter(|_| !reactor && plug.is_none()) {
-        cross_check(env, &source, path, &exe, &c.backend)?;
+        cross_check(env, &source, path, &exe, &c.label())?;
     }
     Ok(true)
 }
 
-/// `NABI_TEST_CROSS`: build the case natively too, beside `exe` (its build
-/// by `backend`), and run both as `check_run` does, with the `gc-stress:`
-/// settings too. Each pair must exit alike and print the same stdout and
-/// stderr; only each program's own path, which differs, reads `<exe>`.
-/// Neither run gets `NABI_BACKTRACE`, whose frames follow each code
-/// generator's inlining.
+/// `NABI_TEST_CROSS`, `NABI_TEST_MIX`: build the case natively too,
+/// beside `exe` (its build by `backend`), and run both as `check_run`
+/// does, with the `gc-stress:` settings too. Each pair must exit alike
+/// and print the same stdout and stderr; only each program's own path,
+/// which differs, reads `<exe>`. Neither run gets `NABI_BACKTRACE`,
+/// whose frames follow each code generator's inlining.
 fn cross_check(
     env: &Env,
     source: &str,
@@ -635,6 +660,7 @@ fn cross_check_catches_divergence() {
     .unwrap();
     let mut cross = Cross {
         backend: "roundtrip".to_owned(),
+        mix: false,
         vars: Vec::new(),
     };
     let r = run_case(&env, "agree", &src, &dir, Some(&cross));
