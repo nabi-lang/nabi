@@ -83,6 +83,10 @@
 //!     must exit alike and print the same stdout and stderr, each
 //!     program's own path aside (spec 8.11.14). Not with a
 //!     `codegen-backend` in `NABI_TEST_OPT`.
+//!   - `NABI_TEST_MIX=<backend>` - as `NABI_TEST_CROSS`, but each case is
+//!     built with `-C codegen-backend-mix=<backend>`: about half its units
+//!     by that code generator, the rest natively, so calls, unwinding and
+//!     GC roots cross between the two. Not with `NABI_TEST_CROSS`.
 //!   - `NABI_TEST_FILTER=text` - only the integration cases whose name
 //!     contains `text`; `a,b` runs those containing any of them; empty
 //!     runs every case.
@@ -416,16 +420,27 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8
     })
 }
 
-/// `NABI_TEST_CROSS`: the code generator whose builds of the cases are
-/// compared with the native ones.
-pub fn cross_backend() -> Option<String> {
-    let b = env::var("NABI_TEST_CROSS").ok().filter(|b| !b.is_empty())?;
+/// `NABI_TEST_CROSS` or `NABI_TEST_MIX`: the code generator whose builds
+/// of the cases are compared with the native ones, and whether it is
+/// mixed in (`-C codegen-backend-mix`) rather than compiling every unit.
+pub fn cross_backend() -> Option<(String, bool)> {
+    let var = |v: &str| env::var(v).ok().filter(|b| !b.is_empty());
+    let (cross, mix) = (var("NABI_TEST_CROSS"), var("NABI_TEST_MIX"));
+    assert!(
+        cross.is_none() || mix.is_none(),
+        "give one of NABI_TEST_CROSS and NABI_TEST_MIX"
+    );
+    let (b, mixed) = match (cross, mix) {
+        (Some(b), _) => (b, false),
+        (None, Some(b)) => (b, true),
+        (None, None) => return None,
+    };
     assert!(
         !opt_flags().iter().any(|a| a.starts_with("codegen-backend")),
-        "NABI_TEST_CROSS={b} builds with both code generators: drop `-C codegen-backend` from \
-         NABI_TEST_OPT"
+        "NABI_TEST_CROSS / NABI_TEST_MIX={b} builds with both code generators: drop \
+         `-C codegen-backend` from NABI_TEST_OPT"
     );
-    Some(b)
+    Some((b, mixed))
 }
 
 /// `nabic build <src> -o <exe>` with the harness bootstrap + runtime,
@@ -434,13 +449,14 @@ pub fn nabic_build(env: &Env, src: &Path, exe: &Path) -> Result<Output, String> 
     nabic_build_by(env, src, exe, None, &[])
 }
 
-/// [`nabic_build`] by code generator `backend` (`-C codegen-backend`;
-/// `None`: as `NABI_TEST_OPT` says), with `vars` in nabic's environment.
+/// [`nabic_build`] with `-C <codegen>` (`codegen-backend=<name>`,
+/// `codegen-backend-mix=<name>`; `None`: as `NABI_TEST_OPT` says), with
+/// `vars` in nabic's environment.
 pub fn nabic_build_by(
     env: &Env,
     src: &Path,
     exe: &Path,
-    backend: Option<&str>,
+    codegen: Option<&str>,
     vars: &[(&str, &str)],
 ) -> Result<Output, String> {
     let source = std::fs::read_to_string(src).unwrap_or_default();
@@ -459,7 +475,7 @@ pub fn nabic_build_by(
         .arg("--nabir")
         .arg(&env.nabir)
         .args(case_opt_flags(&source))
-        .args(backend.map(|b| format!("--codegen=codegen-backend={b}")))
+        .args(codegen.map(|c| format!("--codegen={c}")))
         .args(test_target().map(|t| format!("--target={t}")))
         .envs(in_progress_env())
         .envs(vars.iter().copied())

@@ -129,6 +129,9 @@ pub struct BuildOptions {
     /// `-C codegen-backend=<name>`: the code generator of every unit but
     /// the glue (`crate::component`); `native` is nabic's own.
     pub codegen_backend: String,
+    /// `-C codegen-backend-mix=<name>`: `codegen_backend` compiles only
+    /// the units its key picks, `native` the rest (`crate::units`).
+    pub codegen_mix: bool,
 }
 
 impl BuildOptions {
@@ -177,6 +180,7 @@ impl Default for BuildOptions {
             float_reassoc: false,
             remap: Vec::new(),
             codegen_backend: crate::component::NATIVE.to_owned(),
+            codegen_mix: false,
         }
     }
 }

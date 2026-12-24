@@ -651,7 +651,8 @@ pub fn unit_opts(a: &Args, pkg: &Package, unit: &str) -> BuildOptions {
     opts
 }
 
-/// `-v`: how many units a build reused and compiled; `-vv`: which.
+/// `-v`: how many units a build reused and compiled; `-vv`: which, and
+/// which of them a code generator component compiled.
 pub fn report_units(a: &Args, counts: Option<nabic_interface::UnitCounts>) {
     let Some(c) = counts.filter(|_| a.verbose > 0 && !a.quiet) else {
         return;
@@ -662,7 +663,12 @@ pub fn report_units(a: &Args, counts: Option<nabic_interface::UnitCounts>) {
     );
     if a.verbose > 1 {
         for u in &c.compiled {
-            term::status("Compiled", &format!("unit {u}"));
+            let by = if c.by_component.contains(u) {
+                format!(" by {}", a.opts.codegen_backend)
+            } else {
+                String::new()
+            };
+            term::status("Compiled", &format!("unit {u}{by}"));
         }
     }
 }

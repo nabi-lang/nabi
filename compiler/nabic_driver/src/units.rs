@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 pub struct UnitCounts {
     /// The names of the units compiled (their home modules).
     pub compiled: Vec<String>,
+    /// Those a code generator component compiled (`-C codegen-backend`,
+    /// `-C codegen-backend-mix`).
+    pub by_component: Vec<String>,
     pub reused: usize,
 }
 
@@ -54,8 +57,11 @@ pub fn objects(
     opts: &BuildOptions,
     dir: Option<&Path>,
 ) -> Result<Objects, NabiDiagnostic> {
-    // Every unit but the glue goes to the component: its identity keys
-    // them all.
+    // Every unit but the glue goes to the component, or under
+    // `-C codegen-backend-mix` those `by_component` picks. The plan's keys
+    // name the component and the mix, so they pick the same units whatever
+    // build of the component is installed; its identity keys its entries
+    // (`entry`) and the directory's stamp.
     let component = if opts.external_backend() {
         Some(crate::component::find(&opts.codegen_backend)?)
     } else {
@@ -63,10 +69,17 @@ pub fn objects(
     };
     let mut salt = salt(opts, &module.mir.target.spec);
     if let Some(c) = &component {
-        let _ = write!(salt, "backend {}\n{}\n", c.name, c.identity);
+        let _ = writeln!(salt, "backend {}", c.name);
+        if opts.codegen_mix {
+            salt.push_str("mix\n");
+        }
     }
     if let Some(dir) = dir {
-        open(dir, &salt)?;
+        let stamp = match &component {
+            Some(c) => format!("{salt}{}\n", c.identity),
+            None => salt.clone(),
+        };
+        open(dir, &stamp)?;
     }
     let memo = Memo {
         store: dir.map(|dir| incr::Store::open(dir.join("opt.nabiopt"), OPT)),
@@ -295,9 +308,9 @@ fn in_parallel<T: Send>(
 
 type Built = (Vec<Vec<u8>>, UnitCounts, Vec<PathBuf>);
 
-/// Objects by the native backend, or but the glue's by `component`; a
-/// unit's object is its entry, in the function cache for a standard
-/// library unit, else in `dir`.
+/// Objects by the native backend, or those `by_component` picks by
+/// `component`; a unit's object is its entry, in the function cache for
+/// a standard library unit, else in `dir`.
 fn by_unit(
     mir: &nabic_mir::MirModule,
     sources: &SourceMap,
@@ -321,26 +334,38 @@ fn by_unit(
     let producer = crate::nabihir::producer();
     let shared = crate::fncache::shared();
     let cached = |u: &units::Unit| shared.filter(|_| u.std);
+    let by: Vec<Option<&crate::component::Component>> = plan
+        .units
+        .iter()
+        .map(|u| component.filter(|_| by_component(u, opts.codegen_mix)))
+        .collect();
+    let keys: Vec<String> = plan
+        .units
+        .iter()
+        .zip(&by)
+        .map(|(u, c)| entry(u, *c))
+        .collect();
     let paths: Vec<Option<PathBuf>> = plan
         .units
         .iter()
-        .map(|u| {
+        .zip(&keys)
+        .map(|(u, k)| {
             dir.filter(|_| cached(u).is_none())
-                .map(|d| d.join(format!("{}.o", u.key)))
+                .map(|d| d.join(format!("{k}.o")))
         })
         .collect();
     let objects = in_parallel(plan.units.len(), |i| {
         let u = &plan.units[i];
         let fresh = match (cached(u), &paths[i]) {
-            (Some(c), _) => c.get(crate::fncache::Kind::Object, &u.key),
+            (Some(c), _) => c.get(crate::fncache::Kind::Object, &keys[i]),
             (None, Some(p)) => std::fs::read(p).ok(),
             (None, None) => None,
         };
         if let Some(o) = fresh {
             return Ok((o, false));
         }
-        let o = match (component, &scratch) {
-            (Some(c), Some(tmp)) if !u.glue => {
+        let o = match (by[i], &scratch) {
+            (Some(c), Some(tmp)) => {
                 let input = nabic_mirfile::Input {
                     module: mir,
                     plan,
@@ -354,17 +379,39 @@ fn by_unit(
             _ => nabic_codegen_native::compile_unit(mir, &nopts, sources, plan, i)?.object,
         };
         match (cached(u), &paths[i]) {
-            (Some(c), _) => c.put(crate::fncache::Kind::Object, &u.key, &o),
+            (Some(c), _) => c.put(crate::fncache::Kind::Object, &keys[i], &o),
             (None, Some(p)) => write(p, &o)?,
             (None, None) => {}
         }
         Ok((o, true))
     })?;
-    Ok(finish_counts(
-        plan,
-        objects,
-        paths.into_iter().flatten().collect(),
-    ))
+    let by_component = (objects.iter().zip(&plan.units).zip(&by))
+        .filter(|(((_, compiled), _), c)| *compiled && c.is_some())
+        .map(|((_, u), _)| u.name.clone())
+        .collect();
+    let mut built = finish_counts(plan, objects, paths.into_iter().flatten().collect());
+    built.1.by_component = by_component;
+    Ok(built)
+}
+
+/// Whether the component compiles `u`: every unit but the glue, or under
+/// `-C codegen-backend-mix` (`mix`) about half of them, by a bit of the
+/// key. The key, not the name: a package's root and the standard library's
+/// modules fall on either side from one program to the next.
+fn by_component(u: &units::Unit, mix: bool) -> bool {
+    !u.glue && (!mix || nabic_core::hash::fnv(u.key.as_bytes()) & 1 == 1)
+}
+
+/// The key of `u`'s entry: its unit key, with the identity of the
+/// component `c` that compiles it.
+fn entry(u: &units::Unit, c: Option<&crate::component::Component>) -> String {
+    match c {
+        Some(c) => {
+            let id = nabic_core::hash::fnv(c.identity.as_bytes());
+            format!("{}-{id:016x}", u.key)
+        }
+        None => u.key.clone(),
+    }
 }
 
 fn finish_counts(plan: &Plan, objects: Vec<(Vec<u8>, bool)>, keep: Vec<PathBuf>) -> Built {
@@ -377,6 +424,7 @@ fn finish_counts(plan: &Plan, objects: Vec<(Vec<u8>, bool)>, keep: Vec<PathBuf>)
     let counts = UnitCounts {
         reused: objects.len() - compiled.len(),
         compiled,
+        by_component: Vec::new(),
     };
     (objects.into_iter().map(|(o, _)| o).collect(), counts, keep)
 }

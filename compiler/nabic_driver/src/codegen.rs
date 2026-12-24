@@ -42,7 +42,11 @@ fn external(opts: &BuildOptions) -> Result<(), NabiDiagnostic> {
             opts.codegen_backend
         ),
     )
-    .with_help("drop `-C codegen-backend`, or write `-C codegen-backend=native`"))
+    .with_help(if opts.codegen_mix {
+        "drop `-C codegen-backend-mix`"
+    } else {
+        "drop `-C codegen-backend`, or write `-C codegen-backend=native`"
+    }))
 }
 
 /// The MIR of `module` the backend compiles: optimized above `-O0`.

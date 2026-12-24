@@ -149,6 +149,9 @@ pub struct Args {
     pub no_overflow_checks: Vec<String>,
     /// `-C codegen-backend=<name>`, which beats the manifest's profiles.
     pub codegen_backend: Option<String>,
+    /// `-C codegen-backend-mix=<name>`: that component compiles about
+    /// half the units, `native` the rest; beats the manifest's profiles.
+    pub codegen_mix: Option<String>,
     /// From `nabi`: the manifest's profiles' `codegen_backend`s,
     /// `(profile, name)`.
     pub codegen_backends: Vec<(String, String)>,
