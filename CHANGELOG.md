@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.9 (2026-12-24)
+
+<!-- begin summary -->
+Summary: An optional LLVM code generator, installed as a component and checked against the native one.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `nabi component add codegen-llvm` installs an optional LLVM code generator, and `-C codegen-backend=llvm` (or `codegen_backend` in a `nabi.nabion` profile) builds with it; the native code generator stays the default (#410, #413, #414)
+- `nabi test --cross-check=llvm` runs every test from both code generators and fails one whose output or exit differs (#416)
+<!-- end highlights -->
+
+### Added
+
+- `-C codegen-backend=<name>` and `codegen_backend` in a `nabi.nabion` profile pick the code generator of a build's codegen units: `native` (default) or an installed component (#410)
+- `-C codegen-backend=llvm` compiles with the optional LLVM code generator component, `nabic-codegen-llvm` (#413)
+- `nabi component add codegen-llvm` installs the LLVM code generator, a separate release asset checked against the signed SHA256SUMS (#414)
+- `nabi test --cross-check=<backend>` builds the tests with the native code generator and with `<backend>`, runs each from both and fails a test whose runs end or print differently (#416)
+
+### Fixed
+
+- `nabi run --hot` no longer applies a half-written file (emptied by a save not yet finished) and then reports the next edit against it (#412)
+
+<!-- silent: #408 #409 #411 #417 -->
+
 ## 0.2.8 (2026-12-21)
 
 <!-- begin summary -->
