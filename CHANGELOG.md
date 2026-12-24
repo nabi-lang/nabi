@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.10 (2026-12-24)
+
+<!-- begin summary -->
+Summary: Builds that mix the native and LLVM code generators in one program, to test that they work together.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `-C codegen-backend-mix=llvm` compiles about half of a program's codegen units with LLVM and the rest natively, so calls, unwinding and garbage collection cross between the two; it is a testing aid, and `nabi test` takes it too (#420)
+<!-- end highlights -->
+
+### Added
+
+- `-C codegen-backend-mix=<name>`, a testing aid that compiles about half of a build's codegen units with an installed code generator component and the rest natively (#420)
+
+<!-- silent: #419 -->
+
 ## 0.2.9 (2026-12-24)
 
 <!-- begin summary -->

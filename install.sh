@@ -54,7 +54,7 @@
 # short runs nothing.
 set -eu
 
-version="${NABI_VERSION:-0.2.9}"
+version="${NABI_VERSION:-0.2.10}"
 # The release key, keys/release.pub (key id B33E6FE61BE5314C).
 release_key="RWRMMeUb5m8+s0rEtzbR47dmyrMdlGyGQSvWUn/Ob5QYh0GHgs1GvJEs"
 dist="${NABI_DIST:-https://github.com/nabi-lang/nabi/releases}"
