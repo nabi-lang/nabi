@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.2.11 (2026-12-25)
+
+<!-- begin summary -->
+Summary: NABION for large and untrusted data: streaming and async reading and writing, much less memory, and field renames in derive.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `nabion::Reader` and `nabion::Writer` read and write a document a part at a time, from blocking or async streams: a 157 MB file of a million rows is read in 44 MB of memory (#425, #426)
+- `#[nabion(rename = "x")]`, `alias = "x"`, `skip` and `omit_none` say how `#[derive(Nabion)]` names, leaves out and accepts fields (#427)
+- `std::nabion` reads a document in about a third of the memory, and a hostile one is an error, not a crash: values nest at most 256 deep, both read and written (#423, #424, #425)
+<!-- end highlights -->
+
+### Added
+
+- `nabion::Reader` and `nabion::Writer` read and write a NABION document a part at a time, in the memory of its largest part (#425)
+- `nabion::from_reader`, `nabion::to_writer` and `NabionError::io_kind` (#425)
+- The `_async` methods of `nabion::Reader` and `nabion::Writer`, `nabion::from_reader_async` and `nabion::to_writer_async` (#426)
+- `#[nabion(rename = "x")]`, `alias = "x"`, `skip` and `omit_none` for `#[derive(Nabion)]` (#427)
+- The meta tokens `@Self.derive_key(k)`, `@variant.has_derive_key(k)` and `@variant.derive_key(k)` (#427)
+
+### Changed
+
+- `std::nabion` reads a document of long strings in a third of the memory and half the time, and writes three to five times faster (#423)
+- `std::nabion` reads documents of many small values in a third of the memory, and tells the first error of a document (#424)
+- `nabion::to_str` refuses a value nested more than 256 deep, which would not read back (#425)
+- A derive attribute's key written where the derive does not read it, such as a field's on the type, is an error (#427)
+- `nabion::to_str` refuses a field, struct or variant name that would not read back (#427)
+
+### Fixed
+
+- `nabion::parse` and `from_str` panicked on a float with a huge exponent (`1e1234567890`); it is an out of range error now (#423)
+- A deeply nested NABION document aborted the program with a stack overflow; values nest at most 256 deep now, and deeper ones are an error (#424)
+- A `Dict<bool, T>` written by `nabion::to_str` could not be read back, nor a dict whose first key is `none` (#424)
+- `==` on dicts with dicts in their keys took twice as long for each level (#424)
+- A private function of the standard library kept the `#[must_use]` warning from a function of the same name (#424)
+- A trait's default method with type parameters was not found on a type whose impl is for one instance of a generic type (`write_all_async` on `io::Cursor<List<u8>>`) (#426)
+
+<!-- silent: #422 -->
+
 ## 0.2.10 (2026-12-24)
 
 <!-- begin summary -->
