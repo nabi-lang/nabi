@@ -1141,10 +1141,11 @@ fn nabion_value(rng: &mut Rng, depth: u32) -> Value {
             2 => Kind::Dict(
                 (0..n)
                     .map(|i| {
-                        let k = if rng.chance(50) {
-                            Value::str(format!("k{i}"))
-                        } else {
-                            Value::new(Kind::Int(i as i128))
+                        let k = match (rng.below(3), i) {
+                            (0, 0) => Value::new(Kind::None),
+                            (0, 1 | 2) => Value::new(Kind::Bool(i == 1)),
+                            (1, _) => Value::new(Kind::Int(i as i128)),
+                            _ => Value::str(format!("k{i}")),
                         };
                         (k, nabion_value(rng, depth + 1))
                     })

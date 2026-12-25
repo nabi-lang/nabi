@@ -1,0 +1,112 @@
+// expect-exit: 0
+// expect-stdout:
+// list 255: ok true
+// list 256: 1:257: nesting too deep (limit 256)
+// list 100000: 1:257: nesting too deep (limit 256)
+// list left open: 1:257: nesting too deep (limit 256)
+// tuple 255: ok true
+// tuple 256: 1:257: nesting too deep (limit 256)
+// tuple 100000: 1:257: nesting too deep (limit 256)
+// tuple left open: 1:257: nesting too deep (limit 256)
+// group 255: ok true
+// group 256: 1:257: nesting too deep (limit 256)
+// group 100000: 1:257: nesting too deep (limit 256)
+// group left open: 1:257: nesting too deep (limit 256)
+// dict 255: ok true
+// dict 256: 1:1278: nesting too deep (limit 256)
+// dict 100000: 1:1278: nesting too deep (limit 256)
+// dict left open: 1:1278: nesting too deep (limit 256)
+// key 255: ok true
+// key 256: 1:257: nesting too deep (limit 256)
+// key 100000: 1:257: nesting too deep (limit 256)
+// key left open: 1:257: nesting too deep (limit 256)
+// struct 255: ok true
+// struct 256: 1:1281: nesting too deep (limit 256)
+// struct 100000: 1:1281: nesting too deep (limit 256)
+// struct left open: 1:1281: nesting too deep (limit 256)
+// name 255: ok true
+// name 256: 1:1793: nesting too deep (limit 256)
+// name 100000: 1:1793: nesting too deep (limit 256)
+// name left open: 1:1793: nesting too deep (limit 256)
+// args 255: ok true
+// args 256: 1:1281: nesting too deep (limit 256)
+// args 100000: 1:1281: nesting too deep (limit 256)
+// args left open: 1:1281: nesting too deep (limit 256)
+// named 255: ok true
+// named 256: 1:2049: nesting too deep (limit 256)
+// named 100000: 1:2049: nesting too deep (limit 256)
+// named left open: 1:2049: nesting too deep (limit 256)
+// true
+// 263806
+// path: ok true
+// comment: ok true
+// digits: ok true
+// exponent: ok true
+// [6.31574e-319, 5.0e-324, 0.0]
+// underscores: 1:2: `_` must sit between digits
+// fields: ok true
+// two errors: 1:4: expected `,` or `]`, found `2`
+// { true: 1, false: 2 } true
+// none key: ok true
+// literal field: 1:11: expected a field name, found `true`
+// true
+
+// A document is often someone else's: whatever it holds, reading it ends
+// in a value or an error, in time in proportion to its length.
+use std::nabion;
+use std::nabion::Value;
+use std::thread;
+
+#[derive(Nabion)]
+struct Tree { kids: List<Tree>; }
+
+fn read(what: str, s: str) {
+    let v = try nabion::parse(s) catch e { println(f"{what}: {e}"); return; };
+    let text = try! v.to_str();
+    println(f"{what}: ok {try! nabion::parse(text) == v}");
+}
+
+/// Every form that nests, at the limit and one past it.
+fn nesting() {
+    for (what, open, close) in [("list", "[", "]"), ("tuple", "(", ",)"), ("group", "(", ")"), ("dict", "{ 1: ", "}"), ("key", "{", ": 1}"), ("struct", "{ a: ", "}"), ("name", "P { a: ", "}"), ("args", "E::V(", ")"), ("named", "E::V(a: ", ")")] {
+        for n in [255, 256, 100000] {
+            read(f"{what} {n}", open.repeat(n) + "1" + close.repeat(n));
+        }
+        read(f"{what} left open", open.repeat(100000));
+    }
+    // Equal keys, each a dict in a dict's key.
+    let key = "{".repeat(200) + "1" + ": 1}".repeat(200);
+    _ = try nabion::parse("{ " + key + ": 1, " + key + ": 2 }") catch e {
+        println(e.message().starts_with("duplicate key `{ { "));
+        Value::None
+    };
+    let t: Tree = try! nabion::from_str("Tree { kids: [".repeat(128) + "] }".repeat(128));
+    println(try! nabion::to_str(t).len());
+}
+
+fn main() {
+    // A quarter of the default stack is enough.
+    try! thread::Builder::new().stack_size(2 << 20).spawn(nesting).join();
+
+    // Each took seconds or minutes when read in quadratic time.
+    read("path", "a::".repeat(300000) + "b");
+    read("comment", "/*".repeat(500000) + "*/".repeat(500000) + "1");
+    read("digits", "0." + "7".repeat(300000));
+    read("exponent", "1e-999999");
+    println(try! nabion::parse("[6.31574e-319, 5e-324, 1e-400]"));
+    read("underscores", "[1__0]");
+    let many = StrBuf::new();
+    for i in 0..100000 { many.push_str(f"k{i}: {i},"); }
+    read("fields", "{" + many.to_str() + "}");
+
+    // The first error is the one told.
+    read("two errors", "[1 2, \"open]");
+
+    // `none`, `true` and `false` are keys, not names.
+    let d: Dict<bool, i32> = { true: 1, false: 2 };
+    let s = try! nabion::to_str(d);
+    println(f"{s} {try! nabion::from_str::<Dict<bool, i32>>(s) == d}");
+    read("none key", "{ none: 1, true: 2 }");
+    read("literal field", "P { a: 1, true: 2 }");
+    println(try! nabion::parse("{ none: 1 }") == Value::Dict({ Value::None: Value::Int(1) }));
+}
