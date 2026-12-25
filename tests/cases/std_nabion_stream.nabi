@@ -1,0 +1,283 @@
+// expect-exit: 0
+// expect-stdout:
+// Struct("Table") 1
+// 3
+// (junk)
+// List (5, 12) Row { id: 1, name: "한]" } (5, 39) Row { id: 2, name: "🦋" }
+// Dict "a"=1 true=2 (3, 'c')=3
+// Variant("Shape::Rect") 1 2 h=3
+// Struct("Table") 1
+// 3
+// (junk)
+// List (5, 12) Row { id: 1, name: "한]" } (5, 39) Row { id: 2, name: "🦋" }
+// Dict "a"=1 true=2 (3, 'c')=3
+// Variant("Shape::Rect") 1 2 h=3
+// Struct("Table") 1
+// 3
+// (junk)
+// List (5, 12) Row { id: 1, name: "한]" } (5, 39) Row { id: 2, name: "🦋" }
+// Dict "a"=1 true=2 (3, 'c')=3
+// Variant("Shape::Rect") 1 2 h=3
+// Row { id: 1, name: "a" }
+// 2:12: expected i32, found string [[1].id] none
+// 3:2: missing field `name` in Row [[2]] none
+// Row { id: 4, name: "d" }
+// 2:17: expected str, found integer [.a[0][2]] none
+// "[1 2]": 1:4: expected `,` or `]`, found `2` [] none
+// "[1,, 2]": 1:4: expected a value, found `,` [] none
+// "[1": 1:3: unexpected end of input, expected `,` or `]` [] none
+// "[1, ": 1:5: unexpected end of input, expected a value [] none
+// "[\"open": 1:2: unterminated string [] none
+// "[1}": 1:3: expected `,` or `]`, found `}` [] none
+// "(1, 2]": 1:6: expected `,` or `)`, found `]` [] none
+// "[$]": 1:2: expected a value, found `$` [] none
+// "[/* open": 1:2: unterminated block comment [] none
+// "{ a: 1 } 2": 1:10: expected the end of the document, found `2` [] none
+// "": 1:1: unexpected end of input, expected a list, dict, tuple, struct or variant [] none
+// "[1] // ok": ok
+// "[E::]": 1:5: expected a name after `::`, found `]` [] none
+// "[1, 2]]": 1:7: expected the end of the document, found `]` [] none
+// 1:3: the document is not UTF-8 [] none
+// 1:5: the document is not UTF-8 [] none
+// 1:2: the document is not UTF-8 [] none
+// 1:3: the document is not UTF-8 [] none
+// 1
+// 1:6: cannot read the document: gone [] TimedOut
+// 1:2: a value of more than 1000 bytes [] none
+// 1:256: nesting too deep (limit 256) [] none
+// 1:257: nesting too deep (limit 256) [] none
+// 1:257: nesting too deep (limit 256) [] none
+// Table {
+//     version: 3,
+//     rows: [
+//         Row { id: 1, name: "n" },
+//         Row { id: 2, name: "n" },
+//         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+//     ],
+//     empty: [],
+//     by: {
+//         "한": Shape::Rect {
+//             w: 1.5,
+//         },
+//         2: [
+//             [
+//                 "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+//                 "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+//             ],
+//         ],
+//     },
+// }
+// true
+// NaN/infinity has no NABION form [] none
+// `a b` is not a struct's name [] none
+// `A` is not a variant's path (`Enum::Variant`) [] none
+// `true` is not a field's name [] none
+// nesting too deep (limit 256) [] none
+// nesting too deep (limit 256)
+// true
+// 2
+// 799980000
+
+// `nabion::Reader` and `Writer`: a document a part at a time, whatever
+// the chunks it comes in.
+use core::io::{Cursor, IoError, IoErrorKind, Read};
+use std::nabion;
+use std::nabion::{Group, NabionError, Reader, Value, Writer};
+
+#[derive(Nabion, Debug, PartialEq)]
+struct Row { id: i32; name: str; }
+
+#[derive(Nabion)]
+struct Table { version: i32; rows: List<Row>; }
+
+/// `s`, `n` bytes at a time, then `end`.
+struct Drip { s: List<u8>; n: usize; end: IoErrorKind | none; }
+
+impl Read for Drip {
+    fn read(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        let k = self.n.min(buf.len()).min(self.s.len());
+        if k == 0 {
+            if let e: IoErrorKind = self.end { throw IoError::new(e, "gone"); }
+        }
+        buf[:k].copy_from_slice(self.s[:k]);
+        self.s = self.s[k:].to_list();
+        k
+    }
+}
+
+fn drip(s: str, n: usize = 1) -> Reader<Drip> { Reader::new(Drip { s: s.as_bytes().to_list(), n: n, end: none }) }
+
+fn told(e: NabionError) { println(f"{e} [{e.path()}] {e.io_kind():?}"); }
+
+const DOC: str = "// a table
+Table {
+    version: 3,
+    junk: [1, { \"]\": '}' }, /* ] */ r#\"\"]\"#, a::B(c: 1)],
+    rows: [Row { id: 1, name: \"한]\" }, Row { id: 2, name: \"🦋\" },],
+    by: { \"a\": 1, true: 2, (3, 'c'): 3 },
+    shape: Shape::Rect(1, 2, h: 3),
+}
+";
+
+fn groups() throws {
+    for n in [1, 5, 1000] {
+        let r = drip(DOC, n);
+        println(f"{try r.enter():?} {r.depth()}");
+        while let name: str = try r.field() {
+            match name {
+                "version" => println(try r.read::<i32>()),
+                "rows" => {
+                    print(f"{try r.enter():?}");
+                    while try r.more() { print(f" {r.position():?} {try r.read::<Row>():?}"); }
+                    println("");
+                    try r.leave();
+                },
+                "by" => {
+                    print(f"{try r.enter():?}");
+                    while let k: Value = try r.key::<Value>() { print(f" {k}={try r.read::<i32>()}"); }
+                    println("");
+                    try r.leave();
+                },
+                "shape" => {
+                    print(f"{try r.enter():?}");
+                    while try r.more() { print(f" {try r.read::<i32>()}"); }
+                    while let f: str = try r.field() { print(f" {f}={try r.read::<i32>()}"); }
+                    println("");
+                    try r.leave();
+                },
+                // Neither read nor skipped: `field` passes it.
+                _ => println(f"({name})"),
+            }
+        }
+        try r.leave();
+        try r.finish();
+    }
+}
+
+fn errors() {
+    // Rows that do not fit are told and passed.
+    let r = drip("[Row { id: 1, name: \"a\" },\n Row { id: \"x\", name: \"b\" },\n Row { id: 3 }, Row { id: 4, name: \"d\" }]");
+    _ = try! r.enter();
+    while try! r.more() {
+        let x = try r.read::<Row>() catch e { told(e); continue; };
+        println(f"{x:?}");
+    }
+    try! r.leave();
+    try! r.finish();
+
+    try {
+        let r = drip("T {\n  a: [{ \"k\": 1, 2: \"x\" }] }");
+        _ = r.enter();
+        _ = r.field();
+        _ = r.enter();
+        _ = r.more();
+        _ = r.enter();
+        _ = r.key::<str>();
+        _ = r.read::<i32>();
+        _ = r.key::<str>();
+    } catch e { told(e); };
+
+    for s in ["[1 2]", "[1,, 2]", "[1", "[1, ", "[\"open", "[1}", "(1, 2]", "[$]", "[/* open", "{ a: 1 } 2", "", "[1] // ok", "[E::]", "[1, 2]]"] {
+        print(f"{s:?}: ");
+        try {
+            let r = drip(s);
+            let g = r.enter();
+            if g == Group::Struct(none) {
+                while r.field() is str { _ = r.read::<Value>(); }
+            } else {
+                while r.more() { _ = r.read::<Value>(); }
+            }
+            r.leave();
+            r.finish();
+            println("ok");
+        } catch e { told(e); };
+    }
+
+    // The bytes are the reader's to check too.
+    for b in [b"[\"\xED\x95\"]".to_list(), b"[1, \xF0\x9F".to_list(), b"[\xFF]".to_list(), b"[\"\xC0\x80\"]".to_list()] {
+        let r = Reader::new(Drip { s: b, n: 1, end: none });
+        try { _ = r.read::<Value>(); } catch e { told(e); };
+    }
+    let r = Reader::new(Drip { s: b"[1, 2".to_list(), n: 2, end: IoErrorKind::TimedOut });
+    try { _ = r.enter(); while r.more() { println(r.read::<i32>()); } } catch e { told(e); };
+
+    let r = drip("[\"" + "x".repeat(5000) + "\", \"y\"]", 100);
+    r.set_max_value(1000);
+    _ = try! r.enter();
+    _ = try! r.more();
+    _ = try r.read::<str>() catch e { told(e); "" };
+    let r = drip("[".repeat(300), 7);
+    try { loop { _ = r.enter(); _ = r.more(); } } catch e { told(e); };
+    try { drip("[".repeat(300), 7).skip(); } catch e { told(e); };
+    try { _ = drip("[".repeat(257) + "é", 700).read::<Value>(); } catch e { told(e); };
+}
+
+fn writing() throws {
+    let c = Cursor::new(List::<u8>::new());
+    let w = Writer::new(c);
+    try w.structure("Table");
+    try w.field("version");
+    try w.write(3);
+    try w.field("rows");
+    try w.list();
+    for i in 1..3 { try w.write(Row { id: i, name: "n" }); }
+    try w.write(Value::Str("x".repeat(90)));
+    try w.end();
+    try w.field("empty");
+    try w.list();
+    try w.end();
+    try w.field("by");
+    try w.dict();
+    try w.key("한");
+    try w.variant("Shape::Rect");
+    try w.field("w");
+    try w.write(1.5);
+    try w.end();
+    try w.key(2);
+    try w.write([["y".repeat(40), "z".repeat(40)]]);
+    try w.end();
+    try w.end();
+    try w.finish();
+    let s = try str::from_utf8(w.into_inner().into_inner());
+    println(s);
+    // The same value on fewer lines.
+    let v = try nabion::parse(s);
+    println(try nabion::parse(try v.to_str()) == v);
+
+    for bad in [|w: Writer<Cursor<List<u8>>>| { try w.write(f64::NAN); }, |w: Writer<Cursor<List<u8>>>| { try w.structure("a b"); }, |w: Writer<Cursor<List<u8>>>| { try w.variant("A"); }, |w: Writer<Cursor<List<u8>>>| { try w.structure(); try w.field("true"); }, |w: Writer<Cursor<List<u8>>>| { loop { try w.list(); } }] {
+        try bad(Writer::new(Cursor::new(List::<u8>::new()))) catch e { told(e); };
+    }
+    // What would not read back is not written.
+    v = Value::List(List::new());
+    for _ in 0..300 { v = Value::List([v].to_list()); }
+    println(try v.to_str() catch e { e.message() });
+}
+
+fn main() throws {
+    try groups();
+    errors();
+    try writing();
+
+    let t = Table { version: 1, rows: [Row { id: 1, name: "a" }, Row { id: 2, name: "b" }].to_list() };
+    let c = Cursor::new(List::<u8>::new());
+    try nabion::to_writer(ref c, t);
+    let text = try str::from_utf8(c.into_inner());
+    println(text == try nabion::to_str(t));
+    let c = Cursor::new(text);
+    println((try nabion::from_reader::<Table, Cursor<str>>(ref c)).rows.len());
+
+    // A long list, in the memory of an item: each is at a chunk's end
+    // somewhere.
+    let b = StrBuf::new();
+    b.push('[');
+    for i in 0..40000 { b.push_str(f"Row {{ id: {i}, name: \"{i} 나비 🦋\" }},\n"); }
+    b.push(']');
+    let sum = 0;
+    let r = Reader::new(Cursor::new(b.to_str()));
+    try for x in r.items::<Row>() {
+        assert(x.name == f"{x.id} 나비 🦋", x.name);
+        sum += x.id;
+    }
+    try r.finish();
+    println(sum);
+}
