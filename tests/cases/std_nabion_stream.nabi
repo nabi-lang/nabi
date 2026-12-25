@@ -47,6 +47,10 @@
 // 1:256: nesting too deep (limit 256) [] none
 // 1:257: nesting too deep (limit 256) [] none
 // 1:257: nesting too deep (limit 256) [] none
+// Struct("T") "a"
+// Row { id: 1, name: "한" }
+// Row { id: 6, name: "x" } false
+// 7
 // Table {
 //     version: 3,
 //     rows: [
@@ -212,6 +216,53 @@ fn errors() {
     try { _ = drip("[".repeat(257) + "é", 700).read::<Value>(); } catch e { told(e); };
 }
 
+/// `s`, a byte at a time, each after a failure.
+struct Flaky { s: List<u8>; at: List<usize>; failed: List<bool>; }
+
+impl Read for Flaky {
+    fn read(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        self.failed[0] = !self.failed[0];
+        if self.failed[0] { throw IoError::new(IoErrorKind::TimedOut, "busy"); }
+        if self.at[0] == self.s.len() { return 0; }
+        buf[0] = self.s[self.at[0]];
+        self.at[0] += 1;
+        1
+    }
+}
+
+/// `f` until it does not fail for the stream.
+fn insist<T>(f: fn() throws (NabionError) -> T) throws (NabionError) -> T {
+    loop {
+        return try f() catch e {
+            if e.io_kind() is none { throw e; }
+            continue;
+        };
+    }
+}
+
+/// A call that failed for the stream is made again and goes on.
+fn flaky() throws {
+    let s = "T { a: [Row { id: 1, name: \"한\" }, [2, [3]], { 4: 5 }, Row { id: 6, name: \"x\" }], b: { 7: 8 }, c: 9 } // end";
+    let r = Reader::new(Flaky { s: s.as_bytes().to_list(), at: [0].to_list(), failed: [false].to_list() });
+    println(f"{try insist(|| try r.enter()):?} {try insist(|| try r.field()):?}");
+    _ = try insist(|| try r.enter());
+    _ = try insist(|| try r.more());
+    println(f"{try insist(|| try r.read::<Row>()):?}");
+    _ = try insist(|| try r.more());
+    try insist(|| try r.skip());
+    // Not read nor skipped: passed on the way to the next.
+    _ = try insist(|| try r.more());
+    _ = try insist(|| try r.more());
+    println(f"{try insist(|| try r.read::<Row>()):?} {try insist(|| try r.more())}");
+    try insist(|| try r.leave());
+    _ = try insist(|| try r.field());
+    _ = try insist(|| try r.enter());
+    println(f"{try insist(|| try r.key::<i32>()):?}");
+    try insist(|| try r.leave());
+    try insist(|| try r.leave());
+    try insist(|| try r.finish());
+}
+
 fn writing() throws {
     let c = Cursor::new(List::<u8>::new());
     let w = Writer::new(c);
@@ -256,6 +307,7 @@ fn writing() throws {
 fn main() throws {
     try groups();
     errors();
+    try flaky();
     try writing();
 
     let t = Table { version: 1, rows: [Row { id: 1, name: "a" }, Row { id: 2, name: "b" }].to_list() };
