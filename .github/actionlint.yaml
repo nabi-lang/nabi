@@ -1,0 +1,4 @@
+# Runner labels that are not GitHub's own.
+self-hosted-runner:
+  labels:
+    - ubuntu-24.04-riscv # RISE's riscv64 machines (nightly.yml)

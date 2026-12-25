@@ -96,7 +96,6 @@ fn refusal(name: &str) -> Option<String> {
 /// Supported targets tested under qemu only, not yet on real hardware:
 /// the name and what it is.
 const QEMU_ONLY: &[(&str, &str)] = &[
-    ("riscv64gc-unknown-linux-gnu", "64-bit RISC-V Linux"),
     ("powerpc64le-unknown-linux-gnu", "64-bit POWER Linux"),
     ("s390x-unknown-linux-gnu", "IBM Z Linux"),
 ];

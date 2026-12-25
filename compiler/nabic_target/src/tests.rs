@@ -218,12 +218,11 @@ fn in_progress_targets_are_refused() {
     assert_eq!(crate::available().count(), 20);
 }
 
-/// riscv64gc, powerpc64le and s390x are supported, tested under qemu
+/// powerpc64le and s390x are supported, tested under qemu
 /// only: `--target` takes them without the opt-in, and each has its note.
 #[test]
 fn qemu_only_targets_are_supported() {
     for (t, what) in [
-        ("riscv64gc-unknown-linux-gnu", "64-bit RISC-V Linux"),
         ("powerpc64le-unknown-linux-gnu", "64-bit POWER Linux"),
         ("s390x-unknown-linux-gnu", "IBM Z Linux"),
     ] {
@@ -240,7 +239,11 @@ fn qemu_only_targets_are_supported() {
             )
         );
     }
-    for t in ["x86_64-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf"] {
+    for t in [
+        "x86_64-unknown-linux-gnu",
+        "armv7-unknown-linux-gnueabihf",
+        "riscv64gc-unknown-linux-gnu",
+    ] {
         assert!(crate::qemu_only(t).is_none(), "{t}");
     }
 }
