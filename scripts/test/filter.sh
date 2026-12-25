@@ -4,6 +4,9 @@
 # module silently drops out of CI. This fails then instead.
 #
 #   scripts/test/filter.sh -p nabic --test main -- cli::targets::x --exact
+#
+# NABI_TEST_EXE=<path>: run that built test binary with the words after
+# `--` instead of `cargo test` (scripts/test/hardware.sh).
 set -eu
 
 # The filters: the words after `--` that are neither options nor their values.
@@ -36,7 +39,13 @@ trap 'rm -f "$out" "$st"' EXIT
 # Streamed: a corpus run takes hours. sh has no pipefail.
 {
   status=0
-  cargo test "$@" || status=$?
+  if [ -n "${NABI_TEST_EXE:-}" ]; then
+    while [ "$1" != -- ]; do shift; done
+    shift
+    "$NABI_TEST_EXE" "$@" || status=$?
+  else
+    cargo test "$@" || status=$?
+  fi
   echo "$status" > "$st"
 } | tee "$out"
 status=$(cat "$st")

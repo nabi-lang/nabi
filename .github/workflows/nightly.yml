@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Jobs: all, or some of wasm qemu i686-windows freebsd freebsd-dist android ios-sim opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
+        description: "Jobs: all, or some of wasm qemu riscv64 i686-windows freebsd freebsd-dist android ios-sim opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
         default: all
       filter:
         description: "NABI_TEST_FILTER: the integration cases to run (empty: all)"
@@ -51,7 +51,7 @@ jobs:
           IN_JOBS: ${{ inputs.jobs }}
         run: |
           jobs=${IN_JOBS:-all}
-          [ "$jobs" = all ] && jobs="wasm qemu i686-windows freebsd freebsd-dist android ios-sim opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
+          [ "$jobs" = all ] && jobs="wasm qemu riscv64 i686-windows freebsd freebsd-dist android ios-sim opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
           echo "jobs= $jobs " | tee -a "$GITHUB_OUTPUT"
 
   # The three wasm32 targets at -O0 and -O2 under wasmtime and node
@@ -157,6 +157,70 @@ jobs:
         run: |
           cargo test -p nabic --test main -- native::plugin::
           cargo test -p nabi --test main -- system::cdylib
+
+  # riscv64gc on real hardware: the runners RISE gives open source projects
+  # (a Scaleway EM-RV1, T-Head C910, no standard vectors). They are a third
+  # party's: no secret, no cache write, nothing built there is shipped.
+  # Too slow to build Rust: linux-x64 cross-builds the test binary.
+  riscv64-build:
+    name: Build tests for riscv64 hardware (linux-x64)
+    needs: [plan]
+    if: contains(needs.plan.outputs.jobs, ' riscv64 ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the cross gcc
+        run: scripts/test/apt.sh gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - name: Set up sccache
+        uses: ./.github/actions/setup-sccache
+      - name: Cross-build the test binary
+        run: scripts/test/hardware.sh pack riscv64gc-unknown-linux-gnu "$RUNNER_TEMP/tests.tar.gz"
+      - name: Upload the test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hardware-riscv64
+          path: ${{ runner.temp }}/tests.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  riscv64:
+    needs: [plan, riscv64-build]
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: ["-O0", "-O2"]
+        shard: [1, 2]
+    name: Test corpus on hardware (riscv64, ${{ matrix.opt }}, ${{ matrix.shard }}/2)
+    runs-on: ubuntu-24.04-riscv
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    env:
+      NABI_TEST_OPT: ${{ matrix.opt != '-O0' && matrix.opt || '' }}
+      NABI_TEST_SHARD: ${{ matrix.shard }}/2
+      NABI_TEST_CASE_TIMEOUT: "600"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the machine
+        run: uname -a && nproc && free -m && df -h . && sed -n 1,12p /proc/cpuinfo && cc --version
+      - name: Download the test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hardware-riscv64
+          path: ${{ runner.temp }}
+      - name: Run the corpora
+        run: scripts/test/hardware.sh run "$RUNNER_TEMP/tests.tar.gz"
 
   # i686 Windows runs natively (WOW64) on x64 Windows. Sharded: -O2 -g
   # alone took 47 minutes.
