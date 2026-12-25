@@ -13,24 +13,25 @@ const K_CHAR: i32 = 5;
 const K_PUNCT: i32 = 6;
 
 /// A token: `text` is the decoded value of a string / char, the source
-/// of a number / identifier / punctuation. `at` is its first char index.
+/// of a number / identifier / punctuation. `at` is its first byte's index.
 struct Tok {
     kind: i32;
     text: str;
     at: usize;
 }
 
-/// `msg` at char index `at` of `cs`, with its 1-based line / column.
-const fn fail(cs: List<char>, at: usize, msg: str) -> NabionError {
+/// `msg` at byte index `at` of `s`, with its 1-based line / column (in
+/// chars).
+const fn fail(s: str, at: usize, msg: str) -> NabionError {
     let line = 1u32;
     let col = 1u32;
     let i = 0usize;
-    while i < at && i < cs.len() {
-        let c = cs[i];
-        if c == '\n' || (c == '\r' && (i + 1 >= cs.len() || cs[i + 1] != '\n')) {
+    while i < at && i < s.len() {
+        let c = s.byte(i);
+        if c == b'\n' || (c == b'\r' && byte(s, i + 1) != b'\n') {
             line += 1u32;
             col = 1u32;
-        } else if c != '\r' {
+        } else if c != b'\r' && c & 0xC0u8 != 0x80u8 {
             col += 1u32;
         }
         i += 1;
@@ -44,31 +45,46 @@ const fn fail(cs: List<char>, at: usize, msg: str) -> NabionError {
 const fn is_ident_start(c: char) -> bool { c == '_' || c.is_alphabetic() }
 const fn is_ident_continue(c: char) -> bool { c == '_' || c.is_alphanumeric() }
 
-const fn at(cs: List<char>, i: usize) -> char {
-    if i < cs.len() { cs[i] } else { '\0' }
+/// Byte `i` of `s`, 0 past its end.
+const fn byte(s: str, i: usize) -> u8 {
+    if i < s.len() { s.byte(i) } else { 0u8 }
 }
 
-fn lex(cs: List<char>) throws (NabionError) -> List<Tok> {
+/// The char that starts at byte `i` of `s`, `\0` past its end.
+const fn at(s: str, i: usize) -> char {
+    let b = byte(s, i);
+    if b < 0x80u8 { b as char } else { s[i:].chars().next() ?? '\0' }
+}
+
+/// Bytes `from..to` of `s`, copied: a slice would keep the whole document
+/// in memory for as long as the value read from it.
+const fn copy(s: str, from: usize, to: usize) -> str {
+    let b = StrBuf::with_capacity(to - from);
+    b.push_str(s[from:to]);
+    b.to_str()
+}
+
+fn lex(s: str) throws (NabionError) -> List<Tok> {
     let toks: List<Tok> = List::new();
-    let n = cs.len();
+    let n = s.len();
     let i = 0usize;
     while true {
         // Trivia: whitespace, `//` and (nesting) `/* */` comments.
         while i < n {
-            let c = cs[i];
-            if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0B' || c == '\x0C' {
+            let c = s.byte(i);
+            if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == b'\x0B' || c == b'\x0C' {
                 i += 1;
-            } else if c == '/' && at(cs, i + 1) == '/' {
-                while i < n && cs[i] != '\n' && cs[i] != '\r' { i += 1; }
-            } else if c == '/' && at(cs, i + 1) == '*' {
+            } else if c == b'/' && byte(s, i + 1) == b'/' {
+                while i < n && s.byte(i) != b'\n' && s.byte(i) != b'\r' { i += 1; }
+            } else if c == b'/' && byte(s, i + 1) == b'*' {
                 let start = i;
                 let depth = 0usize;
                 while true {
-                    if i >= n { throw fail(cs, start, "unterminated block comment"); }
-                    if cs[i] == '/' && at(cs, i + 1) == '*' {
+                    if i >= n { throw fail(s, start, "unterminated block comment"); }
+                    if s.byte(i) == b'/' && byte(s, i + 1) == b'*' {
                         depth += 1;
                         i += 2;
-                    } else if cs[i] == '*' && at(cs, i + 1) == '/' {
+                    } else if s.byte(i) == b'*' && byte(s, i + 1) == b'/' {
                         depth -= 1;
                         i += 2;
                         if depth == 0 { break; }
@@ -85,130 +101,146 @@ fn lex(cs: List<char>) throws (NabionError) -> List<Tok> {
             return toks;
         }
         let start = i;
-        let c = cs[i];
-        if c == 'r' && (at(cs, i + 1) == '"' || (at(cs, i + 1) == '#' && (at(cs, i + 2) == '"' || at(cs, i + 2) == '#'))) {
-            i = try raw_string(cs, i, toks);
-        } else if c == 'f' && at(cs, i + 1) == '"' {
-            throw fail(cs, start, "f-strings are not allowed in NABION");
+        let c = at(s, i);
+        if c == 'r' && (at(s, i + 1) == '"' || (at(s, i + 1) == '#' && (at(s, i + 2) == '"' || at(s, i + 2) == '#'))) {
+            i = try raw_string(s, i, toks);
+        } else if c == 'f' && at(s, i + 1) == '"' {
+            throw fail(s, start, "f-strings are not allowed in NABION");
         } else if is_ident_start(c) {
-            while i < n && is_ident_continue(cs[i]) { i += 1; }
-            toks.push(Tok { kind: K_IDENT, text: slice(cs, start, i), at: start });
+            i = ident_end(s, i);
+            toks.push(Tok { kind: K_IDENT, text: copy(s, start, i), at: start });
         } else if c.is_ascii_digit() {
-            i = try number(cs, i, toks);
+            i = try number(s, i, toks);
         } else if c == '"' {
-            i = try string(cs, i, toks);
+            i = try string(s, i, toks);
         } else if c == '\'' {
-            i = try char_lit(cs, i, toks);
-        } else if c == ':' && at(cs, i + 1) == ':' {
+            i = try char_lit(s, i, toks);
+        } else if c == ':' && at(s, i + 1) == ':' {
             toks.push(Tok { kind: K_PUNCT, text: "::", at: start });
             i += 2;
-        } else if c == '.' && at(cs, i + 1) == '.' {
+        } else if c == '.' && at(s, i + 1) == '.' {
             toks.push(Tok { kind: K_PUNCT, text: "..", at: start });
             i += 2;
-        } else if "[]{}(),:-.+*/%=<>!&|^~?@#$;".contains(f"{c}") {
-            toks.push(Tok { kind: K_PUNCT, text: f"{c}", at: start });
+        } else if c.is_ascii() && "[]{}(),:-.+*/%=<>!&|^~?@#$;".contains(s[start:start + 1]) {
+            toks.push(Tok { kind: K_PUNCT, text: s[start:start + 1], at: start });
             i += 1;
         } else {
-            throw fail(cs, start, f"unexpected character `{c}`");
+            throw fail(s, start, f"unexpected character `{c}`");
         }
     }
     toks
 }
 
-const fn slice(cs: List<char>, from: usize, to: usize) -> str {
-    let b = StrBuf::new();
-    for k in from..to { b.push(cs[k]); }
-    b.to_str()
+/// The end of the identifier `s` has at byte `i`.
+const fn ident_end(s: str, i: usize) -> usize {
+    while i < s.len() {
+        let c = at(s, i);
+        if !is_ident_continue(c) { break; }
+        i += c.len_utf8();
+    }
+    i
 }
 
 /// A number literal: `0x` / `0o` / `0b` integers, decimal integers and
 /// floats (`1.5`, `1.`, `2e10`), `_` between digits, no suffix.
-const fn number(cs: List<char>, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
+const fn number(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
     let i = start;
     let radix = 10u32;
-    let c1 = at(cs, i + 1);
-    if cs[i] == '0' && (c1 == 'x' || c1 == 'X') { radix = 16u32; }
-    if cs[i] == '0' && (c1 == 'o' || c1 == 'O') { radix = 8u32; }
-    if cs[i] == '0' && (c1 == 'b' || c1 == 'B') { radix = 2u32; }
+    let c1 = at(s, i + 1);
+    let zero = byte(s, i) == b'0';
+    if zero && (c1 == 'x' || c1 == 'X') { radix = 16u32; }
+    if zero && (c1 == 'o' || c1 == 'O') { radix = 8u32; }
+    if zero && (c1 == 'b' || c1 == 'B') { radix = 2u32; }
     let is_float = false;
     if radix != 10u32 {
         i += 2;
         let d = i;
-        i = try digits(cs, i, radix, start);
-        if i == d { throw fail(cs, start, "missing digits after the base prefix"); }
+        i = try digits(s, i, radix, start);
+        if i == d { throw fail(s, start, "missing digits after the base prefix"); }
     } else {
-        i = try digits(cs, i, 10u32, start);
-        let nx = at(cs, i + 1);
-        if at(cs, i) == '.' && nx.is_ascii_digit() {
+        i = try digits(s, i, 10u32, start);
+        // Past a `.`, which is one byte: what else follows may be longer.
+        let nx = if at(s, i) == '.' { at(s, i + 1) } else { '\0' };
+        if at(s, i) == '.' && nx.is_ascii_digit() {
             is_float = true;
-            i = try digits(cs, i + 1, 10u32, start);
-        } else if at(cs, i) == '.' && nx != '.' && !is_ident_start(nx) {
+            i = try digits(s, i + 1, 10u32, start);
+        } else if at(s, i) == '.' && nx != '.' && !is_ident_start(nx) {
             is_float = true;
             i += 1;
         }
-        if at(cs, i) == 'e' || at(cs, i) == 'E' {
+        if at(s, i) == 'e' || at(s, i) == 'E' {
             is_float = true;
             i += 1;
-            if at(cs, i) == '+' || at(cs, i) == '-' { i += 1; }
-            if !at(cs, i).is_ascii_digit() { throw fail(cs, start, "exponent has no digits"); }
-            i = try digits(cs, i, 10u32, start);
+            if at(s, i) == '+' || at(s, i) == '-' { i += 1; }
+            if !at(s, i).is_ascii_digit() { throw fail(s, start, "exponent has no digits"); }
+            i = try digits(s, i, 10u32, start);
         }
     }
-    if i < cs.len() && is_ident_continue(cs[i]) {
-        throw fail(cs, start, "number suffixes are not allowed in NABION");
+    if i < s.len() && is_ident_continue(at(s, i)) {
+        throw fail(s, start, "number suffixes are not allowed in NABION");
     }
-    toks.push(Tok { kind: if is_float { K_FLOAT } else { K_INT }, text: slice(cs, start, i), at: start });
+    toks.push(Tok { kind: if is_float { K_FLOAT } else { K_INT }, text: copy(s, start, i), at: start });
     i
 }
 
 /// Digits of `radix` with single `_` between them, from `i`.
-const fn digits(cs: List<char>, i: usize, radix: u32, lit: usize) throws (NabionError) -> usize {
+const fn digits(s: str, i: usize, radix: u32, lit: usize) throws (NabionError) -> usize {
     let first = i;
-    while i < cs.len() && (cs[i] == '_' || cs[i].is_digit(radix)) {
-        if cs[i] == '_' && (i == first || i + 1 >= cs.len() || !cs[i + 1].is_digit(radix)) {
-            throw fail(cs, lit, "`_` must sit between digits");
+    while i < s.len() && (at(s, i) == '_' || at(s, i).is_digit(radix)) {
+        if at(s, i) == '_' && (i == first || !at(s, i + 1).is_digit(radix)) {
+            throw fail(s, lit, "`_` must sit between digits");
         }
         i += 1;
     }
     i
 }
 
-fn string(cs: List<char>, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
-    let b = StrBuf::new();
+fn string(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
     let i = start + 1;
+    // The text up to the first escape is most often all of it.
+    while i < s.len() && s.byte(i) != b'"' && s.byte(i) != b'\\' { i += 1; }
+    if byte(s, i) == b'"' {
+        toks.push(Tok { kind: K_STR, text: copy(s, start + 1, i), at: start });
+        return i + 1;
+    }
+    let b = StrBuf::new();
+    // Where the text not yet in `b` starts.
+    let run = start + 1;
     while true {
-        if i >= cs.len() { throw fail(cs, start, "unterminated string"); }
-        let c = cs[i];
-        if c == '"' { break; }
-        if c == '\\' {
-            i = try escape(cs, i, b, true);
+        if i >= s.len() { throw fail(s, start, "unterminated string"); }
+        let c = s.byte(i);
+        if c == b'"' { break; }
+        if c == b'\\' {
+            b.push_str(s[run:i]);
+            i = try escape(s, i, b, true);
+            run = i;
         } else {
-            b.push(c);
             i += 1;
         }
     }
+    b.push_str(s[run:i]);
     toks.push(Tok { kind: K_STR, text: b.to_str(), at: start });
     i + 1
 }
 
 /// `r"..."` / `r#"..."#`: no escapes, ends at `"` plus the same `#`s.
-const fn raw_string(cs: List<char>, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
+const fn raw_string(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
     let i = start + 1;
     let hashes = 0usize;
-    while at(cs, i) == '#' {
+    while at(s, i) == '#' {
         hashes += 1;
         i += 1;
     }
-    if at(cs, i) != '"' { throw fail(cs, start, "expected `\"` after the raw string's `#`s"); }
+    if at(s, i) != '"' { throw fail(s, start, "expected `\"` after the raw string's `#`s"); }
     i += 1;
     let body = i;
     while true {
-        if i >= cs.len() { throw fail(cs, start, "unterminated raw string"); }
-        if cs[i] == '"' {
+        if i >= s.len() { throw fail(s, start, "unterminated raw string"); }
+        if s.byte(i) == b'"' {
             let k = 0usize;
-            while k < hashes && at(cs, i + 1 + k) == '#' { k += 1; }
+            while k < hashes && at(s, i + 1 + k) == '#' { k += 1; }
             if k == hashes {
-                toks.push(Tok { kind: K_STR, text: slice(cs, body, i), at: start });
+                toks.push(Tok { kind: K_STR, text: copy(s, body, i), at: start });
                 return i + 1 + hashes;
             }
         }
@@ -217,33 +249,33 @@ const fn raw_string(cs: List<char>, start: usize, toks: List<Tok>) throws (Nabio
     i
 }
 
-fn char_lit(cs: List<char>, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
+fn char_lit(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
     let b = StrBuf::new();
     let i = start + 1;
     let count = 0usize;
     while true {
-        if i >= cs.len() || cs[i] == '\n' || cs[i] == '\r' { throw fail(cs, start, "unterminated char literal"); }
-        let c = cs[i];
+        if i >= s.len() || at(s, i) == '\n' || at(s, i) == '\r' { throw fail(s, start, "unterminated char literal"); }
+        let c = at(s, i);
         if c == '\'' { break; }
         if c == '\\' {
-            i = try escape(cs, i, b, false);
+            i = try escape(s, i, b, false);
         } else {
             b.push(c);
-            i += 1;
+            i += c.len_utf8();
         }
         count += 1;
     }
-    if count != 1 { throw fail(cs, start, "a char literal holds exactly one character"); }
+    if count != 1 { throw fail(s, start, "a char literal holds exactly one character"); }
     toks.push(Tok { kind: K_CHAR, text: b.to_str(), at: start });
     i + 1
 }
 
-/// The escape at `cs[i]` (a `\`) into `b`; the index after it. Nabi's
+/// The escape at byte `i` of `s` (a `\`) into `b`; the index after it. Nabi's
 /// escapes: `\n \r \t \\ \0 \' \"`, `\xHH` (ASCII),
 /// `\u{H..}`, and in strings `\` + newline (skips the line break and the
 /// next line's leading whitespace).
-fn escape(cs: List<char>, i: usize, b: StrBuf, in_str: bool) throws (NabionError) -> usize {
-    let e = at(cs, i + 1);
+fn escape(s: str, i: usize, b: StrBuf, in_str: bool) throws (NabionError) -> usize {
+    let e = at(s, i + 1);
     if e == 'n' { b.push('\n'); return i + 2; }
     if e == 'r' { b.push('\r'); return i + 2; }
     if e == 't' { b.push('\t'); return i + 2; }
@@ -252,35 +284,35 @@ fn escape(cs: List<char>, i: usize, b: StrBuf, in_str: bool) throws (NabionError
     if e == '\'' { b.push('\''); return i + 2; }
     if e == '"' { b.push('"'); return i + 2; }
     if e == 'x' {
-        let h = slice(cs, i + 2, (i + 4).min(cs.len()));
-        let v = hex_value(h) ?? 0xFFu32;
-        if h.len() != 2 || v > 0x7Fu32 { throw fail(cs, i, "`\\x` escapes are ASCII (`\\x00`..`\\x7F`)"); }
+        let v = if s.is_char_boundary(i + 4) { hex_value(s[i + 2:i + 4]) ?? 0xFFu32 } else { 0xFFu32 };
+        if v > 0x7Fu32 { throw fail(s, i, "`\\x` escapes are ASCII (`\\x00`..`\\x7F`)"); }
         b.push(char::from_u32(v) ?? '\0');
         return i + 4;
     }
     if e == 'u' {
-        if at(cs, i + 2) != '{' { throw fail(cs, i, "`\\u` must be followed by `{`"); }
+        if at(s, i + 2) != '{' { throw fail(s, i, "`\\u` must be followed by `{`"); }
         let k = i + 3;
         let hex = StrBuf::new();
-        while k < cs.len() && cs[k] != '}' {
-            if cs[k] != '_' { hex.push(cs[k]); }
-            k += 1;
+        while k < s.len() && s.byte(k) != b'}' {
+            let c = at(s, k);
+            if c != '_' { hex.push(c); }
+            k += c.len_utf8();
         }
         let h = hex.to_str();
         let v = hex_value(h) ?? 0u32;
-        if k >= cs.len() || h.len() == 0 || h.len() > 6 || hex_value(h) is none { throw fail(cs, i, "malformed `\\u{...}` (1-6 hex digits)"); }
+        if k >= s.len() || h.len() == 0 || h.len() > 6 || hex_value(h) is none { throw fail(s, i, "malformed `\\u{...}` (1-6 hex digits)"); }
         match char::from_u32(v) {
             c: char => b.push(c),
-            none => throw fail(cs, i, "`\\u{..}` is not a Unicode scalar value"),
+            none => throw fail(s, i, "`\\u{..}` is not a Unicode scalar value"),
         }
         return k + 1;
     }
     if in_str && (e == '\n' || e == '\r') {
         let k = i + 1;
-        while k < cs.len() && (cs[k] == ' ' || cs[k] == '\t' || cs[k] == '\n' || cs[k] == '\r') { k += 1; }
+        while k < s.len() && (at(s, k) == ' ' || at(s, k) == '\t' || at(s, k) == '\n' || at(s, k) == '\r') { k += 1; }
         return k;
     }
-    throw fail(cs, i, f"unknown escape `\\{e}`");
+    throw fail(s, i, f"unknown escape `\\{e}`");
 }
 
 /// `h` as hex digits (no sign), if it is.
@@ -293,12 +325,12 @@ fn hex_value(h: str) -> u32 | none {
 }
 
 struct Reader {
-    cs: List<char>;
+    src: str;
     toks: List<Tok>;
     i: usize;
     /// `locate` mode: follow the path of each value and remember where
     /// the value (`hit_val`) / its field name or key (`hit_key`) at
-    /// `want` starts (char index + 1; 0 = not seen).
+    /// `want` starts (byte index + 1; 0 = not seen).
     locating: bool;
     path: str;
     want: str;
@@ -314,10 +346,7 @@ pub fn parse(s: str) throws (NabionError) -> Value {
 }
 
 fn reader(s: str, locating: bool, want: str) throws (NabionError) -> Reader {
-    let cs: List<char> = List::new();
-    for c in s.chars() { cs.push(c); }
-    let toks = try lex(cs);
-    Reader { cs: cs, toks: toks, i: 0, locating: locating, path: "", want: want, hit_val: 0, hit_key: 0 }
+    Reader { src: s, toks: try lex(s), i: 0, locating: locating, path: "", want: want, hit_val: 0, hit_key: 0 }
 }
 
 /// `e` (from decoding `s`'s value) with the `line:col` of `e.path`.
@@ -326,7 +355,7 @@ pub fn locate(s: str, e: NabionError) -> NabionError {
     try r.document() catch _ { return e; };
     let hit = if e.on_key && r.hit_key > 0 { r.hit_key } else { r.hit_val };
     if hit == 0 { return e; }
-    let p = fail(r.cs, hit - 1, e.msg);
+    let p = fail(s, hit - 1, e.msg);
     p.path = e.path;
     p.on_key = e.on_key;
     p
@@ -349,7 +378,7 @@ impl Reader {
         t.kind == K_PUNCT && t.text == p
     }
 
-    const fn err(self, at: usize, msg: str) -> NabionError { fail(self.cs, at, msg) }
+    const fn err(self, at: usize, msg: str) -> NabionError { fail(self.src, at, msg) }
 
     const fn expect(ref self, p: str, what: str) throws (NabionError) {
         if !self.at_punct(p) { throw self.unexpected(self.peek(), what); }
@@ -388,7 +417,9 @@ impl Reader {
     /// A float literal; NABION floats are `f64`, so one past its range
     /// (`1e999`) is an error, as in the toolchain's reader.
     fn float_lit(self, t: Tok) throws (NabionError) -> float {
-        let x = Float::from_literal(t.text);
+        let text = t.text.replace("_", "");
+        // An exponent past what a `Float` holds: infinite or 0 as an `f64`.
+        let x = (try? text.parse::<Float>()) ?? Float::from((try? text.parse::<f64>()) ?? f64::INFINITY);
         if !x.to_f64().is_finite() {
             throw self.err(t.at, f"float `{t.text}` is out of range (NABION floats are f64, up to about 1.8e308)");
         }

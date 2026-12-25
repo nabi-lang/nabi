@@ -7,6 +7,8 @@
 // at [0]: float 1.2345678901234568e600 is out of range (NABION floats are f64, up to about 1.8e308)
 // 1:1: float `1e999` is out of range (NABION floats are f64, up to about 1.8e308)
 // 1:2: float `1e999` is out of range (NABION floats are f64, up to about 1.8e308)
+// 1:1: float `1e1234567890` is out of range (NABION floats are f64, up to about 1.8e308)
+// 0.0
 
 // NABION floats are `f64`. Each one is written in the shortest
 // form that reads back to the same value; a `float` past the `f64` range
@@ -26,4 +28,6 @@ fn main() {
     try nabion::to_str([x]) catch e { println(f"{e}"); "" };
     try nabion::from_str::<f64>("1e999") catch e { println(f"{e}"); 0.0 };
     try nabion::parse("-1e999") catch e { println(f"{e}"); nabion::Value::None };
+    try nabion::parse("1e1234567890") catch e { println(f"{e}"); nabion::Value::None };
+    println(try! nabion::parse("1e-1234567890"));
 }

@@ -10,117 +10,183 @@ const WIDTH: usize = 100;
 
 /// `v` on one line.
 pub fn flat(v: Value) -> str {
+    let b = StrBuf::new();
+    _ = put_flat(b, v, usize::MAX);
+    b.to_str()
+}
+
+/// `v` on one line if that is at most `room` chars.
+fn flat_within(v: Value, room: usize) -> str | none {
+    let b = StrBuf::new();
+    // A char is at most four bytes.
+    if !put_flat(b, v, room * 4) { return none; }
+    let s = b.to_str();
+    if s.char_count() <= room { s } else { none }
+}
+
+/// Writes `v` on one line to `b`. False, with `b` cut short, when `b`
+/// would be longer than `max` bytes: a list asks this of each value in
+/// it, so none may be written out only to be measured.
+fn put_flat(b: StrBuf, v: Value, max: usize) -> bool {
     match v {
-        Value::None => "none",
-        Value::Bool(b) => if b { "true" } else { "false" },
-        Value::Int(n) => f"{n}",
-        Value::Float(x) => float_text(x),
-        Value::Char(c) => f"{c:?}",
-        Value::Str(s) => f"{s:?}",
-        Value::List(xs) => "[" + flat_items(xs) + "]",
+        Value::None => b.push_str("none"),
+        Value::Bool(x) => b.push_str(if x { "true" } else { "false" }),
+        Value::Int(n) => b.push_str(f"{n}"),
+        Value::Float(x) => b.push_str(float_text(x)),
+        Value::Char(c) => b.push_str(f"{c:?}"),
+        Value::Str(s) => {
+            if s.len() > max { return false; }
+            b.push_str(f"{s:?}");
+        },
+        Value::List(xs) => {
+            b.push('[');
+            if !put_items(b, xs, max) { return false; }
+            b.push(']');
+        },
         Value::Tuple(xs) => {
-            if xs.len() == 1 { return "(" + flat(xs[0]) + ",)"; }
-            "(" + flat_items(xs) + ")"
+            b.push('(');
+            if !put_items(b, xs, max) { return false; }
+            b.push_str(if xs.len() == 1 { ",)" } else { ")" });
         },
         Value::Dict(d) => {
-            if d.is_empty() { return "{}"; }
-            let parts: List<str> = List::new();
-            for (k, x) in d.iter() { parts.push(flat(k) + ": " + flat(x)); }
-            "{ " + parts.join(", ") + " }"
+            if d.is_empty() {
+                b.push_str("{}");
+            } else {
+                let sep = "{ ";
+                for (k, x) in d.iter() {
+                    b.push_str(sep);
+                    if !put_flat(b, k, max) { return false; }
+                    b.push_str(": ");
+                    if !put_flat(b, x, max) { return false; }
+                    sep = ", ";
+                }
+                b.push_str(" }");
+            }
         },
         Value::Struct { name, fields } => {
-            let head = match name {
-                n: str => n + " ",
-                none => "",
-            };
-            head + flat_fields(fields)
+            if let n: str = name { b.push_str(n + " "); }
+            if !put_fields(b, fields, max) { return false; }
         },
         Value::Variant { path, args, named } => {
+            b.push_str(path);
             if args.is_empty() {
-                if named.is_empty() { return path; }
-                return path + " " + flat_fields(named);
+                if !named.is_empty() {
+                    b.push(' ');
+                    if !put_fields(b, named, max) { return false; }
+                }
+            } else {
+                b.push('(');
+                if !put_items(b, args, max) { return false; }
+                for (k, x) in named.iter() {
+                    b.push_str(", " + k + ": ");
+                    if !put_flat(b, x, max) { return false; }
+                }
+                b.push(')');
             }
-            let parts: List<str> = List::new();
-            for x in args { parts.push(flat(x)); }
-            for (k, x) in named.iter() { parts.push(k + ": " + flat(x)); }
-            path + "(" + parts.join(", ") + ")"
         },
     }
+    b.len() <= max
 }
 
-fn flat_items(xs: List<Value>) -> str {
-    let parts: List<str> = List::new();
-    for x in xs { parts.push(flat(x)); }
-    parts.join(", ")
+fn put_items(b: StrBuf, xs: List<Value>, max: usize) -> bool {
+    let sep = "";
+    for x in xs {
+        b.push_str(sep);
+        if !put_flat(b, x, max) { return false; }
+        sep = ", ";
+    }
+    true
 }
 
-fn flat_fields(fs: Dict<str, Value>) -> str {
-    if fs.is_empty() { return "{}"; }
-    let parts: List<str> = List::new();
-    for (k, x) in fs.iter() { parts.push(k + ": " + flat(x)); }
-    "{ " + parts.join(", ") + " }"
+fn put_fields(b: StrBuf, fs: Dict<str, Value>, max: usize) -> bool {
+    if fs.is_empty() {
+        b.push_str("{}");
+        return true;
+    }
+    let sep = "{ ";
+    for (k, x) in fs.iter() {
+        b.push_str(sep + k + ": ");
+        if !put_flat(b, x, max) { return false; }
+        sep = ", ";
+    }
+    b.push_str(" }");
+    true
 }
 
-/// `v` starting at column `col` of a line indented `indent`, followed by
-/// `tail` more columns (a `,`): one line if it fits in `WIDTH`, else
-/// one item per line.
-pub fn pretty(v: Value, indent: usize, col: usize, tail: usize) -> str {
-    let one = flat(v);
-    if col + one.char_count() + tail <= WIDTH { return one; }
+/// `v` in canonical form, from the start of a line.
+pub fn pretty(v: Value) -> str {
+    let b = StrBuf::new();
+    put(b, v, 0, 0, 0);
+    b.to_str()
+}
+
+/// Writes `v` to `b`, starting at column `col` of a line indented
+/// `indent`, followed by `tail` more columns (a `,`): one line if it fits
+/// in `WIDTH`, else one item per line.
+fn put(b: StrBuf, v: Value, indent: usize, col: usize, tail: usize) {
+    if col + tail <= WIDTH {
+        if let one: str = flat_within(v, WIDTH - col - tail) {
+            b.push_str(one);
+            return;
+        }
+    }
     let inner = indent + 4;
     let pad = " ".repeat(inner);
-    let b = StrBuf::new();
     match v {
         Value::List(xs) => {
             b.push_str("[\n");
-            for x in xs { b.push_str(pad + pretty(x, inner, inner, 1) + ",\n"); }
+            put_lines(b, xs, pad);
             b.push_str(" ".repeat(indent) + "]");
         },
         Value::Tuple(xs) => {
             b.push_str("(\n");
-            for x in xs { b.push_str(pad + pretty(x, inner, inner, 1) + ",\n"); }
+            put_lines(b, xs, pad);
             b.push_str(" ".repeat(indent) + ")");
         },
         Value::Dict(d) => {
             b.push_str("{\n");
             for (k, x) in d.iter() {
                 let key = flat(k) + ": ";
-                b.push_str(pad + key + pretty(x, inner, inner + key.char_count(), 1) + ",\n");
+                b.push_str(pad + key);
+                put(b, x, inner, inner + key.char_count(), 1);
+                b.push_str(",\n");
             }
             b.push_str(" ".repeat(indent) + "}");
         },
         Value::Struct { name, fields } => {
             if let n: str = name { b.push_str(n + " "); }
-            b.push_str(pretty_fields(fields, indent));
+            b.push_str("{\n");
+            put_named(b, fields, pad);
+            b.push_str(" ".repeat(indent) + "}");
         },
         Value::Variant { path, args, named } => {
             b.push_str(path);
-            if args.is_empty() {
-                b.push_str(" " + pretty_fields(named, indent));
-            } else {
-                b.push_str("(\n");
-                for x in args { b.push_str(pad + pretty(x, inner, inner, 1) + ",\n"); }
-                for (k, x) in named.iter() {
-                    b.push_str(pad + k + ": " + pretty(x, inner, inner + k.char_count() + 2, 1) + ",\n");
-                }
-                b.push_str(" ".repeat(indent) + ")");
-            }
+            b.push_str(if args.is_empty() { " {\n" } else { "(\n" });
+            put_lines(b, args, pad);
+            put_named(b, named, pad);
+            b.push_str(" ".repeat(indent) + if args.is_empty() { "}" } else { ")" });
         },
         // A scalar (a long string) stays on its line.
-        _ => b.push_str(one),
+        _ => { _ = put_flat(b, v, usize::MAX); },
     }
-    b.to_str()
 }
 
-fn pretty_fields(fs: Dict<str, Value>, indent: usize) -> str {
-    let inner = indent + 4;
-    let b = StrBuf::new();
-    b.push_str("{\n");
-    for (k, x) in fs.iter() {
-        b.push_str(" ".repeat(inner) + k + ": " + pretty(x, inner, inner + k.char_count() + 2, 1) + ",\n");
+/// Each of `xs` on lines of its own, indented `pad`.
+fn put_lines(b: StrBuf, xs: List<Value>, pad: str) {
+    for x in xs {
+        b.push_str(pad);
+        put(b, x, pad.len(), pad.len(), 1);
+        b.push_str(",\n");
     }
-    b.push_str(" ".repeat(indent) + "}");
-    b.to_str()
+}
+
+/// Each of `fs`, `name: value`, on lines of its own, indented `pad`.
+fn put_named(b: StrBuf, fs: Dict<str, Value>, pad: str) {
+    for (k, x) in fs.iter() {
+        b.push_str(pad + k + ": ");
+        put(b, x, pad.len(), pad.len() + k.char_count() + 2, 1);
+        b.push_str(",\n");
+    }
 }
 
 /// A float that reads back as the same float: the shortest round-trip

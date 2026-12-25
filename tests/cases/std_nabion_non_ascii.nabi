@@ -1,0 +1,46 @@
+// expect-exit: 0
+// expect-stdout:
+// 1:14: bare identifier `é` is not allowed in NABION (strings are quoted, variants are written `Enum::é`)
+// 1:8: expected a value, found `$`
+// 3:3: operator `?` is not allowed in NABION (only `-` before a number)
+// 이름 { 값: "나\n비" }
+// 1:1: number suffixes are not allowed in NABION
+// 1:3: unexpected character ` `
+// 1:2: method calls and field access are not allowed in NABION
+// 1:4: unexpected character `🦋`
+// 1:1: a char literal holds exactly one character
+// 1:2: unknown escape `\é`
+// 1:2: `\x` escapes are ASCII (`\x00`..`\x7F`)
+// 1:2: `\x` escapes are ASCII (`\x00`..`\x7F`)
+// 1:2: malformed `\u{...}` (1-6 hex digits)
+// "é\"🦋"
+// 1:1: unterminated raw string
+// 1:1: unexpected character `﻿`
+
+// Text past ASCII: a column counts chars, a line break may be `\r\n`,
+// and what follows a number, an escape or a `.` may be of any length.
+use std::nabion;
+
+fn main() {
+    for s in [
+        "{ \"나비 🦋\": 1, é: 2 }",
+        "[\"é🦋\", $]",
+        "[\r\n  'é',\r\n  ?]",
+        "// 주석\r/* 🦋 */ 이름 { 값: \"나\\n비\" }",
+        "1é",
+        "[1\u{A0}, 2]",
+        "1.é",
+        "1.5🦋",
+        "'é🦋'",
+        "\"\\é\"",
+        "\"\\xé\"",
+        "\"\\x4é\"",
+        "\"\\u{é}\"",
+        "r#\"é\"🦋\"#",
+        "r#\"é",
+        "\u{FEFF}1",
+    ] {
+        let v = try nabion::parse(s) catch e { println(f"{e}"); continue; };
+        println(v);
+    }
+}

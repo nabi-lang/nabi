@@ -44,7 +44,7 @@ impl Value {
     /// the `f64` range) is thrown, with its path.
     pub fn to_str(self) throws (NabionError) -> str {
         try writable(self);
-        write::pretty(self, 0, 0, 0)
+        write::pretty(self)
     }
 
     /// What kind of value this is, for messages (`integer`, `struct`, ..).
@@ -68,7 +68,7 @@ impl Value {
 /// The canonical text, unchecked: a NaN / infinite float shows as `nan` /
 /// `inf` (`to_str` throws there).
 impl Display for Value {
-    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(write::pretty(self, 0, 0, 0)) }
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(write::pretty(self)) }
 }
 
 impl Debug for Value {
