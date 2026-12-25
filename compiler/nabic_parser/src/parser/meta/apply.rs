@@ -614,17 +614,9 @@ impl Parser<'_> {
         }
         for (def, at) in &users {
             if self.meta_visible(def, *at) {
-                let mut target = self.target(&item, from, *at);
-                if let Some(attr) = &def.field_attr {
-                    if let Some(keys) = &def.attr_keys {
-                        self.check_attr_keys(&item, attr, keys);
-                    }
-                    target.self_keys = item
-                        .attrs()
-                        .iter()
-                        .filter(|a| a.name() == attr)
-                        .flat_map(attr_words)
-                        .collect();
+                let target = self.target(&item, from, *at);
+                if let (Some(attr), Some(keys)) = (&def.field_attr, &def.attr_keys) {
+                    self.check_attr_keys(&item, attr, keys, &def.body);
                 }
                 out.extend(self.run_meta(def, &target, &item));
             }
@@ -653,24 +645,34 @@ impl Parser<'_> {
     }
 
     /// Report every `#[attr(..)]` on `item`, its variants and fields that
-    /// lists something other than one of `keys`.
-    pub(crate) fn check_attr_keys(&mut self, item: &Item, attr: &str, keys: &[String]) {
-        fn named(fs: &[nabic_ast::NamedField]) -> impl Iterator<Item = &Attribute> {
-            fs.iter().flat_map(|f| f.attrs.iter())
+    /// lists something other than one of `keys`, or a key the template
+    /// `body` reads only elsewhere.
+    pub(crate) fn check_attr_keys(
+        &mut self,
+        item: &Item,
+        attr: &str,
+        keys: &[String],
+        body: &[Token],
+    ) {
+        const PLACES: [&str; 3] = ["a type", "a variant", "a field"];
+        fn named(fs: &[nabic_ast::NamedField]) -> impl Iterator<Item = (usize, &Attribute)> {
+            fs.iter().flat_map(|f| f.attrs.iter().map(|a| (2, a)))
         }
         // Grows by the fields' and variants' attributes below.
         #[allow(clippy::needless_collect)]
-        let mut attrs: Vec<&Attribute> = item.attrs().iter().collect();
+        let mut attrs: Vec<(usize, &Attribute)> = item.attrs().iter().map(|a| (0, a)).collect();
         match item {
             Item::Struct(s) => match &s.kind {
                 StructKind::Named(fs) => attrs.extend(named(fs)),
-                StructKind::Tuple(fs) => attrs.extend(fs.iter().flat_map(|f| f.attrs.iter())),
+                StructKind::Tuple(fs) => {
+                    attrs.extend(fs.iter().flat_map(|f| f.attrs.iter().map(|a| (2, a))));
+                }
                 StructKind::Unit => {}
             },
             Item::Union(u) => attrs.extend(named(&u.fields)),
             Item::Enum(e) => {
                 for v in &e.variants {
-                    attrs.extend(v.attrs.iter());
+                    attrs.extend(v.attrs.iter().map(|a| (1, a)));
                     if let EnumVariantKind::Named(fs) = &v.kind {
                         attrs.extend(named(fs));
                     }
@@ -678,17 +680,37 @@ impl Parser<'_> {
             }
             _ => {}
         }
-        let valid = keys
-            .iter()
-            .map(|k| format!("`{k}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        for a in attrs.into_iter().filter(|a| a.name() == attr) {
+        // A key the template reads nowhere (it may pass the attribute on)
+        // goes anywhere.
+        let goes = |k: &str, at: usize| {
+            let places = key_places(body, k);
+            places[at] || !places.contains(&true)
+        };
+        let valid = |at: usize| {
+            keys.iter()
+                .filter(|k| goes(k, at))
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        for (at, a) in attrs.into_iter().filter(|(_, a)| a.name() == attr) {
             let bad: Vec<String> = match &a.body {
                 AttrBody::Args(args) if !args.is_empty() => args
                     .iter()
                     .filter_map(|x| match x {
-                        AttrArg::Word(w) | AttrArg::KeyValue(w, _) if keys.contains(w) => None,
+                        AttrArg::Word(w) | AttrArg::KeyValue(w, _) if keys.contains(w) => {
+                            if goes(w, at) {
+                                return None;
+                            }
+                            let places = key_places(body, w);
+                            let on: Vec<&str> =
+                                (0..3).filter(|p| places[*p]).map(|p| PLACES[p]).collect();
+                            Some(format!(
+                                "`{w}` is for {}, not {}",
+                                on.join(" or "),
+                                PLACES[at]
+                            ))
+                        }
                         AttrArg::Word(w) | AttrArg::KeyValue(w, _) => {
                             Some(format!("unknown key `{w}`"))
                         }
@@ -698,10 +720,16 @@ impl Parser<'_> {
                 _ => vec!["it needs a key".to_owned()],
             };
             for why in bad {
+                let valid = valid(at);
+                let hint = if valid.is_empty() {
+                    format!("{} takes none", PLACES[at])
+                } else {
+                    format!("write one of {valid}")
+                };
                 self.diagnostics.push(meta_err(
                     Code::INVALID_ATTRIBUTE,
                     a.span,
-                    format!("`#[{attr}(..)]`: {why}; write one of {valid}"),
+                    format!("`#[{attr}(..)]`: {why}; {hint}"),
                 ));
             }
         }
@@ -710,6 +738,16 @@ impl Parser<'_> {
     /// The item parsed from `self.tokens[from..self.pos]` as a target.
     pub(crate) fn target(&self, item: &Item, from: usize, at: Span) -> Target {
         let toks = &self.tokens[from..self.pos];
+        // The attributes themselves, by where they are.
+        let args_of = |attrs: &[Attribute]| -> Vec<(String, Vec<Token>)> {
+            attrs
+                .iter()
+                .filter_map(|a| {
+                    let k = find_span(toks, 0, a.span)?;
+                    Some((a.name().to_owned(), attr_arg_tokens(toks, k)))
+                })
+                .collect()
+        };
         let mut cursor = 0;
         let mut field =
             |name: String, vis: Visibility, attrs: &[Attribute], span: Span, named: bool| {
@@ -829,6 +867,7 @@ impl Parser<'_> {
                             name: v.name.clone(),
                             shape,
                             fields,
+                            attrs: args_of(&v.attrs),
                         }
                     })
                     .collect();
@@ -854,7 +893,7 @@ impl Parser<'_> {
             variants,
             item: toks.to_vec(),
             attr_args: Vec::new(),
-            self_keys: Vec::new(),
+            attrs: args_of(item.attrs()),
             at,
         }
     }

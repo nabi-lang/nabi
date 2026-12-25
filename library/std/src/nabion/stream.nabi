@@ -71,7 +71,8 @@ struct Level {
 ///
 /// Errors have their `line:col` and path in the whole document. After one
 /// from a value that is NABION but not a `T`, reading goes on with the
-/// next item.
+/// next item; after one from the stream (`NabionError::io_kind`) the call
+/// that failed may be made again.
 pub struct Reader<R> {
     r: R;
     /// One: shared with the views of the reader (`items`).
@@ -590,8 +591,8 @@ impl Place {
         self.due = true;
     }
 
-    /// Panics in a value that `skip_async` was in when its future was
-    /// dropped: only `skip` can go on there.
+    /// Panics in a value that a failed `skip` got part of the way through:
+    /// only `skip` can go on there.
     fn untouched(self) {
         if self.passing is usize { panic("Reader: the value is partly skipped; `skip` it"); }
     }

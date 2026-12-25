@@ -1,0 +1,113 @@
+// expect-exit: 0
+// expect-stdout:
+// Service { type: "web", maxRetries: 5, addr: "a", note: none, level: Lvl::debug }
+// Config { kind: "web", max_retries: 5, addr: "a", proxy: none, note: none, cache: [], limit: 7, parent: none, level: Debug }
+// Service {
+//     type: "web",
+//     maxRetries: 5,
+//     addr: "a",
+//     proxy: "p",
+//     note: none,
+//     level: Lvl::Range { from: 1 },
+// }
+// Config { kind: "x", max_retries: 1, addr: "b", proxy: none, note: none, cache: [], limit: 7, parent: none, level: Debug }
+// Config { kind: "x", max_retries: 3, addr: "b", proxy: none, note: none, cache: [], limit: 7, parent: none, level: Other(4) }
+// Config { kind: "x", max_retries: 3, addr: "b", proxy: none, note: none, cache: [], limit: 7, parent: none, level: Range { lo: 4, hi: none, seen: false } }
+// Config { kind: "x", max_retries: 3, addr: "b", proxy: none, note: none, cache: [], limit: 7, parent: none, level: Range { lo: 4, hi: 5, seen: false } }
+// 1:1: expected Service, found `Config { .. }` []
+// 1:3: unknown field `kind` in Service [.kind]
+// 1:32: expected a Lvl variant, found `Level::debug` [.level]
+// 1:32: `Lvl::Debug` is not a variant of Lvl [.level]
+// 1:44: unknown field `limit` in Service [.limit]
+// 1:25: field `addr` of Service is given twice [.address]
+// 1:23: expected i32, found string [.retries]
+// 1:1: missing field `addr` in Service []
+// 1:46: field `from` of Lvl::Range is given twice [.level.from]
+// Pt(1, 2)
+// Point(3, 4)
+// at .content-type: `content-type` is not a field's name
+// `a b::c` is not a type's or variant's name
+
+// `#[nabion(..)]` on a type, its variants and its fields.
+use std::nabion;
+use std::nabion::Value;
+
+#[derive(Nabion, Debug)]
+#[nabion(rename = "Service", deny_unknown_fields)]
+struct Config {
+    #[nabion(rename = "type")]
+    kind: str;
+    #[nabion(rename = "maxRetries", alias = "retries")]
+    max_retries: i32 = 3;
+    #[nabion(alias = "address")]
+    addr: str;
+    #[nabion(omit_none)]
+    proxy: str | none;
+    note: str | none;
+    #[nabion(skip)]
+    cache: List<i32>;
+    #[nabion(skip)]
+    limit: i32 = 7;
+    #[nabion(skip)]
+    parent: str | none;
+    level: Level;
+}
+
+#[derive(Nabion, Debug)]
+#[nabion(rename = "Lvl")]
+enum Level {
+    #[nabion(rename = "debug", alias = "Trace")]
+    Debug,
+    #[nabion(alias = "Custom")]
+    Other(i32),
+    Range {
+        #[nabion(rename = "from", alias = "low")]
+        lo: i32;
+        #[nabion(omit_none)]
+        hi: i32 | none;
+        #[nabion(skip)]
+        seen: bool;
+    },
+}
+
+#[derive(Nabion, Debug)]
+#[nabion(rename = "Pt")]
+struct Point(i32, i32);
+
+#[derive(Nabion)]
+struct Bad { #[nabion(rename = "content-type")] t: i32; }
+
+fn read(s: str) {
+    let c = try nabion::from_str::<Config>(s) catch e { println(f"{e} [{e.path()}]"); return; };
+    println(f"{c:?}");
+}
+
+fn main() {
+    let c = Config { kind: "web", max_retries: 5, addr: "a", proxy: none, note: none, cache: [1, 2].to_list(), limit: 9, parent: "p", level: Level::Debug };
+    let s = try! nabion::to_str(c);
+    println(s);
+    read(s);
+    c.proxy = "p";
+    c.level = Level::Range { lo: 1, hi: none, seen: true };
+    println(try! nabion::to_str(c));
+
+    read("Service { type: \"x\", retries: 1, address: \"b\", level: Lvl::Trace }");
+    read("{ type: \"x\", addr: \"b\", level: Lvl::Custom(4) }");
+    read("{ type: \"x\", addr: \"b\", level: Lvl::Range { low: 4 } }");
+    read("{ type: \"x\", addr: \"b\", level: Lvl::Range(4, 5) }");
+    // The name in Nabi is no name of the format's.
+    read("Config { type: \"x\", addr: \"b\", level: Lvl::debug }");
+    read("{ kind: \"x\", addr: \"b\", level: Lvl::debug }");
+    read("{ type: \"x\", addr: \"b\", level: Level::debug }");
+    read("{ type: \"x\", addr: \"b\", level: Lvl::Debug }");
+    read("{ type: \"x\", addr: \"b\", level: Lvl::debug, limit: 3 }");
+    read("{ type: \"x\", addr: \"b\", address: \"c\", level: Lvl::debug }");
+    read("{ type: \"x\", retries: \"many\", addr: \"b\", level: Lvl::debug }");
+    read("{ type: \"x\", level: Lvl::debug }");
+    read("{ type: \"x\", addr: \"b\", level: Lvl::Range(4, from: 5) }");
+
+    println(try! nabion::to_str(Point(1, 2)));
+    println(f"{try! nabion::from_str::<Point>("Pt(3, 4)"):?}");
+    println(try nabion::to_str(Bad { t: 1 }) catch e { f"{e}" });
+    println(try Value::Variant { path: "a b::c", args: List::new(), named: Dict::new() }.to_str() catch e { f"{e}" });
+}

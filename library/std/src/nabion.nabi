@@ -332,6 +332,8 @@ pub(pkg) struct Fields {
     args: List<Value>;
     named: Dict<str, Value>;
     names: List<str>;
+    /// `#[nabion(alias = ..)]`: other names, each with the name it is for.
+    aliases: List<(str, str)>;
     ctx: str;
 }
 
@@ -339,7 +341,7 @@ impl Fields {
     /// `v` as the fields of struct `name` (`Name { .. }`, `{ .. }`,
     /// `m::Name { .. }`, or `{}`); a field not in `names` is skipped, or
     /// an error when `deny` (`#[nabion(deny_unknown_fields)]`).
-    pub(pkg) const fn of_struct(v: Value, name: str, names: List<str>, deny: bool) throws (NabionError) -> Fields {
+    pub(pkg) const fn of_struct(v: Value, name: str, names: List<str>, aliases: List<(str, str)>, deny: bool) throws (NabionError) -> Fields {
         let given: Dict<str, Value> = match v {
             Value::Struct { name: n, fields } => {
                 if let w: str = n {
@@ -359,31 +361,49 @@ impl Fields {
             },
             _ => throw NabionError::new(f"expected {name}, found {v.kind_name()}"),
         };
-        try Fields::make(List::new(), given, name, names, deny)
+        try Fields::make(List::new(), given, name, names, aliases, deny)
     }
 
     /// A named variant's values: positional ones fill the fields in
     /// order, then the named ones (`E::V(1, b: 2)`, `E::V { a: 1, b: 2 }`).
-    pub(pkg) const fn of_variant(args: List<Value>, named: Dict<str, Value>, ctx: str, names: List<str>, deny: bool) throws (NabionError) -> Fields {
-        try Fields::make(args, named, ctx, names, deny)
+    pub(pkg) const fn of_variant(args: List<Value>, named: Dict<str, Value>, ctx: str, names: List<str>, aliases: List<(str, str)>, deny: bool) throws (NabionError) -> Fields {
+        try Fields::make(args, named, ctx, names, aliases, deny)
     }
 
-    const fn make(args: List<Value>, named: Dict<str, Value>, ctx: str, names: List<str>, deny: bool) throws (NabionError) -> Fields {
+    const fn make(args: List<Value>, named: Dict<str, Value>, ctx: str, names: List<str>, aliases: List<(str, str)>, deny: bool) throws (NabionError) -> Fields {
         if args.len() > names.len() {
             throw NabionError::new(f"{ctx} takes {names.len()} values, found {args.len()}").within(f"[{names.len()}]");
         }
-        let f = Fields { args: args, named: named, names: names, ctx: ctx };
-        if !deny && args.is_empty() { return f; }
+        let f = Fields { args: args, named: named, names: names, aliases: aliases, ctx: ctx };
+        if !deny && args.is_empty() && aliases.is_empty() { return f; }
         for (k, _) in named.iter() {
-            if !names.contains(k) {
+            let name = f.known_as(k) ?? {
                 if !deny { continue; }
                 throw NabionError::new(f"unknown field `{k}` in {ctx}").within("." + k).at_key();
-            }
-            if f.arg(k) is usize {
-                throw NabionError::new(f"field `{k}` of {ctx} is given twice").within("." + k).at_key();
+            };
+            if f.arg(name) is usize || (f.given(name) ?? k) != k {
+                throw NabionError::new(f"field `{name}` of {ctx} is given twice").within("." + k).at_key();
             }
         }
         f
+    }
+
+    /// The field that `k` in the text names.
+    const fn known_as(self, k: str) -> str | none {
+        if self.names.contains(k) { return k; }
+        for (alias, name) in self.aliases {
+            if alias == k { return name; }
+        }
+        none
+    }
+
+    /// The name field `name` is given by, if by name.
+    const fn given(self, name: str) -> str | none {
+        if self.named.contains_key(name) { return name; }
+        for (alias, n) in self.aliases {
+            if n == name && self.named.contains_key(alias) { return alias; }
+        }
+        none
     }
 
     /// The position field `name` is given at, if by position.
@@ -395,17 +415,32 @@ impl Fields {
     }
 
     /// `true` when field `name` is present.
-    pub(pkg) const fn has(self, name: str) -> bool { self.named.contains_key(name) || self.arg(name) is usize }
+    pub(pkg) const fn has(self, name: str) -> bool { self.given(name) is str || self.arg(name) is usize }
 
     /// Field `name` as a `T`: its value, or `T::from_missing()` when absent.
     pub(pkg) const fn get<T: FromNabion>(self, name: str) throws (NabionError) -> T {
         if let v: Value = self.named.get(name) {
             return try T::from_nabion(v) catch e { throw e.within("." + name); };
         }
+        if let k: str = self.given(name) {
+            return try T::from_nabion(self.named[k]) catch e { throw e.within("." + k); };
+        }
         if let i: usize = self.arg(name) { return try from_value_at::<T>(self.args[i], f"[{i}]"); }
         try T::from_missing() catch _ { throw NabionError::new(f"missing field `{name}` in {self.ctx}"); }
     }
 }
+
+/// Field `name` of a value being written: left out if `omit_none` and it
+/// is `none`.
+pub(pkg) const fn put_field(fs: Dict<str, Value>, name: str, v: Value, omit_none: bool) {
+    if omit_none {
+        if let Value::None = v { return; }
+    }
+    fs.insert(name, v);
+}
+
+/// What a `#[nabion(skip)]` field without a default of its own is.
+pub(pkg) fn left_out<T: Default>() -> T { T::default() }
 
 /// `v` as the values of tuple struct `name` (`Name(a, b)`), `n` of them.
 pub(pkg) const fn struct_args(v: Value, name: str, n: usize) throws (NabionError) -> List<Value> {
@@ -462,17 +497,28 @@ pub(pkg) const fn unknown_variant(v: str, ctx: str) -> NabionError {
 /// `Name { f: v }`, tuple -> `Name(a, b)`, unit -> `Name {}`) or an enum
 /// (`E::V`, `E::V(a)`, `E::V { f: v }`). A missing field takes its
 /// default (`f: T = expr`), else `none` for `T | none`, else is an error.
-/// A field the type does not have is skipped, so a format can grow;
-/// `#[nabion(deny_unknown_fields)]` on the type makes it an error.
-#[impl_derive_attribute(Nabion, nabion(deny_unknown_fields))]
+/// A field the type does not have is skipped, so a format can grow.
+///
+/// `#[nabion(..)]` takes, separated by commas:
+///
+/// | On                      | Key                   | Meaning |
+/// |-------------------------|-----------------------|---------|
+/// | type, variant, field    | `rename = "x"`        | written as `x`, and read as `x` only |
+/// | variant, field          | `alias = "x"`         | read as `x` too |
+/// | field                   | `skip`                | not written nor read: it is always its default, or its type's (`Default`) |
+/// | field                   | `omit_none`           | left out of the text when it is `none` |
+/// | type                    | `deny_unknown_fields` | a field the type does not have is an error |
+#[impl_derive_attribute(Nabion, nabion(alias, deny_unknown_fields, omit_none, rename, skip))]
 pub @derive {
     @where_all(std::nabion::ToNabion)
     impl std::nabion::ToNabion for @Self {
         fn to_nabion(self) -> std::nabion::Value {
+            let me: str = @apply_if(@Self.has_derive_key(rename)) { @Self.derive_key(rename) }
+            @apply_if(!@Self.has_derive_key(rename)) { @Self.as_str() };
             @if_struct {
                 @apply_if(@Self.is_tuple) {
                     return std::nabion::Value::Variant {
-                        path: @Self.as_str(),
+                        path: me,
                         args: [@for_fields { std::nabion::to_value::<@field.type>(self.@field), }],
                         named: Dict::new(),
                     };
@@ -480,9 +526,14 @@ pub @derive {
                 @apply_if(!@Self.is_tuple) {
                     let fs: Dict<str, std::nabion::Value> = Dict::new();
                     @for_fields {
-                        _ = fs.insert(@field.name.as_str(), std::nabion::to_value::<@field.type>(self.@field));
+                        @apply_if(!@has_derive_attr(nabion, skip)) {
+                            std::nabion::put_field(
+                                fs, @apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() },
+                                std::nabion::to_value::<@field.type>(self.@field), @has_derive_attr(nabion, omit_none));
+                        }
                     }
-                    return std::nabion::Value::Struct { name: @Self.as_str(), fields: fs };
+                    return std::nabion::Value::Struct { name: me, fields: fs };
                 }
             }
             @if_enum {
@@ -498,14 +549,18 @@ pub @derive {
                             }
                             @apply_if(@variant.is_named) {
                                 @for_variant_fields {
-                                    _ = named.insert(@field.name.as_str(), std::nabion::to_value::<@field.type>(@field));
+                                    @apply_if(@has_derive_attr(nabion, skip)) { _ = @field; }
+                                    @apply_if(!@has_derive_attr(nabion, skip)) {
+                                        std::nabion::put_field(
+                                            named, @apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                            @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() },
+                                            std::nabion::to_value::<@field.type>(@field), @has_derive_attr(nabion, omit_none));
+                                    }
                                 }
                             }
-                            std::nabion::Value::Variant {
-                                path: @Self.as_str() + "::" + @variant.name.as_str(),
-                                args: args,
-                                named: named,
-                            }
+                            let name: str = @apply_if(@variant.has_derive_key(rename)) { @variant.derive_key(rename) }
+                            @apply_if(!@variant.has_derive_key(rename)) { @variant.name.as_str() };
+                            std::nabion::Value::Variant { path: me + "::" + name, args: args, named: named }
                         },
                     }
                 };
@@ -516,16 +571,25 @@ pub @derive {
     @where_all(std::nabion::FromNabion)
     impl std::nabion::FromNabion for @Self {
         fn from_nabion(v: std::nabion::Value) throws (std::nabion::NabionError) -> Self {
+            let me: str = @apply_if(@Self.has_derive_key(rename)) { @Self.derive_key(rename) }
+            @apply_if(!@Self.has_derive_key(rename)) { @Self.as_str() };
             @if_struct {
                 @apply_if(@Self.is_tuple) {
-                    let args = try std::nabion::struct_args(v, @Self.as_str(), [@for_fields { 0, }].len());
+                    let args = try std::nabion::struct_args(v, me, @Self.field_count);
                     return @Self(@for_fields {
                         try std::nabion::from_value_at::<@field.type>(args[@field.name], "[" + @field.name.as_str() + "]"),
                     });
                 }
                 @apply_if(!@Self.is_tuple) {
                     let fs = try std::nabion::Fields::of_struct(
-                        v, @Self.as_str(), [@for_fields { @field.name.as_str(), }],
+                        v, me, [@for_fields { @apply_if(!@has_derive_attr(nabion, skip)) {
+                            @apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                            @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() },
+                        } }],
+                        [@for_fields { @apply_if(@has_derive_attr(nabion, alias)) {
+                            (@derive_attr(nabion, alias), @apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() }),
+                        } }],
                         @Self.has_derive_key(deny_unknown_fields));
                     @apply_if(@Self.is_unit) {
                         return @Self;
@@ -533,15 +597,22 @@ pub @derive {
                     @apply_if(@Self.is_named) {
                         return @Self {
                             @for_fields {
-                                @apply_if(@field.has_default) {
-                                    @field: if fs.has(@field.name.as_str()) {
-                                        try fs.get::<@field.type>(@field.name.as_str())
-                                    } else {
-                                        @field.default
-                                    },
+                                @apply_if(@has_derive_attr(nabion, skip) && @field.has_default) { @field: @field.default, }
+                                @apply_if(@has_derive_attr(nabion, skip) && !@field.has_default) {
+                                    @field: std::nabion::left_out::<@field.type>(),
                                 }
-                                @apply_if(!@field.has_default) {
-                                    @field: try fs.get::<@field.type>(@field.name.as_str()),
+                                @apply_if(!@has_derive_attr(nabion, skip) && @field.has_default) {
+                                    @field: if fs.has(@apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                        @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() }) {
+                                            try fs.get::<@field.type>(@apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                                @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() })
+                                        } else {
+                                            @field.default
+                                        },
+                                }
+                                @apply_if(!@has_derive_attr(nabion, skip) && !@field.has_default) {
+                                    @field: try fs.get::<@field.type>(@apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                        @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() }),
                                 }
                             }
                         };
@@ -549,34 +620,52 @@ pub @derive {
                 }
             }
             @if_enum {
-                let (name, args, named) = try std::nabion::variant_of(v, @Self.as_str());
+                let (name, args, named) = try std::nabion::variant_of(v, me);
                 @for_variants {
-                    if name == @variant.name.as_str() {
+                    @apply_if(@variant.has_derive_key(alias)) {
+                        if name == @variant.derive_key(alias) {
+                            name = @apply_if(@variant.has_derive_key(rename)) { @variant.derive_key(rename) }
+                            @apply_if(!@variant.has_derive_key(rename)) { @variant.name.as_str() };
+                        }
+                    }
+                    if name == @apply_if(@variant.has_derive_key(rename)) { @variant.derive_key(rename) }
+                    @apply_if(!@variant.has_derive_key(rename)) { @variant.name.as_str() } {
                         @apply_if(@variant.is_unit) {
-                            _ = try std::nabion::variant_args(args, named, @Self.as_str() + "::" + name, 0);
+                            _ = try std::nabion::variant_args(args, named, me + "::" + name, 0);
                             return @Self.name::@variant.name;
                         }
                         @apply_if(@variant.is_tuple) {
                             let xs = try std::nabion::variant_args(
-                                args, named, @Self.as_str() + "::" + name, [@for_variant_fields { 0, }].len());
+                                args, named, me + "::" + name, [@for_variant_fields { 0, }].len());
                             return @Self.name::@variant.name(@for_variant_fields {
                                 try std::nabion::from_value_at::<@field.type>(xs[@field.name], "[" + @field.name.as_str() + "]"),
                             });
                         }
                         @apply_if(@variant.is_named) {
                             let fs = try std::nabion::Fields::of_variant(
-                                args, named, @Self.as_str() + "::" + name,
-                                [@for_variant_fields { @field.name.as_str(), }],
+                                args, named, me + "::" + name,
+                                [@for_variant_fields { @apply_if(!@has_derive_attr(nabion, skip)) {
+                                    @apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                    @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() },
+                                } }],
+                                [@for_variant_fields { @apply_if(@has_derive_attr(nabion, alias)) {
+                                    (@derive_attr(nabion, alias), @apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                        @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() }),
+                                } }],
                                 @Self.has_derive_key(deny_unknown_fields));
                             return @Self.name::@variant.name {
                                 @for_variant_fields {
-                                    @field.name: try fs.get::<@field.type>(@field.name.as_str()),
+                                    @apply_if(@has_derive_attr(nabion, skip)) { @field.name: std::nabion::left_out::<@field.type>(), }
+                                    @apply_if(!@has_derive_attr(nabion, skip)) {
+                                        @field.name: try fs.get::<@field.type>(@apply_if(@has_derive_attr(nabion, rename)) { @derive_attr(nabion, rename) }
+                                            @apply_if(!@has_derive_attr(nabion, rename)) { @field.name.as_str() }),
+                                    }
                                 }
                             };
                         }
                     }
                 }
-                throw std::nabion::unknown_variant(name, @Self.as_str());
+                throw std::nabion::unknown_variant(name, me);
             }
         }
     }

@@ -1,6 +1,6 @@
 // std::nabion::write - the canonical text of a `Value`.
 
-use std::nabion::read::MAX_DEPTH;
+use std::nabion::read::{MAX_DEPTH, is_name};
 use std::nabion::{NabionError, Value};
 
 const WIDTH: usize = 100;
@@ -206,8 +206,9 @@ fn float_text(x: float) -> str {
 }
 
 /// Throw at the first part of `v`, `depth` levels deep in a document, that
-/// would not read back: a float with no NABION form, or a value nested
-/// deeper than the reader goes.
+/// would not read back: a float with no NABION form, a name that is none
+/// (`#[nabion(rename = "a b")]`), or a value nested deeper than the reader
+/// goes.
 pub fn check(v: Value, depth: usize = 0) throws (NabionError) {
     if depth >= MAX_DEPTH { throw NabionError::new(f"nesting too deep (limit {MAX_DEPTH})"); }
     match v {
@@ -225,13 +226,21 @@ pub fn check(v: Value, depth: usize = 0) throws (NabionError) {
                 try check(x, depth + 1) catch e { throw e.within("[" + flat(k) + "]"); };
             }
         },
-        Value::Struct { name, fields } => try check_fields(fields, depth + 1),
+        Value::Struct { name, fields } => {
+            if let n: str = name { try check_path(n); }
+            try check_fields(fields, depth + 1);
+        },
         Value::Variant { path, args, named } => {
+            try check_path(path);
             try check_all(args, depth + 1);
             try check_fields(named, depth + 1);
         },
         _ => {},
     }
+}
+
+fn check_path(path: str) throws (NabionError) {
+    if !path.split("::").all(|s| is_name(s)) { throw NabionError::new(f"`{path}` is not a type's or variant's name"); }
 }
 
 fn check_all(xs: List<Value>, depth: usize) throws (NabionError) {
@@ -244,6 +253,7 @@ fn check_all(xs: List<Value>, depth: usize) throws (NabionError) {
 
 fn check_fields(fs: Dict<str, Value>, depth: usize) throws (NabionError) {
     for (k, x) in fs.iter() {
+        if !is_name(k) { throw NabionError::new(f"`{k}` is not a field's name").within("." + k); }
         try check(x, depth) catch e { throw e.within("." + k); };
     }
 }
