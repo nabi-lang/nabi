@@ -1,0 +1,168 @@
+// expect-exit: 0
+// expect-stdout:
+// Struct("Table")
+// 3
+// Row { id: 1, name: "한]" }
+// Row { id: 2, name: "🦋" }
+//  "a"=1 true=2 (3, 'c')=3
+// Variant("Shape::Rect") 1 2
+// Struct("Table")
+// 3
+// Row { id: 1, name: "한]" }
+// Row { id: 2, name: "🦋" }
+//  "a"=1 true=2 (3, 'c')=3
+// Variant("Shape::Rect") 1 2
+// Struct("Table")
+// 3
+// Row { id: 1, name: "한]" }
+// Row { id: 2, name: "🦋" }
+//  "a"=1 true=2 (3, 'c')=3
+// Variant("Shape::Rect") 1 2
+// 1 2 1:8: expected a value, found `$` none
+// 1 2 1:6: unexpected end of input, expected `,` or `]` none
+// 1 1:5: expected i32, found string none
+// 1 1:6: cannot read the document: gone TimedOut
+// true
+// 4498500
+// Row { id: 7, name: "x" }
+// Row { id: 7, name: "x" }
+
+// `nabion::Reader` and `Writer` over async streams: the same steps as
+// over blocking ones, waiting where those block.
+use core::io::{AsyncRead, Cursor, IoError, IoErrorKind};
+use core::task;
+use std::fs;
+use std::nabion;
+use std::nabion::{NabionError, Reader, Value, Writer};
+
+#[derive(Nabion, Debug, PartialEq)]
+struct Row { id: i32; name: str; }
+
+/// `s`, `n` bytes at a time, each after a turn of the other tasks.
+struct Slow { s: List<u8>; at: List<usize>; n: usize; end: IoErrorKind | none; }
+
+impl AsyncRead for Slow {
+    async fn read_async(ref self, buf: SliceMut<u8>) throws (IoError) -> usize {
+        await task::yield_now();
+        let at = self.at[0];
+        let k = self.n.min(buf.len()).min(self.s.len() - at);
+        if k == 0 {
+            if let e: IoErrorKind = self.end { throw IoError::new(e, "gone"); }
+        }
+        buf[:k].copy_from_slice(self.s[at:at + k]);
+        self.at[0] = at + k;
+        k
+    }
+}
+
+fn slow(s: str, n: usize = 1) -> Reader<Slow> {
+    Reader::new(Slow { s: s.as_bytes().to_list(), at: [0].to_list(), n: n, end: none })
+}
+
+const DOC: str = "Table {
+    version: 3,
+    junk: [1, { \"]\": '}' }, /* ] */ r#\"\"]\"#, a::B(c: 1)],
+    rows: [Row { id: 1, name: \"한]\" }, Row { id: 2, name: \"🦋\" },],
+    by: { \"a\": 1, true: 2, (3, 'c'): 3 },
+    shape: Shape::Rect(1, 2, h: 3),
+}
+";
+
+async fn groups(n: usize) throws {
+    let r = slow(DOC, n);
+    println(f"{try await r.enter_async():?}");
+    while let name: str = try await r.field_async() {
+        match name {
+            "version" => println(try await r.read_async::<i32>()),
+            "rows" => {
+                try for await row in r.items_async::<Row>() { println(f"{row:?}"); }
+            },
+            "by" => {
+                _ = try await r.enter_async();
+                while let k: Value = try await r.key_async::<Value>() { print(f" {k}={try await r.read_async::<i32>()}"); }
+                println("");
+                try await r.leave_async();
+            },
+            "shape" => {
+                print(f"{try await r.enter_async():?}");
+                while try await r.more_async() { print(f" {try await r.read_async::<i32>()}"); }
+                println("");
+                try await r.leave_async();
+            },
+            _ => try await r.skip_async(),
+        }
+    }
+    try await r.leave_async();
+    try await r.finish_async();
+}
+
+async fn errors() {
+    let gone: IoErrorKind | none = IoErrorKind::TimedOut;
+    for (s, cut) in [("[1, 2, $]", false), ("[1, 2", false), ("[1, \"x\", 3]", false), ("[1, 2", true)] {
+        let end = if cut { gone } else { none };
+        let r = Reader::new(Slow { s: s.as_bytes().to_list(), at: [0].to_list(), n: 1, end: end });
+        try {
+            try for await x in r.items_async::<i32>() { print(f"{x} "); }
+        } catch e: NabionError { println(f"{e} {e.io_kind():?}"); };
+    }
+}
+
+async fn tagged(order: StrBuf, tag: str) {
+    let r = slow("[1, 2, 3]");
+    try {
+        try for await _ in r.items_async::<i32>() { order.push_str(tag); }
+    } catch e { println(f"{e}"); };
+}
+
+/// Two documents at once: neither waits for the other's end.
+async fn together() {
+    let order = StrBuf::new();
+    let a = task::spawn_local(tagged(order, "a"));
+    let b = task::spawn_local(tagged(order, "b"));
+    await a;
+    await b;
+    println(order.len() == 6 && order.to_str() != "aaabbb");
+}
+
+async fn files() throws {
+    let path = f"{std::env::temp_dir()}/nabion-async-{std::process::id()}.nabion";
+    using w = Writer::new(try await fs::create_async(path)) {
+        try w.structure("Table");
+        try w.field("rows");
+        try w.list();
+        for i in 0..3000 { try await w.write_async(Row { id: i, name: f"{i} 나비 🦋" }); }
+        try await w.end_async();
+        try await w.end_async();
+        try await w.finish_async();
+    }
+    let sum = 0;
+    using r = Reader::new(try await fs::open_async(path)) {
+        _ = try await r.enter_async();
+        _ = try await r.field_async();
+        try for await row in r.items_async::<Row>() {
+            assert(row.name == f"{row.id} 나비 🦋", row.name);
+            sum += row.id;
+        }
+        try await r.leave_async();
+        try await r.finish_async();
+    }
+    println(sum);
+    using r = Reader::new(try await fs::open_async(path)) {
+        try await r.skip_async();
+        try await r.finish_async();
+    }
+    try fs::remove_file(path);
+
+    let c = Cursor::new(List::<u8>::new());
+    try await nabion::to_writer_async(c, Row { id: 7, name: "x" });
+    let text = try str::from_utf8(c.into_inner());
+    println(text);
+    println(f"{try await nabion::from_reader_async::<Row, Cursor<str>>(Cursor::new(text)):?}");
+}
+
+fn main() throws {
+    for n in [1, 5, 1000] { try task::try_block_on(groups(n)); }
+    task::block_on(errors());
+    task::block_on(together());
+    try task::try_block_on(files());
+}

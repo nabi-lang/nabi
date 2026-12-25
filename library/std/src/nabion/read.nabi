@@ -75,7 +75,8 @@ const fn fail(s: str, at: usize, msg: str) -> NabionError {
 
 /// Whether a name may start with `c`.
 pub const fn is_ident_start(c: char) -> bool { c == '_' || c.is_alphabetic() }
-const fn is_ident_continue(c: char) -> bool { c == '_' || c.is_alphanumeric() }
+/// Whether a name may go on with `c`.
+pub const fn is_ident_continue(c: char) -> bool { c == '_' || c.is_alphanumeric() }
 
 /// Byte `i` of `s`, 0 past its end.
 pub const fn byte(s: str, i: usize) -> u8 {

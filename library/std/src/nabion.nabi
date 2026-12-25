@@ -19,9 +19,9 @@ mod stream;
 mod write;
 
 pub use std::nabion::reflect::{from_value_any, to_value_any};
-pub use std::nabion::stream::{Group, Items, Reader, Writer};
+pub use std::nabion::stream::{Group, Items, ItemsStream, Reader, Writer};
 
-use core::io::{IoErrorKind, Read, Write};
+use core::io::{AsyncRead, AsyncWrite, IoError, IoErrorKind, Read, Write};
 
 /// A NABION value. `{ k: v }` with identifier keys is a `Struct` without
 /// a name; `{ "k": v }` (any value keys) and `{}` are a `Dict`. A path
@@ -268,12 +268,18 @@ pub fn from_str<T: FromNabion>(s: str) throws (NabionError) -> T {
 /// `try nabion::from_reader::<Config, _>(ref f)`. The text is held in
 /// memory while it is read; `Reader` takes a long one a part at a time.
 pub fn from_reader<T: FromNabion, R: Read>(ref r: R) throws (NabionError) -> T {
-    let s = try r.read_to_str() catch e {
-        let x = NabionError::new(f"cannot read the document: {e}");
-        x.io = e.kind();
-        throw x;
-    };
-    try from_str::<T>(s)
+    try from_str::<T>(try r.read_to_str() catch e { throw unread(e); })
+}
+
+/// As `from_reader`.
+pub async fn from_reader_async<T: FromNabion, R: AsyncRead>(r: R) throws (NabionError) -> T {
+    try from_str::<T>(try await r.read_to_str_async() catch e { throw unread(e); })
+}
+
+fn unread(e: IoError) -> NabionError {
+    let x = NabionError::new(f"cannot read the document: {e}");
+    x.io = e.kind();
+    x
 }
 
 /// Write `to_str(x)` to `w` and flush it. `Writer` writes a long document
@@ -282,6 +288,13 @@ pub fn to_writer<T: ToNabion, W: Write>(ref w: W, x: T) throws (NabionError) {
     let s = try to_str(x);
     try w.write_all(s) catch e { throw stream::unwritten(e); };
     try w.flush() catch e { throw stream::unwritten(e); };
+}
+
+/// As `to_writer`.
+pub async fn to_writer_async<T: ToNabion, W: AsyncWrite>(w: W, x: T) throws (NabionError) {
+    let s = try to_str(x);
+    try await w.write_all_async(s) catch e { throw stream::unwritten(e); };
+    try await w.flush_async() catch e { throw stream::unwritten(e); };
 }
 
 /// `x` as a `Value` (`to_value::<T>(x)` keeps a `T | none` field whole).

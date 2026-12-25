@@ -3,9 +3,15 @@
 // `Reader` finds where the next value ends (`scan`, which knows only
 // brackets, quotes and comments) and gives that text to the one parser
 // (`read`), so what a value means is written once.
+//
+// None of that reads the stream. A step (`Place`) that comes to the end of
+// what is in memory says so (`more_text`) and ends in an error; the reader
+// undoes it, reads more, waiting or not, and takes the step again.
 
-use core::io::{Close, IoError, Read, Write};
-use core::marker::{share, view};
+use core::future::{Context, Poll};
+use core::io::{AsyncClose, AsyncRead, AsyncWrite, Close, IoError, Read, Write};
+use core::marker::view;
+use core::stream::{TryAsyncStream, TryStream};
 use std::nabion::read;
 use std::nabion::write;
 use std::nabion::{FromNabion, NabionError, ToNabion, Value};
@@ -81,10 +87,10 @@ struct Place {
     i: usize;
     /// `src` ends where the document does.
     whole: bool;
-    fill: fn(SliceMut<u8>) throws (IoError) -> usize;
-    /// The first bytes of a char whose rest is not read yet.
+    /// Bytes read that are not in `src`: before a step, only the first of
+    /// a char whose rest is not read yet.
     tail: List<u8>;
-    /// What `fill` reads into.
+    /// What the stream is read into.
     buf: List<u8>;
     /// The line and column (1-based, in chars) of `src`'s start.
     line: u32;
@@ -93,6 +99,21 @@ struct Place {
     /// Whether the value at `i` is to be read next, rather than what
     /// comes before one (a `,`, a name).
     due: bool;
+    /// Whether that may be a name or a key, to skip with its value.
+    raw: bool;
+    /// The brackets open at `i` within a value that is being skipped.
+    passing: usize | none;
+    /// The last step failed for want of more text.
+    more_text: bool;
+}
+
+/// What a step may change in a `Place`, to undo it.
+struct Mark {
+    i: usize;
+    due: bool;
+    raw: bool;
+    passing: usize | none;
+    last: Level | none;
 }
 
 impl<R> Debug for Reader<R> {
@@ -104,22 +125,19 @@ impl<R: Close> Close for Reader<R> {
     fn close(self) throws (IoError) { try self.r.close(); }
 }
 
-impl<R> Reader<R> {
-    /// The stream, giving up the reader, which has read past what it
-    /// returned.
-    pub fn into_inner(self) -> R { self.r }
+impl<R: AsyncClose> AsyncClose for Reader<R> {
+    /// As `close`.
+    async fn close_async(self) throws (IoError) { try await self.r.close_async(); }
 }
 
-impl<R: Read> Reader<R> {
+impl<R> Reader<R> {
     /// Read the document `r`.
     pub fn new(r: R) -> Reader<R> {
-        // Only the reader, which owns `r`, and its views call it.
-        let from = unsafe { share(r) };
         Reader {
             r: r,
             at: [Place {
-                max: usize::MAX, src: "", i: 0, whole: false, fill: [ref from] |b| try from.read(b), tail: List::new(),
-                buf: List::new(), line: 1u32, col: 1u32, levels: List::new(), due: true,
+                max: usize::MAX, src: "", i: 0, whole: false, tail: List::new(), buf: List::new(), line: 1u32, col: 1u32,
+                levels: List::new(), due: true, raw: false, passing: none, more_text: false,
             }].to_list(),
         }
     }
@@ -129,32 +147,78 @@ impl<R: Read> Reader<R> {
     pub fn set_max_value(ref self, bytes: usize) { self.at[0].max = bytes; }
 
     /// How many groups are entered.
-    pub fn depth(self) -> usize { self.at[0].depth() }
+    pub fn depth(self) -> usize { self.at[0].levels.len() }
 
     /// `line:col` (1-based, in chars) of what is read next.
     pub fn position(self) -> (u32, u32) { self.at[0].position() }
 
+    /// The stream, giving up the reader, which has read past what it
+    /// returned.
+    pub fn into_inner(self) -> R { self.r }
+}
+
+impl<R: Read> Reader<R> {
     /// Into the list, tuple, dict, struct or variant that comes next.
-    pub fn enter(ref self) throws (NabionError) -> Group { try self.at[0].enter() }
+    pub fn enter(ref self) throws (NabionError) -> Group {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].enter() catch e {
+                try self.again(m, e);
+                continue;
+            };
+        }
+    }
 
     /// To the next item of the list or tuple entered, or the next
     /// positional value of the variant; false after the last.
     #[track_caller]
-    pub fn more(ref self) throws (NabionError) -> bool { try self.at[0].more() }
+    pub fn more(ref self) throws (NabionError) -> bool {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].more() catch e {
+                try self.again(m, e);
+                continue;
+            };
+        }
+    }
 
     /// The name of the next field of the struct or variant entered, whose
     /// value comes next; `none` after the last.
     #[track_caller]
-    pub fn field(ref self) throws (NabionError) -> str | none { try self.at[0].field() }
+    pub fn field(ref self) throws (NabionError) -> str | none {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].field() catch e {
+                try self.again(m, e);
+                continue;
+            };
+        }
+    }
 
     /// The next key of the dict entered as a `K`, whose value comes next;
     /// `none` after the last (so a `K` that may be `none` cannot tell). A key
     /// given twice comes twice.
     #[track_caller]
-    pub fn key<K: FromNabion>(ref self) throws (NabionError) -> K | none { try self.at[0].key::<K>() }
+    pub fn key<K: FromNabion>(ref self) throws (NabionError) -> K | none {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].key::<K>() catch e {
+                try self.again(m, e);
+                continue;
+            };
+        }
+    }
 
     /// The value that comes next, whole, as a `T`.
-    pub fn read<T: FromNabion>(ref self) throws (NabionError) -> T { try self.at[0].read::<T>() }
+    pub fn read<T: FromNabion>(ref self) throws (NabionError) -> T {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].read::<T>() catch e {
+                try self.again(m, e);
+                continue;
+            };
+        }
+    }
 
     /// The items of the list that comes next, each read as a `T` when it
     /// is asked for: `try for row in r.items::<Row>() { .. }` takes the
@@ -169,24 +233,239 @@ impl<R: Read> Reader<R> {
     /// Past the value that comes next, however long: no more than one
     /// string of it is held in memory. Only its brackets, quotes and
     /// comments are looked at, so what else is wrong in it goes unsaid.
-    pub fn skip(ref self) throws (NabionError) { try self.at[0].skip() }
+    pub fn skip(ref self) throws (NabionError) {
+        loop {
+            let m = self.at[0].mark();
+            try self.at[0].skip() catch e {
+                try self.again(m, e);
+                continue;
+            };
+            return;
+        }
+    }
 
     /// Out of the group entered last, past the items not read.
     #[track_caller]
-    pub fn leave(ref self) throws (NabionError) { try self.at[0].leave() }
+    pub fn leave(ref self) throws (NabionError) {
+        loop {
+            let m = self.at[0].mark();
+            try self.at[0].leave() catch e {
+                try self.again(m, e);
+                continue;
+            };
+            return;
+        }
+    }
 
     /// The end of the document: an error if more than comments is left.
     #[track_caller]
-    pub fn finish(ref self) throws (NabionError) { try self.at[0].finish() }
+    pub fn finish(ref self) throws (NabionError) {
+        loop {
+            let m = self.at[0].mark();
+            try self.at[0].finish() catch e {
+                try self.again(m, e);
+                continue;
+            };
+            return;
+        }
+    }
+
+    /// After a step ended in `e`: more text for it to be taken again, or
+    /// `e`.
+    #[inline(never)]
+    fn again(ref self, m: Mark, e: NabionError) throws (NabionError) {
+        if !self.at[0].undo(m) { throw e; }
+        loop {
+            let n = try self.r.read(self.at[0].room()) catch e { throw self.at[0].unread(e); };
+            if try self.at[0].take(n) { return; }
+        }
+    }
+}
+
+impl<R: AsyncRead> Reader<R> {
+    /// As `enter`.
+    pub async fn enter_async(ref self) throws (NabionError) -> Group {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].enter() catch e {
+                try await self.again_async(m, e);
+                continue;
+            };
+        }
+    }
+
+    /// As `more`.
+    #[track_caller]
+    pub async fn more_async(ref self) throws (NabionError) -> bool {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].more() catch e {
+                try await self.again_async(m, e);
+                continue;
+            };
+        }
+    }
+
+    /// As `field`.
+    #[track_caller]
+    pub async fn field_async(ref self) throws (NabionError) -> str | none {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].field() catch e {
+                try await self.again_async(m, e);
+                continue;
+            };
+        }
+    }
+
+    /// As `key`.
+    #[track_caller]
+    pub async fn key_async<K: FromNabion>(ref self) throws (NabionError) -> K | none {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].key::<K>() catch e {
+                try await self.again_async(m, e);
+                continue;
+            };
+        }
+    }
+
+    /// As `read`.
+    pub async fn read_async<T: FromNabion>(ref self) throws (NabionError) -> T {
+        loop {
+            let m = self.at[0].mark();
+            return try self.at[0].read::<T>() catch e {
+                try await self.again_async(m, e);
+                continue;
+            };
+        }
+    }
+
+    /// As `items`, a stream: `try for await row in r.items_async::<Row>()`.
+    pub fn items_async<T: FromNabion>(ref self) -> ItemsStream<T> {
+        let r = view(self);
+        ItemsStream { s: items_of::<T, R>(r) }
+    }
+
+    /// As `skip`.
+    pub async fn skip_async(ref self) throws (NabionError) {
+        loop {
+            let m = self.at[0].mark();
+            try self.at[0].skip() catch e {
+                try await self.again_async(m, e);
+                continue;
+            };
+            return;
+        }
+    }
+
+    /// As `leave`.
+    #[track_caller]
+    pub async fn leave_async(ref self) throws (NabionError) {
+        loop {
+            let m = self.at[0].mark();
+            try self.at[0].leave() catch e {
+                try await self.again_async(m, e);
+                continue;
+            };
+            return;
+        }
+    }
+
+    /// As `finish`.
+    #[track_caller]
+    pub async fn finish_async(ref self) throws (NabionError) {
+        loop {
+            let m = self.at[0].mark();
+            try self.at[0].finish() catch e {
+                try await self.again_async(m, e);
+                continue;
+            };
+            return;
+        }
+    }
+
+    /// As `again`.
+    async fn again_async(ref self, m: Mark, e: NabionError) throws (NabionError) {
+        if !self.at[0].undo(m) { throw e; }
+        loop {
+            let n = try await self.r.read_async(self.at[0].room()) catch e { throw self.at[0].unread(e); };
+            if try self.at[0].take(n) { return; }
+        }
+    }
 }
 
 impl Place {
-    fn depth(self) -> usize { self.levels.len() }
+    /// What `undo` goes back to.
+    fn mark(self) -> Mark {
+        let n = self.levels.len();
+        Mark { i: self.i, due: self.due, raw: self.raw, passing: self.passing, last: if n == 0 { none } else { self.levels[n - 1] } }
+    }
+
+    /// Whether the step since `m` failed only for want of more text: it is
+    /// undone then, but for what it skipped. A step enters or leaves a
+    /// group last, when nothing can fail.
+    fn undo(ref self, m: Mark) -> bool {
+        if !self.more_text { return false; }
+        self.more_text = false;
+        if self.passing is usize { return true; }
+        self.i = m.i;
+        self.due = m.due;
+        self.raw = m.raw;
+        self.passing = m.passing;
+        if let l: Level = m.last { self.levels[self.levels.len() - 1] = l; }
+        true
+    }
+
+    /// Where the stream is to be read to.
+    fn room(ref self) -> SliceMut<u8> {
+        while self.buf.len() < CHUNK { self.buf.push(0u8); }
+        self.buf[:]
+    }
+
+    /// `n` bytes are read into `room`, 0 at the end; whether that is
+    /// enough to go on. For a long value it is as much again as there is:
+    /// else each chunk would copy it all.
+    fn take(ref self, n: usize) throws (NabionError) -> bool {
+        self.tail.extend(self.buf[:n]);
+        let kept = self.src[self.i:];
+        if n > 0 && kept.len() >= CHUNK && self.tail.len() < kept.len() { return false; }
+        let (line, col) = read::position(self.src, self.i, self.line, self.col);
+        let rest: List<u8> = List::new();
+        let text = try str::from_utf8(self.tail) catch e {
+            // The last bytes may be a char's first ones.
+            let good = e.valid_up_to();
+            if n == 0 || !begins_char(self.tail[good:]) { throw self.fail(self.src.len(), "the document is not UTF-8"); }
+            rest = self.tail[good:].to_list();
+            try! str::from_utf8(self.tail[:good])
+        };
+        self.src = kept + text;
+        self.i = 0;
+        self.line = line;
+        self.col = col;
+        self.tail = rest;
+        self.whole = n == 0;
+        true
+    }
+
+    /// The error for a stream that could not be read.
+    fn unread(self, e: IoError) -> NabionError {
+        let x = self.fail(self.src.len(), f"cannot read the document: {e}");
+        x.io = e.kind();
+        x
+    }
+
+    /// The step needs the text after `src`: it is taken again with that.
+    fn refill(ref self) throws (NabionError) {
+        self.more_text = true;
+        throw NabionError::new("");
+    }
 
     fn position(self) -> (u32, u32) { read::position(self.src, self.i, self.line, self.col) }
 
     fn enter(ref self) throws (NabionError) -> Group {
         try self.value_due();
+        self.untouched();
         if self.levels.len() + 1 >= read::MAX_DEPTH { throw self.fail(self.i, f"nesting too deep (limit {read::MAX_DEPTH})"); }
         let b = try self.peek();
         let group = Group::List;
@@ -230,7 +509,7 @@ impl Place {
             _ => {},
         }
         if !try self.next_item() { return none; }
-        if !try self.names_field(0) { throw self.expected("a field name"); }
+        if !try self.names_field(0) { throw try self.expected("a field name"); }
         let end = read::ident_end(self.src, self.i);
         let name = read::copy(self.src, self.i, end);
         self.i = end;
@@ -254,7 +533,7 @@ impl Place {
             bad = self.placed(text, self.i - text.len(), e);
             none
         };
-        if (try self.peek()) != b':' { throw self.expected("`:` after a dict key"); }
+        if (try self.peek()) != b':' { throw try self.expected("`:` after a dict key"); }
         self.i += 1;
         self.due = true;
         if let e: NabionError = bad {
@@ -279,17 +558,11 @@ impl Place {
 
     #[track_caller]
     fn leave(ref self) throws (NabionError) {
-        let l = self.level("leave", "a group");
+        _ = self.level("leave", "a group");
         while try self.next_item() {
+            // `next_item` skips it.
             self.begin("");
-            self.due = false;
-            try self.pass();
-            // `name: v` and `key: v` are two parts.
-            if (try self.peek()) == b':' && l.close != b']' {
-                self.i += 1;
-                _ = try self.peek();
-                try self.pass();
-            }
+            self.raw = true;
         }
         self.i += 1;
         _ = self.levels.pop();
@@ -298,8 +571,8 @@ impl Place {
     #[track_caller]
     fn finish(ref self) throws (NabionError) {
         if !self.levels.is_empty() { panic(f"Reader::finish: {self.levels.len()} groups are entered; `leave` them first"); }
-        if self.due { throw self.expected("a value"); }
-        if (try self.peek()) != 0u8 || self.i < self.src.len() { throw self.expected("the end of the document"); }
+        if self.due { throw try self.expected("a value"); }
+        if (try self.peek()) != 0u8 || self.i < self.src.len() { throw try self.expected("the end of the document"); }
     }
 
     #[track_caller]
@@ -315,6 +588,12 @@ impl Place {
         self.levels[k].seg = seg;
         self.levels[k].sep = true;
         self.due = true;
+    }
+
+    /// Panics in a value that `skip_async` was in when its future was
+    /// dropped: only `skip` can go on there.
+    fn untouched(self) {
+        if self.passing is usize { panic("Reader: the value is partly skipped; `skip` it"); }
     }
 
     /// To the value to read, when there is one.
@@ -333,22 +612,38 @@ impl Place {
         if self.due { try self.skip(); }
         let k = self.levels.len() - 1;
         let b = try self.peek();
+        if self.raw {
+            self.raw = false;
+            if b == b':' && self.levels[k].close != b']' {
+                self.i += 1;
+                self.due = true;
+                try self.skip();
+                b = try self.peek();
+            }
+        }
         if self.levels[k].sep {
             if b == b',' {
                 self.i += 1;
                 b = try self.peek();
                 self.levels[k].sep = false;
             } else if b != self.levels[k].close {
-                throw self.expected(self.after());
+                let after = self.after();
+                throw try self.expected(after);
             }
         }
         b != self.levels[k].close
     }
 
-    /// Past one value's text.
+    /// Past one value's text, `i` moving along: what is passed stays so
+    /// when the step is taken again.
     fn pass(ref self) throws (NabionError) {
-        try self.starts();
-        self.i = try self.scan(false);
+        if self.passing is none { try self.starts(); }
+        let (at, open, done) = read::extent(self.src, self.i, self.passing ?? 0, self.whole);
+        if open > read::MAX_DEPTH { throw self.fail(at - 1, f"nesting too deep (limit {read::MAX_DEPTH})"); }
+        self.i = at;
+        self.passing = open;
+        if !done { try self.refill(); }
+        self.passing = none;
     }
 
     /// An error if what is at `i` is no start of a value.
@@ -360,7 +655,7 @@ impl Place {
             if read::byte(self.src, self.i + 1) == b':' { return; }
         }
         if (b == 0u8 && self.i >= self.src.len()) || b == b',' || b == b':' || b == b']' || b == b')' || b == b'}' {
-            throw self.expected("a value");
+            throw try self.expected("a value");
         }
     }
 
@@ -372,8 +667,9 @@ impl Place {
 
     /// The value at `i` and its text; `i` is past it then.
     fn parsed(ref self, after: str) throws (NabionError) -> (str, Value) {
+        self.untouched();
         try self.starts();
-        let end = try self.scan(true);
+        let end = try self.extent();
         let text = self.src[self.i:end];
         let at = self.i;
         self.i = end;
@@ -388,10 +684,7 @@ impl Place {
     fn names_field(ref self, k: usize) throws (NabionError) -> bool {
         if !read::is_ident_start(read::at(self.src, self.i + k)) { return false; }
         let end = read::ident_end(self.src, self.i + k);
-        while end >= self.src.len() && !self.whole {
-            try self.refill();
-            end = read::ident_end(self.src, self.i + k);
-        }
+        if end >= self.src.len() && !self.whole { try self.refill(); }
         if read::is_literal(self.src[self.i + k:end]) { return false; }
         let n = end - self.i;
         let c = try self.beyond(n);
@@ -402,27 +695,21 @@ impl Place {
     /// The path at `i` (`Name`, `a::b::V`) without white space or
     /// comments, and where the `{` or `(` after it is.
     fn path(ref self) throws (NabionError) -> (str, usize) {
-        if !read::is_ident_start(read::at(self.src, self.i)) { throw self.expected("a list, dict, tuple, struct or variant"); }
+        if !read::is_ident_start(read::at(self.src, self.i)) { throw try self.expected("a list, dict, tuple, struct or variant"); }
         let b = StrBuf::new();
-        // From `i`, which `refill` moves.
+        // From `i`.
         let k = 0usize;
         loop {
             let end = read::ident_end(self.src, self.i + k);
-            if end >= self.src.len() && !self.whole {
-                try self.refill();
-                continue;
-            }
+            if end >= self.src.len() && !self.whole { try self.refill(); }
             if end == self.i + k { throw self.fail(end, "expected a name after `::`"); }
             b.push_str(self.src[self.i + k:end]);
             let n = end - self.i;
             k = try self.beyond(n);
             let c = read::byte(self.src, self.i + k);
             if c == b'{' || c == b'(' { return (b.to_str(), self.i + k); }
-            if self.i + k + 1 >= self.src.len() && !self.whole {
-                try self.refill();
-                c = read::byte(self.src, self.i + k);
-            }
-            if c != b':' || read::byte(self.src, self.i + k + 1) != b':' { throw self.expected("a list, dict, tuple, struct or variant"); }
+            if self.i + k + 1 >= self.src.len() && !self.whole { try self.refill(); }
+            if c != b':' || read::byte(self.src, self.i + k + 1) != b':' { throw try self.expected("a list, dict, tuple, struct or variant"); }
             b.push_str("::");
             k = try self.beyond(k + 2);
         }
@@ -437,80 +724,27 @@ impl Place {
     /// `k`, a distance from `i`, moved past white space and comments, with
     /// at least a byte after it unless the document ends there.
     fn beyond(ref self, k: usize) throws (NabionError) -> usize {
-        loop {
-            let from = self.i + k;
-            let to = try read::trivia(self.src, from) catch e {
-                // A comment that may end in what is not read yet.
-                if self.whole { throw self.moved(0, e); }
-                try self.refill();
-                continue;
-            };
-            // `/` may be half of a comment's `/*` or `//`, and a comment
-            // may go on after the end.
-            if self.whole || (to < self.src.len() && !(self.src.byte(to) == b'/' && to + 1 == self.src.len())) { return to - self.i; }
-            if k == 0 && to < self.src.len() { self.i = to; }
-            try self.refill();
-        }
+        let n = self.src.len();
+        let to = try read::trivia(self.src, self.i + k) catch e {
+            if self.whole { throw self.moved(0, e); }
+            // A comment that may end in what is not read yet.
+            n
+        };
+        // `/` may be half of a comment's `/*` or `//`, and a comment may
+        // go on after the end.
+        if !self.whole && (to >= n || (self.src.byte(to) == b'/' && to + 1 == n)) { try self.refill(); }
+        to - self.i
     }
 
     /// Where the value at `i` ends: at a `,`, a `:` or the bracket that
-    /// closes the group it is in. The text up to there stays in memory if
-    /// `keep`, else `i` moves along.
-    fn scan(ref self, keep: bool) throws (NabionError) -> usize {
-        // From `i`, which `refill` moves: where a token starts, and the
-        // brackets open there.
-        let k = 0usize;
-        let open = 0usize;
-        loop {
-            let from = self.i + k;
-            let (at, depth, done) = read::extent(self.src, from, open, self.whole);
-            k = at - self.i;
-            open = depth;
-            if open > read::MAX_DEPTH && !keep { throw self.fail(at - 1, f"nesting too deep (limit {read::MAX_DEPTH})"); }
-            if done { return at; }
-            if keep && self.src.len() - self.i > self.max { throw self.fail(self.i, f"a value of more than {self.max} bytes"); }
-            if !keep {
-                self.i = at;
-                k = 0;
-            }
+    /// closes the group it is in.
+    fn extent(ref self) throws (NabionError) -> usize {
+        let (at, _, done) = read::extent(self.src, self.i, 0, self.whole);
+        if !done {
+            if self.src.len() - self.i > self.max { throw self.fail(self.i, f"a value of more than {self.max} bytes"); }
             try self.refill();
         }
-    }
-
-    /// More of the document after `src`, whose part before `i` goes: at
-    /// least as much as is kept, so that a long value is not copied for
-    /// each chunk of it.
-    fn refill(ref self) throws (NabionError) {
-        let kept = self.src[self.i:];
-        let (line, col) = read::position(self.src, self.i, self.line, self.col);
-        let bytes = self.tail;
-        while self.buf.len() < CHUNK { self.buf.push(0u8); }
-        let n = 0usize;
-        loop {
-            n = try (self.fill)(self.buf) catch e {
-                let x = self.fail(self.src.len(), f"cannot read the document: {e}");
-                x.io = e.kind();
-                throw x;
-            };
-            bytes.extend(self.buf[:n]);
-            // As much again as a long value has: else each chunk would
-            // copy it all.
-            if n == 0 || kept.len() < CHUNK || bytes.len() >= kept.len() { break; }
-        }
-        let rest: List<u8> = List::new();
-        let text = try str::from_utf8(bytes) catch e {
-            // The last bytes may be a char's first ones.
-            let good = e.valid_up_to();
-            if n == 0 || !begins_char(bytes[good:]) { throw self.fail(self.src.len(), "the document is not UTF-8"); }
-            rest = bytes[good:].to_list();
-            try! str::from_utf8(bytes[:good])
-        };
-        self.src = kept + text;
-        self.i = 0;
-        self.line = line;
-        self.col = col;
-        self.tail = rest;
-        self.whole = n == 0;
+        at
     }
 
     /// `msg` at byte `at` of `src`.
@@ -523,7 +757,21 @@ impl Place {
     }
 
     /// The error for what is at `i` where `what` was expected.
-    fn expected(self, what: str) -> NabionError {
+    fn expected(ref self, what: str) throws (NabionError) -> NabionError {
+        let b = read::byte(self.src, self.i);
+        // A name or number is told whole; a string is not looked into.
+        let number = b >= b'0' && b <= b'9';
+        let end = self.i;
+        while end < self.src.len() {
+            let c = read::at(self.src, end);
+            if !read::is_ident_continue(c) && !(number && (c == '.' || c == '+' || c == '-')) { break; }
+            end += c.len_utf8();
+        }
+        if end + 1 >= self.src.len() && !self.whole { try self.refill(); }
+        let next = read::byte(self.src, end);
+        let raw = b == b'r' && end == self.i + 1 && (next == b'"' || next == b'#');
+        if b == b'"' || raw { return self.fail(self.i, f"expected {what}, found a string"); }
+        if b == b'\'' { return self.fail(self.i, f"expected {what}, found a char"); }
         self.moved(0, read::unexpected_at(self.src, self.i, what))
     }
 
@@ -588,6 +836,31 @@ impl<T: FromNabion, R: Read> TryIterator for Items<T, R> {
         try self.r.leave();
         none
     }
+}
+
+async yield fn items_of<T: FromNabion, R: AsyncRead>(r: Reader<R>) throws (NabionError) -> T {
+    _ = try await r.enter_async();
+    while try await r.more_async() { yield try await r.read_async::<T>(); }
+    try await r.leave_async();
+}
+
+/// What `Reader::items_async` returns.
+#[must_use("stream is lazy and does nothing unless polled: walk it with `try for await`")]
+pub struct ItemsStream<T> {
+    s: TryAsyncStream<T, NabionError>;
+}
+
+impl<T> !Send for ItemsStream<T> {}
+impl<T> !Sync for ItemsStream<T> {}
+
+impl<T> Debug for ItemsStream<T> {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("ItemsStream") }
+}
+
+impl<T> TryStream for ItemsStream<T> {
+    type Item = T;
+    type Error = NabionError;
+    fn poll_next(ref self, ref ctx: Context) throws (NabionError) -> Poll<T | none> { try self.s.poll_next(ref ctx) }
 }
 
 /// Whether `b` is the first bytes of a char, but not all of them.
@@ -656,6 +929,16 @@ impl<W: Write + Close> Close for Writer<W> {
     }
 }
 
+impl<W: AsyncWrite + AsyncClose> AsyncClose for Writer<W> {
+    /// As `close`.
+    async fn close_async(self) throws (IoError) {
+        let failed: IoError | none = none;
+        try await self.w.write_all_async(self.out.to_str()) catch e { failed = e; };
+        try await self.w.close_async();
+        if let e: IoError = failed { throw e; }
+    }
+}
+
 impl<W> Writer<W> {
     /// Write a document to `w`.
     pub fn new(w: W) -> Writer<W> { Writer { w: w, out: StrBuf::new(), levels: List::new(), col: none, done: false } }
@@ -665,19 +948,7 @@ impl<W> Writer<W> {
     pub fn into_inner(self) -> W { self.w }
 }
 
-impl<W: Write> Writer<W> {
-    /// `x` whole: the document, or an item, or the value of the field or
-    /// key just written.
-    #[track_caller]
-    pub fn write<T: ToNabion>(ref self, x: T) throws (NabionError) {
-        let v = x.to_nabion();
-        try write::check(v, self.levels.len());
-        let indent = self.levels.len() * 4;
-        let col = self.start("write");
-        write::put(self.out, v, indent, col, if self.levels.is_empty() { 0 } else { 1 });
-        try self.item_end();
-    }
-
+impl<W> Writer<W> {
     /// Open a list: each `write` until its `end` is an item.
     #[track_caller]
     pub fn list(ref self) throws (NabionError) { try self.open("list", "", LIST, "[", "]"); }
@@ -716,26 +987,6 @@ impl<W: Write> Writer<W> {
         let v = k.to_nabion();
         try write::check(v, self.levels.len()) catch e { throw e.at_key(); };
         self.label("key", "a dict", DICT, write::flat(v));
-    }
-
-    /// Close what was opened last.
-    #[track_caller]
-    pub fn end(ref self) throws (NabionError) {
-        if self.col is usize { panic("Writer::end: the last field or key has no value"); }
-        let l = self.levels.pop() ?? panic("Writer::end: nothing is open");
-        if !l.empty { self.out.push_str(" ".repeat(self.levels.len() * 4)); }
-        self.out.push_str(l.close);
-        try self.item_end();
-    }
-
-    /// The end of the document: everything is written and flushed. A
-    /// `Writer` left without it loses what it holds.
-    #[track_caller]
-    pub fn finish(ref self) throws (NabionError) {
-        if !self.levels.is_empty() { panic(f"Writer::finish: {self.levels.len()} groups are open; `end` them first"); }
-        if !self.done { panic("Writer::finish: nothing is written"); }
-        try self.drain();
-        try self.w.flush() catch e { throw unwritten(e); };
     }
 
     #[track_caller]
@@ -784,15 +1035,98 @@ impl<W: Write> Writer<W> {
         self.col = indent + text.char_count() + 2;
     }
 
-    /// After a value.
-    fn item_end(ref self) throws (NabionError) {
-        if self.levels.is_empty() { self.done = true; } else { self.out.push_str(",\n"); }
-        if self.out.len() >= CHUNK { try self.drain(); }
+    /// `x`, as `write`, into `out`.
+    #[track_caller]
+    fn put<T: ToNabion>(ref self, x: T) throws (NabionError) {
+        let v = x.to_nabion();
+        try write::check(v, self.levels.len());
+        let indent = self.levels.len() * 4;
+        let col = self.start("write");
+        write::put(self.out, v, indent, col, if self.levels.is_empty() { 0 } else { 1 });
+        self.item_end();
     }
 
-    fn drain(ref self) throws (NabionError) {
-        if self.out.is_empty() { return; }
+    #[track_caller]
+    fn shut(ref self) {
+        if self.col is usize { panic("Writer::end: the last field or key has no value"); }
+        let l = self.levels.pop() ?? panic("Writer::end: nothing is open");
+        if !l.empty { self.out.push_str(" ".repeat(self.levels.len() * 4)); }
+        self.out.push_str(l.close);
+        self.item_end();
+    }
+
+    /// After a value.
+    fn item_end(ref self) {
+        if self.levels.is_empty() { self.done = true; } else { self.out.push_str(",\n"); }
+    }
+
+    /// Panics unless the document is at its end.
+    #[track_caller]
+    fn ended(self) {
+        if !self.levels.is_empty() { panic(f"Writer::finish: {self.levels.len()} groups are open; `end` them first"); }
+        if !self.done { panic("Writer::finish: nothing is written"); }
+    }
+}
+
+impl<W: Write> Writer<W> {
+    /// `x` whole: the document, or an item, or the value of the field or
+    /// key just written.
+    #[track_caller]
+    pub fn write<T: ToNabion>(ref self, x: T) throws (NabionError) {
+        try self.put(x);
+        try self.drain(CHUNK);
+    }
+
+    /// Close what was opened last.
+    #[track_caller]
+    pub fn end(ref self) throws (NabionError) {
+        self.shut();
+        try self.drain(CHUNK);
+    }
+
+    /// The end of the document: everything is written and flushed. A
+    /// `Writer` left without it loses what it holds, unless it is closed.
+    #[track_caller]
+    pub fn finish(ref self) throws (NabionError) {
+        self.ended();
+        try self.drain(1);
+        try self.w.flush() catch e { throw unwritten(e); };
+    }
+
+    /// Write what is held out, if it is at least `least` bytes.
+    fn drain(ref self, least: usize) throws (NabionError) {
+        if self.out.len() < least { return; }
         try self.w.write_all(self.out.to_str()) catch e { throw unwritten(e); };
+        self.out.clear();
+    }
+}
+
+impl<W: AsyncWrite> Writer<W> {
+    /// As `write`.
+    #[track_caller]
+    pub async fn write_async<T: ToNabion>(ref self, x: T) throws (NabionError) {
+        try self.put(x);
+        try await self.drain_async(CHUNK);
+    }
+
+    /// As `end`.
+    #[track_caller]
+    pub async fn end_async(ref self) throws (NabionError) {
+        self.shut();
+        try await self.drain_async(CHUNK);
+    }
+
+    /// As `finish`.
+    #[track_caller]
+    pub async fn finish_async(ref self) throws (NabionError) {
+        self.ended();
+        try await self.drain_async(1);
+        try await self.w.flush_async() catch e { throw unwritten(e); };
+    }
+
+    async fn drain_async(ref self, least: usize) throws (NabionError) {
+        if self.out.len() < least { return; }
+        try await self.w.write_all_async(self.out.to_str()) catch e { throw unwritten(e); };
         self.out.clear();
     }
 }
