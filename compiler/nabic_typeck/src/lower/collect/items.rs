@@ -1718,7 +1718,12 @@ pub(crate) fn collect<'a>(
                                 format!("{trait_module}::{}__{}", base.replace("::", "_"), tm.name);
                         }
                         default_names.insert(def.name.clone(), base.clone());
-                        let slot = generic_methods.entry((base, tm.name.clone())).or_default();
+                        // Filed as `generic_method_for` looks it up: an impl
+                        // for `Cursor<List<u8>>` under `Cursor`.
+                        let filed = generic_base.clone().unwrap_or(base);
+                        let slot = generic_methods
+                            .entry((filed, tm.name.clone()))
+                            .or_default();
                         if !slot.is_empty() {
                             // Another trait's same-named default: its own
                             // mono cache key / symbol.

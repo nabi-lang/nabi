@@ -1,0 +1,50 @@
+// expect-exit: 0
+// expect-stdout:
+// 3 1 9
+// i32 x
+// list 2 str 5
+// 3
+
+// A trait's generic default method, called on a type whose impl is for one
+// instance of a generic type (`impl Put for Box<List<u8>>`).
+use core::convert::AsBytes;
+use core::io::{AsyncWrite, Cursor, IoError};
+use core::task;
+
+trait Put {
+    fn put<B: AsBytes>(self, b: B) -> usize;
+    fn all<B: AsBytes>(self, b: B) -> usize { self.put(b) }
+}
+
+struct Box<T> { t: T; }
+
+impl Put for Box<List<u8>> { fn put<B: AsBytes>(self, b: B) -> usize { b.byte_slice().len() } }
+impl Put for Box<i32> { fn put<B: AsBytes>(self, b: B) -> usize { 1 } }
+impl Put for Box<str> { fn put<B: AsBytes>(self, b: B) -> usize { 0 } fn all<B: AsBytes>(self, b: B) -> usize { 9 } }
+
+fn put_all<W: Put>(w: W) -> usize { w.all("abc") }
+
+// Two traits with a default of one name, on two instances.
+trait Name { fn show<D: Display>(self, d: D) -> str { f"i32 {d}" } }
+trait Size { fn show<D: Display>(self, d: D) -> str { f"list {d}" } }
+impl Name for Box<i32> {}
+impl Size for Box<List<u8>> {}
+
+enum Either<A, B> { Left(A), Right(B) }
+trait Len { fn len_of(self) -> usize; fn told<D: Display>(self, d: D) -> str { f"{d} {self.len_of()}" } }
+impl Len for Either<List<i32>, i32> { fn len_of(self) -> usize { match self { Either::Left(x) => x.len(), Either::Right(_) => 0 } } }
+impl Len for Either<str, i32> { fn len_of(self) -> usize { match self { Either::Left(x) => x.len(), Either::Right(_) => 0 } } }
+
+async fn write<W: AsyncWrite>(w: W) throws (IoError) { try await w.write_all_async("abc"); }
+
+fn main() throws {
+    println(f"{put_all(Box { t: List::<u8>::new() })} {put_all(Box { t: 1i32 })} {put_all(Box { t: "" })}");
+    println(Box { t: 1i32 }.show("x"));
+    let a: Either<List<i32>, i32> = Either::Left([1, 2].to_list());
+    let b: Either<str, i32> = Either::Left("hello");
+    println(f"{a.told("list")} {b.told("str")}");
+    // The standard library's own.
+    let c = Cursor::new(List::<u8>::new());
+    try task::try_block_on(write(c));
+    println(c.into_inner().len());
+}
