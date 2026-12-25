@@ -15,9 +15,13 @@
 // The reader and writer are not API: the functions below wrap them.
 mod read;
 mod reflect;
+mod stream;
 mod write;
 
 pub use std::nabion::reflect::{from_value_any, to_value_any};
+pub use std::nabion::stream::{Group, Items, Reader, Writer};
+
+use core::io::{IoErrorKind, Read, Write};
 
 /// A NABION value. `{ k: v }` with identifier keys is a `Struct` without
 /// a name; `{ "k": v }` (any value keys) and `{}` are a `Dict`. A path
@@ -44,7 +48,7 @@ impl Value {
     /// trailing comma. A float with no NABION form (NaN, infinity, past
     /// the `f64` range) is thrown, with its path.
     pub fn to_str(self) throws (NabionError) -> str {
-        try writable(self);
+        try write::check(self);
         write::pretty(self)
     }
 
@@ -164,21 +168,22 @@ pub struct NabionError {
     /// The error is about a field name / dict key, not its value
     /// (`from_str` points at the key).
     pub(pkg) on_key: bool;
+    pub(pkg) io: IoErrorKind | none;
 }
 
 impl NabionError {
     /// An error with message `msg`, at no position yet.
     pub const fn new(msg: str) -> NabionError {
-        NabionError { msg: msg, line: 0u32, col: 0u32, path: "", on_key: false }
+        NabionError { msg: msg, line: 0u32, col: 0u32, path: "", on_key: false, io: none }
     }
 
     /// `self` one level down: `seg` (`.name`, `[3]`) goes in front of the path.
     pub const fn within(self, seg: str) -> NabionError {
-        NabionError { msg: self.msg, line: self.line, col: self.col, path: seg + self.path, on_key: self.on_key }
+        NabionError { msg: self.msg, line: self.line, col: self.col, path: seg + self.path, on_key: self.on_key, io: self.io }
     }
 
-    const fn at_key(self) -> NabionError {
-        NabionError { msg: self.msg, line: self.line, col: self.col, path: self.path, on_key: true }
+    pub(pkg) const fn at_key(self) -> NabionError {
+        NabionError { msg: self.msg, line: self.line, col: self.col, path: self.path, on_key: true, io: self.io }
     }
 
     /// What went wrong, without the position `Display` adds.
@@ -190,6 +195,9 @@ impl NabionError {
     pub const fn column(self) -> u32 { self.col }
     /// The failing part (`.servers[2].port`); empty at the root.
     pub const fn path(self) -> str { self.path }
+    /// What kind of I/O error kept `Reader` from reading or `Writer` from
+    /// writing; `none` when the document is what is wrong.
+    pub const fn io_kind(self) -> IoErrorKind | none { self.io }
 }
 
 impl Display for NabionError {
@@ -245,48 +253,8 @@ pub fn to_str<T: ToNabion>(v: T) throws (NabionError) -> str {
 /// `to_str` on one line, whatever its width.
 pub fn to_str_flat<T: ToNabion>(v: T) throws (NabionError) -> str {
     let x = v.to_nabion();
-    try writable(x);
+    try write::check(x);
     write::flat(x)
-}
-
-/// Throw at the first float in `v` that has no NABION form.
-fn writable(v: Value) throws (NabionError) {
-    match v {
-        Value::Float(x) => {
-            if !x.is_finite() { throw NabionError::new("NaN/infinity has no NABION form"); }
-            if !x.to_f64().is_finite() {
-                throw NabionError::new(f"float {x:e} is out of range (NABION floats are f64, up to about 1.8e308)");
-            }
-        },
-        Value::List(xs) => try writable_all(xs),
-        Value::Tuple(xs) => try writable_all(xs),
-        Value::Dict(d) => {
-            for (k, x) in d.iter() {
-                try writable(k) catch e { throw e.at_key(); };
-                try writable(x) catch e { throw e.within("[" + write::flat(k) + "]"); };
-            }
-        },
-        Value::Struct { name, fields } => try writable_fields(fields),
-        Value::Variant { path, args, named } => {
-            try writable_all(args);
-            try writable_fields(named);
-        },
-        _ => {},
-    }
-}
-
-fn writable_all(xs: List<Value>) throws (NabionError) {
-    let i = 0usize;
-    for x in xs {
-        try writable(x) catch e { throw e.within(f"[{i}]"); };
-        i += 1;
-    }
-}
-
-fn writable_fields(fs: Dict<str, Value>) throws (NabionError) {
-    for (k, x) in fs.iter() {
-        try writable(x) catch e { throw e.within("." + k); };
-    }
 }
 
 /// Read a document as a `T`; errors carry the `line:col` of the part that
@@ -294,6 +262,26 @@ fn writable_fields(fs: Dict<str, Value>) throws (NabionError) {
 pub fn from_str<T: FromNabion>(s: str) throws (NabionError) -> T {
     let v = try read::parse(s);
     try T::from_nabion(v) catch e { throw read::locate(s, e); }
+}
+
+/// Read the rest of the stream `r`, one document, as a `T`:
+/// `try nabion::from_reader::<Config, _>(ref f)`. The text is held in
+/// memory while it is read; `Reader` takes a long one a part at a time.
+pub fn from_reader<T: FromNabion, R: Read>(ref r: R) throws (NabionError) -> T {
+    let s = try r.read_to_str() catch e {
+        let x = NabionError::new(f"cannot read the document: {e}");
+        x.io = e.kind();
+        throw x;
+    };
+    try from_str::<T>(s)
+}
+
+/// Write `to_str(x)` to `w` and flush it. `Writer` writes a long document
+/// a part at a time.
+pub fn to_writer<T: ToNabion, W: Write>(ref w: W, x: T) throws (NabionError) {
+    let s = try to_str(x);
+    try w.write_all(s) catch e { throw stream::unwritten(e); };
+    try w.flush() catch e { throw stream::unwritten(e); };
 }
 
 /// `x` as a `Value` (`to_value::<T>(x)` keeps a `T | none` field whole).

@@ -1,6 +1,7 @@
 // std::nabion::write - the canonical text of a `Value`.
 
-use std::nabion::Value;
+use std::nabion::read::MAX_DEPTH;
+use std::nabion::{NabionError, Value};
 
 const WIDTH: usize = 100;
 
@@ -123,7 +124,7 @@ pub fn pretty(v: Value) -> str {
 /// Writes `v` to `b`, starting at column `col` of a line indented
 /// `indent`, followed by `tail` more columns (a `,`): one line if it fits
 /// in `WIDTH`, else one item per line.
-fn put(b: StrBuf, v: Value, indent: usize, col: usize, tail: usize) {
+pub fn put(b: StrBuf, v: Value, indent: usize, col: usize, tail: usize) {
     if col + tail <= WIDTH {
         if let one: str = flat_within(v, WIDTH - col - tail) {
             b.push_str(one);
@@ -202,4 +203,47 @@ fn float_text(x: float) -> str {
     if t.contains(".") { return t; }
     let (m, e) = t.split_once("e") ?? (t, "");
     if e.is_empty() { m + ".0" } else { m + ".0e" + e }
+}
+
+/// Throw at the first part of `v`, `depth` levels deep in a document, that
+/// would not read back: a float with no NABION form, or a value nested
+/// deeper than the reader goes.
+pub fn check(v: Value, depth: usize = 0) throws (NabionError) {
+    if depth >= MAX_DEPTH { throw NabionError::new(f"nesting too deep (limit {MAX_DEPTH})"); }
+    match v {
+        Value::Float(x) => {
+            if !x.is_finite() { throw NabionError::new("NaN/infinity has no NABION form"); }
+            if !x.to_f64().is_finite() {
+                throw NabionError::new(f"float {x:e} is out of range (NABION floats are f64, up to about 1.8e308)");
+            }
+        },
+        Value::List(xs) => try check_all(xs, depth + 1),
+        Value::Tuple(xs) => try check_all(xs, depth + 1),
+        Value::Dict(d) => {
+            for (k, x) in d.iter() {
+                try check(k, depth + 1) catch e { throw e.at_key(); };
+                try check(x, depth + 1) catch e { throw e.within("[" + flat(k) + "]"); };
+            }
+        },
+        Value::Struct { name, fields } => try check_fields(fields, depth + 1),
+        Value::Variant { path, args, named } => {
+            try check_all(args, depth + 1);
+            try check_fields(named, depth + 1);
+        },
+        _ => {},
+    }
+}
+
+fn check_all(xs: List<Value>, depth: usize) throws (NabionError) {
+    let i = 0usize;
+    for x in xs {
+        try check(x, depth) catch e { throw e.within(f"[{i}]"); };
+        i += 1;
+    }
+}
+
+fn check_fields(fs: Dict<str, Value>, depth: usize) throws (NabionError) {
+    for (k, x) in fs.iter() {
+        try check(x, depth) catch e { throw e.within("." + k); };
+    }
 }
