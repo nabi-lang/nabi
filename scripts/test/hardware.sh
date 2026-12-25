@@ -33,6 +33,7 @@ pack() {
   }
   rustup target add "$t"
   targets/build.sh "$t"
+  cargo build -p nabir --target "$t" # what the harness links
   # Line tables would triple the archive.
   linker=CARGO_TARGET_$(printf '%s' "$t" | tr 'a-z-' 'A-Z_')_LINKER
   exe=$(env "$linker=$gcc" CARGO_PROFILE_DEV_DEBUG=0 \
@@ -53,7 +54,7 @@ for l in sys.stdin:
   mkdir -p "$dir/target/$t/debug" "$dir/target/$t/lib/nabi/targets"
   pwd -P > "$dir/target/$t/workspace"
   cp "$exe" "$dir/target/$t/debug/nabic-tests"
-  cp "target/$t/debug/nabic" "$dir/target/$t/debug/"
+  cp "target/$t/debug/nabic" "target/$t/debug/libnabir.a" "$dir/target/$t/debug/"
   cp -R "target/lib/nabi/targets/$t" "$dir/target/$t/lib/nabi/targets/"
   tar -czf "$out" -C "$dir" target
   ls -l "$out"
