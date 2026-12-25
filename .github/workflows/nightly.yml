@@ -97,9 +97,10 @@ jobs:
 
   # Linux targets no runner has, under qemu-user from linux-x64 (i686 runs
   # natively with the 32-bit loader). Sharded: emulation is slow.
-  # riscv64gc, powerpc64le and s390x run nowhere else: qemu is all their
-  # testing until real hardware. armv7 (glibc and musl) also runs
-  # natively on a maintainer's AArch32-capable arm64 box before a release.
+  # powerpc64le and s390x run nowhere else: qemu is all their testing
+  # until real hardware. riscv64gc also runs on hardware (`riscv64`),
+  # armv7 (glibc and musl) on a maintainer's AArch32-capable arm64 box
+  # before a release.
   qemu:
     needs: [plan]
     if: contains(needs.plan.outputs.jobs, ' qemu ')
