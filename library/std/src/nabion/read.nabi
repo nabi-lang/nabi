@@ -1,27 +1,52 @@
-// std::nabion::read - lexer and recursive-descent reader for the
-// NABION subset of Nabi literal syntax.
+// std::nabion::read - the recursive-descent reader for the NABION subset
+// of Nabi literal syntax. It reads the text once, a token at a time.
+//
+// The recursive functions stay apart, and what they call out of them
+// (`inline(never)`): their frames, times `MAX_DEPTH`, are the stack a
+// document can take.
 
 use std::nabion::write;
 use std::nabion::{NabionError, Value};
 
-const K_EOF: i32 = 0;
-const K_IDENT: i32 = 1;
-const K_INT: i32 = 2;
-const K_FLOAT: i32 = 3;
-const K_STR: i32 = 4;
-const K_CHAR: i32 = 5;
-const K_PUNCT: i32 = 6;
+/// How deep values may nest, the outermost and the innermost counted, as
+/// in the toolchain's reader: a document is often someone else's, and
+/// must not be able to exhaust the stack.
+const MAX_DEPTH: usize = 256;
 
-/// A token: `text` is the decoded value of a string / char, the source
-/// of a number / identifier / punctuation. `at` is its first byte's index.
+// Token kinds. A punctuation token's is its (first) byte, but for the two
+// of two bytes.
+const K_EOF: u32 = 0;
+const K_IDENT: u32 = 256;
+const K_INT: u32 = 257;
+const K_FLOAT: u32 = 258;
+const K_STR: u32 = 259;
+const K_CHAR: u32 = 260;
+const K_PATH: u32 = 261;
+const K_DOTS: u32 = 262;
+
+const OPEN_LIST: u32 = b'[' as u32;
+const CLOSE_LIST: u32 = b']' as u32;
+const OPEN_ARGS: u32 = b'(' as u32;
+const CLOSE_ARGS: u32 = b')' as u32;
+const OPEN_BRACE: u32 = b'{' as u32;
+const CLOSE_BRACE: u32 = b'}' as u32;
+const COMMA: u32 = b',' as u32;
+const COLON: u32 = b':' as u32;
+const MINUS: u32 = b'-' as u32;
+
+/// A token: bytes `at..end` of the document; `text` is the decoded value
+/// of a string / char, the source of a number / identifier.
 struct Tok {
-    kind: i32;
+    kind: u32;
     text: str;
     at: usize;
+    end: usize;
 }
 
 /// `msg` at byte index `at` of `s`, with its 1-based line / column (in
 /// chars).
+#[cold]
+#[inline(never)]
 const fn fail(s: str, at: usize, msg: str) -> NabionError {
     let line = 1u32;
     let col = 1u32;
@@ -64,76 +89,78 @@ const fn copy(s: str, from: usize, to: usize) -> str {
     b.to_str()
 }
 
-fn lex(s: str) throws (NabionError) -> List<Tok> {
-    let toks: List<Tok> = List::new();
+/// The first byte at or after `i` that is not in white space or a `//` or
+/// (nesting) `/* */` comment.
+#[inline(never)]
+fn trivia(s: str, i: usize) throws (NabionError) -> usize {
     let n = s.len();
-    let i = 0usize;
-    while true {
-        // Trivia: whitespace, `//` and (nesting) `/* */` comments.
-        while i < n {
-            let c = s.byte(i);
-            if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == b'\x0B' || c == b'\x0C' {
-                i += 1;
-            } else if c == b'/' && byte(s, i + 1) == b'/' {
-                while i < n && s.byte(i) != b'\n' && s.byte(i) != b'\r' { i += 1; }
-            } else if c == b'/' && byte(s, i + 1) == b'*' {
-                let start = i;
-                let depth = 0usize;
-                while true {
-                    if i >= n { throw fail(s, start, "unterminated block comment"); }
-                    if s.byte(i) == b'/' && byte(s, i + 1) == b'*' {
-                        depth += 1;
-                        i += 2;
-                    } else if s.byte(i) == b'*' && byte(s, i + 1) == b'/' {
-                        depth -= 1;
-                        i += 2;
-                        if depth == 0 { break; }
-                    } else {
-                        i += 1;
-                    }
-                }
-            } else {
-                break;
-            }
-        }
-        if i >= n {
-            toks.push(Tok { kind: K_EOF, text: "", at: n });
-            return toks;
-        }
-        let start = i;
-        let c = at(s, i);
-        if c == 'r' && (at(s, i + 1) == '"' || (at(s, i + 1) == '#' && (at(s, i + 2) == '"' || at(s, i + 2) == '#'))) {
-            i = try raw_string(s, i, toks);
-        } else if c == 'f' && at(s, i + 1) == '"' {
-            throw fail(s, start, "f-strings are not allowed in NABION");
-        } else if is_ident_start(c) {
-            i = ident_end(s, i);
-            toks.push(Tok { kind: K_IDENT, text: copy(s, start, i), at: start });
-        } else if c.is_ascii_digit() {
-            i = try number(s, i, toks);
-        } else if c == '"' {
-            i = try string(s, i, toks);
-        } else if c == '\'' {
-            i = try char_lit(s, i, toks);
-        } else if c == ':' && at(s, i + 1) == ':' {
-            toks.push(Tok { kind: K_PUNCT, text: "::", at: start });
-            i += 2;
-        } else if c == '.' && at(s, i + 1) == '.' {
-            toks.push(Tok { kind: K_PUNCT, text: "..", at: start });
-            i += 2;
-        } else if c.is_ascii() && "[]{}(),:-.+*/%=<>!&|^~?@#$;".contains(s[start:start + 1]) {
-            toks.push(Tok { kind: K_PUNCT, text: s[start:start + 1], at: start });
+    while i < n {
+        let c = s.byte(i);
+        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == b'\x0B' || c == b'\x0C' {
             i += 1;
+        } else if c == b'/' && byte(s, i + 1) == b'/' {
+            while i < n && s.byte(i) != b'\n' && s.byte(i) != b'\r' { i += 1; }
+        } else if c == b'/' && byte(s, i + 1) == b'*' {
+            let start = i;
+            let depth = 0usize;
+            while true {
+                if i >= n { throw fail(s, start, "unterminated block comment"); }
+                if s.byte(i) == b'/' && byte(s, i + 1) == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if s.byte(i) == b'*' && byte(s, i + 1) == b'/' {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 { break; }
+                } else {
+                    i += 1;
+                }
+            }
         } else {
-            throw fail(s, start, f"unexpected character `{c}`");
+            break;
         }
     }
-    toks
+    i
+}
+
+/// The token at byte `i` of `s`, where one starts.
+#[inline(never)]
+fn token(s: str, i: usize) throws (NabionError) -> Tok {
+    if i >= s.len() { return Tok { kind: K_EOF, text: "", at: i, end: i }; }
+    // The common ones first.
+    let b = s.byte(i);
+    if b == b'"' { return try string(s, i); }
+    if b == b',' || b == b'[' || b == b']' || b == b'{' || b == b'}' || b == b'(' || b == b')' {
+        return Tok { kind: b as u32, text: "", at: i, end: i + 1 };
+    }
+    let c = at(s, i);
+    let next = byte(s, i + c.len_utf8());
+    if c == 'r' && (next == b'"' || (next == b'#' && (byte(s, i + 2) == b'"' || byte(s, i + 2) == b'#'))) {
+        return try raw_string(s, i);
+    }
+    if c == 'f' && next == b'"' { throw fail(s, i, "f-strings are not allowed in NABION"); }
+    if is_ident_start(c) {
+        let end = ident_end(s, i);
+        return Tok { kind: K_IDENT, text: s[i:end], at: i, end: end };
+    }
+    if c.is_ascii_digit() { return try number(s, i); }
+    if c == '\'' { return try char_lit(s, i); }
+    if c == ':' && next == b':' { return Tok { kind: K_PATH, text: "", at: i, end: i + 2 }; }
+    if c == '.' && next == b'.' { return Tok { kind: K_DOTS, text: "", at: i, end: i + 2 }; }
+    if c.is_ascii() && ":-.+*/%=<>!&|^~?@#$;".contains(s[i:i + 1]) {
+        return Tok { kind: c as u32, text: "", at: i, end: i + 1 };
+    }
+    throw fail(s, i, f"unexpected character `{c}`");
 }
 
 /// The end of the identifier `s` has at byte `i`.
 const fn ident_end(s: str, i: usize) -> usize {
     while i < s.len() {
+        let b = s.byte(i);
+        if (b >= b'a' && b <= b'z') || b == b'_' {
+            i += 1;
+            continue;
+        }
         let c = at(s, i);
         if !is_ident_continue(c) { break; }
         i += c.len_utf8();
@@ -143,7 +170,7 @@ const fn ident_end(s: str, i: usize) -> usize {
 
 /// A number literal: `0x` / `0o` / `0b` integers, decimal integers and
 /// floats (`1.5`, `1.`, `2e10`), `_` between digits, no suffix.
-const fn number(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
+const fn number(s: str, start: usize) throws (NabionError) -> Tok {
     let i = start;
     let radix = 10u32;
     let c1 = at(s, i + 1);
@@ -179,8 +206,7 @@ const fn number(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> u
     if i < s.len() && is_ident_continue(at(s, i)) {
         throw fail(s, start, "number suffixes are not allowed in NABION");
     }
-    toks.push(Tok { kind: if is_float { K_FLOAT } else { K_INT }, text: copy(s, start, i), at: start });
-    i
+    Tok { kind: if is_float { K_FLOAT } else { K_INT }, text: s[start:i], at: start, end: i }
 }
 
 /// Digits of `radix` with single `_` between them, from `i`.
@@ -195,13 +221,12 @@ const fn digits(s: str, i: usize, radix: u32, lit: usize) throws (NabionError) -
     i
 }
 
-fn string(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
+fn string(s: str, start: usize) throws (NabionError) -> Tok {
     let i = start + 1;
     // The text up to the first escape is most often all of it.
     while i < s.len() && s.byte(i) != b'"' && s.byte(i) != b'\\' { i += 1; }
     if byte(s, i) == b'"' {
-        toks.push(Tok { kind: K_STR, text: copy(s, start + 1, i), at: start });
-        return i + 1;
+        return Tok { kind: K_STR, text: copy(s, start + 1, i), at: start, end: i + 1 };
     }
     let b = StrBuf::new();
     // Where the text not yet in `b` starts.
@@ -219,12 +244,11 @@ fn string(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
         }
     }
     b.push_str(s[run:i]);
-    toks.push(Tok { kind: K_STR, text: b.to_str(), at: start });
-    i + 1
+    Tok { kind: K_STR, text: b.to_str(), at: start, end: i + 1 }
 }
 
 /// `r"..."` / `r#"..."#`: no escapes, ends at `"` plus the same `#`s.
-const fn raw_string(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
+const fn raw_string(s: str, start: usize) throws (NabionError) -> Tok {
     let i = start + 1;
     let hashes = 0usize;
     while at(s, i) == '#' {
@@ -234,22 +258,20 @@ const fn raw_string(s: str, start: usize, toks: List<Tok>) throws (NabionError) 
     if at(s, i) != '"' { throw fail(s, start, "expected `\"` after the raw string's `#`s"); }
     i += 1;
     let body = i;
-    while true {
+    loop {
         if i >= s.len() { throw fail(s, start, "unterminated raw string"); }
         if s.byte(i) == b'"' {
             let k = 0usize;
             while k < hashes && at(s, i + 1 + k) == '#' { k += 1; }
             if k == hashes {
-                toks.push(Tok { kind: K_STR, text: copy(s, body, i), at: start });
-                return i + 1 + hashes;
+                return Tok { kind: K_STR, text: copy(s, body, i), at: start, end: i + 1 + hashes };
             }
         }
         i += 1;
     }
-    i
 }
 
-fn char_lit(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize {
+fn char_lit(s: str, start: usize) throws (NabionError) -> Tok {
     let b = StrBuf::new();
     let i = start + 1;
     let count = 0usize;
@@ -266,8 +288,7 @@ fn char_lit(s: str, start: usize, toks: List<Tok>) throws (NabionError) -> usize
         count += 1;
     }
     if count != 1 { throw fail(s, start, "a char literal holds exactly one character"); }
-    toks.push(Tok { kind: K_CHAR, text: b.to_str(), at: start });
-    i + 1
+    Tok { kind: K_CHAR, text: b.to_str(), at: start, end: i + 1 }
 }
 
 /// The escape at byte `i` of `s` (a `\`) into `b`; the index after it. Nabi's
@@ -326,8 +347,13 @@ fn hex_value(h: str) -> u32 | none {
 
 struct Reader {
     src: str;
-    toks: List<Tok>;
-    i: usize;
+    /// The token being read; what follows it is not read yet.
+    tok: Tok;
+    /// Lists, dicts, .. open around `tok`.
+    depth: usize;
+    /// Each struct, field and variant name read so far, so that a list of
+    /// structs holds its names once.
+    names: Dict<str, str>;
     /// `locate` mode: follow the path of each value and remember where
     /// the value (`hit_val`) / its field name or key (`hit_key`) at
     /// `want` starts (byte index + 1; 0 = not seen).
@@ -346,7 +372,8 @@ pub fn parse(s: str) throws (NabionError) -> Value {
 }
 
 fn reader(s: str, locating: bool, want: str) throws (NabionError) -> Reader {
-    Reader { src: s, toks: try lex(s), i: 0, locating: locating, path: "", want: want, hit_val: 0, hit_key: 0 }
+    let first = try token(s, try trivia(s, 0));
+    Reader { src: s, tok: first, depth: 0, names: Dict::new(), locating: locating, path: "", want: want, hit_val: 0, hit_key: 0 }
 }
 
 /// `e` (from decoding `s`'s value) with the `line:col` of `e.path`.
@@ -364,49 +391,87 @@ pub fn locate(s: str, e: NabionError) -> NabionError {
 impl Reader {
     fn document(ref self) throws (NabionError) -> Value {
         let v = try self.value();
-        let t = self.peek();
-        if t.kind != K_EOF { throw self.unexpected(t, "the end of the document"); }
+        if self.tok.kind != K_EOF { throw self.unexpected("the end of the document"); }
         v
     }
 
-    const fn peek(self) -> Tok { self.toks[self.i] }
+    /// Past the token being read, which is returned.
+    #[inline(never)]
+    fn bump(ref self) throws (NabionError) -> Tok {
+        let t = self.tok;
+        self.tok = try token(self.src, try trivia(self.src, t.end));
+        t
+    }
 
-    const fn peek2(self) -> Tok { self.toks[(self.i + 1).min(self.toks.len() - 1)] }
+    const fn on(self, kind: u32) -> bool { self.tok.kind == kind }
 
-    const fn at_punct(self, p: str) -> bool {
-        let t = self.toks[self.i];
-        t.kind == K_PUNCT && t.text == p
+    /// Whether the token being read is a field's name (field_at).
+    #[inline(never)]
+    fn at_field(self) throws (NabionError) -> bool {
+        self.on(K_IDENT) && try field_at(self.src, self.tok.at, self.tok.end)
     }
 
     const fn err(self, at: usize, msg: str) -> NabionError { fail(self.src, at, msg) }
 
-    const fn expect(ref self, p: str, what: str) throws (NabionError) {
-        if !self.at_punct(p) { throw self.unexpected(self.peek(), what); }
-        self.i += 1;
+    /// Past the token that opens a list, dict, ..; `shut` closes it.
+    #[inline(never)]
+    fn open(ref self) throws (NabionError) {
+        self.depth += 1;
+        _ = try self.bump();
     }
 
-    /// The error for `t` where `what` was expected, naming what NABION
-    /// leaves out when that is what `t` starts.
-    const fn unexpected(self, t: Tok, what: str) -> NabionError {
+    fn shut(ref self) throws (NabionError) {
+        self.depth -= 1;
+        _ = try self.bump();
+    }
+
+    /// After an item: a `,`, or the `close` to come.
+    #[inline(never)]
+    fn comma(ref self, close: u32) throws (NabionError) {
+        if self.on(COMMA) {
+            _ = try self.bump();
+        } else if !self.on(close) {
+            throw self.unexpected(f"`,` or `{char::from_u32(close) ?? ' '}`");
+        }
+    }
+
+    /// The error for the token being read where `what` was expected,
+    /// naming what NABION leaves out when that is what it starts.
+    #[cold]
+    #[inline(never)]
+    fn unexpected(self, what: str) -> NabionError {
+        let t = self.tok;
         if t.kind == K_EOF { return self.err(t.at, f"unexpected end of input, expected {what}"); }
-        if t.kind == K_PUNCT {
-            if t.text == ".." { return self.err(t.at, "`..` is not allowed in NABION"); }
-            if t.text == "." {
-                let nx = self.toks[(self.i + 1).min(self.toks.len() - 1)];
-                if nx.kind == K_IDENT { return self.err(t.at, "method calls and field access are not allowed in NABION"); }
+        let text = self.src[t.at:t.end];
+        if t.kind == K_DOTS { return self.err(t.at, "`..` is not allowed in NABION"); }
+        if t.kind < K_IDENT {
+            if text == "." {
+                let i = (try? trivia(self.src, t.end)) ?? t.end;
+                if is_ident_start(at(self.src, i)) { return self.err(t.at, "method calls and field access are not allowed in NABION"); }
             }
-            if "+-*/%=<>!&|^~?.".contains(t.text) {
-                return self.err(t.at, f"operator `{t.text}` is not allowed in NABION (only `-` before a number)");
+            if "+-*/%=<>!&|^~?.".contains(text) {
+                return self.err(t.at, f"operator `{text}` is not allowed in NABION (only `-` before a number)");
             }
         }
-        let shown = if t.kind == K_STR { "a string" } else if t.kind == K_CHAR { "a char" } else { f"`{t.text}`" };
+        let shown = if t.kind == K_STR { "a string" } else if t.kind == K_CHAR { "a char" } else { f"`{text}`" };
         self.err(t.at, f"expected {what}, found {shown}")
     }
 
-    /// Enter path segment `seg` (in `locate` mode); the old path.
-    const fn enter(ref self, seg: str) -> str {
+    /// `text`, a slice of the document, as a string of its own.
+    #[inline(never)]
+    fn name(ref self, text: str) -> str {
+        if let n: str = self.names.get(text) { return n; }
+        let n = copy(text, 0, text.len());
+        self.names.insert(n, n);
+        n
+    }
+
+    /// Enter item `i` of the value being read (in `locate` mode); the
+    /// path before.
+    #[inline(never)]
+    fn enter_item(ref self, i: usize) -> str {
         let old = self.path;
-        if self.locating { self.path = old + seg; }
+        if self.locating { self.path = f"{old}[{i}]"; }
         old
     }
 
@@ -414,196 +479,251 @@ impl Reader {
         if self.locating && self.hit_key == 0 && self.path == self.want { self.hit_key = at + 1; }
     }
 
-    /// A float literal; NABION floats are `f64`, so one past its range
-    /// (`1e999`) is an error, as in the toolchain's reader.
-    fn float_lit(self, t: Tok) throws (NabionError) -> float {
+    /// The number being read. NABION floats are `f64`, so one past its
+    /// range (`1e999`) is an error, as in the toolchain's reader.
+    #[inline(never)]
+    fn number(ref self, neg: bool) throws (NabionError) -> Value {
+        let t = try self.bump();
+        if t.kind == K_INT {
+            let n = Int::from_literal(t.text);
+            return Value::Int(if neg { -n } else { n });
+        }
         let text = t.text.replace("_", "");
-        // An exponent past what a `Float` holds: infinite or 0 as an `f64`.
-        let x = (try? text.parse::<Float>()) ?? Float::from((try? text.parse::<f64>()) ?? f64::INFINITY);
-        if !x.to_f64().is_finite() {
+        let near = (try? text.parse::<f64>()) ?? f64::INFINITY;
+        if !near.is_finite() {
             throw self.err(t.at, f"float `{t.text}` is out of range (NABION floats are f64, up to about 1.8e308)");
         }
-        x
+        // A subnormal `f64` has fewer digits than a `Float` made from it
+        // shows.
+        let x = if near != 0.0 && !near.is_normal() { Float::from_literal(text) } else { Float::from_f64(near) };
+        Value::Float(if neg { -x } else { x })
     }
 
+    /// A string, number, char, `none`, `true` or `false`, if one is being
+    /// read: what holds no other value.
+    #[inline(never)]
+    fn scalar(ref self) throws (NabionError) -> Value | none {
+        let kind = self.tok.kind;
+        if kind == K_STR { return Value::Str((try self.bump()).text); }
+        if kind == K_INT || kind == K_FLOAT { return try self.number(false); }
+        if kind == K_CHAR { return Value::Char((try self.bump()).text.chars().next() ?? '\0'); }
+        if kind == MINUS {
+            let minus = try self.bump();
+            if self.on(K_INT) || self.on(K_FLOAT) { return try self.number(true); }
+            throw self.err(minus.at, "unary `-` applies only to a number literal");
+        }
+        if kind == K_IDENT && is_literal(self.tok.text) {
+            let i = try trivia(self.src, self.tok.end);
+            if byte(self.src, i) == b':' && byte(self.src, i + 1) == b':' { return none; }
+            let t = try self.bump();
+            return if t.text == "none" { Value::None } else { Value::Bool(t.text == "true") };
+        }
+        none
+    }
+
+    /// The value being read.
+    #[inline(never)]
     fn value(ref self) throws (NabionError) -> Value {
-        let t = self.peek();
-        if self.locating && self.hit_val == 0 && self.path == self.want { self.hit_val = t.at + 1; }
-        if t.kind == K_IDENT { return try self.named(); }
-        if t.kind == K_INT {
-            self.i += 1;
-            return Value::Int(Int::from_literal(t.text));
-        }
-        if t.kind == K_FLOAT {
-            self.i += 1;
-            return Value::Float(try self.float_lit(t));
-        }
-        if t.kind == K_STR {
-            self.i += 1;
-            return Value::Str(t.text);
-        }
-        if t.kind == K_CHAR {
-            self.i += 1;
-            return Value::Char(t.text.chars().next() ?? '\0');
-        }
-        if self.at_punct("-") {
-            self.i += 1;
-            let n = self.peek();
-            if n.kind == K_INT {
-                self.i += 1;
-                return Value::Int(-Int::from_literal(n.text));
-            }
-            if n.kind == K_FLOAT {
-                self.i += 1;
-                return Value::Float(-(try self.float_lit(n)));
-            }
-            throw self.err(t.at, "unary `-` applies only to a number literal");
-        }
-        if self.at_punct("[") {
-            self.i += 1;
-            return Value::List(try self.items("]"));
-        }
-        if self.at_punct("(") {
-            self.i += 1;
-            if self.at_punct(")") {
-                self.i += 1;
-                return Value::Tuple(List::new());
-            }
-            let old = self.enter("[0]");
-            let first = try self.value();
-            self.path = old;
-            if self.at_punct(")") {
-                // `(x)` is `x`, as in nabi.
-                self.i += 1;
-                return first;
-            }
-            try self.expect(",", "`,` or `)`");
-            let rest = try self.items_from(")", 1);
-            rest.insert(0, first);
-            return Value::Tuple(rest);
-        }
-        if self.at_punct("{") { return try self.brace(); }
-        throw self.unexpected(t, "a value");
+        if self.locating && self.hit_val == 0 && self.path == self.want { self.hit_val = self.tok.at + 1; }
+        if self.depth == MAX_DEPTH { throw self.err(self.tok.at, f"nesting too deep (limit {MAX_DEPTH})"); }
+        if let v: Value = try self.scalar() { return v; }
+        let kind = self.tok.kind;
+        if kind == K_IDENT { return try self.named(); }
+        if kind == OPEN_LIST { return Value::List(try self.items(List::new(), CLOSE_LIST)); }
+        if kind == OPEN_ARGS { return try self.tuple(); }
+        if kind == OPEN_BRACE { return try self.brace(); }
+        throw self.unexpected("a value");
     }
 
-    /// Items up to `close` (consumed), trailing comma allowed.
-    fn items(ref self, close: str) throws (NabionError) -> List<Value> {
-        try self.items_from(close, 0)
-    }
-
-    fn items_from(ref self, close: str, first: usize) throws (NabionError) -> List<Value> {
-        let out: List<Value> = List::new();
-        while !self.at_punct(close) {
-            let old = self.enter(f"[{first + out.len()}]");
+    /// `out` with the items up to `close` (consumed) added, trailing comma
+    /// allowed; an empty `out` starts at the opening token.
+    #[inline(never)]
+    fn items(ref self, out: List<Value>, close: u32) throws (NabionError) -> List<Value> {
+        if out.is_empty() { try self.open(); }
+        while !self.on(close) {
+            let old = self.enter_item(out.len());
             out.push(try self.value());
             self.path = old;
-            if !self.at_punct(close) { try self.expect(",", f"`,` or `{close}`"); }
+            try self.comma(close);
         }
-        self.i += 1;
+        try self.shut();
         out
     }
 
-    /// `none` / `true` / `false`, or a path: `Name { .. }`, `E::V`,
-    /// `E::V(..)`, `E::V { .. }`, `Name(..)`.
-    fn named(ref self) throws (NabionError) -> Value {
-        let t = self.peek();
-        self.i += 1;
-        let path = t.text;
-        let segs = 1usize;
-        if segs == 1 && !self.at_punct("::") {
-            if path == "none" { return Value::None; }
-            if path == "true" { return Value::Bool(true); }
-            if path == "false" { return Value::Bool(false); }
-        }
-        while self.at_punct("::") {
-            self.i += 1;
-            let s = self.peek();
-            if s.kind != K_IDENT { throw self.unexpected(s, "a name after `::`"); }
-            self.i += 1;
-            path = path + "::" + s.text;
-            segs += 1;
-        }
-        if self.at_punct("{") {
-            self.i += 1;
-            let fields = try self.fields();
-            if segs == 1 { return Value::Struct { name: path, fields: fields }; }
-            return Value::Variant { path: path, args: List::new(), named: fields };
-        }
-        if self.at_punct("(") {
-            self.i += 1;
-            let args: List<Value> = List::new();
-            let named: Dict<str, Value> = Dict::new();
-            while !self.at_punct(")") {
-                if self.peek().kind == K_IDENT && self.peek2().kind == K_PUNCT && self.peek2().text == ":" {
-                    try self.field(named);
-                } else {
-                    if !named.is_empty() { throw self.err(self.peek().at, "a positional value cannot follow named ones"); }
-                    let old = self.enter(f"[{args.len()}]");
-                    args.push(try self.value());
-                    self.path = old;
-                }
-                if !self.at_punct(")") { try self.expect(",", "`,` or `)`"); }
+    /// `()`, `(a,)`, `(a, b)`, or `(a)`, which is `a`, as in nabi.
+    #[inline(never)]
+    fn tuple(ref self) throws (NabionError) -> Value {
+        try self.open();
+        let out: List<Value> = List::new();
+        if !self.on(CLOSE_ARGS) {
+            let old = self.enter_item(0);
+            out.push(try self.value());
+            self.path = old;
+            if !self.on(CLOSE_ARGS) {
+                try self.comma(CLOSE_ARGS);
+                return Value::Tuple(try self.items(out, CLOSE_ARGS));
             }
-            self.i += 1;
-            return Value::Variant { path: path, args: args, named: named };
         }
-        if segs > 1 { return Value::Variant { path: path, args: List::new(), named: Dict::new() }; }
-        throw self.err(t.at, f"bare identifier `{path}` is not allowed in NABION (strings are quoted, variants are written `Enum::{path}`)");
+        try self.shut();
+        if out.is_empty() { Value::Tuple(out) } else { out[0] }
     }
 
-    /// `name: value` fields up to `}` (consumed).
-    fn fields(ref self) throws (NabionError) -> Dict<str, Value> {
-        let out: Dict<str, Value> = Dict::new();
-        while !self.at_punct("}") {
-            try self.field(out);
-            if !self.at_punct("}") { try self.expect(",", "`,` or `}`"); }
+    /// A path and what it names: `Name { .. }`, `E::V`, `E::V(..)`,
+    /// `E::V { .. }`, `Name(..)`.
+    #[inline(never)]
+    fn named(ref self) throws (NabionError) -> Value {
+        let (path, plain) = try self.path_name();
+        let args: List<Value> = List::new();
+        let named: Dict<str, Value> = Dict::new();
+        if self.on(OPEN_BRACE) {
+            try self.fields(named);
+            if plain { return Value::Struct { name: path, fields: named }; }
+        } else if self.on(OPEN_ARGS) {
+            try self.args(args, named);
         }
-        self.i += 1;
-        out
+        Value::Variant { path: path, args: args, named: named }
     }
 
-    fn field(ref self, out: Dict<str, Value>) throws (NabionError) {
-        let t = self.peek();
-        if t.kind != K_IDENT { throw self.unexpected(t, "a field name"); }
-        if out.contains_key(t.text) { throw self.err(t.at, f"field `{t.text}` is given twice"); }
-        self.i += 1;
-        let old = self.enter("." + t.text);
+    /// The path being read, and whether it is one name (which must have
+    /// fields or values after it).
+    #[inline(never)]
+    fn path_name(ref self) throws (NabionError) -> (str, bool) {
+        let t = try self.bump();
+        if !self.on(K_PATH) {
+            if !self.on(OPEN_BRACE) && !self.on(OPEN_ARGS) {
+                throw self.err(t.at, f"bare identifier `{t.text}` is not allowed in NABION (strings are quoted, variants are written `Enum::{t.text}`)");
+            }
+            return (self.name(t.text), true);
+        }
+        let b = StrBuf::new();
+        b.push_str(t.text);
+        while self.on(K_PATH) {
+            _ = try self.bump();
+            if !self.on(K_IDENT) { throw self.unexpected("a name after `::`"); }
+            b.push_str("::");
+            b.push_str((try self.bump()).text);
+        }
+        (self.name(b.to_str()), false)
+    }
+
+    /// `(a, b, k: c)` after a variant's or tuple struct's path.
+    #[inline(never)]
+    fn args(ref self, args: List<Value>, named: Dict<str, Value>) throws (NabionError) {
+        try self.open();
+        while !self.on(CLOSE_ARGS) {
+            let old = self.path;
+            let k = try self.arg_name(args, named);
+            put(args, named, k, try self.value());
+            self.path = old;
+            try self.comma(CLOSE_ARGS);
+        }
+        try self.shut();
+    }
+
+    /// The name of the argument being read after `args` and `named`, `""`
+    /// for a positional one; its value comes next.
+    #[inline(never)]
+    fn arg_name(ref self, args: List<Value>, named: Dict<str, Value>) throws (NabionError) -> str {
+        if try self.at_field() { return try self.field_name(named); }
+        if !named.is_empty() { throw self.err(self.tok.at, "a positional value cannot follow named ones"); }
+        _ = self.enter_item(args.len());
+        ""
+    }
+
+    /// `{ name: value, .. }`, into `out`.
+    #[inline(never)]
+    fn fields(ref self, out: Dict<str, Value>) throws (NabionError) {
+        try self.open();
+        while !self.on(CLOSE_BRACE) {
+            let old = self.path;
+            let k = try self.field_name(out);
+            out.insert(k, try self.value());
+            self.path = old;
+            try self.comma(CLOSE_BRACE);
+        }
+        try self.shut();
+    }
+
+    /// `name:` of a field not in `out` yet, whose value comes next.
+    #[inline(never)]
+    fn field_name(ref self, out: Dict<str, Value>) throws (NabionError) -> str {
+        if !self.on(K_IDENT) || is_literal(self.tok.text) { throw self.unexpected("a field name"); }
+        let t = try self.bump();
+        let name = self.name(t.text);
+        if out.contains_key(name) { throw self.err(t.at, f"field `{name}` is given twice"); }
+        if self.locating { self.path = self.path + "." + name; }
         self.mark_key(t.at);
-        try self.expect(":", f"`:` after field `{t.text}`");
-        out.insert(t.text, try self.value());
-        self.path = old;
+        if !self.on(COLON) { throw self.unexpected(f"`:` after field `{name}`"); }
+        _ = try self.bump();
+        name
     }
 
     /// `{ .. }`: `{}` (an empty dict), `{ name: v }` (struct fields) or
     /// `{ key: v }` with value keys (a dict).
+    #[inline(never)]
     fn brace(ref self) throws (NabionError) -> Value {
-        let open = self.peek();
-        self.i += 1;
-        if self.peek().kind == K_IDENT && self.peek2().kind == K_PUNCT && self.peek2().text == ":" {
-            return Value::Struct { name: none, fields: try self.fields() };
+        if try self.opens_fields() {
+            let fields: Dict<str, Value> = Dict::new();
+            try self.fields(fields);
+            return Value::Struct { name: none, fields: fields };
         }
+        let start = self.tok.at;
+        try self.open();
         let out: Dict<Value, Value> = Dict::new();
-        while !self.at_punct("}") {
-            let kt = self.peek();
-            let old = self.enter("#key");
+        while !self.on(CLOSE_BRACE) {
+            let key_at = self.tok.at;
+            let old = self.path;
+            if self.locating { self.path = old + "#key"; }
             let k = try self.value();
             self.path = old;
-            if !self.at_punct(":") {
-                if self.at_punct(",") || self.at_punct("}") || self.at_punct(";") {
-                    throw self.err(open.at, "sets and blocks are not allowed in NABION (a dict needs `key: value`)");
-                }
-                throw self.unexpected(self.peek(), "`:` after a dict key");
-            }
-            self.i += 1;
-            if out.contains_key(k) { throw self.err(kt.at, f"duplicate key `{write::flat(k)}`"); }
-            let seg = if self.locating { "[" + write::flat(k) + "]" } else { "" };
-            let old2 = self.enter(seg);
-            self.mark_key(kt.at);
+            try self.dict_key(out, k, key_at, start);
             out.insert(k, try self.value());
-            self.path = old2;
-            if !self.at_punct("}") { try self.expect(",", "`,` or `}`"); }
+            self.path = old;
+            try self.comma(CLOSE_BRACE);
         }
-        self.i += 1;
+        try self.shut();
         Value::Dict(out)
     }
+
+    /// The `:` after dict key `k` (read at `key_at`, of the dict that
+    /// opened at `start`), whose value comes next.
+    #[inline(never)]
+    fn dict_key(ref self, out: Dict<Value, Value>, k: Value, key_at: usize, start: usize) throws (NabionError) {
+        if !self.on(COLON) {
+            if self.on(COMMA) || self.on(CLOSE_BRACE) || self.on(b';' as u32) {
+                throw self.err(start, "sets and blocks are not allowed in NABION (a dict needs `key: value`)");
+            }
+            throw self.unexpected("`:` after a dict key");
+        }
+        _ = try self.bump();
+        if out.contains_key(k) { throw self.err(key_at, f"duplicate key `{write::flat(k)}`"); }
+        if self.locating { self.path = self.path + "[" + write::flat(k) + "]"; }
+        self.mark_key(key_at);
+    }
+
+    /// Whether the `{` being read opens fields (`{ name: ..`).
+    #[inline(never)]
+    fn opens_fields(self) throws (NabionError) -> bool {
+        let i = try trivia(self.src, self.tok.end);
+        if !is_ident_start(at(self.src, i)) { return false; }
+        let end = ident_end(self.src, i);
+        try field_at(self.src, i, end)
+    }
 }
+
+/// Adds argument `v`, named `k` unless that is `""`.
+#[inline(never)]
+fn put(args: List<Value>, named: Dict<str, Value>, k: str, v: Value) {
+    if k.is_empty() { args.push(v); } else { named.insert(k, v); }
+}
+
+/// Whether the name at bytes `i..end` of `s` is a field's: `name:`. The
+/// literals `none`, `true` and `false` are none, but may be dict keys.
+fn field_at(s: str, i: usize, end: usize) throws (NabionError) -> bool {
+    if is_literal(s[i:end]) { return false; }
+    let c = try trivia(s, end);
+    byte(s, c) == b':' && byte(s, c + 1) != b':'
+}
+
+/// Whether the name `s` is a value.
+const fn is_literal(s: str) -> bool { s == "none" || s == "true" || s == "false" }

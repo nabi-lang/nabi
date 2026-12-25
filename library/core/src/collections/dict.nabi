@@ -850,8 +850,10 @@ impl<K: Hash, V: PartialEq, S: BuildHasher> PartialEq for Dict<K, V, S> {
     const fn eq(self, rhs: Dict<K, V, S>) -> bool {
         if self.len() != rhs.len() { return false; }
         for (k, v) in self {
-            if !rhs.contains_key(k) { return false; }
-            if rhs[k] != v { return false; }
+            // One lookup: two compare a key twice, and dicts within keys
+            // would double that at each level.
+            let at = rhs.find(k, rhs.hash_of(k));
+            if at == ABSENT || unsafe { rhs.h[0].vals[at] } != v { return false; }
         }
         true
     }

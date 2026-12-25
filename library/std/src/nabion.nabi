@@ -3,9 +3,10 @@
 //!
 //! `parse` reads a document into a `Value`, `to_str` writes the
 //! canonical form, and `ToNabion` / `FromNabion` (with `#[derive(Nabion)]`)
-//! map Nabi types to and from `Value`. The reader is a small lexer plus a
-//! recursive descent over the literal subset (the compiler's parser is not
-//! reachable at run time).
+//! map Nabi types to and from `Value`. The reader is a recursive descent
+//! over the literal subset (the compiler's parser is not reachable at run
+//! time). Any text is safe to read: what is not NABION, or nests deeper
+//! than 256 levels, is a `NabionError`.
 //!
 //! Decode errors carry a `path` (`.limits["cpu"]`, `.tags[1]`); `from_str`
 //! turns it into `line:col` by re-reading the document and stopping at
@@ -325,9 +326,11 @@ const fn last_seg(path: str) -> str {
 
 /// The named fields read into a struct or a named variant.
 pub(pkg) struct Fields {
-    vals: Dict<str, Value>;
-    /// Each field's path segment (`.f`, or `[i]` when given by position).
-    segs: Dict<str, str>;
+    /// The values given by position, which fill `names` in order, and
+    /// those given by name.
+    args: List<Value>;
+    named: Dict<str, Value>;
+    names: List<str>;
     ctx: str;
 }
 
@@ -365,39 +368,40 @@ impl Fields {
     }
 
     const fn make(args: List<Value>, named: Dict<str, Value>, ctx: str, names: List<str>, deny: bool) throws (NabionError) -> Fields {
-        let f = Fields { vals: Dict::new(), segs: Dict::new(), ctx: ctx };
-        let i = 0usize;
-        for a in args {
-            if i >= names.len() {
-                throw NabionError::new(f"{ctx} takes {names.len()} values, found {args.len()}").within(f"[{i}]");
-            }
-            f.vals.insert(names[i], a);
-            f.segs.insert(names[i], f"[{i}]");
-            i += 1;
+        if args.len() > names.len() {
+            throw NabionError::new(f"{ctx} takes {names.len()} values, found {args.len()}").within(f"[{names.len()}]");
         }
-        for (k, v) in named.iter() {
-            if !names.iter().any(|n| n == k) {
+        let f = Fields { args: args, named: named, names: names, ctx: ctx };
+        if !deny && args.is_empty() { return f; }
+        for (k, _) in named.iter() {
+            if !names.contains(k) {
                 if !deny { continue; }
                 throw NabionError::new(f"unknown field `{k}` in {ctx}").within("." + k).at_key();
             }
-            if f.vals.contains_key(k) {
+            if f.arg(k) is usize {
                 throw NabionError::new(f"field `{k}` of {ctx} is given twice").within("." + k).at_key();
             }
-            f.vals.insert(k, v);
-            f.segs.insert(k, "." + k);
         }
         f
     }
 
+    /// The position field `name` is given at, if by position.
+    const fn arg(self, name: str) -> usize | none {
+        for i in 0..self.args.len() {
+            if self.names[i] == name { return i; }
+        }
+        none
+    }
+
     /// `true` when field `name` is present.
-    pub(pkg) const fn has(self, name: str) -> bool { self.vals.contains_key(name) }
+    pub(pkg) const fn has(self, name: str) -> bool { self.named.contains_key(name) || self.arg(name) is usize }
 
     /// Field `name` as a `T`: its value, or `T::from_missing()` when absent.
     pub(pkg) const fn get<T: FromNabion>(self, name: str) throws (NabionError) -> T {
-        if let v: Value = self.vals.get(name) {
-            let seg = self.segs.get(name) ?? "";
-            return try from_value_at::<T>(v, seg);
+        if let v: Value = self.named.get(name) {
+            return try T::from_nabion(v) catch e { throw e.within("." + name); };
         }
+        if let i: usize = self.arg(name) { return try from_value_at::<T>(self.args[i], f"[{i}]"); }
         try T::from_missing() catch _ { throw NabionError::new(f"missing field `{name}` in {self.ctx}"); }
     }
 }
@@ -739,7 +743,7 @@ impl<T: FromNabion> FromNabion for List<T> {
         let out: List<T> = List::with_capacity(xs.len());
         let i = 0usize;
         for x in xs {
-            out.push(try from_value_at::<T>(x, f"[{i}]"));
+            out.push(try T::from_nabion(x) catch e { throw e.within(f"[{i}]"); });
             i += 1;
         }
         out
@@ -801,9 +805,8 @@ const fn entries_of<T>(v: Value) throws (NabionError) -> Dict<Value, Value> {
 
 /// A dict entry's key and value as `K` / `V`.
 fn entry_of<K: FromNabion, V: FromNabion>(k: Value, v: Value) throws (NabionError) -> (K, V) {
-    let seg = "[" + write::flat(k) + "]";
-    let key = try K::from_nabion(k) catch e { throw e.within(seg).at_key(); };
-    (key, try from_value_at::<V>(v, seg))
+    let key = try K::from_nabion(k) catch e { throw e.within("[" + write::flat(k) + "]").at_key(); };
+    (key, try V::from_nabion(v) catch e { throw e.within("[" + write::flat(k) + "]"); })
 }
 
 impl<K: ToNabion + Hash, V: ToNabion> ToNabion for Dict<K, V> {
