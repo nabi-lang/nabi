@@ -797,6 +797,7 @@ impl<W: Write> Writer<W> {
     }
 }
 
+/// The error for a document that could not be written.
 pub fn unwritten(e: IoError) -> NabionError {
     let x = NabionError::new(f"cannot write the document: {e}");
     x.io = e.kind();

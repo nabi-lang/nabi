@@ -73,6 +73,7 @@ const fn fail(s: str, at: usize, msg: str) -> NabionError {
     e
 }
 
+/// Whether a name may start with `c`.
 pub const fn is_ident_start(c: char) -> bool { c == '_' || c.is_alphabetic() }
 const fn is_ident_continue(c: char) -> bool { c == '_' || c.is_alphanumeric() }
 
