@@ -1,0 +1,51 @@
+// expect-exit: 0
+// expect-stdout:
+// The color Red=like blood Blue
+// Point x=across
+
+// `@Self.derive_key(k)` and `@variant.derive_key(k)`: the value of a key
+// of the type's and of a variant's own `#[attr(..)]`.
+trait Doc { fn doc() -> str; }
+
+#[impl_derive_attribute(Doc, info(about, hidden, title))]
+pub @derive {
+    impl Doc for @Self {
+        fn doc() -> str {
+            let out = "";
+            @apply_if(@Self.has_derive_key(title)) { out += @Self.derive_key(title); }
+            @apply_if(!@Self.has_derive_key(title)) { out += @Self.name.as_str(); }
+            @if_enum {
+                @for_variants {
+                    @apply_if(!@variant.has_derive_key(hidden)) {
+                        out += f" {@variant.name.as_str()}";
+                        @apply_if(@variant.has_derive_key(about)) { out += "=" + @variant.derive_key(about); }
+                    }
+                }
+            }
+            @if_struct {
+                @for_fields {
+                    @apply_if(@has_derive_attr(info, about)) { out += f" {@field.name.as_str()}=" + @derive_attr(info, about); }
+                }
+            }
+            out
+        }
+    }
+}
+
+#[derive(Doc)]
+#[info(title = "The color")]
+enum Color {
+    #[info(about = "like blood")]
+    Red,
+    #[info(hidden)]
+    Teal(i32),
+    Blue { #[info(about = "0 to 1")] depth: f64; },
+}
+
+#[derive(Doc)]
+struct Point { #[info(about = "across")] x: i32; y: i32; }
+
+fn main() {
+    println(Color::doc());
+    println(Point::doc());
+}

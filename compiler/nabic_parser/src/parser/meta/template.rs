@@ -28,6 +28,8 @@ pub(crate) struct VariantInfo {
     pub(crate) name: String,
     pub(crate) shape: VariantShape,
     pub(crate) fields: Vec<FieldInfo>,
+    /// `(name, argument tokens)` of each attribute on the variant.
+    pub(crate) attrs: Vec<(String, Vec<Token>)>,
 }
 
 /// What a meta block is applied to.
@@ -44,8 +46,8 @@ pub(crate) struct Target {
     pub(crate) item: Vec<Token>,
     /// `#[name(args)]`'s arguments (`@attribute`).
     pub(crate) attr_args: Vec<Token>,
-    /// The words of the type's own `#[attr(..)]` (`@Self.has_derive_key`).
-    pub(crate) self_keys: Vec<String>,
+    /// As `VariantInfo::attrs`, of the item itself (`@Self.derive_key`).
+    pub(crate) attrs: Vec<(String, Vec<Token>)>,
     /// The `#[derive(..)]` / `#[name]` use.
     pub(crate) at: Span,
 }
@@ -482,10 +484,18 @@ impl Expander<'_> {
                 "is_tuple",
                 "is_named",
                 "has_derive_key",
+                "derive_key",
                 "pattern",
             ],
             "variant" => &[
-                "name", "pattern", "is_unit", "is_tuple", "is_named", "index",
+                "name",
+                "pattern",
+                "is_unit",
+                "is_tuple",
+                "is_named",
+                "index",
+                "has_derive_key",
+                "derive_key",
             ],
             "item" => &["name", "params", "return_type", "body"],
             _ => &[],
@@ -504,6 +514,9 @@ impl Expander<'_> {
             full.as_str(),
             "field.has_attr"
                 | "Self.has_derive_key"
+                | "Self.derive_key"
+                | "variant.has_derive_key"
+                | "variant.derive_key"
                 | "has_derive_attr"
                 | "derive_attr"
                 | "apply_if"
@@ -575,7 +588,12 @@ impl Expander<'_> {
         }
         if matches!(
             full.as_str(),
-            "has_derive_attr" | "derive_attr" | "Self.has_derive_key"
+            "has_derive_attr"
+                | "derive_attr"
+                | "Self.has_derive_key"
+                | "Self.derive_key"
+                | "variant.has_derive_key"
+                | "variant.derive_key"
         ) && self.def.field_attr.is_none()
         {
             self.err(
@@ -792,28 +810,39 @@ impl Expander<'_> {
                     _ => vec![ident(&f.name, f.span)],
                 }
             }
-            "Self.has_derive_key" => {
-                let key = self.word(args);
-                let known = self
-                    .def
-                    .attr_keys
-                    .as_ref()
-                    .is_some_and(|ks| ks.contains(&key));
-                if !known {
-                    let attr = self.def.field_attr.clone().unwrap_or_default();
-                    self.err(
-                        k,
-                        format!(
-                            "`{key}` is not a declared key of `#[{attr}(..)]` (declare it: \
-                             `#[impl_derive_attribute(Trait, {attr}({key}))]`)"
-                        ),
-                    );
-                }
-                let v = self.t.self_keys.contains(&key);
+            "Self.has_derive_key" | "variant.has_derive_key" => {
+                let Some((_, found)) = self.own_key(k, &head, args, ctx) else {
+                    return j;
+                };
+                let v = found.is_some();
                 vec![tok(
                     if v { TokenKind::True } else { TokenKind::False },
                     span,
                 )]
+            }
+            "Self.derive_key" | "variant.derive_key" => {
+                let Some((key, found)) = self.own_key(k, &head, args, ctx) else {
+                    return j;
+                };
+                match found {
+                    Some(v) if v.is_empty() => vec![tok(TokenKind::True, span)],
+                    Some(v) => v,
+                    None => {
+                        let attr = self.def.field_attr.clone().unwrap_or_default();
+                        let of = ctx.variant.filter(|_| head == "variant").map_or_else(
+                            || format!("`{}`", self.t.name),
+                            |v| format!("variant `{}`", self.t.variants[v].name),
+                        );
+                        self.err(
+                            k,
+                            format!(
+                                "{of} has no `{key}` in its `#[{attr}(..)]` (guard with \
+                                 `@apply_if(@{head}.has_derive_key({key}))`)"
+                            ),
+                        );
+                        Vec::new()
+                    }
+                }
             }
             "field.is_pub" | "field.has_attr" | "field.has_default" | "has_derive_attr"
             | "variant.is_unit" | "variant.is_tuple" | "variant.is_named" | "Self.is_unit"
@@ -1023,6 +1052,49 @@ impl Expander<'_> {
         })
     }
 
+    /// `@Self.derive_key(k)` / `@variant.derive_key(k)`: the key and its
+    /// value (empty for a bare one) if the type or the current variant has
+    /// it in its own `#[attr(..)]`. The key must be a declared one.
+    fn own_key(
+        &mut self,
+        k: usize,
+        head: &str,
+        args: (usize, usize),
+        ctx: Ctx,
+    ) -> Option<(String, Option<Vec<Token>>)> {
+        let attrs = if head == "Self" {
+            &self.t.attrs
+        } else if let Some(v) = ctx.variant {
+            &self.t.variants[v].attrs
+        } else {
+            self.err(k, "`@variant.derive_key` outside `@for_variants`");
+            return None;
+        };
+        let key = self.word(args);
+        let attr = self.def.field_attr.clone().unwrap_or_default();
+        let found = attrs
+            .iter()
+            .filter(|(n, _)| *n == attr)
+            .flat_map(|(_, a)| attr_entries(a))
+            .find(|(n, _)| *n == key)
+            .map(|(_, v)| v);
+        let known = self
+            .def
+            .attr_keys
+            .as_ref()
+            .is_some_and(|ks| ks.contains(&key));
+        if !known {
+            self.err(
+                k,
+                format!(
+                    "`{key}` is not a declared key of `#[{attr}(..)]` (declare it: \
+                     `#[impl_derive_attribute(Trait, {attr}({key}))]`)"
+                ),
+            );
+        }
+        Some((key, found))
+    }
+
     /// `@x(attr)` / `@x(attr, key)`: the attribute and the key. A key
     /// must be one `#[impl_derive_attribute(Trait, attr(k, ..))]`
     /// declares, when it declares any.
@@ -1215,4 +1287,36 @@ pub(crate) fn attr_entries(toks: &[Token]) -> Vec<(String, Vec<Token>)> {
     }
     push(&toks[start..]);
     out
+}
+
+/// Where a derive's template reads key `key` of its attribute: on the
+/// type, on a variant, on a field.
+pub(crate) fn key_places(body: &[Token], key: &str) -> [bool; 3] {
+    let mut at = [false; 3];
+    for (i, t) in body.iter().enumerate() {
+        if !matches!(&t.kind, TokenKind::Ident(w) if w == key)
+            || body.get(i + 1).map(|t| &t.kind) != Some(&TokenKind::RParen)
+        {
+            continue;
+        }
+        // The token the argument list belongs to.
+        let Some(open) = body[..i].iter().rposition(|t| t.kind == TokenKind::LParen) else {
+            continue;
+        };
+        let word = |k: usize| match body.get(k).map(|t| &t.kind) {
+            Some(TokenKind::Ident(w)) => w.as_str(),
+            Some(TokenKind::SelfUpper) => "Self",
+            _ => "",
+        };
+        match open.checked_sub(1).map(word) {
+            Some("has_derive_attr" | "derive_attr") => at[2] = true,
+            Some("has_derive_key" | "derive_key") => match open.checked_sub(3).map(word) {
+                Some("Self") => at[0] = true,
+                Some("variant") => at[1] = true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    at
 }

@@ -1,0 +1,17 @@
+// expect-error: `#[nabion(..)]`: `skip` is for a field, not a type; write one of `deny_unknown_fields`, `rename`
+// expect-error: `#[nabion(..)]`: `omit_none` is for a field, not a variant; write one of `alias`, `rename`
+// expect-error: `#[nabion(..)]`: `deny_unknown_fields` is for a type, not a field; write one of `alias`, `omit_none`, `rename`, `skip`
+// expect-error: `#[nabion(..)]`: unknown key `renam`; write one of `deny_unknown_fields`, `rename`
+
+// A key goes where the derive's template reads it.
+use std::nabion;
+
+#[derive(Nabion)]
+#[nabion(skip)]
+struct A { #[nabion(deny_unknown_fields)] x: i32; }
+
+#[derive(Nabion)]
+#[nabion(renam = "C")]
+enum B { #[nabion(omit_none)] V }
+
+fn main() {}
