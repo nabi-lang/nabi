@@ -405,18 +405,15 @@ impl<'a> Cx<'a> {
         library: Option<&nabic_ast::Program>,
         texts: &'a [(String, String)],
     ) -> Self {
-        let all: Vec<&[Item]> = all_files
-            .iter()
-            .map(|f| f.items.as_slice())
-            .chain(library.map(|p| p.items.as_slice()))
-            .collect();
+        let files: Vec<&[Item]> = all_files.iter().map(|f| f.items.as_slice()).collect();
+        let lib_items = library.map(|p| p.items.as_slice());
         let mut traits = HashSet::default();
         let mut variants = HashSet::default();
-        for items in &all {
+        for items in files.iter().copied().chain(lib_items) {
             collect_traits(items, &mut traits);
             collect_variants(items, &mut variants);
         }
-        let [must_use] = marked_fns(&all, ["must_use"]);
+        let [must_use] = marked_fns(&files, lib_items, ["must_use"]);
         let mut types = TypeMarks::default();
         for f in all_files {
             let mut at: Vec<&str> = std::iter::once(f.package.as_str())

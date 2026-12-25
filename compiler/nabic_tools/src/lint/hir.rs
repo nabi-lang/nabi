@@ -5,14 +5,17 @@
 use crate::lint::*;
 use nabic_ir_common::PrimTy;
 
-/// Every function in `items` by short name: per attribute in `attrs`, its
-/// message, for names no unmarked function shares.
+/// Every function in `files` and `library` by short name: per attribute
+/// in `attrs`, its message, for names no unmarked function shares. A
+/// library function that is private to its module shares none: no call
+/// here means it.
 pub(crate) fn marked_fns<const N: usize>(
-    items: &[&[Item]],
+    files: &[&[Item]],
+    library: Option<&[Item]>,
     attrs: [&str; N],
 ) -> [HashMap<String, String>; N] {
     let mut marked: [HashMap<String, String>; N] = std::array::from_fn(|_| HashMap::default());
-    for i in items {
+    for i in files.iter().copied().chain(library) {
         each_fn(i, &mut |f| {
             for (k, a) in attrs.iter().enumerate() {
                 if let Some(m) = attr_msg(&f.attrs, a) {
@@ -24,14 +27,20 @@ pub(crate) fn marked_fns<const N: usize>(
     if marked.iter().all(HashMap::is_empty) {
         return marked;
     }
-    for i in items {
-        each_fn(i, &mut |f| {
-            for (k, a) in attrs.iter().enumerate() {
-                if !marked[k].is_empty() && !f.attrs.iter().any(|x| x.name() == *a) {
-                    marked[k].remove(leaf(&f.name));
-                }
+    let mut unmark = |f: &FnDef| {
+        for (k, a) in attrs.iter().enumerate() {
+            if !marked[k].is_empty() && !f.attrs.iter().any(|x| x.name() == *a) {
+                marked[k].remove(leaf(&f.name));
             }
-        });
+        }
+    };
+    for i in files {
+        each_fn(i, &mut unmark);
+    }
+    for i in library.unwrap_or(&[]) {
+        if !matches!(i, Item::Fn(f) if f.vis == Visibility::Private) {
+            each_fn(std::slice::from_ref(i), &mut unmark);
+        }
     }
     marked
 }
