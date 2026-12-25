@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.12 (2026-12-25)
+
+<!-- begin summary -->
+Summary: 64-bit RISC-V Linux is now tested on real hardware every night, not only under qemu.
+<!-- end summary -->
+
+### Changed
+
+- `riscv64gc-unknown-linux-gnu` is tested on real hardware; a build for it no longer prints the qemu-only note (#430)
+
+<!-- silent: #429 -->
+
 ## 0.2.11 (2026-12-25)
 
 <!-- begin summary -->
