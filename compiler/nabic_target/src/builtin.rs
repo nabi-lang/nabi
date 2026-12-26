@@ -40,11 +40,6 @@ pub const IN_PROGRESS_VAR: &str = "NABI_IN_PROGRESS_TARGETS";
 /// what it is, and what to build now.
 const IN_PROGRESS: &[(&str, &str, &str)] = &[
     (
-        "aarch64-apple-ios",
-        "iOS devices",
-        "for now build for the simulator with `--target aarch64-apple-ios-sim`",
-    ),
-    (
         "riscv32imac-unknown-none-elf",
         "32-bit RISC-V bare metal",
         "no supported target stands in for it yet",
