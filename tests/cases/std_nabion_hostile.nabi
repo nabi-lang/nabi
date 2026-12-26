@@ -85,8 +85,12 @@ fn nesting() {
 }
 
 fn main() {
-    // A quarter of the default stack is enough.
-    try! thread::Builder::new().stack_size(2 << 20).spawn(nesting).join();
+    if cfg!(target_arch = "wasm32") {
+        nesting(); // it has no threads
+    } else {
+        // A quarter of the default stack is enough.
+        try! thread::Builder::new().stack_size(2 << 20).spawn(nesting).join();
+    }
 
     // Each took seconds or minutes when read in quadratic time.
     read("path", "a::".repeat(300000) + "b");

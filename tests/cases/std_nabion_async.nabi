@@ -1,3 +1,4 @@
+// needs: fs
 // expect-exit: 0
 // expect-stdout:
 // Struct("Table")
@@ -125,7 +126,8 @@ async fn together() {
 }
 
 async fn files() throws {
-    let path = f"{std::env::temp_dir()}/nabion-async-{std::process::id()}.nabion";
+    let id = if cfg!(target_arch = "wasm32") { 0u32 } else { std::process::id() }; // it has none
+    let path = f"{std::env::temp_dir()}/nabion-async-{id}.nabion";
     using w = Writer::new(try await fs::create_async(path)) {
         try w.structure("Table");
         try w.field("rows");
