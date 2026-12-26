@@ -16,8 +16,9 @@
 #   <out>/xcodebuild.log, summarized by targets/devfarm/report.py.
 # device: xcodebuild build-for-testing for iphoneos, then
 #   <out>/device/<n>/app.ipa and tests.xctest.zip for `targets/devfarm/run.sh
-#   ios`, one pair per NABI_IOS_BATCH (240) cases: Device Farm skips a
-#   test package with more than 250 tests. With
+#   ios`, one pair per NABI_IOS_BATCH (6000) cases. A test method runs
+#   NABI_IOS_GROUP (30) of them: Device Farm takes at most 250 methods and
+#   starts xcodebuild anew for each. With
 #   NABI_DEVELOPMENT_TEAM (a Team ID) the build is signed, Xcode's
 #   automatic signing making what the team lacks (a development
 #   certificate, the App ID, a profile); NABI_ASC_KEY_PATH,
@@ -114,10 +115,12 @@ case $cmd in
       echo "xctest.sh: NABI_DEVELOPMENT_TEAM unset, building unsigned" >&2
       set -- "$@" CODE_SIGNING_ALLOWED=NO
     fi
-    batch=${NABI_IOS_BATCH:-240}
+    batch=${NABI_IOS_BATCH:-6000}
+    group=${NABI_IOS_GROUP:-30}
     rm -rf "$out/device" "$out/batch"
     mkdir -p "$out/device" "$out/batch"
-    split -l "$batch" -a 3 "$out/corpus/Cases.inc" "$out/batch/list-"
+    sed 's/^- (void)test_\([^ ]*\) .*/\1/' "$out/corpus/Cases.inc" > "$out/batch/all"
+    split -l "$batch" -a 3 "$out/batch/all" "$out/batch/list-"
     n=0
     for list in "$out"/batch/list-*; do
       n=$((n + 1))
@@ -125,14 +128,20 @@ case $cmd in
       rm -rf "$c" "$out/dd"
       mkdir -p "$c/dylibs" "$c/cases" "$out/device/$n"
       cp "$out/corpus/skip.txt" "$c/"
-      cp "$list" "$c/Cases.inc"
-      sed 's/^- (void)test_\([^ ]*\) .*/\1/' "$list" | while read -r name; do
+      awk -v n="$group" '
+        NR % n == 1 || n == 1 {
+          if (NR > 1) print "]]; }"
+          printf "- (void)test_group_%03d { [self runCases:@[", ++g
+        }
+        { printf "@\"%s\",", $0 }
+        END { if (NR) print "]]; }" }' "$list" > "$c/Cases.inc"
+      while read -r name; do
         ln "$out/corpus/cases/$name.json" "$c/cases/"
         ln "$out/corpus/dylibs/$name.dylib" "$c/dylibs/"
         for f in "$out/corpus/dylibs/$name"~*.dylib; do
           [ ! -e "$f" ] || ln "$f" "$c/dylibs/"
         done
-      done
+      done < "$list"
       xcodebuild build-for-testing -project "$here/Corpus.xcodeproj" -scheme Corpus \
         -sdk iphoneos -destination "$dest" -derivedDataPath "$out/dd" \
         NABI_CORPUS_DIR="$c" "$@" \
