@@ -75,6 +75,9 @@ pub extern "C" fn nabi_os_openat_raw(dir: i32, path: NabiStr, oflag: i32, mode: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_os_close(fd: i32) -> i32 {
+    // Not the next file's watch, should it get this number.
+    #[cfg(target_os = "wasi")]
+    crate::net::nabi_io_unwatch(fd, 3);
     // SAFETY: plain libc call.
     ret(unsafe { libc::close(fd) } as isize) as i32
 }

@@ -305,6 +305,19 @@ pub(pkg) fn io_armed() -> bool { unsafe { nabi_io_armed() } != 0 }
 #[cfg(not(target_os = "wasi"))]
 pub(pkg) const fn io_armed() -> bool { false }
 
+/// `fd` was ready before the wait for it: stop watching it, or an idle
+/// socket nobody waits for would count as armed. What else waits for it
+/// looks again.
+#[cfg(target_os = "wasi")]
+fn unwatch(fd: i32, write: i32) {
+    unsafe { nabi_io_unwatch(fd, 1u32 << (write as u32)) };
+    unpark(io_key(fd, write));
+}
+
+/// kqueue, epoll and AFD report a change, not a state: nothing to undo.
+#[cfg(not(target_os = "wasi"))]
+const fn unwatch(_fd: i32, _write: i32) {}
+
 /// Completes once `fd` may be readable (`await task::readable(fd)`
 /// after a read hit `WouldBlock`); it may also complete spuriously, so
 /// retry the operation in a loop.
@@ -344,6 +357,7 @@ impl Future for IoReady {
         if unsafe { nabi_net_wait(self.fd, self.write, 0) } != 0 {
             // Ready already: the edge may have come before the park.
             unpark_mine(io_key(self.fd, self.write), ctx.waker);
+            unwatch(self.fd, self.write);
             return Poll::Ready(());
         }
         self.armed = true;
@@ -433,6 +447,7 @@ pub(pkg) extern "C" fn hook_io(fd: i32, interest: u32, w: GcBuf<Waker>) {
                 park(io_key(fd, dir), waker);
                 if nabi_net_wait(fd, dir, 0) != 0 {
                     unpark_mine(io_key(fd, dir), waker);
+                    unwatch(fd, dir);
                     waker.wake();
                 }
             }
