@@ -390,7 +390,7 @@ impl<'a> Gen<'a> {
         ir.set_linkage(g, sys::PRIVATE);
         ir.set_align(g, 1);
         if self.macho {
-            ir.set_section(g, "__LD,__nabi_lines,regular,debug");
+            ir.set_section(g, "__DWARF,__nabi_lines,regular,debug");
         } else {
             ir.set_section(g, if self.coff { ".nabilin" } else { ".nabi_lines" });
             ir.exclude(g);
