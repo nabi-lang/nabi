@@ -8,7 +8,8 @@
 //! with the `*_async` methods, suspending only the task. Server
 //! certificates are validated against `ClientConfig::root_certs` (by
 //! default the OS trust store: the macOS keychain anchors, the Windows
-//! ROOT store, the Linux CA bundle files; none on wasm). Key exchange is
+//! ROOT store, the Linux CA bundle files, iOS's own judgement; none on
+//! wasm). Key exchange is
 //! X25519, or the X25519MLKEM768 hybrid when `enable_post_quantum` is on.
 //! Either side signs with Ed25519, ECDSA P-256 / P-384 or RSA-PSS; the
 //! server may ask for a client certificate. Sessions resume from
@@ -705,6 +706,76 @@ fn parse_all(ders: List<List<u8>>) -> List<Certificate> {
     out
 }
 
+/// The DER blobs of the first `n` bytes of `buf`, each after its length
+/// (4 bytes, big-endian), as the runtime writes them.
+fn records(buf: List<u8>, n: usize) -> List<List<u8>> {
+    let ders: List<List<u8>> = [];
+    let at = 0usize;
+    while at + 4 <= n {
+        let l = ((buf[at] as usize) << 24) | ((buf[at + 1] as usize) << 16) | ((buf[at + 2] as usize) << 8) | (buf[at + 3] as usize);
+        if at + 4 + l > n { break; }
+        ders.push(buf[at + 4:at + 4 + l].to_list());
+        at += 4 + l;
+    }
+    ders
+}
+
+/// iOS gives an app no list of its roots, only its judgement of a chain.
+const ASK_OS: bool = cfg!(target_os = "ios");
+
+/// The OS's trust store as one entry of a root list, where it cannot be
+/// listed: the only certificate without DER bytes. `anchors` asks the OS
+/// in its place.
+fn os_store() -> Certificate {
+    let none_: List<u8> = [];
+    let e = none_[0:0];
+    let info = CertInfo {
+        tbs: e, sig_alg: x509::SigAlg::EdDsa, signature: e, issuer: e, subject: e, not_before: 0, not_after: 0,
+        key: PubKey::Other("the OS trust store"), is_ca: false, path_len: -1, key_usage: -1, eku: none,
+        dns_names: [], ip_addrs: [], permitted_dns: [], excluded_dns: [], permitted_ip: [], excluded_ip: [],
+        serial: e, spk: e, must_staple: false,
+    };
+    Certificate { der: none_, info }
+}
+
+/// The chain the OS builds from `certs` (leaf first) to a root it
+/// trusts, the root last; empty if it trusts none.
+fn os_chain(certs: List<Certificate>, server: bool) -> List<Certificate> {
+    let sent: List<u8> = [];
+    for c in certs {
+        let l = c.der.len();
+        for s in [24, 16, 8, 0] { sent.push((l >> s) as u8); }
+        sent.extend(c.der);
+    }
+    let (from, _, n) = unsafe { sent[0:sent.len()].raw_parts() };
+    let buf = byte_buf(32768);
+    loop {
+        let (b, off, len) = unsafe { buf[0:buf.len()].raw_parts() };
+        let m = unsafe { nabi_os_trust_chain(from, n, if server { 1 } else { 0 }, b, off, len) };
+        if m <= 0 { return []; }
+        if m as usize <= len { return parse_all(records(buf, m as usize)); }
+        buf = byte_buf(m as usize);
+    }
+}
+
+/// `roots` as trust anchors for the peer's `certs`. For the OS's store
+/// (`os_store`), the root the OS trusts them by, if any; what is between
+/// them joins `pool`, so the path is checked here like any other.
+pub(pkg) fn anchors(roots: List<Certificate>, certs: List<Certificate>, ref pool: List<CertInfo>, server: bool) -> List<CertInfo> {
+    let out: List<CertInfo> = [];
+    for r in roots {
+        if r.der.len() > 0 {
+            out.push(r.info);
+            continue;
+        }
+        let chain = os_chain(certs, server);
+        for i in 0..chain.len() {
+            if i + 1 == chain.len() { out.push(chain[i].info); } else if i > 0 { pool.push(chain[i].info); }
+        }
+    }
+    out
+}
+
 fn load_roots() throws (TlsError) -> List<Certificate> {
     // `SSL_CERT_FILE` overrides the OS store (as OpenSSL and Go do).
     let path = try env::var("SSL_CERT_FILE") catch _ { "" };
@@ -712,21 +783,14 @@ fn load_roots() throws (TlsError) -> List<Certificate> {
         let text = try fs::read_to_str(path) catch e { throw TlsError::certificate(f"SSL_CERT_FILE: {e}"); };
         return parse_all(try pem::blocks(text, "CERTIFICATE"));
     }
+    if ASK_OS { return [os_store()]; }
     let n = unsafe { nabi_os_trust_roots(buf_new(1), 0, 0) };
     if n >= 0 {
         let buf = byte_buf(n as usize);
         let (b, off, len) = unsafe { buf[0:buf.len()].raw_parts() };
         let m = unsafe { nabi_os_trust_roots(b, off, len) };
         if m < 0 || m as usize > buf.len() { throw TlsError::certificate("cannot read the OS trust store"); }
-        let ders: List<List<u8>> = [];
-        let at = 0usize;
-        while at + 4 <= m as usize {
-            let l = ((buf[at] as usize) << 24) | ((buf[at + 1] as usize) << 16) | ((buf[at + 2] as usize) << 8) | (buf[at + 3] as usize);
-            if at + 4 + l > m as usize { break; }
-            ders.push(buf[at + 4:at + 4 + l].to_list());
-            at += 4 + l;
-        }
-        return parse_all(ders);
+        return parse_all(records(buf, m as usize));
     }
     for f in BUNDLES {
         let text = try fs::read_to_str(f) catch _ { continue; };
@@ -742,7 +806,9 @@ fn load_roots() throws (TlsError) -> List<Certificate> {
 }
 
 /// The OS's trusted root certificates, read on each call (reuse a
-/// `ClientConfig` to read them once).
+/// `ClientConfig` to read them once). iOS does not list them: there it is
+/// one certificate that stands for the store (no names, no DER bytes),
+/// and the OS judges each chain a `root_certs` with it is asked about.
 pub fn system_roots() throws (TlsError) -> List<Certificate> { try load_roots() }
 
 /// `s` as an IP address's bytes, if it is one.
