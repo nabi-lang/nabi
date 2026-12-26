@@ -286,6 +286,11 @@ done
 The cases marked `// needs: deep-stack` (recursion a native 8 MB stack holds and a browser's engine stack
 does not) are skipped there.
 
+Also before a release: `aarch64-linux-android` on a phone in AWS Device Farm, the `integration::` corpus at
+`-O0` and `-O2` (`targets/devfarm/`: `stage.sh`, `android/apk.sh`, `run.sh android`; about two device-minutes a
+level). It is tested nowhere else, and needs a maintainer's AWS session. The cases an app cannot run are in
+`targets/android/skip.txt`, with the reason.
+
 Also before a release: `scripts/test/wasi.sh`, the WASI corpora at `-O0` and `-O2` under runtimes other
 than wasmtime, through the `targets/wasi/` wrappers as `NABI_TEST_WASM_RUNNER`: `wasm32-wasip2` under jco
 1.42.0 (transpiled to JS, on node 24), `wasm32-wasip1-threads` under WAMR 2.4.6's iwasm (its LLVM JIT) and

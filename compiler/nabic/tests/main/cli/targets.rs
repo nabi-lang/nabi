@@ -1239,15 +1239,11 @@ fn in_progress_targets_need_the_opt_in() {
     let ios = "nabic: error: target `aarch64-apple-ios` (iOS devices) is in progress: it is not tested on \
                real hardware yet and comes in a later release; for now build for the simulator \
                with `--target aarch64-apple-ios-sim`";
-    let android = "nabic: error: target `aarch64-linux-android` (64-bit ARM Android devices) is in \
-                   progress: it is not tested on real hardware yet and comes in a later release; \
-                   for now build for the emulator with `--target x86_64-linux-android`";
     let riscv = "nabic: error: target `riscv32imac-unknown-none-elf` (32-bit RISC-V bare metal) is \
                  in progress: it is not tested on real hardware yet and comes in a later release; \
                  no supported target stands in for it yet";
     for (t, want) in [
         ("aarch64-apple-ios", ios),
-        ("aarch64-linux-android", android),
         ("riscv32imac-unknown-none-elf", riscv),
     ] {
         let out = nabic_supported(&dir, &["build", "h.nabi", "--target", t]);
@@ -1275,6 +1271,7 @@ fn in_progress_targets_need_the_opt_in() {
         "riscv64gc-unknown-linux-gnu",
         "powerpc64le-unknown-linux-gnu",
         "s390x-unknown-linux-gnu",
+        "aarch64-linux-android",
     ] {
         assert!(names.contains(&t), "{list}");
         let out = nabic_supported(&dir, &["--print", "target-spec", "--target", t]);

@@ -170,9 +170,8 @@ fn target_unavailable_says_why() {
         ),
         (
             "armv7-linux-androideabi",
-            "target `armv7-linux-androideabi` is not supported (32-bit Android); \
-             `aarch64-linux-android` is in progress, for now build for the emulator with \
-             `--target x86_64-linux-android`",
+            "target `armv7-linux-androideabi` is not supported (32-bit Android); use \
+             `aarch64-linux-android`",
         ),
         (
             "thumbv7em-none-eabihf",
@@ -215,7 +214,7 @@ fn in_progress_targets_are_refused() {
         "{e}"
     );
     assert!(crate::available().all(|t| !crate::in_progress(t)));
-    assert_eq!(crate::available().count(), 20);
+    assert_eq!(crate::available().count(), 21);
 }
 
 /// powerpc64le and s390x are supported, tested under qemu
