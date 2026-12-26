@@ -45,11 +45,6 @@ const IN_PROGRESS: &[(&str, &str, &str)] = &[
         "for now build for the simulator with `--target aarch64-apple-ios-sim`",
     ),
     (
-        "aarch64-linux-android",
-        "64-bit ARM Android devices",
-        "for now build for the emulator with `--target x86_64-linux-android`",
-    ),
-    (
         "riscv32imac-unknown-none-elf",
         "32-bit RISC-V bare metal",
         "no supported target stands in for it yet",
