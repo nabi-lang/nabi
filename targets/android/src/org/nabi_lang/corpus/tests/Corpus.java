@@ -225,6 +225,8 @@ public final class Corpus extends Instrumentation {
         for (String v : new String[] {"TMPDIR", "TMP", "TEMP"}) {
             e.put(v, tmp.getPath());
         }
+        // As a shell does: a program finds its directory's name in PWD.
+        e.put("PWD", cwd.getCanonicalPath());
         for (Iterator<String> it = env.keys(); it.hasNext(); ) {
             String k = it.next();
             e.put(k, env.getString(k));

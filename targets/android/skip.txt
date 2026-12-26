@@ -2,3 +2,4 @@
 # reports them skipped, not failed. Only for what the app sandbox or the
 # phone lacks; a compiler or library bug is a failure.
 std_process_signal_enum SIGUSR1 stays blocked: an app's processes inherit the signal mask ART sets (SIGQUIT, SIGUSR1, SIGPIPE blocked), so the case's handler never runs
+std_stdout_sighup_flush SIGHUP stays ignored: Android's zygote ignores it for every app, and a program started with it ignored keeps it so

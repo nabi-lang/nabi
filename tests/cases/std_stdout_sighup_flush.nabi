@@ -1,0 +1,43 @@
+// only-os: macos linux
+// needs: process fs threads native-run
+// expect-exit: 0
+// expect-stdout:
+// [up] killed by Hangup
+
+// std_stdout_signal_flush for `SIGHUP`, on its own: a program started with
+// it ignored (`nohup`, an Android app) lives on, so it cannot run there.
+use core::io::IoError;
+use core::time::Duration;
+use std::env;
+use std::fs;
+use std::fs::File;
+use std::os::unix::process::ExitStatusExt;
+use std::process;
+use std::process::{Command, Signal, Stdio};
+use std::thread;
+
+fn main() throws (IoError) {
+    let args = env::args();
+    if args.len() > 1 {
+        println("up");
+        try fs::write(args[1], "");
+        thread::sleep(Duration::secs(30));
+        return;
+    }
+    let tmp = env::temp_dir();
+    let out = tmp / f"nabi_sighup_flush_{process::id()}.txt";
+    let ready = tmp / f"nabi_sighup_flush_{process::id()}.ready";
+    if fs::exists(ready) { try fs::remove_file(ready); }
+    let c = try Command::new(args[0]).args([ready.as_str()])
+        .stdout(Stdio::File(try File::create(out))).spawn();
+    for _ in 0..500 { if fs::exists(ready) { break; } thread::sleep(Duration::ms(10)); }
+    try c.send_signal(Signal::Hangup);
+    let st = try c.wait();
+    let text = (try fs::read_to_str(out)).trim();
+    try fs::remove_file(out);
+    try fs::remove_file(ready);
+    match st.signal() {
+        s: Signal => println(f"[{text}] killed by {s:?}"),
+        none => println(f"[{text}] exit {st.code() ?? -1}"),
+    }
+}
