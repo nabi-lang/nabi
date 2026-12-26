@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.13 (2026-12-26)
+
+<!-- begin summary -->
+Summary: Android phones and tablets and iPhones and iPads are supported targets, tested on real devices.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `nabi build --target aarch64-linux-android` builds programs and shared libraries for Android 10 and later; before a release the test corpus runs on phones (#434)
+- `nabi build --target aarch64-apple-ios` builds for iOS 13.4 and later: a static library, or an XCFramework that Swift calls, tested on an iPhone; the macOS archive ships the runtime (#437)
+- A program no longer hangs at exit when C calls Nabi code after `main` returned (#436)
+<!-- end highlights -->
+
+### Added
+
+- `aarch64-linux-android` (Android arm64 phones and tablets, API level 29 and later) is a supported target (#434)
+- `aarch64-apple-ios` (iPhones and iPads, iOS 13.4 and later) is a supported target (#437)
+
+### Fixed
+
+- TLS clients work on iOS: `ClientConfig::new` no longer fails for want of a list of the system's roots (#436)
+- A program whose `atexit` callback or C destructor calls nabi code after `main` no longer hangs at exit (#436)
+- Stdout written while the process exits is no longer lost (#436)
+- Linking a Nabi static library or XCFramework with Xcode no longer warns `unknown section: __LD/__nabi_lines` (#438)
+- Reading deeply nested NABION takes less stack, and no longer overflows a 2 MiB thread in programs built with the LLVM backend (#438)
+
+<!-- silent: #432 #433 -->
+
 ## 0.2.12 (2026-12-25)
 
 <!-- begin summary -->
