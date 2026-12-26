@@ -437,7 +437,11 @@ int main(void) {
     if cfg!(target_os = "linux") {
         cc.args(["-ldl", "-lm"]);
     }
-    ok(&cc.output().unwrap());
+    let linked = cc.output().unwrap();
+    ok(&linked);
+    // Apple's ld warns of an `__LD` section it does not know, per object.
+    let said = text(&linked.stderr);
+    assert!(!said.contains("unknown section"), "{said}");
     let out = Command::new(&exe).output().unwrap();
     ok(&out);
     assert_eq!(text(&out.stdout), "285\n16641675000 16641675000\n");

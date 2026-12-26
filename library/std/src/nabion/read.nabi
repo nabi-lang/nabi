@@ -358,6 +358,9 @@ fn hex_value(h: str) -> u32 | none {
     v as u32
 }
 
+/// How a value is written.
+enum Form { Scalar, Named, List, Tuple, Fields, Dict }
+
 struct Reader {
     src: str;
     /// The token being read; what follows it is not read yet.
@@ -616,10 +619,9 @@ impl Reader {
         Value::Float(if neg { -x } else { x })
     }
 
-    /// A string, number, char, `none`, `true` or `false`, if one is being
-    /// read: what holds no other value.
+    /// The string, number, char, `none`, `true` or `false` being read.
     #[inline(never)]
-    fn scalar(ref self) throws (NabionError) -> Value | none {
+    fn scalar(ref self) throws (NabionError) -> Value {
         let kind = self.tok.kind;
         if kind == K_STR { return Value::Str((try self.bump()).text); }
         if kind == K_INT || kind == K_FLOAT { return try self.number(false); }
@@ -629,27 +631,44 @@ impl Reader {
             if self.on(K_INT) || self.on(K_FLOAT) { return try self.number(true); }
             throw self.err(minus.at, "unary `-` applies only to a number literal");
         }
-        if kind == K_IDENT && is_literal(self.tok.text) {
-            let i = try trivia(self.src, self.tok.end);
-            if byte(self.src, i) == b':' && byte(self.src, i + 1) == b':' { return none; }
-            let t = try self.bump();
-            return if t.text == "none" { Value::None } else { Value::Bool(t.text == "true") };
-        }
-        none
+        let t = try self.bump();
+        if t.text == "none" { Value::None } else { Value::Bool(t.text == "true") }
     }
 
-    /// The value being read.
+    /// The value being read. Its frame is in every level of a document:
+    /// it calls one function after `form` and passes its result on.
     #[inline(never)]
     fn value(ref self) throws (NabionError) -> Value {
+        match try self.form() {
+            Form::Scalar => try self.scalar(),
+            Form::Named => try self.named(),
+            Form::List => Value::List(try self.items(List::new(), CLOSE_LIST)),
+            Form::Tuple => try self.tuple(),
+            Form::Fields => try self.bare_struct(),
+            Form::Dict => try self.dict(),
+        }
+    }
+
+    /// The form of the value being read, by its first tokens.
+    #[inline(never)]
+    fn form(ref self) throws (NabionError) -> Form {
         if self.locating && self.hit_val == 0 && self.path == self.want { self.hit_val = self.tok.at + 1; }
         if self.depth == MAX_DEPTH { throw self.err(self.tok.at, f"nesting too deep (limit {MAX_DEPTH})"); }
-        if let v: Value = try self.scalar() { return v; }
         let kind = self.tok.kind;
-        if kind == K_IDENT { return try self.named(); }
-        if kind == OPEN_LIST { return Value::List(try self.items(List::new(), CLOSE_LIST)); }
-        if kind == OPEN_ARGS { return try self.tuple(); }
-        if kind == OPEN_BRACE { return try self.brace(); }
+        if kind == K_IDENT { return if try self.at_literal() { Form::Scalar } else { Form::Named }; }
+        if kind == OPEN_LIST { return Form::List; }
+        if kind == OPEN_ARGS { return Form::Tuple; }
+        if kind == OPEN_BRACE { return if try self.opens_fields() { Form::Fields } else { Form::Dict }; }
+        if kind == K_STR || kind == K_INT || kind == K_FLOAT || kind == K_CHAR || kind == MINUS { return Form::Scalar; }
         throw self.unexpected("a value");
+    }
+
+    /// Whether the name being read is `none`, `true` or `false`, and not
+    /// the start of a path (`true::A`).
+    fn at_literal(self) throws (NabionError) -> bool {
+        if !is_literal(self.tok.text) { return false; }
+        let i = try trivia(self.src, self.tok.end);
+        !(byte(self.src, i) == b':' && byte(self.src, i + 1) == b':')
     }
 
     /// `out` with the items up to `close` (consumed) added, trailing comma
@@ -775,15 +794,17 @@ impl Reader {
         name
     }
 
-    /// `{ .. }`: `{}` (an empty dict), `{ name: v }` (struct fields) or
-    /// `{ key: v }` with value keys (a dict).
+    /// `{ name: v }`: the fields of a struct without its name.
     #[inline(never)]
-    fn brace(ref self) throws (NabionError) -> Value {
-        if try self.opens_fields() {
-            let fields: Dict<str, Value> = Dict::new();
-            try self.fields(fields);
-            return Value::Struct { name: none, fields: fields };
-        }
+    fn bare_struct(ref self) throws (NabionError) -> Value {
+        let fields: Dict<str, Value> = Dict::new();
+        try self.fields(fields);
+        Value::Struct { name: none, fields: fields }
+    }
+
+    /// `{}` (an empty dict) or `{ key: v }` with value keys.
+    #[inline(never)]
+    fn dict(ref self) throws (NabionError) -> Value {
         let start = self.tok.at;
         try self.open();
         let out: Dict<Value, Value> = Dict::new();

@@ -2,7 +2,7 @@
 //! the source path and line there, for the linker to fold into the
 //! image's function table (`nabild::trace`). Written with or without
 //! `-g`, in a section the image leaves out (`.nabi_lines`; Mach-O
-//! `__LD,__nabi_lines`; COFF `.nabilin`).
+//! `__DWARF,__nabi_lines`; COFF `.nabilin`).
 //!
 //! Layout: a version byte (1); ULEB128 the file count, each a ULEB128
 //! length and the path's bytes; ULEB128 the function count, each a

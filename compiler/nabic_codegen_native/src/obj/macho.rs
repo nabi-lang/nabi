@@ -298,10 +298,11 @@ pub fn write(obj: &Obj) -> Vec<u8> {
             addr: 0,
         });
     }
-    // Read by the linker, never in the image.
+    // Read by the linker, never in the image. In `__DWARF`, whose
+    // sections Apple's ld leaves out without a warning.
     if let Some(data) = &obj.lines {
         outs.push(Out {
-            seg: "__LD",
+            seg: "__DWARF",
             name: "__nabi_lines",
             flags: S_ATTR_DEBUG,
             data: data.clone(),

@@ -18,7 +18,7 @@
 //! (both start at 0). A row holds from its offset to the next.
 //!
 //! The lines come from the objects' `.nabi_lines` (Mach-O
-//! `__LD,__nabi_lines`, COFF `.nabilin`), which nabic writes.
+//! `__DWARF,__nabi_lines`, COFF `.nabilin`), which nabic writes.
 
 use crate::symtab::{AtomId, Def, SymbolTable};
 use nabic_core::HashMap;
@@ -29,7 +29,7 @@ pub const ANCHOR: &str = "nabi_backtrace_symbols";
 
 /// The line table section of an ELF object.
 pub const ELF_LINES: &str = ".nabi_lines";
-/// Of a Mach-O object (in `__LD`).
+/// Of a Mach-O object (in `__DWARF`).
 pub const MACHO_LINES: &str = "__nabi_lines";
 /// Of a COFF object.
 pub const COFF_LINES: &str = ".nabilin";

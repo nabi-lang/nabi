@@ -653,7 +653,7 @@ fn trace_plan(l: &Link) -> Option<(crate::trace::Plan, (AtomId, u64))> {
         let Some(s) = f
             .sects
             .iter()
-            .find(|s| s.seg == "__LD" && s.name == crate::trace::MACHO_LINES)
+            .find(|s| s.seg == "__DWARF" && s.name == crate::trace::MACHO_LINES)
         else {
             continue;
         };
