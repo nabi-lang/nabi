@@ -221,6 +221,9 @@ and `filter`). Each job runs the `integration::` and `differential::` corpora un
   newest iOS runtime of the runner's Xcode (`scripts/test/ios-sim.sh`: `up` creates and boots the device and
   prints its UDID, `down` deletes it). `NABI_TEST_RUNNER` is `targets/ios/simrun.sh <udid>`: `xcrun simctl
   spawn` runs each executable in the simulator, with the harness's environment.
+- `intel-mac` (macos-x64), per level (`-O0`, `-O2`): `x86_64-apple-darwin` natively on GitHub's Intel Macs
+  (`macos-26-intel`). On an Apple silicon Mac the corpora run under Rosetta 2: `targets/build.sh
+  x86_64-apple-darwin`, then `NABI_TEST_TARGET=x86_64-apple-darwin NABI_TEST_RUNNER="arch -x86_64"`.
 - `opts` (linux-x64, macos-arm64), per level and shard (2): `-O1`, `-O3`, `-Os` and `-O2 -g`.
 - `gc-stress` (linux-x64, linux-arm64), per shard (4): the `integration::` corpus at `-O2` with
   `NABIR_GC_STRESS=50 NABIR_GC_EVAC=always`; on linux-arm64 built with `-C gc-load-barrier`, so its
@@ -257,10 +260,7 @@ one test, which nextest's `--partition` cannot split.
 
 Not in CI: `riscv32imac-unknown-none-elf` (in progress; 29 of its cases are expected to fail: they need a C library;
 the cases marked `// needs: os` (a clock, time zones, environment variables, an entropy source) are skipped),
-`x86_64-apple-darwin` (in progress; its corpora at `-O0` and `-O2` under Rosetta 2 on an Apple silicon Mac:
-`targets/build.sh x86_64-apple-darwin`, then `NABI_TEST_TARGET=x86_64-apple-darwin NABI_TEST_RUNNER="arch -x86_64"`;
-a nightly lane needs an Intel macOS runner or Rosetta on the arm64 ones, neither in use here), the
-workspace tests on the FreeBSD host (`cargo test --workspace` in the FreeBSD VM: GitHub has no FreeBSD runner, and
+the workspace tests on the FreeBSD host (`cargo test --workspace` in the FreeBSD VM: GitHub has no FreeBSD runner, and
 a VM build of every test binary does not fit a nightly job), the `-O0` byte-identity and `-O2` / `-O2 -g` code-identity checks against a baseline
 compiler, and the benchmarks. These run on the maintainers' test machines before a release.
 

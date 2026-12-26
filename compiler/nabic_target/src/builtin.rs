@@ -38,19 +38,11 @@ pub const IN_PROGRESS_VAR: &str = "NABI_IN_PROGRESS_TARGETS";
 /// Built-in targets not yet tested on real hardware: the code is in, but
 /// `--target` refuses them unless [`IN_PROGRESS_VAR`] is `1`. The name,
 /// what it is, and what to build now.
-const IN_PROGRESS: &[(&str, &str, &str)] = &[
-    (
-        "riscv32imac-unknown-none-elf",
-        "32-bit RISC-V bare metal",
-        "no supported target stands in for it yet",
-    ),
-    // Tested under Rosetta 2 only.
-    (
-        "x86_64-apple-darwin",
-        "Intel Macs",
-        "for now build for Apple silicon Macs with `--target aarch64-apple-darwin`",
-    ),
-];
+const IN_PROGRESS: &[(&str, &str, &str)] = &[(
+    "riscv32imac-unknown-none-elf",
+    "32-bit RISC-V bare metal",
+    "no supported target stands in for it yet",
+)];
 
 /// `name` is a built-in target still in progress.
 #[must_use]

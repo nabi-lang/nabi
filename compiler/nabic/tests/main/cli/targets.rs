@@ -1236,22 +1236,14 @@ fn nabic_supported(dir: &Path, args: &[&str]) -> Output {
 fn in_progress_targets_need_the_opt_in() {
     let dir = scratch("in_progress");
     put(dir.join("h.nabi"), "fn main() {}\n").unwrap();
-    let mac = "nabic: error: target `x86_64-apple-darwin` (Intel Macs) is in progress: it is not \
-               tested on real hardware yet and comes in a later release; for now build for Apple \
-               silicon Macs with `--target aarch64-apple-darwin`";
     let riscv = "nabic: error: target `riscv32imac-unknown-none-elf` (32-bit RISC-V bare metal) is \
                  in progress: it is not tested on real hardware yet and comes in a later release; \
                  no supported target stands in for it yet";
-    for (t, want) in [
-        ("x86_64-apple-darwin", mac),
-        ("riscv32imac-unknown-none-elf", riscv),
-    ] {
-        let out = nabic_supported(&dir, &["build", "h.nabi", "--target", t]);
+    let t = "riscv32imac-unknown-none-elf";
+    for args in [["build", "h.nabi"], ["--print", "target-spec"]] {
+        let out = nabic_supported(&dir, &[&args[..], &["--target", t]].concat());
         assert_exit(&out, 1);
-        assert_eq!(text(&out.stderr).trim_end(), want, "{t}");
-        let out = nabic_supported(&dir, &["--print", "target-spec", "--target", t]);
-        assert_exit(&out, 1);
-        assert_eq!(text(&out.stderr).trim_end(), want, "{t}");
+        assert_eq!(text(&out.stderr).trim_end(), riscv, "{args:?}");
     }
     let out = nabic_supported(&dir, &["--print", "target-list"]);
     assert_exit(&out, 0);
@@ -1273,6 +1265,7 @@ fn in_progress_targets_need_the_opt_in() {
         "s390x-unknown-linux-gnu",
         "aarch64-linux-android",
         "aarch64-apple-ios",
+        "x86_64-apple-darwin",
     ] {
         assert!(names.contains(&t), "{list}");
         let out = nabic_supported(&dir, &["--print", "target-spec", "--target", t]);
