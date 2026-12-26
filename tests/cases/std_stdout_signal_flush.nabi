@@ -4,13 +4,12 @@
 // expect-stdout:
 // Terminate: [up] killed by Terminate
 // Interrupt: [up] killed by Interrupt
-// Hangup: [up] killed by Hangup
 // handled: [up|handler] exit 7
 
-// Stdout to a file is block-buffered, and a `SIGTERM` / `SIGINT` /
-// `SIGHUP` the program does not handle still writes it out before the
-// process dies of the signal. A program's own `on_signal` handler runs
-// instead.
+// Stdout to a file is block-buffered, and a `SIGTERM` / `SIGINT` the
+// program does not handle still writes it out before the process dies of
+// the signal. A program's own `on_signal` handler runs instead. `SIGHUP`
+// is std_stdout_sighup_flush.
 use core::io::IoError;
 use core::time::Duration;
 use std::env;
@@ -61,7 +60,7 @@ fn main() throws (IoError) {
         return;
     }
     let me = args[0];
-    for sig in [Signal::Terminate, Signal::Interrupt, Signal::Hangup] {
+    for sig in [Signal::Terminate, Signal::Interrupt] {
         println(f"{sig:?}: {try run(me, sig, false)}");
     }
     println(f"handled: {try run(me, Signal::Terminate, true)}");
