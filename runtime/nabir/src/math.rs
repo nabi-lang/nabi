@@ -195,8 +195,8 @@ pub extern "C" fn nabi_bf16_from_u64(x: u64) -> u16 {
 // narrows it back with `__truncsfbf2`, so a C library's object needs it
 // to link. The `__bf16` result is its bits in the low half of the `float`
 // return register (x86-64 xmm0, arm64 v0, arm s0, RISC-V fa0 or a0).
-// ELF targets only, where the corpora checked them; there
-// localize.sh makes them weak, so libgcc's copy wins where linked.
+// On ELF localize.sh makes them weak, so libgcc's copy wins where linked;
+// Mach-O's are weak here. Not on Windows.
 #[cfg(all(
     any(
         target_arch = "x86_64",
@@ -225,6 +225,37 @@ pub extern "C" fn __truncsfbf2(x: f32) -> f32 {
 pub extern "C" fn __truncdfbf2(x: f64) -> f32 {
     f32::from_bits(u32::from(half::from_f64(half::BF16, x)))
 }
+
+#[cfg(target_vendor = "apple")]
+extern "C" fn bf16_low_f32(x: f32) -> f32 {
+    f32::from_bits(u32::from(half::from_f32(half::BF16, x)))
+}
+#[cfg(target_vendor = "apple")]
+extern "C" fn bf16_low_f64(x: f64) -> f32 {
+    f32::from_bits(u32::from(half::from_f64(half::BF16, x)))
+}
+#[cfg(target_vendor = "apple")]
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl ___truncsfbf2",
+    ".weak_definition ___truncsfbf2",
+    "___truncsfbf2:",
+    #[cfg(target_arch = "aarch64")]
+    "b {sf}",
+    #[cfg(target_arch = "x86_64")]
+    "jmp {sf}",
+    ".p2align 4",
+    ".globl ___truncdfbf2",
+    ".weak_definition ___truncdfbf2",
+    "___truncdfbf2:",
+    #[cfg(target_arch = "aarch64")]
+    "b {df}",
+    #[cfg(target_arch = "x86_64")]
+    "jmp {df}",
+    sf = sym bf16_low_f32,
+    df = sym bf16_low_f64,
+);
 
 // i386 returns a `__bf16` in xmm0 and a `float` on the x87 stack: the
 // bits come from these, then move to xmm0.

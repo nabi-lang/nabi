@@ -1,6 +1,7 @@
 #!/bin/sh
 # Rewrite the archive <in> as <out>, one relocatable object in which only
-# `nabi_*` stays global (ELF: also compiler_builtins' `__*`, weak), so
+# `nabi_*` stays global (ELF: also compiler_builtins' `__*`, weak;
+# Mach-O: `__trunc*bf2`, weak definitions, src/math.rs), so
 # libnabir.a links next to another Rust staticlib. <in> is built with fat
 # LTO (dist/native.sh, targets/build.sh).
 #
@@ -67,7 +68,7 @@ case $magic in
     # the objects. -S: no debug info either. The exports are listed by
     # name: ld64 refuses to export a private extern (`_nabi_tls_addr`)
     # that a `_nabi_*` pattern matches; private externs become local.
-    nm -gmU "$tmp"/x/*.o | awk '$0 !~ /private external/ && $NF ~ /^_nabi_/ { print $NF }' |
+    nm -gmU "$tmp"/x/*.o | awk '$0 !~ /private external/ && $NF ~ /^(_nabi_|___trunc[sd]fbf2$)/ { print $NF }' |
       sort -u > "$tmp/exports"
     # iOS objects: the link names their platform, as ld checks it, and
     # the result the deployment target (rustup's compiler_builtins
