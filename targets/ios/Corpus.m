@@ -772,6 +772,10 @@ static NSDictionary<NSString *, NSString *> *skips(void)
 		setenv(k.UTF8String, [set[k] UTF8String], 1);
 	int here = open(".", O_RDONLY | O_DIRECTORY);
 	chdir(cwd.fileSystemRepresentation);
+	// A shell names the directory it starts a program in.
+	char pwd[PATH_MAX];
+	if (getcwd(pwd, sizeof pwd))
+		setenv("PWD", pwd, 1);
 	int argc = *_NSGetArgc();
 	char **argv = *_NSGetArgv();
 	cur.argv[0] = (char *)dylib.fileSystemRepresentation;
