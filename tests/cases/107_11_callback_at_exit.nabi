@@ -1,0 +1,47 @@
+// only-os: macos linux freebsd
+// expect-exit: 0
+// gc-stress: 50
+// expect-stdout:
+// main done
+// at exit: 1000 words, 500500
+// and again
+
+// C may call back into nabi while the process exits, after `main`
+// returned: the thread that exits runs the callback, allocates and
+// collects, while the other threads stay stopped.
+use bare::ptr::Ptr;
+use bare::gc;
+use std::thread;
+
+extern "C" {
+    fn __cxa_atexit(f: extern "C" fn(Ptr<u8> | none), arg: Ptr<u8> | none, dso: Ptr<u8> | none) -> i32;
+}
+
+extern "C" fn last(_arg: Ptr<u8> | none) { println("and again"); }
+
+extern "C" fn first(_arg: Ptr<u8> | none) {
+    let words: List<str> = [];
+    let sum = 0;
+    for i in 1..=1000 {
+        words.push(f"w{i}");
+        sum += i;
+    }
+    gc::collect();
+    println(f"at exit: {words.len()} words, {sum}");
+}
+
+fn spin() {
+    let n = 0u64;
+    loop {
+        n = n.wrapping_add(1);
+        if n % 1000 == 0 { let _ = f"{n}"; }
+    }
+}
+
+fn main() {
+    // Last registered, first called.
+    let _ = unsafe { __cxa_atexit(last, none, none) };
+    let _ = unsafe { __cxa_atexit(first, none, none) };
+    for _ in 0..3 { let _ = thread::spawn(spin); }
+    println("main done");
+}

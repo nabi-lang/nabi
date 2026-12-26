@@ -19,7 +19,7 @@ use crate::control::{Watches, release_frames};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use nabir_common::AtomicU64;
 use nabir_common::gc_abi::{MAP_FLAGS, MAP_MOVE, MAP_RUN_SHIFT, MAP_VERSION, STACK_MAP};
 use nabir_common::sys;
@@ -223,8 +223,26 @@ static WORLD: World = World {
 /// A stop-the-world pause is requested or running.
 static STOP: AtomicBool = AtomicBool::new(false);
 
-/// The process is exiting ([`halt`]): no thread runs nabi code again.
-static HALT: AtomicBool = AtomicBool::new(false);
+/// The process is exiting ([`halt`]): the thread that ends it, by its
+/// state slot's address (0: not exiting). No other thread runs nabi code
+/// again.
+static HALT: AtomicUsize = AtomicUsize::new(0);
+
+/// This thread is to stop for good: the process is exiting, and not by
+/// this thread.
+fn halted() -> bool {
+    let by = HALT.load(Ordering::SeqCst);
+    by != 0 && by != tls::mutator_state().as_ptr() as usize
+}
+
+/// With the lock held: release it and stop for good. Our frames stay
+/// roots, and a collection on the exiting thread does not wait for us.
+fn park_halted() -> ! {
+    tls::mutator_state().store(MUTATOR_GC_COOPERATING, Ordering::SeqCst);
+    broadcast();
+    unlock();
+    sys::park_forever();
+}
 
 /// `nabi_runtime_shutdown`: no other thread runs nabi code
 /// again.
@@ -232,21 +250,24 @@ static HALT: AtomicBool = AtomicBool::new(false);
 /// The worker pool and threads still running stop for good at their
 /// next safepoint or world-lock acquisition; one inside runtime or C
 /// code finishes that first, so it releases the locks the exit path
-/// needs. The caller is done with nabi code and counts as stopped.
+/// needs. The caller counts as stopped but may still run nabi code: a
+/// callback C makes while it exits (`atexit`, a destructor).
 pub fn halt() {
     raw_lock();
-    HALT.store(true, Ordering::SeqCst);
+    let state = tls::mutator_state();
+    let me = state.as_ptr().cast_const();
+    HALT.store(me as usize, Ordering::SeqCst);
     // SAFETY: registry guarded by the lock.
     unsafe {
         let mut m = *WORLD.threads.get();
         while !m.is_null() {
-            if !(*m).yield_flag.is_null() {
+            if !(*m).yield_flag.is_null() && (*m).state.cast::<u8>() != me {
                 (*(*m).yield_flag).fetch_or(tls::YIELD_STOP, Ordering::SeqCst);
             }
             m = (*m).next;
         }
     }
-    tls::mutator_state().store(MUTATOR_PARKED, Ordering::SeqCst);
+    state.store(MUTATOR_PARKED, Ordering::SeqCst);
     unlock();
 }
 
@@ -316,7 +337,7 @@ fn cooperate() {
 /// [`lock`] for an `atexit` handler: after [`halt`] it takes the lock
 /// instead of parking for good.
 pub fn lock_at_exit() {
-    if HALT.load(Ordering::SeqCst) {
+    if HALT.load(Ordering::SeqCst) != 0 {
         raw_lock();
     } else {
         lock();
@@ -327,9 +348,8 @@ pub fn lock_at_exit() {
 /// changes). Cooperates with a pending stop first.
 pub fn lock() {
     raw_lock();
-    if HALT.load(Ordering::Relaxed) {
-        unlock();
-        sys::park_forever();
+    if halted() {
+        park_halted();
     }
     cooperate();
 }
@@ -337,9 +357,6 @@ pub fn lock() {
 /// `nabi_runtime_yield`: the slow path of a safepoint poll.
 pub fn safepoint() {
     may_stop(b"a #[no_safepoint] runtime call reached a safepoint");
-    if HALT.load(Ordering::Relaxed) {
-        sys::park_forever();
-    }
     lock();
     // Under the lock, as a stopper raises the flag: cleared outside it,
     // a request raised just after this thread's pause would be lost and
@@ -386,7 +403,7 @@ pub fn leave_native() {
     }
     state.store(MUTATOR_RUNNING, Ordering::Release);
     // Halted: the next safepoint stops this thread.
-    if !HALT.load(Ordering::Relaxed) {
+    if !halted() {
         tls::yield_flag().fetch_and(!tls::YIELD_STOP, Ordering::Relaxed);
     }
     unlock();
