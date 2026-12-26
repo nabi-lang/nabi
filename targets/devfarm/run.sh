@@ -85,7 +85,14 @@ fetch() {
     python3 -I "$here/report.py" "$junit"
     return
   fi
-  # Device Farm's own results: name, result, message per test.
+  # iOS: every test's log, then Device Farm's own results (name, result,
+  # message per test).
+  : > "$2/log.txt"
+  df list-artifacts --arn "$1" --type FILE \
+    --query "artifacts[?name=='Automation Output'].url" --output text | tr '\t' '\n' |
+    while read -r url; do
+      [ -z "$url" ] || curl -fsS --retry 3 "$url" >> "$2/log.txt" || true
+    done
   : > "$2/tests.tsv"
   for job in $(df list-jobs --arn "$1" --query 'jobs[].arn' --output text); do
     for suite in $(df list-suites --arn "$job" --query 'suites[].arn' --output text); do
@@ -93,7 +100,8 @@ fetch() {
         >> "$2/tests.tsv"
     done
   done
-  python3 -I "$here/report.py" "$2/tests.tsv"
+  awk -F'\t' '$1 ~ /^test_/ && $2 != "PASSED"' "$2/tests.tsv"
+  python3 -I "$here/report.py" "$2/log.txt" "$2/cases.txt"
 }
 
 os=${1:?android, ios or fetch}
@@ -146,6 +154,7 @@ case $os in
     ;;
   ios)
     tests_arn=$(upload "$parn" "$tests" XCTEST_TEST_PACKAGE)
+    unzip -Z1 "$tests" | sed -n 's|.*/cases/\(.*\)\.json$|\1|p' > "$out/cases.txt"
     test="type=$test_type,testPackageArn=$tests_arn"
     ;;
 esac

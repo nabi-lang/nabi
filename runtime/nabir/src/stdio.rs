@@ -90,6 +90,9 @@ static IN: Buf = Buf::new();
 /// `flush_at_exit` is registered: set under `OUT`'s lock before the
 /// first byte is buffered.
 static AT_EXIT: AtomicBool = AtomicBool::new(false);
+/// `flush_at_exit` ran (set under `OUT`'s lock): nothing flushes the
+/// buffer again, so each later write goes out at once.
+static FLUSHED: AtomicBool = AtomicBool::new(false);
 /// `isatty(1)`: -1 unknown, then 0 / 1.
 static TTY: AtomicI32 = AtomicI32::new(-1);
 /// The last byte written to stdout was not `\n` (and no stdin read
@@ -125,6 +128,7 @@ extern "C" fn flush_at_exit() {
     let g = OUT.lock_raw();
     let (data, len, _) = g.parts();
     drain(data, len, false);
+    FLUSHED.store(true, Ordering::Relaxed);
 }
 
 /// `parts` to stdout through the buffer.
@@ -153,7 +157,7 @@ fn out(parts: &[&[u8]]) -> i32 {
     if let Some(last) = parts.iter().rev().find_map(|p| p.last()) {
         MID_LINE.store(*last != b'\n', Ordering::Relaxed);
     }
-    if newline && tty() {
+    if FLUSHED.load(Ordering::Relaxed) || newline && tty() {
         r = r.min(drain(data, len, true));
     }
     r

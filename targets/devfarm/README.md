@@ -74,12 +74,19 @@ XCTest host's process (`ios/Corpus.m`):
   or so aborted in its first TLS access. A case whose thread keeps
   computing, or whose runtime adopted a thread it did not start (a GCD
   worker), keeps both; the log's last line counts them.
-- One test method per case (`Cases.inc`, written by `xctest.sh`). Those
-  in `ios/skip.txt` are skipped with the reason.
+- On a simulator a test method runs one case, on a device
+  `NABI_IOS_GROUP` (30) of them (`Cases.inc`, written by `xctest.sh`):
+  Device Farm takes at most 250 methods and starts xcodebuild anew for
+  each, some 8 s against 0.03 s for a case. Cases in `ios/skip.txt` are
+  skipped with the reason.
+- Each case says how it ended on the process's stderr (`corpus: pass
+  <case>`), which `report.py` reads.
 
 A crash the harness cannot catch (one inside libSystem, a case whose
 threads keep running past their limit and corrupt the process) ends the
-run; the cases after it are lost.
+method; the cases after it in its group are reported as not run. So does
+a case that leaves the main thread stuck: a watchdog prints where it and
+the case's thread are, and ends the process.
 
 `ios/xctest.sh` stages the corpus (`stage`), runs it on a simulator
 (`sim`), or builds and packs it for a device (`device`). A device build
@@ -93,25 +100,9 @@ profile; `NABI_IOS_REGISTER_DEVICE` (a paired iPhone's UDID) builds for
 that iPhone and registers it. The app keeps `PlugIns/`, which its
 signature seals.
 
-Device Farm does not run the full corpus yet. Every run of it ends
-ERRORED within seconds, before any device time: "Signing error with app
-or tests ... an error while re-signing your app or test package". Tried,
-all refused:
-
-- unsigned (`CODE_SIGNING_ALLOWED=NO`, the dylibs signed ad hoc);
-- that re-signed with a development identity, no profile;
-- signed with an embedded profile, `PlugIns/` removed (seal broken);
-- the same keeping 5 of the dylibs, re-signed with the profile's
-  entitlements;
-- signed, `PlugIns/` kept, seal intact (`codesign -v --deep --strict`).
-
-Accepted, reaching a device (iPhone 14 Pro Max, iOS 16.6) and stopped
-there: a plain host app with a trivial test, and this project signed the
-same way with a one-case corpus. Same toolchain (Xcode 27.2, iphoneos27.2
-SDK) and team, so neither is the cause; the full corpus is. Not yet
-bisected: the 202 gc-stress copies with `~` in their names, the file
-count (about 1890 dylibs, 3600 sealed files) and the size (770 MB of
-dylibs, a 258 MB `.ipa`).
+Device Farm signs the app itself, so an unsigned one will do. The full
+corpus in one app (about 2000 dylibs, a 255 MB `.ipa`) takes some 30
+device minutes.
 
 ## Running
 
@@ -127,10 +118,8 @@ targets/ios/xctest.sh sim ../ios-sim <simulator>
 
 # iOS device
 targets/ios/xctest.sh stage aarch64-apple-ios ../ios
-NABI_DEVELOPMENT_TEAM=<team id> NABI_ASC_KEY_PATH=<AuthKey_ID.p8> \
-  NABI_ASC_KEY_ID=<key id> NABI_ASC_ISSUER_ID=<issuer id> \
-  targets/ios/xctest.sh device ../ios
-targets/devfarm/run.sh ios ../ios/app.ipa ../ios/tests.xctest.zip ../ios/run
+targets/ios/xctest.sh device ../ios
+targets/devfarm/run.sh ios ../ios/device/1/app.ipa ../ios/device/1/tests.xctest.zip ../ios/run
 ```
 
 `run.sh` uploads, schedules on the platform's pool with a job limit

@@ -1,12 +1,13 @@
 """Summarizes a corpus run: a junit.xml (targets/android Corpus), an
-xcodebuild test log (targets/ios Corpus.m) or Device Farm's own results
-as run.sh lists them (tests.tsv: name, result, message):
+xcodebuild test log (targets/ios Corpus.m, a method per case) or the log
+of a device run (a method per group of cases, what `corpus:` lines say)
+with the list of its cases:
 
-    python3 report.py <junit.xml | xcodebuild.log | tests.tsv>
+    python3 report.py <junit.xml | xcodebuild.log | log.txt cases.txt>
 
 prints "N of M cases ran, K failed", then each failing case with the
-first line of what differed and each skipped one with its reason. Exits 1
-when a case failed.
+first line of what differed, each skipped one with its reason and those
+that did not run. Exits 1 when a case failed or did not run.
 """
 
 import re
@@ -48,19 +49,24 @@ def xcodebuild(path):
     return out
 
 
-# Device Farm's results; its setup and teardown "tests" are not cases.
-STATES = {"PASSED": "passed", "FAILED": "failed", "ERRORED": "failed", "SKIPPED": "skipped"}
+LINE = re.compile(r"corpus: (run|pass|skip|FAIL) (\w+)(?:: (.*))?$")
+STATES = {"pass": "passed", "skip": "skipped", "FAIL": "failed"}
 
 
-def tsv(path):
-    out = []
+def device(path, cases):
+    got = {}
     with open(path, errors="replace") as f:
         for line in f:
-            name, result, msg = (line.rstrip("\n").split("\t") + ["", ""])[:3]
-            if not name.startswith("test_"):
+            m = LINE.search(line.rstrip())
+            if not m:
                 continue
-            out.append((name[5:], STATES.get(result, "failed"), "" if msg == "None" else msg))
-    return out
+            if m[1] == "run":
+                got.setdefault(m[2], ("failed", "the app ended while it ran"))
+            else:
+                got[m[2]] = (STATES[m[1]], m[3] or "")
+    with open(cases) as f:
+        names = sorted(f.read().split())
+    return [(n, *got.get(n, ("lost", ""))) for n in names]
 
 
 def main():
@@ -69,18 +75,22 @@ def main():
         xml = f.read(64).lstrip().startswith(b"<")
     if xml:
         cases = junit(path)
-    elif path.endswith(".tsv"):
-        cases = tsv(path)
+    elif len(sys.argv) > 2:
+        cases = device(path, sys.argv[2])
     else:
         cases = xcodebuild(path)
     failed = [(n, m) for n, st, m in cases if st == "failed"]
+    lost = [n for n, st, _ in cases if st == "lost"]
     skipped = [(n, m) for n, st, m in cases if st == "skipped"]
-    print(f"{len(cases) - len(skipped)} of {len(cases)} cases ran, {len(failed)} failed")
+    ran = len(cases) - len(skipped) - len(lost)
+    print(f"{ran} of {len(cases)} cases ran, {len(failed)} failed")
     for name, msg in failed:
         print(f"  FAIL {name}: {msg}")
     for name, msg in skipped:
         print(f"  skip {name}: {msg}")
-    return 1 if failed or not cases else 0
+    if lost:
+        print(f"  {len(lost)} did not run: {' '.join(lost)}")
+    return 1 if failed or lost or not cases else 0
 
 
 if __name__ == "__main__":

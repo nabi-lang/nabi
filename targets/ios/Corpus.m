@@ -31,7 +31,8 @@
 // stdin is /dev/null and stdout / stderr go to files while the case
 // runs; the checks are integration.rs's (exit code, stderr patterns,
 // stdout). Each gc-stress run loads a copy of the dylib (<name>~<i>), a
-// runtime of its own. The case list (Cases.inc, one test method per case)
+// runtime of its own. The case list (Cases.inc, one test method per case,
+// or per NABI_IOS_GROUP cases on a device)
 // and the expectations (cases/<name>.json in this bundle) come from
 // xctest.sh; the cases in skip.txt are skipped.
 
@@ -631,6 +632,60 @@ static NSString *json(id v)
 	return d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"?";
 }
 
+// What a run says beside XCTest's own lines, on the process's stderr (a
+// case has its own at 2): `corpus: run <case>`, then `corpus: pass`,
+// `corpus: skip` or `corpus: FAIL <case>: <why>`, which report.py reads.
+static int log_fd = 2;
+
+static void say(NSString *what, NSString *name, NSString *why)
+{
+	NSString *l = why ? [NSString stringWithFormat:@"corpus: %@ %@: %@\n", what, name,
+				      [why stringByReplacingOccurrencesOfString:@"\n" withString:@" | "]]
+			  : [NSString stringWithFormat:@"corpus: %@ %@\n", what, name];
+	const char *u = l.UTF8String;
+	write(log_fd, u, strlen(u));
+}
+
+// A run that outlives its limit and WATCH more has the main thread stuck,
+// which nothing here can undo: say where, and end the process.
+#define WATCH 20.0
+static _Atomic double watch_until;
+static char watched[256];
+static pthread_t main_thread;
+
+static void on_watch(int sig)
+{
+	(void)sig;
+	void *pcs[64];
+	backtrace_symbols_fd(pcs, backtrace(pcs, 64), log_fd);
+}
+
+static void *watchdog(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		sleep(1);
+		double until = watch_until;
+		if (!until || CFAbsoluteTimeGetCurrent() < until)
+			continue;
+		dprintf(log_fd, "corpus: FAIL %s: the harness is stuck in it\n", watched);
+		struct sigaction sa = {0};
+		sa.sa_handler = on_watch;
+		sigemptyset(&sa.sa_mask);
+		sigaction(SIGUSR1, &sa, NULL);
+		dprintf(log_fd, "corpus: main thread\n");
+		pthread_kill(main_thread, SIGUSR1);
+		sleep(1);
+		if (cur.active && !cur.own) {
+			dprintf(log_fd, "corpus: the case's thread\n");
+			pthread_kill(cur.thread, SIGUSR1);
+			sleep(1);
+		}
+		_exit(3);
+	}
+	return NULL;
+}
+
 @interface NabiCorpus : XCTestCase
 @end
 
@@ -641,6 +696,11 @@ static NSString *json(id v)
 	[super setUp];
 	pthread_key_create(&spawned_key, spawned_gone);
 	cur.gen = 1;
+	log_fd = dup(2);
+	main_thread = pthread_self();
+	pthread_t t;
+	if (pthread_create(&t, NULL, watchdog, NULL) == 0)
+		pthread_detach(t);
 }
 
 + (void)tearDown
@@ -712,6 +772,10 @@ static NSDictionary<NSString *, NSString *> *skips(void)
 		setenv(k.UTF8String, [set[k] UTF8String], 1);
 	int here = open(".", O_RDONLY | O_DIRECTORY);
 	chdir(cwd.fileSystemRepresentation);
+	// A shell names the directory it starts a program in.
+	char pwd[PATH_MAX];
+	if (getcwd(pwd, sizeof pwd))
+		setenv("PWD", pwd, 1);
 	int argc = *_NSGetArgc();
 	char **argv = *_NSGetArgv();
 	cur.argv[0] = (char *)dylib.fileSystemRepresentation;
@@ -837,17 +901,45 @@ static NSDictionary<NSString *, NSString *> *skips(void)
 	return nil;
 }
 
+// Several cases in one test method: Device Farm starts xcodebuild anew for
+// each method, some 8 s, and takes at most 250 of them.
+- (void)runCases:(NSArray<NSString *> *)names
+{
+	self.continueAfterFailure = YES;
+	for (NSString *name in names) {
+		@autoreleasepool {
+			NSString *why = skips()[name];
+			if (why) {
+				say(@"skip", name, why);
+				continue;
+			}
+			say(@"run", name, nil);
+			NSString *e = [self check:name];
+			say(e ? @"FAIL" : @"pass", name, e);
+			if (e)
+				XCTFail(@"%@: %@", name, e);
+		}
+	}
+}
+
 - (void)runCase:(NSString *)name
 {
 	NSString *why = skips()[name];
 	if (why)
 		XCTSkip(@"%@", why);
+	NSString *e = [self check:name];
+	if (e)
+		XCTFail(@"%@", e);
+}
+
+// nil when every run of the case matched; else what differed.
+- (NSString *)check:(NSString *)name
+{
 	NSBundle *b = [NSBundle bundleForClass:NabiCorpus.class];
 	NSString *path = [b pathForResource:name ofType:@"json" inDirectory:@"cases"];
 	NSData *d = [NSData dataWithContentsOfFile:path];
-	XCTAssertNotNil(d, @"no cases/%@.json in the test bundle", name);
 	if (!d)
-		return;
+		return [NSString stringWithFormat:@"no cases/%@.json in the test bundle", name];
 	NSDictionary *c = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
 	NSString *frameworks = NSBundle.mainBundle.privateFrameworksPath;
 	NSArray *runs = c[@"runs"];
@@ -855,14 +947,17 @@ static NSDictionary<NSString *, NSString *> *skips(void)
 	for (NSUInteger i = 0; i < runs.count; i++) {
 		NSString *file = i ? [NSString stringWithFormat:@"%@~%lu.dylib", name, (unsigned long)i]
 				   : [name stringByAppendingString:@".dylib"];
+		strlcpy(watched, name.UTF8String, sizeof watched);
+		watch_until = CFAbsoluteTimeGetCurrent() + MIN([c[@"timeout"] doubleValue], LIMIT) +
+			      RECLAIM_LIMIT + WATCH;
 		NSString *e = [self runOnce:c
 				      dylib:[frameworks stringByAppendingPathComponent:file]
 					env:runs[i]];
-		if (e) {
-			XCTFail(@"%@%@", i < labels.count ? labels[i] : @"", e);
-			return;
-		}
+		watch_until = 0;
+		if (e)
+			return [(i < labels.count ? labels[i] : @"") stringByAppendingString:e];
 	}
+	return nil;
 }
 
 #include "Cases.inc"

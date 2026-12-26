@@ -14,8 +14,11 @@
 # sim: xcodebuild test on <device> (a simulator name or UDID), a test
 #   that hangs past Corpus.m's own limit stopped at 180 s; the log is
 #   <out>/xcodebuild.log, summarized by targets/devfarm/report.py.
-# device: xcodebuild build-for-testing for iphoneos, then <out>/app.ipa
-#   and <out>/tests.xctest.zip for `targets/devfarm/run.sh ios`. With
+# device: xcodebuild build-for-testing for iphoneos, then
+#   <out>/device/<n>/app.ipa and tests.xctest.zip for `targets/devfarm/run.sh
+#   ios`, one pair per NABI_IOS_BATCH (6000) cases. A test method runs
+#   NABI_IOS_GROUP (30) of them: Device Farm takes at most 250 methods and
+#   starts xcodebuild anew for each. With
 #   NABI_DEVELOPMENT_TEAM (a Team ID) the build is signed, Xcode's
 #   automatic signing making what the team lacks (a development
 #   certificate, the App ID, a profile); NABI_ASC_KEY_PATH,
@@ -38,8 +41,8 @@ case $cmd in
     triple=${2:?triple}
     out=${3:?out dir}
     case $triple in
-      aarch64-apple-ios-sim) sdk=iphonesimulator target=arm64-apple-ios15.0-simulator ;;
-      aarch64-apple-ios) sdk=iphoneos target=arm64-apple-ios15.0 ;;
+      aarch64-apple-ios-sim) sdk=iphonesimulator target=arm64-apple-ios13.4-simulator ;;
+      aarch64-apple-ios) sdk=iphoneos target=arm64-apple-ios13.4 ;;
       *)
         echo "xctest.sh: not an iOS target: $triple" >&2
         exit 2
@@ -48,9 +51,10 @@ case $cmd in
     mkdir -p "$out/shim"
     out=$(cd "$out" && pwd)
     xcrun -sdk "$sdk" clang -target "$target" -O1 -c "$here/shim.c" -o "$out/shim/shim-$sdk.o"
-    # The runtime's objects name the iOS that nabic's target does.
+    # The runtime's objects name the iOS that nabic's target does, and the
+    # cases build for the oldest one nabi supports, as a program does.
     # A case that failed to build is reported; the rest are packed.
-    IPHONEOS_DEPLOYMENT_TARGET=15.0 NABI_CC=$here/cc.sh NABI_IOS_SHIM=$out/shim \
+    IPHONEOS_DEPLOYMENT_TARGET=13.4 NABI_CC=$here/cc.sh NABI_IOS_SHIM=$out/shim \
       "$root/targets/devfarm/stage.sh" "$triple" "$out/stage" || st=$?
     c=$out/corpus
     rm -rf "$c"
@@ -111,24 +115,52 @@ case $cmd in
       echo "xctest.sh: NABI_DEVELOPMENT_TEAM unset, building unsigned" >&2
       set -- "$@" CODE_SIGNING_ALLOWED=NO
     fi
-    xcodebuild build-for-testing -project "$here/Corpus.xcodeproj" -scheme Corpus \
-      -sdk iphoneos -destination "$dest" -derivedDataPath "$out/dd" \
-      NABI_CORPUS_DIR="$out/corpus" "$@" \
-      > "$out/xcodebuild.log" 2>&1 || {
-      tail -n 30 "$out/xcodebuild.log" >&2
-      exit 1
-    }
-    p=$out/dd/Build/Products/Debug-iphoneos
-    rm -rf "$out/pack" "$out/app.ipa" "$out/tests.xctest.zip"
-    mkdir -p "$out/pack/Payload"
-    # The app keeps its PlugIns: they are under its signature's seal, and
-    # Device Farm cannot re-sign an app whose seal is broken.
-    cp -R "$p/Host.app" "$out/pack/Payload/"
-    (cd "$out/pack" && zip -q -r -y "$out/app.ipa" Payload)
-    (cd "$p/Host.app/PlugIns" && zip -q -r -y "$out/tests.xctest.zip" Corpus.xctest)
-    rm -rf "$out/pack"
-    echo "$out/app.ipa"
-    echo "$out/tests.xctest.zip"
+    batch=${NABI_IOS_BATCH:-6000}
+    group=${NABI_IOS_GROUP:-30}
+    rm -rf "$out/device" "$out/batch"
+    mkdir -p "$out/device" "$out/batch"
+    sed 's/^- (void)test_\([^ ]*\) .*/\1/' "$out/corpus/Cases.inc" > "$out/batch/all"
+    split -l "$batch" -a 3 "$out/batch/all" "$out/batch/list-"
+    n=0
+    for list in "$out"/batch/list-*; do
+      n=$((n + 1))
+      c=$out/batch/corpus
+      rm -rf "$c" "$out/dd"
+      mkdir -p "$c/dylibs" "$c/cases" "$out/device/$n"
+      cp "$out/corpus/skip.txt" "$c/"
+      awk -v n="$group" '
+        NR % n == 1 || n == 1 {
+          if (NR > 1) print "]]; }"
+          printf "- (void)test_group_%03d { [self runCases:@[", ++g
+        }
+        { printf "@\"%s\",", $0 }
+        END { if (NR) print "]]; }" }' "$list" > "$c/Cases.inc"
+      while read -r name; do
+        ln "$out/corpus/cases/$name.json" "$c/cases/"
+        ln "$out/corpus/dylibs/$name.dylib" "$c/dylibs/"
+        for f in "$out/corpus/dylibs/$name"~*.dylib; do
+          [ ! -e "$f" ] || ln "$f" "$c/dylibs/"
+        done
+      done < "$list"
+      xcodebuild build-for-testing -project "$here/Corpus.xcodeproj" -scheme Corpus \
+        -sdk iphoneos -destination "$dest" -derivedDataPath "$out/dd" \
+        NABI_CORPUS_DIR="$c" "$@" \
+        > "$out/xcodebuild.log" 2>&1 || {
+        tail -n 30 "$out/xcodebuild.log" >&2
+        exit 1
+      }
+      p=$out/dd/Build/Products/Debug-iphoneos
+      rm -rf "$out/pack"
+      mkdir -p "$out/pack/Payload"
+      # The app keeps its PlugIns: they are under its signature's seal, and
+      # Device Farm cannot re-sign an app whose seal is broken.
+      cp -R "$p/Host.app" "$out/pack/Payload/"
+      (cd "$out/pack" && zip -q -r -y "$out/device/$n/app.ipa" Payload)
+      (cd "$p/Host.app/PlugIns" && zip -q -r -y "$out/device/$n/tests.xctest.zip" Corpus.xctest)
+      rm -rf "$out/pack"
+      echo "$out/device/$n: $(wc -l < "$list" | tr -d ' ') cases"
+    done
+    rm -rf "$out/batch"
     ;;
   *)
     echo "xctest.sh: unknown command $cmd" >&2

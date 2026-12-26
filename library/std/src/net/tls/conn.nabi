@@ -32,6 +32,7 @@ use core::crypto::sha2::Digest;
 use core::crypto::{Secret, constant_time_eq, x25519};
 use core::io::IoError;
 use core::time::Instant;
+use std::net::tls::anchors as anchors_of;
 use std::net::tls::conn::keys::{Dir, aad12, derive_secret, dir_of, dirs12, expand_label, nonce, nonce_with, plain_dir, prf, seq_bytes, zeros};
 use std::net::tls::conn::messages::{C12_CERT, C12_DONE, C12_FIN, C12_SHD, C12_SKE, C12_STATUS, C_CERT, C_CERT2, C_CV, C_EE, C_FIN, C_HELLO, C_HELLO2, ClientHelloInfo, DONE, Hello, Hs, S12_CERT, S12_CKE, S12_CV, S12_FIN, S_CCERT, S_CCV, S_EARLY, S_FIN, S_HELLO, S_HELLO2, Shares, bind, cert_candidates, cert_entries, cert_list12, cert_request12, cert_verify, cert_verify12, certificate_status, check_cert_verify, check_cert_verify12, choose_group, client_hello, client_key_exchange, new_hs, parse_cert_request12, parse_certificate12, parse_certificate_msg, parse_certificate_status, parse_client_hello, parse_client_key_exchange, parse_server_hello, parse_server_key_exchange, pick_offered, pick_scheme, pick_scheme12, pick_suite, server_hello, server_hello12, server_key_exchange, server_share, suite_code, suite_fits, u16_list, verify_input};
 use std::net::tls::conn::wire::{AGE_TOLERANCE_MS, ALERT, ALERT_BAD_RECORD_MAC, ALERT_CERTIFICATE_REQUIRED, ALERT_CLOSE_NOTIFY, ALERT_DECODE_ERROR, ALERT_DECRYPT_ERROR, ALERT_HANDSHAKE_FAILURE, ALERT_ILLEGAL_PARAMETER, ALERT_INTERNAL_ERROR, ALERT_MISSING_EXTENSION, ALERT_NO_APPLICATION_PROTOCOL, ALERT_NO_RENEGOTIATION, ALERT_PROTOCOL_VERSION, ALERT_RECORD_OVERFLOW, ALERT_UNEXPECTED_MESSAGE, APPLICATION_DATA, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_STATUS, CERTIFICATE_VERIFY, CHANGE_CIPHER_SPEC, CLIENT_HELLO, CLIENT_KEY_EXCHANGE, DOWNGRADE_11, DOWNGRADE_12, ENCRYPTED_EXTENSIONS, END_OF_EARLY_DATA, EXT_ALPN, EXT_EARLY_DATA, EXT_SERVER_NAME, EXT_SIGNATURE_ALGORITHMS, EXT_STATUS_REQUEST, EXT_SUPPORTED_GROUPS, FINISHED, HANDSHAKE, HELLO_REQUEST, HRR_RANDOM, HYBRID_GROUP, KEY_UPDATE, MAX_PLAINTEXT, MESSAGE_HASH, NEW_SESSION_TICKET, Rd, SERVER_HELLO, SERVER_HELLO_DONE, SERVER_KEY_EXCHANGE, UPDATE_AFTER, X25519_GROUP, decode_err, ext, extensions, find_ext, message, only_exts, proto, put, put_list, put_u16, put_u24, put_u32, sig_schemes, vec16, vec8};
@@ -734,8 +735,7 @@ impl Conn {
             self.peer = certs;
             let infos: List<CertInfo> = [];
             for c in certs { infos.push(c.info); }
-            let anchors: List<CertInfo> = [];
-            for r in x.roots { anchors.push(r.info); }
+            let anchors = anchors_of(x.roots, certs, ref infos, true);
             let now = SystemTime::now().unix_secs();
             let path = try x509::verify_server(infos, anchors, now, x.host, x.ip);
             match status {
@@ -865,8 +865,7 @@ impl Conn {
             } else {
                 let infos: List<CertInfo> = [];
                 for c in certs { infos.push(c.info); }
-                let anchors: List<CertInfo> = [];
-                for r in x.roots { anchors.push(r.info); }
+                let anchors = anchors_of(x.roots, certs, ref infos, false);
                 let now = SystemTime::now().unix_secs();
                 _ = try x509::verify_client(infos, anchors, now);
                 self.peer = certs;
@@ -1135,8 +1134,7 @@ impl Conn {
             self.peer = certs;
             let infos: List<CertInfo> = [];
             for c in certs { infos.push(c.info); }
-            let anchors: List<CertInfo> = [];
-            for r in x.roots { anchors.push(r.info); }
+            let anchors = anchors_of(x.roots, certs, ref infos, true);
             x.path = try x509::verify_server(infos, anchors, SystemTime::now().unix_secs(), x.host, x.ip);
             if !suite_fits(suite, infos[0].key) { throw proto("certificate key does not fit the cipher suite", ALERT_ILLEGAL_PARAMETER); }
             x.infos = infos;
@@ -1300,8 +1298,7 @@ impl Conn {
             } else {
                 let infos: List<CertInfo> = [];
                 for c in certs { infos.push(c.info); }
-                let anchors: List<CertInfo> = [];
-                for r in x.roots { anchors.push(r.info); }
+                let anchors = anchors_of(x.roots, certs, ref infos, false);
                 _ = try x509::verify_client(infos, anchors, SystemTime::now().unix_secs());
                 self.peer = certs;
                 x.infos = infos;

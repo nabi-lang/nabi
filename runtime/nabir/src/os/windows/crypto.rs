@@ -86,3 +86,16 @@ pub extern "C" fn nabi_os_trust_roots(buf: *mut u8, off: usize, len: usize) -> i
         None => -(win::ERROR_NOT_SUPPORTED as isize),
     }
 }
+
+/// `nabi_os_trust_roots` lists the roots here: `-error`.
+#[unsafe(no_mangle)]
+pub const extern "C" fn nabi_os_trust_chain(
+    _certs: *mut u8,
+    _clen: usize,
+    _server: i32,
+    _buf: *mut u8,
+    _off: usize,
+    _len: usize,
+) -> isize {
+    -(win::ERROR_NOT_SUPPORTED as isize)
+}

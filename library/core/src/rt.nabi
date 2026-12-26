@@ -232,6 +232,7 @@ extern "nabi" {
     fn nabi_os_abort() -> !;
     fn nabi_os_random(buf: GcBuf<u8>, off: usize, len: usize) -> i32;
     fn nabi_os_trust_roots(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
+    fn nabi_os_trust_chain(certs: GcBuf<u8>, clen: usize, server: i32, buf: GcBuf<u8>, off: usize, len: usize) -> isize;
 
     // Clocks.
 
