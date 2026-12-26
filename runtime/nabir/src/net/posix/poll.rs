@@ -400,6 +400,19 @@ pub extern "C" fn nabi_io_watch(fd: i32, interest: u32) -> i32 {
     0
 }
 
+/// Disarm `fd` for the directions of `interest`: nobody waits for them.
+#[cfg(target_os = "wasi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn nabi_io_unwatch(fd: i32, interest: u32) {
+    let Some(i) = usize::try_from(fd).ok().filter(|i| *i < watch::MAX) else {
+        return;
+    };
+    watch::SET.lock.lock();
+    // SAFETY: under the lock.
+    unsafe { (*watch::SET.armed.get())[i] &= !(interest as u8) };
+    watch::SET.lock.unlock();
+}
+
 /// One `poll` of the armed fds, at most `ms` (< 0: no limit): their
 /// events (disarmed) into `out` as in [`nabi_io_poll`]. `None`: nothing
 /// is armed.
@@ -445,8 +458,9 @@ pub(crate) fn poll_armed(out: *mut u8, max: usize, ms: i32) -> Option<i32> {
     watch::SET.lock.lock();
     for p in &fds[..k] {
         // A failed `poll` wakes every waiter: its retried call reports
-        // what is wrong with its socket.
-        let hup = r < 0 || p.revents & (libc::POLLERR | libc::POLLHUP) != 0;
+        // what is wrong with its socket. So does a closed fd, which would
+        // end every later `poll` at once.
+        let hup = r < 0 || p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0;
         for (dir, bit) in [(0, libc::POLLIN), (1, libc::POLLOUT)] {
             if n < max && p.events & bit != 0 && (p.revents & bit != 0 || hup) {
                 // SAFETY: under the lock; the library passes `max` words.

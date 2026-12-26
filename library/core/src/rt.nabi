@@ -48,6 +48,7 @@ extern "nabi" {
     fn nabi_io_poll(out: GcBuf<i64>, max: usize) -> i32;
     fn nabi_io_wait(out: GcBuf<i64>, max: usize, timeout_ns: i64) -> i32;
     fn nabi_io_armed() -> i32;
+    fn nabi_io_unwatch(fd: i32, interest: u32);
     // The JS host's async calls (wasm32-unknown-unknown): `std::js`.
     fn nabi_web_start(kind: i32, text: str, buf: GcBuf<u8>, off: usize, len: usize) -> i32;
     fn nabi_web_state(id: i32) -> i32;

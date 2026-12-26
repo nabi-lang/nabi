@@ -10,6 +10,7 @@
 // echo: hello (server read 5)
 // echo: again (server read 5) before the wait: true
 // waited true
+// read ended true, waited on true
 
 // Sockets in an async export are waited on between the host's events.
 ffi::wit::import { "wit" }
@@ -39,6 +40,27 @@ async fn echo(word: str) -> str {
     f"{try! str::from_utf8(back[0:n])} (server read {await server})"
 }
 
+// A read given up on, its socket closed: nothing watches the socket, and
+// the host's event still comes.
+async fn closed_while_watched() {
+    let any: SocketAddr = try! "127.0.0.1:0".parse::<SocketAddr>();
+    let l = try! TcpListener::bind(any);
+    let addr = try! l.local_addr();
+    let read = task::spawn_local(async {
+        using c = try! await net::tcp_connect_async(f"{addr}") {
+            _ = try! await c.read_async(List::filled(8, 0u8));
+        }
+    });
+    let (s, _) = try! await l.accept_async();
+    await task::sleep(Duration::ms(20));
+    read.cancel();
+    let t0 = monotonic_clock::now();
+    await monotonic_clock::wait_for(100000000u64);
+    println(f"read ended {read.is_finished()}, waited on {monotonic_clock::now() - t0 >= 100000000u64}");
+    try! s.close();
+    try! l.close();
+}
+
 #[wit::export]
 async fn run() -> Result<(), ()> {
     println(f"echo: {await echo("hello")}");
@@ -48,5 +70,6 @@ async fn run() -> Result<(), ()> {
     println(f"echo: {e} before the wait: {monotonic_clock::now() - t0 < 400000000u64}");
     await wait;
     println(f"waited {monotonic_clock::now() - t0 >= 500000000u64}");
+    await closed_while_watched();
     Result::Ok(())
 }
