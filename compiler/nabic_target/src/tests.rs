@@ -196,20 +196,15 @@ fn in_progress_targets_are_refused() {
     if crate::in_progress_on() {
         return;
     }
-    let e = TargetSpec::resolve(Some("x86_64-apple-darwin")).unwrap_err();
+    let e = TargetSpec::resolve(Some("riscv32imac-unknown-none-elf")).unwrap_err();
     assert_eq!(
         e,
-        "target `x86_64-apple-darwin` (Intel Macs) is in progress: it is not tested on real \
-         hardware yet and comes in a later release; for now build for Apple silicon Macs with \
-         `--target aarch64-apple-darwin`"
-    );
-    let e = TargetSpec::resolve(Some("riscv32imac-unknown-none-elf")).unwrap_err();
-    assert!(
-        e.ends_with("; no supported target stands in for it yet"),
-        "{e}"
+        "target `riscv32imac-unknown-none-elf` (32-bit RISC-V bare metal) is in progress: it is \
+         not tested on real hardware yet and comes in a later release; no supported target \
+         stands in for it yet"
     );
     assert!(crate::available().all(|t| !crate::in_progress(t)));
-    assert_eq!(crate::available().count(), 22);
+    assert_eq!(crate::available().count(), 23);
 }
 
 /// powerpc64le and s390x are supported, tested under qemu

@@ -225,7 +225,7 @@ exception, since their runtime is made with Apple's linker:
 
 | Archive | Build targets it covers |
 |---|---|
-| `aarch64-apple-darwin` | all 22 |
+| `aarch64-apple-darwin` | all 23 |
 | the other seven | all but the Apple ones (19) |
 
 `targets/build.sh`'s `TARGETS` is what goes in: `scripts/check/targets.sh`

@@ -2,7 +2,7 @@ name: Nightly / Extended targets
 
 # What ci.yml's nightly leaves out: the corpora of the targets no gate host
 # runs (wasm32, the qemu-user Linux targets, i686 Windows, FreeBSD,
-# x86_64 Android on an emulator, the iOS simulator), the
+# x86_64 Android on an emulator, the iOS simulator, Intel Macs), the
 # FreeBSD host archive, the other opt levels, and the GC stress lane. ci.yml's nightly runs -O0 and
 # -O2 on every host; this runs -O1, -O3, -Os and -O2 -g. Also the
 # sanitizer lanes, Miri on the collector, and the coverage report.
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Jobs: all, or some of wasm qemu riscv64 i686-windows freebsd freebsd-dist android ios-sim opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
+        description: "Jobs: all, or some of wasm qemu riscv64 i686-windows freebsd freebsd-dist android ios-sim intel-mac opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
         default: all
       filter:
         description: "NABI_TEST_FILTER: the integration cases to run (empty: all)"
@@ -51,7 +51,7 @@ jobs:
           IN_JOBS: ${{ inputs.jobs }}
         run: |
           jobs=${IN_JOBS:-all}
-          [ "$jobs" = all ] && jobs="wasm qemu riscv64 i686-windows freebsd freebsd-dist android ios-sim opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
+          [ "$jobs" = all ] && jobs="wasm qemu riscv64 i686-windows freebsd freebsd-dist android ios-sim intel-mac opts gc-stress timing fuzz incr-verify sanitizers miri coverage"
           echo "jobs= $jobs " | tee -a "$GITHUB_OUTPUT"
 
   # The three wasm32 targets at -O0 and -O2 under wasmtime and node
@@ -442,6 +442,35 @@ jobs:
       - name: Delete the simulator
         if: always()
         run: scripts/test/ios-sim.sh down
+
+  # x86_64-apple-darwin natively, on GitHub's Intel Macs.
+  intel-mac:
+    needs: [plan]
+    if: contains(needs.plan.outputs.jobs, ' intel-mac ')
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: ["-O0", "-O2"]
+    name: Test corpus (macos-x64, x86_64-apple-darwin, ${{ matrix.opt }})
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    env:
+      NABI_TEST_TARGET: x86_64-apple-darwin
+      NABI_TEST_OPT: ${{ matrix.opt != '-O0' && matrix.opt || '' }}
+      NABI_TEST_CASE_TIMEOUT: "1200"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the host environment
+        uses: ./.github/actions/setup-host-env
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - name: Run the corpora
+        run: |
+          cargo build -p nabir
+          scripts/test/filter.sh -p nabic --test main -- "integration::" "differential::" "native::abi::" "native::ffi::"
 
   # The opt levels ci.yml's nightly does not run, on one host of each
   # object format the gate builds most (ELF, Mach-O).
@@ -965,7 +994,7 @@ jobs:
   # open; the next passing nightly closes it.
   report:
     name: Report nightly result
-    needs: [plan, wasm, qemu, i686-windows, freebsd, freebsd-dist, android, ios-sim, opts, gc-stress, timing, fuzz, incr-verify, sanitizers, miri, coverage-build, coverage, coverage-report]
+    needs: [plan, wasm, qemu, i686-windows, freebsd, freebsd-dist, android, ios-sim, intel-mac, opts, gc-stress, timing, fuzz, incr-verify, sanitizers, miri, coverage-build, coverage, coverage-report]
     if: always() && github.event_name == 'schedule' && vars.NABI_NIGHTLY == 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
