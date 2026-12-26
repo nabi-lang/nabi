@@ -952,15 +952,15 @@ fn build_refuses_an_in_progress_target() {
         "Package { name: \"app\", version: \"0.1.0\" }\n",
     );
     write(&app.join("src/main.nabi"), "fn main() {}\n");
-    let out = nabi_cmd(&home, &app, &["build", "--target", "aarch64-apple-ios"])
+    let out = nabi_cmd(&home, &app, &["build", "--target", "x86_64-apple-darwin"])
         .env_remove(nabic_target::IN_PROGRESS_VAR)
         .output()
         .unwrap();
     fails(
         &out,
-        "target `aarch64-apple-ios` (iOS devices) is in progress: it is not tested on real \
-         hardware yet and comes in a later release; for now build for the simulator with \
-         `--target aarch64-apple-ios-sim`",
+        "target `x86_64-apple-darwin` (Intel Macs) is in progress: it is not tested on real \
+         hardware yet and comes in a later release; for now build for Apple silicon Macs with \
+         `--target aarch64-apple-darwin`",
     );
 }
 

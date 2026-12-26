@@ -6,9 +6,8 @@
 #
 # Default: every shipped target the host can build (Apple ones only on
 # macOS, and not the host's: its runtime is lib/libnabir.a). The targets
-# in progress (riscv32imac, aarch64-apple-ios, x86_64-apple-darwin) are
-# not shipped: name them to build their files, and build with
-# NABI_IN_PROGRESS_TARGETS=1.
+# in progress (riscv32imac, x86_64-apple-darwin) are not shipped: name
+# them to build their files, and build with NABI_IN_PROGRESS_TARGETS=1.
 #
 # Per target:
 #   libnabir.a (Windows: nabir.lib)  the runtime, localized by
@@ -47,8 +46,9 @@ set -eu
 
 python=$(command -v python3 || command -v python || echo python3)
 
-TARGETS="aarch64-apple-darwin aarch64-apple-ios-sim x86_64-unknown-linux-gnu
-aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+TARGETS="aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 x86_64-pc-windows-msvc aarch64-pc-windows-msvc i686-unknown-linux-gnu
 i686-pc-windows-msvc armv7-unknown-linux-gnueabihf armv7-unknown-linux-musleabihf
 riscv64gc-unknown-linux-gnu powerpc64le-unknown-linux-gnu s390x-unknown-linux-gnu

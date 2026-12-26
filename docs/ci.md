@@ -291,6 +291,9 @@ Also before a release: `aarch64-linux-android` on a phone in AWS Device Farm, th
 level). It is tested nowhere else, and needs a maintainer's AWS session. The cases an app cannot run are in
 `targets/android/skip.txt`, with the reason.
 
+`aarch64-apple-ios` the same way, on an iPhone (`targets/ios/xctest.sh stage` and `device` on a Mac with Xcode,
+then `run.sh ios`; about 30 device-minutes a level, no signing needed). Its skip list is `targets/ios/skip.txt`.
+
 Also before a release: `scripts/test/wasi.sh`, the WASI corpora at `-O0` and `-O2` under runtimes other
 than wasmtime, through the `targets/wasi/` wrappers as `NABI_TEST_WASM_RUNNER`: `wasm32-wasip2` under jco
 1.42.0 (transpiled to JS, on node 24), `wasm32-wasip1-threads` under WAMR 2.4.6's iwasm (its LLVM JIT) and
