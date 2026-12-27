@@ -546,7 +546,7 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
     let main = dir.join("main.nabi");
     let pkg = Package {
         root: main.clone(),
-        dir: dir.clone(),
+        dir,
         name: format!("{}-doc", lib.name),
         lib: false,
         anonymous: true,

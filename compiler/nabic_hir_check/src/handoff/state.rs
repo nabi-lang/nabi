@@ -195,11 +195,14 @@ impl Edges {
     }
 }
 
+/// By guard, the places holding what it protects.
+pub(crate) type Tied = BTreeMap<LocalId, BTreeMap<Place, (Span, Tie)>>;
+
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct St {
     pub(crate) gone: Shared<BTreeMap<Place, Gone>>,
     /// Guard local -> the places holding what it protects.
-    pub(crate) tied: Shared<BTreeMap<LocalId, BTreeMap<Place, (Span, Tie)>>>,
+    pub(crate) tied: Shared<Tied>,
     pub(crate) edges: Edges,
     /// Buffers (their `ELEM` places) that may hold one object twice.
     pub(crate) dup: Shared<BTreeSet<Place>>,
