@@ -376,7 +376,7 @@ pub(crate) fn run_extern(name: &str, args: &[Value]) -> Result<Value, Ext> {
             let parts: Vec<&str> = (parts.iter().skip(at).take(n))
                 .map(str_of)
                 .collect::<Result<_, Ext>>()?;
-            Value::Str(parts.join(&*sep).into())
+            Value::Str(parts.join(sep).into())
         }
         ("nabi_str_sub", [s, a, b]) => {
             let (s, a, b) = (str_of(s)?, usize_of(a)?, usize_of(b)?);
