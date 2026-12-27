@@ -127,6 +127,7 @@ pub fn check(ctx: &dyn Facts, functions: &[HirFunction]) {
         nodes: HashMap::default(),
         readers: HashMap::default(),
         dirty: ids.iter().copied().collect(),
+        queued: ids.iter().copied().collect(),
         cut: HashMap::default(),
         holds: HashMap::default(),
         cur: FunctionId(0),
@@ -135,7 +136,8 @@ pub fn check(ctx: &dyn Facts, functions: &[HirFunction]) {
         sinks: Vec::new(),
     };
     let mut sinks = HashMap::default();
-    while let Some(id) = flow.dirty.pop_first() {
+    while let Some(id) = flow.dirty.pop_front() {
+        flow.queued.remove(&id);
         if opaque.contains(&id) {
             continue;
         }
@@ -536,8 +538,11 @@ struct Flow<'a> {
     nodes: HashMap<Node, Set>,
     /// The functions whose walk read each node.
     readers: HashMap<Node, BTreeSet<FunctionId>>,
-    /// Functions to walk (again): a node they read grew.
-    dirty: BTreeSet<FunctionId>,
+    /// Functions to walk (again), a node they read grew: in the order
+    /// that became known, so a function read by many waits for them.
+    dirty: std::collections::VecDeque<FunctionId>,
+    /// What `dirty` holds.
+    queued: HashSet<FunctionId>,
     /// Per type: holds nothing.
     cut: HashMap<HirTy, bool>,
     /// Per struct / enum: may hold a `fn` value.
@@ -575,7 +580,11 @@ impl Flow<'_> {
         if e.len() > before
             && let Some(r) = self.readers.get(&n)
         {
-            self.dirty.extend(r.iter().copied());
+            for &f in r {
+                if self.queued.insert(f) {
+                    self.dirty.push_back(f);
+                }
+            }
         }
     }
 
@@ -778,6 +787,10 @@ impl Flow<'_> {
 
     /// What the value of `e` may hold (and every flow inside it).
     fn expr(&mut self, e: &HirExpr) -> Set {
+        // Not read: no walk again when it grows.
+        if matches!(e.kind, K::Local(_)) && self.is_cut(&e.ty) {
+            return Set::new();
+        }
         let s = self.expr_inner(e);
         if s.is_empty() || self.is_cut(&e.ty) {
             return Set::new();
