@@ -57,6 +57,7 @@ mod plugin;
 mod repl;
 #[cfg(not(any(target_family = "wasm", target_os = "none")))]
 mod session;
+mod sort;
 mod stack;
 mod stdio;
 mod str;

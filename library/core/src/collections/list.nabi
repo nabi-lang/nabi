@@ -553,7 +553,9 @@ const SORT_RUN: usize = 16;
 impl<T: Ord> List<T> {
     /// Ascending, stable.
     pub const fn sort(self) {
-        self.sort_by(|a: T, b: T| a.cmp(b));
+        if !T::sort_buf(unsafe { self.h[0].buf }, 0, self.len()) {
+            self.sort_by(|a: T, b: T| a.cmp(b));
+        }
     }
 
     /// The index of the first element equal to `x` in an ascending
