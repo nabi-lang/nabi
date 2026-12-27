@@ -188,11 +188,15 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
             }
         }
         // Its bounds checks gone, a loop may poll no more.
-        if crate::strip::strip_quiet(f, &nosp) {
+        if crate::strip::strip_quiet(f, &nosp, false) {
             clean(f, pw, k);
         }
         if licm::hoist(f, pw, ro) {
             clean(f, pw, k);
+        }
+        if crate::strip::strip_quiet(f, &nosp, true) {
+            clean(f, pw, k);
+            licm::hoist(f, pw, ro);
         }
         // What the ranges and hoisting folded may index short arrays at
         // constants only now.

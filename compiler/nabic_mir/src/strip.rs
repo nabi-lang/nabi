@@ -120,7 +120,7 @@ fn holds(
         return false;
     };
     if test_into(b, to).is_some_and(|u| u.ctr == t.ctr && same(&u.bound, &t.bound) && u.ty == t.ty)
-        || (late && folded(b, to, t))
+        || (late && (folded(b, to, t) || from_zero(b, t)))
     {
         return true;
     }
@@ -139,6 +139,23 @@ fn holds(
         && ps
             .iter()
             .all(|&p| holds(func, preds, t, (p, from), late, seen))
+}
+
+/// Block `b` starts an unsigned counter at 0, below every bound but 0;
+/// and with that one the distance is still `bound - ctr`, the strip one
+/// iteration, as the loop's.
+fn from_zero(b: &BasicBlock, t: &Test) -> bool {
+    let set = (b.stmts.iter().rev()).find(|s| crate::liveness::stmt_uses(s).1 == Some(t.ctr));
+    t.ty.is_unsigned_int()
+        && matches!(
+            set,
+            Some(Statement::Assign {
+                rvalue: RValue::Use(Operand::Const(
+                    ConstVal::Int { value: 0, .. } | ConstVal::UInt { value: 0, .. },
+                )),
+                ..
+            })
+        )
 }
 
 /// Block `b` sets `ctr = k` and branches to `to` on `k < bound`: the
@@ -784,8 +801,14 @@ fn nest_copy(func: &mut MirFunction, h: u32, n: &Nest) {
 
 /// `strip` of the loops of `func` whose latches are among `latches`
 /// (rotated after optimization), calling only `leaf` functions (the
-/// runtime's that reach no safepoint); the headers stripped.
-pub fn strip_some(func: &mut MirFunction, latches: &[u32], leaf: &HashSet<FunctionId>) -> Vec<u32> {
+/// runtime's that reach no safepoint); the headers stripped. `panics`:
+/// see `block_quiet`.
+pub fn strip_some(
+    func: &mut MirFunction,
+    latches: &[u32],
+    leaf: &HashSet<FunctionId>,
+    panics: bool,
+) -> Vec<u32> {
     let mut by_header: HashMap<u32, Vec<u32>> = HashMap::default();
     for (latch, hs) in back_edges(func) {
         for h in hs {
@@ -801,7 +824,7 @@ pub fn strip_some(func: &mut MirFunction, latches: &[u32], leaf: &HashSet<Functi
     let plans: Vec<(u32, Vec<u32>, Test)> = todo
         .into_iter()
         .filter_map(|(h, ls)| {
-            let (t, _) = eligible(func, h, &ls, &headers, leaf, false, false, true)?;
+            let (t, _) = eligible(func, h, &ls, &headers, leaf, false, panics, true)?;
             Some((h, ls, t))
         })
         .collect();
@@ -813,15 +836,17 @@ pub fn strip_some(func: &mut MirFunction, latches: &[u32], leaf: &HashSet<Functi
 
 /// Strip mine the loops of `func` the optimizer left quiet (their
 /// bounds checks gone, calls only to `leaf`) that are neither short nor
-/// stripped yet.
-pub fn strip_quiet(func: &mut MirFunction, leaf: &HashSet<FunctionId>) -> bool {
+/// stripped yet; with `panics`, those with checks left too: the rest of
+/// such a loop may still be done a vector at a time, its checks a bound
+/// on the counter.
+pub fn strip_quiet(func: &mut MirFunction, leaf: &HashSet<FunctionId>, panics: bool) -> bool {
     let short = crate::rotate::short_loops(func);
     let latches: Vec<u32> = back_edges(func)
         .into_iter()
         .filter(|(_, hs)| hs.iter().all(|h| !short.contains_key(h)))
         .map(|(l, _)| l)
         .collect();
-    !latches.is_empty() && !strip_some(func, &latches, leaf).is_empty()
+    !latches.is_empty() && !strip_some(func, &latches, leaf, panics).is_empty()
 }
 
 pub fn strip(fns: &mut [MirFunction]) {

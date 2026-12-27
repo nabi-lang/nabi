@@ -224,7 +224,7 @@ fn finish(
         }
     }
     if !made.is_empty() {
-        crate::strip::strip_some(f, made, leaf);
+        crate::strip::strip_some(f, made, leaf, false);
     }
     for (ctr, mut body) in ctrs {
         body.extend(made.iter().copied());

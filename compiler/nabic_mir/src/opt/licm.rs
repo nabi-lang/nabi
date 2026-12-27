@@ -53,8 +53,8 @@ pub fn hoist(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>) -> bool {
     changed
 }
 
-/// Moves what one loop may out of it (`inner`: only field loads, of an
-/// innermost loop); whether it did.
+/// Moves what one loop may out of it (`inner`: only field loads and what
+/// the header computes, of an innermost loop); whether it did.
 fn round(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>, inner: bool) -> bool {
     let idx = crate::opt::index(f);
     let preds = crate::opt::preds(f, &idx);
@@ -171,26 +171,44 @@ fn live_bases(f: &MirFunction, dom: &crate::opt::Dom, h: usize) -> HashSet<Local
     out
 }
 
-/// More such locals: fields of arguments (a list's handle, a reference
-/// the caller passed) that every entry to the loop at `h` reads or
-/// panics on a bounds check first. Neither alone would do: an argument
+/// More such locals: fields of arguments and of call results (a list's
+/// handle), and new objects, that every entry to the loop at `h` reads
+/// or panics on a bounds check first. Neither alone would do: an argument
 /// may be the payload of a `none`, and what a check guards may be
 /// anything; but no bounds check tells a `none`.
 fn checked_bases(f: &MirFunction, h: usize, idx: &HashMap<u32, usize>) -> Vec<LocalId> {
-    let mut defs: HashMap<LocalId, (usize, bool)> = HashMap::default();
+    // Each local's one assignment; `None`: several.
+    let mut defs: HashMap<LocalId, Option<&RValue>> = HashMap::default();
+    for p in &f.params {
+        defs.insert(*p, None);
+    }
     for b in &f.blocks {
+        for p in &b.params {
+            defs.insert(*p, None);
+        }
         for s in &b.stmts {
-            if let Statement::Assign { target, rvalue } = s {
-                let of_arg = matches!(rvalue, RValue::FieldRead { target: Operand::Copy(a), .. }
-                    if f.params.contains(a));
-                let e = defs.entry(*target).or_insert((0, of_arg));
-                e.0 += 1;
-                e.1 &= of_arg;
-            } else if let Statement::ArrayWrite { array: l, .. } | Statement::StorageDead(l) = s {
-                defs.entry(*l).or_insert((0, false)).1 = false;
+            match s {
+                Statement::Assign { target, rvalue } => {
+                    (defs.entry(*target))
+                        .and_modify(|d| *d = None)
+                        .or_insert(Some(rvalue));
+                }
+                Statement::ArrayWrite { array: l, .. } | Statement::StorageDead(l) => {
+                    defs.insert(*l, None);
+                }
+                _ => {}
             }
         }
     }
+    let one = |l: &LocalId| defs.get(l).copied().flatten();
+    let given = |l: &LocalId| match one(l) {
+        Some(RValue::FieldRead {
+            target: Operand::Copy(a),
+            ..
+        }) => f.params.contains(a) || matches!(one(a), Some(RValue::Call { .. })),
+        Some(RValue::BufAlloc { .. } | RValue::HeapAlloc { .. }) => true,
+        _ => false,
+    };
     let panics = |b: usize| matches!(f.blocks[b].terminator, Terminator::Unreachable);
     let mut out = Vec::new();
     let mut seen = HashSet::default();
@@ -199,7 +217,7 @@ fn checked_bases(f: &MirFunction, h: usize, idx: &HashMap<u32, usize>) -> Vec<Lo
         let b = &f.blocks[at];
         for s in &b.stmts {
             if let Some(l) = base(s)
-                && defs.get(&l) == Some(&(1, true))
+                && given(&l)
             {
                 out.push(l);
             }
@@ -235,8 +253,8 @@ fn checked_bases(f: &MirFunction, h: usize, idx: &HashMap<u32, usize>) -> Vec<Lo
 }
 
 /// Takes the invariant statements out of the loop `body` (header `h`),
-/// in order; loads only through `safe` bases, and only loads with
-/// `loads`.
+/// in order; loads only through `safe` bases, and outside the header only
+/// loads with `loads`.
 fn invariants(
     f: &mut MirFunction,
     h: usize,
@@ -373,7 +391,7 @@ fn invariants(
                     _ => invariant_load(rvalue),
                 };
                 let fits = !matches!(rvalue, RValue::Use(_))
-                    && ((!loads && crate::opt::pure(rvalue, pw)) || load || first)
+                    && (((!loads || bi == h) && crate::opt::pure(rvalue, pw)) || load || first)
                     && (defs.get(&t) == Some(&1) || only_here(f, bi, i, t))
                     && !pinned.contains(&t)
                     && !ended.contains(&t)
