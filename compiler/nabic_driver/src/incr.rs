@@ -70,10 +70,7 @@ impl Store {
 
     /// `open`, or this process's store of that name (`in_memory`).
     fn open_kept(path: PathBuf, magic: &str) -> Self {
-        let data = match &*memory() {
-            None => None,
-            Some(m) => Some(m.get(&path).cloned()),
-        };
+        let data = memory().as_ref().map(|m| m.get(&path).cloned());
         let Some(data) = data else {
             return Self::open(path, magic);
         };
