@@ -15,6 +15,7 @@ macro_rules! sort {
             /// # Safety
             /// `b` is a live buffer of the type with `at + n` elements.
             #[unsafe(no_mangle)]
+            #[allow(clippy::cast_ptr_alignment)] // a buffer's elements are aligned
             pub unsafe extern "C" fn $name(b: *mut u8, at: usize, n: usize) {
                 // SAFETY: caller contract; elements start after the header.
                 let xs = unsafe {

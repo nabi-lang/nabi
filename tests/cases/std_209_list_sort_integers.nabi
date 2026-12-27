@@ -1,0 +1,64 @@
+// expect-exit: 0
+//
+// `sort` and `sort_unstable` of every integer type (the runtime's sort),
+// of a part of a list, of long and short lists, and at compile time.
+// expect-stdout:
+// [-128, -1, 0, 0, 127] [0, 1, 128, 255]
+// [-32768, -7, 32767] [0, 65535]
+// [-2147483648, 5, 2147483647] [4, 4294967295]
+// [-9223372036854775808, 3, 9223372036854775807] [2, 18446744073709551615]
+// [-3, 8] [1, 9]
+// [9, 1, 2, 8, 7] [1, 2, 7, 8, 9]
+// [] [4] [-1, 3, 3, 5, 9]
+// true true
+const fn sorted() -> [i32; 5] {
+    let l: List<i32> = [5, 3, 9, -1, 3];
+    l.sort();
+    [l[0], l[1], l[2], l[3], l[4]]
+}
+const AT_COMPILE_TIME: [i32; 5] = sorted();
+
+fn up<T: Ord>(xs: List<T>) -> List<T> {
+    xs.sort();
+    xs
+}
+
+fn down_up(n: usize) -> bool {
+    let xs: List<i64> = [];
+    let s: u64 = 1;
+    for _ in 0..n {
+        s = s.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64);
+        xs.push(s as i64 >> 40);
+    }
+    let ys = xs[:].to_list();
+    xs.sort();
+    ys.sort_by(|a, b| a.cmp(b));
+    xs == ys
+}
+
+fn main() {
+    let a: List<i8> = [0, 127, -1, -128, 0];
+    let b: List<u8> = [255, 1, 128, 0];
+    println(f"{up(a):?} {up(b):?}");
+    let c: List<i16> = [32767, -32768, -7];
+    let d: List<u16> = [65535, 0];
+    println(f"{up(c):?} {up(d):?}");
+    let e: List<i32> = [5, 2147483647, -2147483648];
+    let f: List<u32> = [4294967295, 4];
+    println(f"{up(e):?} {up(f):?}");
+    let g: List<i64> = [9223372036854775807, 3, -9223372036854775808];
+    let h: List<u64> = [18446744073709551615, 2];
+    println(f"{up(g):?} {up(h):?}");
+    let i: List<isize> = [8, -3];
+    let j: List<usize> = [9, 1];
+    println(f"{up(i):?} {up(j):?}");
+    let k = [9, 1, 8, 2, 7];
+    let part: SliceMut<i32> = k[1:4];
+    part.sort();
+    let l = k[:].to_list();
+    l.sort_unstable();
+    println(f"{k:?} {l:?}");
+    let none: List<i32> = [];
+    println(f"{up(none):?} {up([4]):?} {AT_COMPILE_TIME:?}");
+    println(f"{down_up(1000)} {down_up(20000)}");
+}
