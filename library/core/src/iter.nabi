@@ -163,8 +163,8 @@ pub trait Iterator {
     /// sums, the rest added last to first. The order depends only on the
     /// item count, so the result is the same on every target.
     const fn sum(self) -> Item where Item: Add<Output = Item> + Zero {
-        let t = Item::type_name();
-        if t == "f64" || t == "f32" {
+        // A float.
+        if core::collections::raw::num_kind::<Item>() > 200 {
             return pairwise_sum(self);
         }
         let acc = Item::zero();

@@ -591,7 +591,7 @@ impl<T> List<T> {
 /// is none, nothing was done.
 pub(pkg) const fn sort_ints<T>(b: GcBuf<T>, at: usize, n: usize) -> bool {
     unsafe {
-        match int_kind::<T>() {
+        match num_kind::<T>() {
             8u32 => nabi_sort_u8(buf_cast(b), at, n),
             16u32 => nabi_sort_u16(buf_cast(b), at, n),
             32u32 => nabi_sort_u32(buf_cast(b), at, n),
@@ -792,7 +792,8 @@ impl<T> IndexSet<usize, T> for List<T> {
 /// `it.collect()` into a list.
 impl<T> FromIterator<T> for List<T> {
     const fn from_iter<I: IntoIterator<Item = T>>(it: I) -> List<T> {
-        let out: List<T> = List::new();
+        let it = it.into_iter();
+        let out: List<T> = List::with_capacity(it.exact_len() ?? 0);
         for x in it {
             out.push(x);
         }

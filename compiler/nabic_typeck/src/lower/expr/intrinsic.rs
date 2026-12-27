@@ -28,7 +28,7 @@ pub(crate) fn lower_intrinsic(
         | Intrinsic::TransferVisit
         | Intrinsic::TransferNeeded
         | Intrinsic::TransferPlain
-        | Intrinsic::IntKind
+        | Intrinsic::NumKind
         | Intrinsic::TransferFlat
         | Intrinsic::HandOver => lower_transfer(ctx, op, name, targs, args, span),
         Intrinsic::SizeOf | Intrinsic::AlignOf => {
