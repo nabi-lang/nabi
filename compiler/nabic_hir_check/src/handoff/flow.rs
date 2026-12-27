@@ -13,6 +13,9 @@ impl<'h> Walk<'_, 'h> {
     /// `p` is not gone any more; a gone place it is a field of: its other
     /// fields stay gone.
     pub(crate) fn regain(&self, s: &mut St, p: &Place) {
+        if !s.gone.keys().any(|g| overlap(g, p)) {
+            return;
+        }
         let wider: Vec<(Place, Gone)> = s
             .gone
             .iter()
@@ -87,8 +90,10 @@ impl<'h> Walk<'_, 'h> {
 
     pub(crate) fn assign_st(&self, mut s: St, p: &Place) -> St {
         self.regain(&mut s, p);
-        for t in s.tied.values_mut() {
-            t.retain(|q, _| !within(q, p));
+        if s.tied.values().any(|t| t.keys().any(|q| within(q, p))) {
+            for t in s.tied.values_mut() {
+                t.retain(|q, _| !within(q, p));
+            }
         }
         let (touch, keep): (Vec<Edge>, Vec<Edge>) =
             s.edges.take_of(p.0).into_iter().partition(|e| e.touches(p));

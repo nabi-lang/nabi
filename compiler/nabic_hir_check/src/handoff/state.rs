@@ -33,7 +33,7 @@ pub(crate) struct Why {
 }
 
 /// Why a place is gone.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gone {
     /// Handed over at this call.
     To(Span, What),
@@ -44,7 +44,7 @@ pub(crate) enum Gone {
 }
 
 /// How a place is tied to a guard.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tie {
     /// It holds what the guard gave out (`g.get()`).
     Taken,
@@ -91,9 +91,56 @@ impl Edge {
     }
 }
 
+/// A part of a state, shared by the paths it is the same on: a path's
+/// copy is one count, and the first change to it copies the part.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Shared<T: Eq>(Rc<T>);
+
+impl<T: Eq> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T: Eq> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Eq + Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl<'s, T: Eq> IntoIterator for &'s Shared<T>
+where
+    &'s T: IntoIterator,
+{
+    type Item = <&'s T as IntoIterator>::Item;
+    type IntoIter = <&'s T as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        (&*self.0).into_iter()
+    }
+}
+
+impl<T: Eq + Clone> Shared<T> {
+    pub(crate) fn same(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &o.0)
+    }
+
+    pub(crate) fn into_inner(self) -> T {
+        Rc::unwrap_or_clone(self.0)
+    }
+}
+
 /// The edges, under the local of each end.
 #[derive(Clone, Default, PartialEq)]
-pub(crate) struct Edges(pub(crate) BTreeMap<LocalId, BTreeSet<Edge>>);
+pub(crate) struct Edges(pub(crate) Shared<BTreeMap<LocalId, Shared<BTreeSet<Edge>>>>);
 
 impl Edges {
     pub(crate) fn of(&self, l: LocalId) -> impl Iterator<Item = &Edge> {
@@ -109,14 +156,31 @@ impl Edges {
     }
 
     pub(crate) fn extend(&mut self, o: Self) {
-        for (l, es) in o.0 {
-            self.0.entry(l).or_default().extend(es);
+        if self.0.same(&o.0) {
+            return;
+        }
+        for (l, es) in o.0.into_inner() {
+            match self.0.get(&l) {
+                Some(mine) if mine.same(&es) || es.is_subset(mine) => {}
+                Some(_) => {
+                    let mine = self.0.get_mut(&l).expect("just found");
+                    mine.extend(es.into_inner());
+                }
+                None => {
+                    self.0.insert(l, es);
+                }
+            }
         }
     }
 
     /// Remove and return every edge with an end on `l`.
     pub(crate) fn take_of(&mut self, l: LocalId) -> Vec<Edge> {
-        let mine: Vec<Edge> = self.0.remove(&l).into_iter().flatten().collect();
+        if !self.0.contains_key(&l) {
+            return Vec::new();
+        }
+        let mine: Vec<Edge> = (self.0.remove(&l).into_iter())
+            .flat_map(Shared::into_inner)
+            .collect();
         for e in &mine {
             let (a, b) = (e.ends().0.0, e.ends().1.0);
             let other = if a == l { b } else { a };
@@ -133,14 +197,14 @@ impl Edges {
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct St {
-    pub(crate) gone: BTreeMap<Place, Gone>,
+    pub(crate) gone: Shared<BTreeMap<Place, Gone>>,
     /// Guard local -> the places holding what it protects.
-    pub(crate) tied: BTreeMap<LocalId, BTreeMap<Place, (Span, Tie)>>,
+    pub(crate) tied: Shared<BTreeMap<LocalId, BTreeMap<Place, (Span, Tie)>>>,
     pub(crate) edges: Edges,
     /// Buffers (their `ELEM` places) that may hold one object twice.
-    pub(crate) dup: BTreeSet<Place>,
+    pub(crate) dup: Shared<BTreeSet<Place>>,
     /// Where values were stored into buffer elements (for messages).
-    pub(crate) stored: BTreeMap<Place, BTreeSet<Span>>,
+    pub(crate) stored: Shared<BTreeMap<Place, BTreeSet<Span>>>,
     /// It holds the `In` edges of a summary place (`fold`): the walks
     /// that follow only `Same` edges follow those too, where more aliases
     /// mean more errors.
@@ -154,20 +218,28 @@ pub(crate) fn kept(e: &Edge) -> bool {
 }
 
 pub(crate) fn join_st(mut a: St, b: St) -> St {
-    for (l, g) in b.gone {
-        a.gone.entry(l).or_insert(g);
+    if !a.gone.same(&b.gone) {
+        for (l, g) in b.gone.into_inner() {
+            a.gone.entry(l).or_insert(g);
+        }
     }
-    for (g, ls) in b.tied {
-        let t = a.tied.entry(g).or_default();
-        for (l, s) in ls {
-            t.entry(l).or_insert(s);
+    if !a.tied.same(&b.tied) {
+        for (g, ls) in b.tied.into_inner() {
+            let t = a.tied.entry(g).or_default();
+            for (l, s) in ls {
+                t.entry(l).or_insert(s);
+            }
         }
     }
     a.edges.extend(b.edges);
-    a.dup.extend(b.dup);
+    if !a.dup.same(&b.dup) {
+        a.dup.extend(b.dup.into_inner());
+    }
     a.folds |= b.folds;
-    for (p, sp) in b.stored {
-        a.stored.entry(p).or_default().extend(sp);
+    if !a.stored.same(&b.stored) {
+        for (p, sp) in b.stored.into_inner() {
+            a.stored.entry(p).or_default().extend(sp);
+        }
     }
     a
 }
@@ -659,11 +731,11 @@ pub(crate) fn hold_st(s: &mut St, at: &Place, fl: &[Flow], check: bool) {
     }
     if check {
         let mut probe = St {
-            gone: BTreeMap::new(),
-            tied: BTreeMap::new(),
+            gone: Shared::default(),
+            tied: Shared::default(),
             edges: s.edges.clone(),
-            dup: BTreeSet::new(),
-            stored: BTreeMap::new(),
+            dup: Shared::default(),
+            stored: Shared::default(),
             folds: false,
         };
         mark_gone(&mut probe, at.clone(), Gone::To(Span::DUMMY, What::Mutex));

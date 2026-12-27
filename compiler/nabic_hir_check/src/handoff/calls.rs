@@ -235,11 +235,11 @@ impl Walk<'_, '_> {
                                 || (elem_of(h).is_some() && {
                                     // A taken element: anything stored there.
                                     let mut probe = St {
-                                        gone: BTreeMap::new(),
-                                        tied: BTreeMap::new(),
+                                        gone: Shared::default(),
+                                        tied: Shared::default(),
                                         edges: st.edges.clone(),
-                                        dup: BTreeSet::new(),
-                                        stored: BTreeMap::new(),
+                                        dup: Shared::default(),
+                                        stored: Shared::default(),
                                         folds: false,
                                     };
                                     mark_gone(
@@ -355,11 +355,11 @@ impl Walk<'_, '_> {
         self.flows(src, &mut fl);
         for st in self.cur.states() {
             let mut probe = St {
-                gone: BTreeMap::new(),
-                tied: BTreeMap::new(),
+                gone: Shared::default(),
+                tied: Shared::default(),
                 edges: st.edges.clone(),
-                dup: BTreeSet::new(),
-                stored: BTreeMap::new(),
+                dup: Shared::default(),
+                stored: Shared::default(),
                 folds: false,
             };
             for (_, q) in &fl {
@@ -425,11 +425,11 @@ impl Walk<'_, '_> {
             .collect();
         for st in self.cur.states() {
             let mut probe = St {
-                gone: BTreeMap::new(),
-                tied: BTreeMap::new(),
+                gone: Shared::default(),
+                tied: Shared::default(),
                 edges: st.edges.clone(),
-                dup: BTreeSet::new(),
-                stored: BTreeMap::new(),
+                dup: Shared::default(),
+                stored: Shared::default(),
                 folds: false,
             };
             for a in &args {
@@ -458,10 +458,14 @@ impl Walk<'_, '_> {
         let cands = c.cands.get(&args.len())?;
         let ret = ret_key(c.env, ret);
         let mut out = Summary::default();
+        // `None`: fits any.
+        let given: Vec<Option<String>> = (args.iter())
+            .map(|a| (!matches!(a.ty, HirTy::Unknown | HirTy::Any)).then(|| a.ty.stable_key()))
+            .collect();
         for k in cands {
-            let fits = k.keys.iter().zip(args).all(|(key, a)| {
-                matches!(a.ty, HirTy::Unknown | HirTy::Any) || *key == a.ty.stable_key()
-            }) && (k.ret.is_none() || ret.is_none() || k.ret == ret);
+            let fits = (k.keys.iter().zip(&given))
+                .all(|(key, a)| a.as_ref().is_none_or(|a| a == key))
+                && (k.ret.is_none() || ret.is_none() || k.ret == ret);
             if !fits {
                 continue;
             }
