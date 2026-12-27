@@ -82,6 +82,7 @@ const PAIR: usize = 64;
 /// 16 places a step (plain loops, which the compiler turns into vector
 /// code). `Err(i)`: too many places had both bytes and were no match;
 /// none starts before `i`.
+#[allow(clippy::many_single_char_names)] // the algorithm's names
 fn by_ends(h: &[u8], n: &[u8]) -> Result<Option<usize>, usize> {
     const STEP: usize = 16;
     let last = n.len() - 1;
