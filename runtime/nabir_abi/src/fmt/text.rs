@@ -609,10 +609,8 @@ pub fn escape(w: &mut impl Text, src: &str, quote: u32) {
 
 #[cfg(test)]
 mod tests {
-    extern crate std;
     use super::{Text, int};
     use crate::fmt::spec::parse;
-    use std::{format, string::String};
 
     impl Text for String {
         fn len(&self) -> usize {
@@ -639,7 +637,7 @@ mod tests {
     /// Every length of digits, at both of its ends, as `core` writes it.
     #[test]
     fn integers_of_every_length() {
-        let mut edges = std::vec![
+        let mut edges = vec![
             0,
             1,
             9,
@@ -647,7 +645,7 @@ mod tests {
             1 << 32,
             i64::MAX as u64,
             1 << 63,
-            u64::MAX
+            u64::MAX,
         ];
         let mut p = 10u64;
         loop {
