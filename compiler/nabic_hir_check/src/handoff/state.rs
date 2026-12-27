@@ -502,15 +502,20 @@ pub(crate) fn catches(p: &HirPattern, v: u32, ty: &HirTy) -> bool {
 /// `p` and every place aliased to it go away in `s`.
 pub(crate) fn mark_gone(s: &mut St, p: Place, why: Gone) {
     let mut gone = std::mem::take(&mut s.gone);
-    gone_from(s, &mut gone, p, why);
+    gone_from(&mut Aliases::new(s), &mut gone, p, why);
     s.gone = gone;
 }
 
 /// [`mark_gone`] into `gone` (in place of `s.gone`, which it does not
 /// read).
-pub(crate) fn gone_from(s: &St, gone: &mut BTreeMap<Place, Gone>, p: Place, why: Gone) {
+pub(crate) fn gone_from(
+    al: &mut Aliases<'_>,
+    gone: &mut BTreeMap<Place, Gone>,
+    p: Place,
+    why: Gone,
+) {
+    let s = al.s;
     let first = p.clone();
-    let mut al = Aliases::new(s);
     // Each place with the buffer elements it must not reach: what was
     // taken out of a buffer is not in it any more.
     let mut work: Vec<(Place, Rc<Vec<Place>>)> = vec![(p, Rc::new(Vec::new()))];

@@ -325,6 +325,9 @@ impl Em<'_> {
         }
         let bits = k.bits();
         match op {
+            Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                unreachable!("a float operation")
+            }
             Un::Neg => {
                 self.ld(self.x, a, k, true);
                 self.a.rre(Rre::Lcgr, self.x, self.x);

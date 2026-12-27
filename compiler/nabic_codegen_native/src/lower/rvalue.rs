@@ -62,6 +62,7 @@ impl FnLower<'_, '_> {
                 }
                 if self.half_conv(sig.sym, args, dst)
                     || self.fma(sig.sym, args, dst)
+                    || self.float_op(sig.sym, args, dst)
                     || self.objc_ref(sig.sym, args, dst)
                 {
                     return;

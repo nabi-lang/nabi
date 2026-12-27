@@ -576,6 +576,9 @@ impl<'g, 'a> Body<'g, 'a> {
                 let hi = ir.bin(sys::LSHR, p, ir.const_int(w, u64::from(k.bits())));
                 return ir.cast(sys::TRUNC, hi, t);
             }
+            Bin::FMin => return self.intrinsic("llvm.minnum", &[k_ty(ir, k)], &[a, b]),
+            Bin::FMax => return self.intrinsic("llvm.maxnum", &[k_ty(ir, k)], &[a, b]),
+            Bin::CopySign => return self.intrinsic("llvm.copysign", &[k_ty(ir, k)], &[a, b]),
         };
         ir.bin(code, a, b)
     }
@@ -593,6 +596,11 @@ impl<'g, 'a> Body<'g, 'a> {
             Un::Clz => self.intrinsic("llvm.ctlz", &[t], &[a, f]),
             Un::Ctz => self.intrinsic("llvm.cttz", &[t], &[a, f]),
             Un::Bswap => self.intrinsic("llvm.bswap", &[t], &[a]),
+            Un::Floor => self.intrinsic("llvm.floor", &[t], &[a]),
+            Un::Ceil => self.intrinsic("llvm.ceil", &[t], &[a]),
+            Un::Round => self.intrinsic("llvm.round", &[t], &[a]),
+            Un::Trunc => self.intrinsic("llvm.trunc", &[t], &[a]),
+            Un::Abs => self.intrinsic("llvm.fabs", &[t], &[a]),
         }
     }
 

@@ -183,6 +183,7 @@ impl Em<'_> {
     /// `(eax, edx)` = `a op b`, 8 bytes; `b` in `(ecx, esi)` if needed.
     pub(crate) fn bin64(&mut self, op: Bin, signed: bool, a: V, b: V) {
         match op {
+            Bin::FMin | Bin::FMax | Bin::CopySign => unreachable!("a float operation"),
             Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor => {
                 self.ld2(EAX, EDX, a);
                 let (lo, hi) = (alu_of(op), alu_hi(op));
@@ -448,6 +449,9 @@ impl Em<'_> {
         if wide(k) {
             self.ld2(EAX, EDX, a);
             match op {
+                Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                    unreachable!("a float operation")
+                }
                 Un::Neg if k.is_float() => self.a.alu_ri(Alu::Xor, gr(EDX), 0x8000_0000),
                 Un::Neg => self.neg64(EAX, EDX),
                 Un::Not => {
@@ -513,6 +517,9 @@ impl Em<'_> {
         let bits = k.bits();
         self.ld(EAX, a, k, op == Un::Neg && !k.is_float());
         match op {
+            Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                unreachable!("a float operation")
+            }
             Un::Neg if k.is_float() => self.a.alu_ri(Alu::Xor, gr(EAX), 0x8000_0000),
             Un::Neg => self.a.un(enc::Un::Neg, gr(EAX)),
             Un::Not => self.a.un(enc::Un::Not, gr(EAX)),

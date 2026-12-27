@@ -413,6 +413,9 @@ impl Em<'_> {
         if wide(k) {
             self.ld2(self.x, self.xh, a);
             match op {
+                Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                    unreachable!("a float operation")
+                }
                 Un::Neg => {
                     self.dpi(Cond::AL, Op::Rsb, true, self.x, self.x, Imm::small(0));
                     self.dpi(Cond::AL, Op::Rsc, false, self.xh, self.xh, Imm::small(0));
@@ -455,6 +458,9 @@ impl Em<'_> {
         }
         let bits = k.bits();
         match op {
+            Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                unreachable!("a float operation")
+            }
             Un::Neg => {
                 self.ld(self.x, a, k, true);
                 self.dpi(Cond::AL, Op::Rsb, false, self.x, self.x, Imm::small(0));

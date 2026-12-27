@@ -151,6 +151,12 @@ pub enum Bin {
     /// The high half of the full product (by `signed`), where the
     /// target has it (`FnLower::mul_hi`).
     MulHi,
+    /// Of floats, where the target has them (`FnLower::float_op`): the
+    /// smaller / larger of two values that are no signaling NaN (a NaN
+    /// loses to a number), `a` with the sign of `b`.
+    FMin,
+    FMax,
+    CopySign,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,6 +168,13 @@ pub enum Un {
     Clz,
     Ctz,
     Bswap,
+    /// Of a float, where the target has one instruction for it
+    /// (`FnLower::float_op`); `Round`: halves away from zero.
+    Floor,
+    Ceil,
+    Round,
+    Trunc,
+    Abs,
 }
 
 /// Comparison predicate (integer signedness in `Cmp::signed`; floats are

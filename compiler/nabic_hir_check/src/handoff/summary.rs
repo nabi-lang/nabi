@@ -922,6 +922,7 @@ impl Walk<'_, '_> {
             roots.push((RET_ROOT, (RET, Vec::new())));
         }
         roots.push((WORLD_ROOT, (WORLD, Vec::new())));
+        let mut al = Aliases::new(exit);
         for (r, start) in &roots {
             let same = ends.reach(start);
             for (sub, q) in &same {
@@ -935,7 +936,7 @@ impl Walk<'_, '_> {
             }
             let mut gone = BTreeMap::new();
             gone_from(
-                exit,
+                &mut al,
                 &mut gone,
                 start.clone(),
                 Gone::To(Span::DUMMY, What::Mutex),
@@ -979,7 +980,7 @@ impl Walk<'_, '_> {
             let mut gone = BTreeMap::new();
             for q in tied.keys() {
                 gone_from(
-                    exit,
+                    &mut al,
                     &mut gone,
                     q.clone(),
                     Gone::To(Span::DUMMY, What::Mutex),
