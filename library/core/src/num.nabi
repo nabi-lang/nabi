@@ -168,7 +168,7 @@ pub trait FloatingPoint: Num + Neg<Output = Self> {
 // Integer operator impls, one block per type. The bodies
 // are the primitive `nabi.OP.<type>` intrinsics; signed types add Neg.
 #[impl_macro(signed_int_ops)] @macro {
-    (@rep[sep = ","] { (@t: ty, @sort: expr) }) => {
+    (@rep[sep = ","] { @t: ty }) => {
         @for @t {
             impl Zero for @t {
                 const fn zero() -> @t { 0 }
@@ -276,18 +276,14 @@ pub trait FloatingPoint: Num + Neg<Output = Self> {
                     if self > other { return Ordering::Greater; }
                     Ordering::Equal
                 }
-                const fn sort_buf(b: GcBuf<@t>, at: usize, n: usize) -> bool {
-                    unsafe { (@sort)(b, at, n); }
-                    true
-                }
             }
         }
     }
 }
-signed_int_ops!((i8, nabi_sort_i8), (i16, nabi_sort_i16), (i32, nabi_sort_i32), (i64, nabi_sort_i64), (isize, nabi_sort_isize));
+signed_int_ops!(i8, i16, i32, i64, isize);
 
 #[impl_macro(unsigned_int_ops)] @macro {
-    (@rep[sep = ","] { (@t: ty, @sort: expr) }) => {
+    (@rep[sep = ","] { @t: ty }) => {
         @for @t {
             impl Zero for @t {
                 const fn zero() -> @t { 0 }
@@ -389,15 +385,11 @@ signed_int_ops!((i8, nabi_sort_i8), (i16, nabi_sort_i16), (i32, nabi_sort_i32), 
                     if self > other { return Ordering::Greater; }
                     Ordering::Equal
                 }
-                const fn sort_buf(b: GcBuf<@t>, at: usize, n: usize) -> bool {
-                    unsafe { (@sort)(b, at, n); }
-                    true
-                }
             }
         }
     }
 }
-unsigned_int_ops!((u8, nabi_sort_u8), (u16, nabi_sort_u16), (u32, nabi_sort_u32), (u64, nabi_sort_u64), (usize, nabi_sort_usize));
+unsigned_int_ops!(u8, u16, u32, u64, usize);
 
 // `Hash`: each integer writes itself at its own width.
 impl Hash for i8 {

@@ -174,7 +174,7 @@ impl<T: Ord> List<T> {
     /// assert(xs == [1, 2, 3]);
     /// ```
     pub const fn sort_unstable(self) {
-        if !T::sort_buf(self.buffer(), 0, self.len()) {
+        if !core::collections::list::sort_ints(self.buffer(), 0, self.len()) {
             self.sort_unstable_by(|a: T, b: T| -> Ordering { a.cmp(b) });
         }
     }

@@ -32,10 +32,8 @@ sort! {
     nabi_sort_i16: i16,
     nabi_sort_i32: i32,
     nabi_sort_i64: i64,
-    nabi_sort_isize: isize,
     nabi_sort_u8: u8,
     nabi_sort_u16: u16,
     nabi_sort_u32: u32,
     nabi_sort_u64: u64,
-    nabi_sort_usize: usize,
 }

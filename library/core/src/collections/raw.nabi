@@ -24,6 +24,11 @@ pub(pkg) unsafe fn buf_cast<T, U>(buf: GcBuf<T>) -> GcBuf<U> {
     buf_cast(buf)
 }
 
+/// Which integer `T` is: its bits, 100 more when it is signed, 0 when it
+/// is none (a constant).
+#[intrinsic("nabi.int_kind")]
+pub(pkg) fn int_kind<T>() -> u32;
+
 #[intrinsic("nabi.size_of")]
 pub(pkg) fn size_of<T>() -> usize;
 

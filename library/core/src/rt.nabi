@@ -301,12 +301,10 @@ extern "nabi" {
     fn nabi_sort_i16(b: GcBuf<i16>, at: usize, n: usize);
     fn nabi_sort_i32(b: GcBuf<i32>, at: usize, n: usize);
     fn nabi_sort_i64(b: GcBuf<i64>, at: usize, n: usize);
-    fn nabi_sort_isize(b: GcBuf<isize>, at: usize, n: usize);
     fn nabi_sort_u8(b: GcBuf<u8>, at: usize, n: usize);
     fn nabi_sort_u16(b: GcBuf<u16>, at: usize, n: usize);
     fn nabi_sort_u32(b: GcBuf<u32>, at: usize, n: usize);
     fn nabi_sort_u64(b: GcBuf<u64>, at: usize, n: usize);
-    fn nabi_sort_usize(b: GcBuf<usize>, at: usize, n: usize);
 }
 
 // Neither allocates nor blocks: a call is no safepoint. The

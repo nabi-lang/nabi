@@ -856,6 +856,7 @@ codec_enum!(Intrinsic {
     HandOver,
     TransferKeep,
     TransferPlain,
+    IntKind,
     TransferFlat,
     TransferVisit,
     FieldTable,

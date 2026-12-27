@@ -82,11 +82,6 @@ pub trait Ord: PartialOrd + Eq {
         if self.gt(high) { return high; }
         self
     }
-
-    /// Sort `b[at..at + n]` where equal values are the same value, so that
-    /// no order of them shows (the integers); `false`: it did not.
-    #[doc(hidden)]
-    const fn sort_buf(b: core::collections::raw::GcBuf<Self>, at: usize, n: usize) -> bool { false }
 }
 
 /// Feeds a value to a `Hasher`: equal values make the same
