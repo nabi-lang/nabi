@@ -58,7 +58,7 @@ fn main() {
     let l = k[:].to_list();
     l.sort_unstable();
     println(f"{k:?} {l:?}");
-    let none: List<i32> = [];
-    println(f"{up(none):?} {up([4]):?} {AT_COMPILE_TIME:?}");
+    let empty: List<i32> = [];
+    println(f"{up(empty):?} {up([4]):?} {AT_COMPILE_TIME:?}");
     println(f"{down_up(1000)} {down_up(20000)}");
 }

@@ -490,9 +490,7 @@ mod tests {
                 let a = next(h.len());
                 h[a..(a + 1 + next(80)).min(h.len())].to_vec()
             } else {
-                (0..1 + next(9))
-                    .map(|_| b'a' + next(letters) as u8)
-                    .collect()
+                (0..=next(9)).map(|_| b'a' + next(letters) as u8).collect()
             };
             assert_eq!(find(&h, &n), naive(&h, &n), "{h:?} {n:?}");
             let (mut got, mut want) = (Vec::new(), Vec::new());
