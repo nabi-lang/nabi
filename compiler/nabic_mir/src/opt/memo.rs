@@ -76,6 +76,8 @@ impl<'a> Steps<'a> {
         for (id, k) in &m.struct_keys {
             structs.add(*id, k);
         }
+        // An `any` is no struct of the module: the same in every one.
+        structs.add(crate::ANY_STRUCT.0, "any");
         Self {
             memo,
             salt: fast_add(0, salt.as_bytes()),

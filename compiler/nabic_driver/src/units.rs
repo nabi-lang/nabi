@@ -83,6 +83,7 @@ pub fn objects(
     }
     let memo = Memo {
         store: dir.map(|dir| incr::Store::open(dir.join("opt.nabiopt"), OPT)),
+        library: dir.map(|dir| incr::Store::open(dir.join("lib.nabiopt"), OPT)),
         shared: crate::fncache::shared(),
         ids: incr::Ids::of(sources),
     };
@@ -110,7 +111,7 @@ pub fn objects(
     if let Some(dir) = dir {
         prune(dir, &keep);
     }
-    if let Some(s) = &memo.store {
+    for s in [&memo.store, &memo.library].into_iter().flatten() {
         s.save(OPT);
     }
     // The function cache's new entries may pass the cap.
@@ -142,29 +143,45 @@ const OPT: &str = "NABIOPT";
 /// standard library's in the function cache, the package's in its store.
 struct Memo {
     store: Option<incr::Store>,
+    /// The standard library's this package uses, again in one file: the
+    /// function cache has a file for each, thousands a build.
+    library: Option<incr::Store>,
     shared: Option<&'static crate::fncache::FnCache>,
     ids: incr::Ids,
 }
 
+impl Memo {
+    fn keep(&self, store: Option<&incr::Store>, key: u64, value: &[u8]) {
+        if let Some(s) = store {
+            s.put_with(key, &self.ids, |e| {
+                e.bytes(value);
+                true
+            });
+        }
+    }
+}
+
 impl nabic_mir::Memo for Memo {
     fn get(&self, key: u64, shared: bool) -> Option<Vec<u8>> {
-        match self.shared.filter(|_| shared) {
-            Some(c) => c.get(crate::fncache::Kind::Opt, &format!("{key:016x}")),
-            None => self
-                .store
-                .as_ref()?
-                .get_with(key, &self.ids, |d| d.bytes().map(<[u8]>::to_vec)),
+        let from = |s: &incr::Store| s.get_with(key, &self.ids, |d| d.bytes().map(<[u8]>::to_vec));
+        let Some(c) = self.shared.filter(|_| shared) else {
+            return from(self.store.as_ref()?);
+        };
+        if let Some(v) = self.library.as_ref().and_then(from) {
+            return Some(v);
         }
+        let v = c.get(crate::fncache::Kind::Opt, &format!("{key:016x}"))?;
+        self.keep(self.library.as_ref(), key, &v);
+        Some(v)
     }
 
     fn put(&self, key: u64, shared: bool, value: &[u8]) {
-        match (self.shared.filter(|_| shared), &self.store) {
-            (Some(c), _) => c.put(crate::fncache::Kind::Opt, &format!("{key:016x}"), value),
-            (None, Some(s)) => s.put_with(key, &self.ids, |e| {
-                e.bytes(value);
-                true
-            }),
-            (None, None) => {}
+        match self.shared.filter(|_| shared) {
+            Some(c) => {
+                c.put(crate::fncache::Kind::Opt, &format!("{key:016x}"), value);
+                self.keep(self.library.as_ref(), key, value);
+            }
+            None => self.keep(self.store.as_ref(), key, value),
         }
     }
 
