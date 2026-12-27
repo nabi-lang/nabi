@@ -8,7 +8,13 @@
 //! buffer) the loop cannot change: nothing in it may write the field
 //! (`alias`), and the object is one the code in front of the loop or
 //! the loop header already reads, so the early read is of a live
-//! object. Element loads stay: a bounds check may guard them.
+//! object. A field of an argument also counts when only bounds checks
+//! stand between the header and its read (`checked_bases`). Element
+//! loads stay: a bounds check may guard them.
+//!
+//! Checked integer arithmetic moves when the header runs it before
+//! anything else that could trap or be seen: every entry to the loop
+//! would panic there first thing. Its place in the source moves with it.
 //!
 //! A raw load (`bare::ptr`, not volatile) moves when the loop writes
 //! no memory at all but fresh objects (raw bytes may be any other
@@ -17,9 +23,9 @@
 //! address first thing, so the early read is one the loop made.
 
 use crate::opt::alias::{self, Eff};
-use crate::{MirFunction, Operand, RValue, Statement, Terminator};
+use crate::{MirFunction, MirTy, Operand, RValue, Statement, Terminator};
 use nabic_core::{HashMap, HashSet};
-use nabic_ir_common::{FunctionId, LocalId};
+use nabic_ir_common::{FunctionId, LocalId, PrimOp, PrimTy};
 
 /// `ro`: the functions whose calls write nothing (`alias::readonly`).
 pub fn hoist(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>) -> bool {
@@ -73,7 +79,8 @@ fn round(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>, inner: bool) ->
         if inner && headers.iter().any(|x| *x != h && body.contains(x)) {
             continue;
         }
-        let safe = live_bases(f, &dom, h);
+        let mut safe = live_bases(f, &dom, h);
+        safe.extend(checked_bases(f, h, &idx));
         if let Some(moved) = invariants(f, h, &body, &safe, pw, ro, inner) {
             let ids: HashSet<u32> = body.iter().map(|&b| f.blocks[b].id.0).collect();
             place(f, h, &ids, moved);
@@ -164,6 +171,69 @@ fn live_bases(f: &MirFunction, dom: &crate::opt::Dom, h: usize) -> HashSet<Local
     out
 }
 
+/// More such locals: fields of arguments (a list's handle, a reference
+/// the caller passed) that every entry to the loop at `h` reads or
+/// panics on a bounds check first. Neither alone would do: an argument
+/// may be the payload of a `none`, and what a check guards may be
+/// anything; but no bounds check tells a `none`.
+fn checked_bases(f: &MirFunction, h: usize, idx: &HashMap<u32, usize>) -> Vec<LocalId> {
+    let mut defs: HashMap<LocalId, (usize, bool)> = HashMap::default();
+    for b in &f.blocks {
+        for s in &b.stmts {
+            if let Statement::Assign { target, rvalue } = s {
+                let of_arg = matches!(rvalue, RValue::FieldRead { target: Operand::Copy(a), .. }
+                    if f.params.contains(a));
+                let e = defs.entry(*target).or_insert((0, of_arg));
+                e.0 += 1;
+                e.1 &= of_arg;
+            } else if let Statement::ArrayWrite { array: l, .. } | Statement::StorageDead(l) = s {
+                defs.entry(*l).or_insert((0, false)).1 = false;
+            }
+        }
+    }
+    let panics = |b: usize| matches!(f.blocks[b].terminator, Terminator::Unreachable);
+    let mut out = Vec::new();
+    let mut seen = HashSet::default();
+    let mut at = h;
+    while seen.insert(at) {
+        let b = &f.blocks[at];
+        for s in &b.stmts {
+            if let Some(l) = base(s)
+                && defs.get(&l) == Some(&(1, true))
+            {
+                out.push(l);
+            }
+        }
+        at = match &b.terminator {
+            Terminator::Goto { target, .. } => idx[&target.0],
+            Terminator::If {
+                cond: Operand::Copy(c),
+                then_bb,
+                else_bb,
+                ..
+            } if b.stmts.iter().any(|s| {
+                matches!(s, Statement::Assign {
+                    target,
+                    rvalue: RValue::BinOp {
+                        op: PrimOp::Lt | PrimOp::Le | PrimOp::Gt | PrimOp::Ge,
+                        op_ty: MirTy::Prim(PrimTy::Usize),
+                        ..
+                    },
+                } if target == c)
+            }) =>
+            {
+                match (idx[&then_bb.0], idx[&else_bb.0]) {
+                    (t, e) if panics(t) => e,
+                    (t, e) if panics(e) => t,
+                    _ => break,
+                }
+            }
+            _ => break,
+        };
+    }
+    out
+}
+
 /// Takes the invariant statements out of the loop `body` (header `h`),
 /// in order; loads only through `safe` bases, and only loads with
 /// `loads`.
@@ -215,6 +285,7 @@ fn invariants(
     // Locals assigned in the loop, and how often in the function.
     let mut set_in: HashSet<LocalId> = HashSet::default();
     let mut defs: HashMap<LocalId, usize> = HashMap::default();
+    let mut defs_in: HashMap<LocalId, usize> = HashMap::default();
     let mut ended: HashSet<LocalId> = HashSet::default();
     for (bi, b) in f.blocks.iter().enumerate() {
         let inside = body.contains(&bi);
@@ -222,6 +293,7 @@ fn invariants(
             *defs.entry(*p).or_default() += 2;
             if inside {
                 set_in.insert(*p);
+                *defs_in.entry(*p).or_default() += 2;
             }
         }
         for s in &b.stmts {
@@ -237,12 +309,26 @@ fn invariants(
             *defs.entry(l).or_default() += 1;
             if inside {
                 set_in.insert(l);
+                *defs_in.entry(l).or_default() += 1;
             }
         }
     }
     for p in &f.params {
         *defs.entry(*p).or_default() += 2;
     }
+    // `t`, assigned elsewhere too (a copy of the loop): this assignment is
+    // the loop's only one, and every entry to the loop runs it before any
+    // read of `t`.
+    let only_here = |f: &MirFunction, bi: usize, i: usize, t: LocalId| {
+        bi == h
+            && defs_in.get(&t) == Some(&1)
+            && !f.params.contains(&t)
+            && f.blocks[h].stmts[..i].iter().all(|s| {
+                let mut read = false;
+                crate::stmt_reads(s, &mut |l| read |= l == t);
+                !read
+            })
+    };
     let mut blocks: Vec<usize> = body.iter().copied().collect();
     blocks.sort_unstable();
     let mut moved = Vec::new();
@@ -269,13 +355,26 @@ fn invariants(
                             _ => crate::opt::marker(s),
                         })
                 };
+                // Checked arithmetic, first thing on every entry.
+                let first = matches!(rvalue, RValue::BinOp {
+                    op: PrimOp::Add | PrimOp::Sub | PrimOp::Mul,
+                    op_ty: MirTy::Prim(p),
+                    ..
+                } if p.is_int())
+                    && bi == h
+                    && f.blocks[h].stmts[..i].iter().all(|s| match s {
+                        Statement::Assign { target, rvalue } => {
+                            !addressed.contains(target) && crate::opt::removable(rvalue, pw)
+                        }
+                        _ => crate::opt::marker(s),
+                    });
                 let load = match rvalue {
                     RValue::RawLoad { .. } => raw(),
                     _ => invariant_load(rvalue),
                 };
                 let fits = !matches!(rvalue, RValue::Use(_))
-                    && ((!loads && crate::opt::pure(rvalue, pw)) || load)
-                    && defs.get(&t) == Some(&1)
+                    && ((!loads && crate::opt::pure(rvalue, pw)) || load || first)
+                    && (defs.get(&t) == Some(&1) || only_here(f, bi, i, t))
                     && !pinned.contains(&t)
                     && !ended.contains(&t)
                     && ops.iter().all(|o| match o {
@@ -283,6 +382,9 @@ fn invariants(
                         Operand::Copy(l) => !set_in.contains(l) && !memory.contains(l),
                     });
                 if fits {
+                    if first && let Some(at) = place_of(&f.blocks[bi].stmts[..i]) {
+                        moved.push(at);
+                    }
                     moved.push(f.blocks[bi].stmts.remove(i));
                     set_in.remove(&t);
                     more = true;
@@ -296,6 +398,12 @@ fn invariants(
         }
     }
     (!moved.is_empty()).then_some(moved)
+}
+
+/// The source place in force after `stmts`.
+fn place_of(stmts: &[Statement]) -> Option<Statement> {
+    let at = stmts.iter().rev().find(|s| matches!(s, Statement::Loc(..)));
+    at.cloned()
 }
 
 /// Puts `moved` in front of loop header `h` (body ids `ids`): at the end
@@ -338,8 +446,8 @@ fn place(f: &mut MirFunction, h: usize, ids: &HashSet<u32>, moved: Vec<Statement
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BasicBlock, LocalDecl, MirTy};
-    use nabic_ir_common::{BlockId, ConstVal, PrimOp, PrimTy};
+    use crate::{BasicBlock, LocalDecl};
+    use nabic_ir_common::{BlockId, ConstVal};
 
     const I64: MirTy = MirTy::Prim(PrimTy::I64);
     const USZ: MirTy = MirTy::Prim(PrimTy::Usize);
