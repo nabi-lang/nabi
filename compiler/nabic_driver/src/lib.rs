@@ -18,6 +18,7 @@ mod entry;
 mod harness;
 mod header;
 mod incr;
+pub use incr::in_memory as incremental_in_memory;
 mod objc;
 mod package;
 mod parse;
@@ -89,6 +90,8 @@ pub struct CompilerConfig {
     /// Keep every parsed file's AST in `CompiledProject::sources`
     /// (`nabi lint` / `nabi doc`).
     pub keep_ast: bool,
+    /// Only the diagnostics and the HIR are used: no MIR is made.
+    pub hir_only: bool,
     /// With `keep_ast`: a library stage may stand for the library's files,
     /// items in `CompiledProject::library` (lints and tools read items;
     /// `nabi doc` reads files).

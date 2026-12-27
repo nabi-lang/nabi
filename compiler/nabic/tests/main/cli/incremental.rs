@@ -4,6 +4,16 @@
 use crate::cli::*;
 use std::fmt::Write as _;
 
+/// Forget that the package at `app` was checked: the next `check` runs.
+fn forget_check(app: &Path) {
+    let dir = app.join("target/debug/checked");
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().ends_with("-check.fp") {
+            fs::remove_file(e.path()).unwrap();
+        }
+    }
+}
+
 /// An unchanged package is not rebuilt; a changed source, a
 /// different option or a replaced output rebuilds it.
 #[test]
@@ -360,6 +370,7 @@ fn front_end_reuses_parses_and_bodies() {
     // (files reused, files, bodies replayed, bodies), the warnings, the
     // program's output.
     let build = || {
+        forget_check(&app);
         let out = nabic_with(&[], &["check", "-v"]);
         let stderr = text(&out.stderr);
         let line = stderr
@@ -383,6 +394,7 @@ fn front_end_reuses_parses_and_bodies() {
         ((n[0], n[1], n[2], n[3]), warnings, text(&run.stdout))
     };
     let clean = || {
+        forget_check(&app);
         let out = nabic_with(&[("NABI_INCREMENTAL", "0")], &["check"]);
         let stderr = text(&out.stderr);
         let warnings: Vec<String> = stderr
@@ -738,6 +750,7 @@ fn incremental_generic_const_and_default_bodies() {
     // (bodies replayed, bodies, checks replayed, checks); the warnings
     // must be a clean build's.
     let check = |cfg: &[&str]| {
+        forget_check(&app);
         let out = nabic_with(&[], &[&["check", "-v"], cfg].concat());
         let stderr = text(&out.stderr);
         let n: Vec<usize> = stderr
@@ -747,6 +760,7 @@ fn incremental_generic_const_and_default_bodies() {
             .split(|c: char| !c.is_ascii_digit())
             .filter_map(|w| w.parse().ok())
             .collect();
+        forget_check(&app);
         let clean = nabic_with(&[("NABI_INCREMENTAL", "0")], &[&["check"], cfg].concat());
         assert_eq!(warnings(&out), warnings(&clean));
         (n[2], n[3], n[4], n[5])

@@ -92,8 +92,7 @@ struct Checked {
 impl Checked {
     fn new(a: &Args, pkg: &Package, codegen: bool) -> Self {
         let what = if codegen { "check" } else { "lint" };
-        let count =
-            (out_dir(a, Some(pkg)).join("incremental")).join(format!("{}-{what}", pkg.name));
+        let count = (out_dir(a, Some(pkg)).join("checked")).join(format!("{}-{what}", pkg.name));
         let words = [format!("{what} {}", a.check_library)];
         let fp = fingerprint_with(a, pkg, &count, Vec::new(), &words, &[]);
         Self { fp, count }
