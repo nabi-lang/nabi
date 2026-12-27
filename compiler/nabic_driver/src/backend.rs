@@ -983,7 +983,8 @@ fn link_program(
 
 /// Linker arguments of the profile: identical code folding (`-C icf`)
 /// and, in a `release` link without `-g`, only the symbols the loader
-/// needs. Wasm keeps its name section.
+/// needs. Wasm keeps its name section, but not the debug info of the C
+/// library and runtime it links, many times a small program's code.
 fn release_link_args(t: &TargetSpec, opts: &BuildOptions) -> Vec<&'static str> {
     let mut a = Vec::new();
     if opts.icf() {
@@ -993,6 +994,7 @@ fn release_link_args(t: &TargetSpec, opts: &BuildOptions) -> Vec<&'static str> {
         match t.object_format {
             ObjectFormat::MachO => a.extend(["-x", "-no_exported_symbols"]),
             ObjectFormat::Elf => a.push("--strip-all"),
+            ObjectFormat::Wasm => a.push("--strip-debug"),
             _ => {}
         }
     }
@@ -1007,6 +1009,7 @@ fn cc_profile_args(t: &TargetSpec, opts: &BuildOptions) -> &'static [&'static st
         _ if !opts.release() => &[],
         ObjectFormat::MachO => &["-Wl,-x,-no_exported_symbols"],
         ObjectFormat::Elf => &["-s"],
+        ObjectFormat::Wasm => &["-Wl,--strip-debug"],
         _ => &[],
     }
 }

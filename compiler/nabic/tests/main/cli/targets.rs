@@ -629,6 +629,38 @@ fn browser_host_closed_output_ends_quietly() {
     assert_eq!(text(&run.stdout), "done\ncode 0\n");
 }
 
+/// A release module carries no debug info of the runtime and C library
+/// it links, only names; `-g` keeps all of it.
+#[test]
+fn wasm_release_has_no_debug_info() {
+    let dir = scratch("wasm-release-size");
+    let _ = setup();
+    put(dir.join("app.nabi"), "fn main() { println(\"hi\"); }\n").unwrap();
+    for t in ["wasm32-unknown-unknown", "wasm32-wasip1-threads"] {
+        let lib = Path::new(NABIC)
+            .parent()
+            .unwrap()
+            .join("../lib/nabi/targets")
+            .join(t);
+        if !lib.is_dir() {
+            eprintln!("skipped: no {} (targets/build.sh)", lib.display());
+            continue;
+        }
+        let has = |flags: &[&str], section: &str| {
+            let mut args = vec!["-q", "build", "app.nabi", "--target", t, "-o", "app.wasm"];
+            args.extend(flags);
+            assert_exit(&nabic(None, &dir, &args), 0);
+            let b = std::fs::read(dir.join("app.wasm")).unwrap();
+            // A custom section starts with its name, after its length.
+            let name = [&[section.len() as u8], section.as_bytes()].concat();
+            b.windows(name.len()).any(|w| w == name)
+        };
+        assert!(!has(&["-O2"], ".debug_info"), "{t}");
+        assert!(has(&["-O2"], "name"), "{t}");
+        assert!(has(&["-O2", "-g"], ".debug_info"), "{t}");
+    }
+}
+
 /// A Linux executable for `t`: machine, class, static (musl) or a PIE
 /// with glibc's loader and versions up to 2.34.
 pub(crate) fn check_linux_elf(spec: &TargetSpec, b: &[u8]) {
