@@ -378,6 +378,11 @@ pub extern "C" fn nabi_str_byte(s: NabiStr, i: usize) -> u8 {
 /// `s` as UTF-8 text; "" when it is not (`nabi_os_arg` / `nabi_os_env_at`
 /// hand raw OS bytes over as a `str`, which std checks later).
 pub fn text(s: &NabiStr) -> &str {
+    // A number is ASCII: seen without the whole decoder.
+    if s.len <= 32 && s.bytes().iter().fold(0, |a, b| a | b) < 0x80 {
+        // SAFETY: ASCII.
+        return unsafe { core::str::from_utf8_unchecked(s.bytes()) };
+    }
     core::str::from_utf8(s.bytes()).unwrap_or("")
 }
 

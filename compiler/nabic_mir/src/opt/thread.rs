@@ -150,7 +150,13 @@ impl Cx<'_> {
 }
 
 /// `a op b` on constants, where the result is a `bool` or of `op_ty`.
-fn binop(op: PrimOp, op_ty: &MirTy, a: &ConstVal, b: &ConstVal, pw: u32) -> Option<ConstVal> {
+pub(crate) fn binop(
+    op: PrimOp,
+    op_ty: &MirTy,
+    a: &ConstVal,
+    b: &ConstVal,
+    pw: u32,
+) -> Option<ConstVal> {
     let MirTy::Prim(p) = op_ty else {
         return None;
     };

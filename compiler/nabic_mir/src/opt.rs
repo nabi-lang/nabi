@@ -173,7 +173,7 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
             clean(f, pw, k);
         } else if threaded {
             simplify::run(f, pw, k);
-            cfg::run(f);
+            cfg::run(f, pw);
         }
         if range::run(f, pw, &bounds) {
             clean(f, pw, k);
@@ -292,7 +292,7 @@ const fn eligible(f: &MirFunction) -> bool {
 fn clean(f: &mut MirFunction, pw: u32, k: &alias::Calls) -> bool {
     for _ in 0..4 {
         let a = escape::run(f, pw) | simplify::run(f, pw, k);
-        let b = cfg::run(f);
+        let b = cfg::run(f, pw);
         if !a && !b {
             return true;
         }
@@ -457,6 +457,42 @@ pub fn succs(t: &Terminator) -> Vec<BlockId> {
         } => vec![*then_bb, *else_bb],
         Terminator::Suspend { resume, .. } => vec![*resume],
         Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+    }
+}
+
+/// `g(target, arguments)` of each edge of `t` that may pass some.
+pub fn edges(t: &Terminator, mut g: impl FnMut(BlockId, &[Operand])) {
+    match t {
+        Terminator::Goto { target, args } => g(*target, args),
+        Terminator::If {
+            then_bb,
+            then_args,
+            else_bb,
+            else_args,
+            ..
+        } => {
+            g(*then_bb, then_args);
+            g(*else_bb, else_args);
+        }
+        _ => {}
+    }
+}
+
+/// [`edges`], the arguments to change.
+pub fn edges_mut(t: &mut Terminator, mut g: impl FnMut(BlockId, &mut [Operand])) {
+    match t {
+        Terminator::Goto { target, args } => g(*target, args),
+        Terminator::If {
+            then_bb,
+            then_args,
+            else_bb,
+            else_args,
+            ..
+        } => {
+            g(*then_bb, then_args);
+            g(*else_bb, else_args);
+        }
+        _ => {}
     }
 }
 

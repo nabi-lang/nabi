@@ -1,0 +1,60 @@
+// expect-exit: 0
+//
+// A loop over `xs[i * n + j]` runs a vector at a time: the same sums
+// when the lists are one list, when a row overlaps the one read, and
+// when an index leaves the list part of the way.
+// expect-stdout:
+// 662 662 24391743184477359
+// 3 6 12 24 48
+// 40 1.0 2.0
+// out at 60, 5 done
+fn mul(a: List<i64>, b: List<i64>, c: List<i64>, n: usize) {
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i * n + k];
+            for j in 0..n { c[i * n + j] = c[i * n + j].wrapping_add(x * b[k * n + j]); }
+        }
+    }
+}
+
+fn shift(xs: List<i64>, rows: usize, n: usize) {
+    for i in 0..rows {
+        for j in 0..n { xs[i * n + j + 1] = xs[i * n + j] * 2; }
+    }
+}
+
+fn scale(xs: List<f64>, rows: usize, n: usize, k: f64) {
+    for i in 0..rows { for j in 0..n { xs[i * n + j] = xs[i * n + j] * k; } }
+}
+
+fn row(xs: List<i64>, i: usize, n: usize) -> i64 {
+    let s = 0i64;
+    for j in 0..n { s = s.wrapping_add(xs[i * n + j]); }
+    s
+}
+
+fn main() {
+    let n = 11usize;
+    let a: List<i64> = List::from_fn(n * n, |i| i as i64 % 5);
+    let b: List<i64> = List::from_fn(n * n, |i| i as i64 % 7);
+    let c: List<i64> = List::filled(n * n, 0);
+    mul(a, b, c, n);
+    let first = row(c, 0, n);
+    let last = row(c, 10, n);
+    let d: List<i64> = List::from_fn(9, |i| i as i64);
+    mul(d, d, d, 3);
+    println(first, last, row(d, 0, 3) + row(d, 1, 3) + row(d, 2, 3));
+    let s: List<i64> = List::filled(25, 3);
+    shift(s, 2, 12);
+    println(s[0], s[1], s[2], s[3], s[4]);
+    let f: List<f64> = List::filled(40, 0.5);
+    scale(f, 4, 9, 2.0);
+    scale(f, 5, 8, 2.0);
+    println(f.len(), f"{f[39]:?} {f[0]:?}");
+    let short: List<i64> = List::filled(60, 1);
+    let done = 0usize;
+    for i in 0..6usize {
+        if (i + 1) * 12 > short.len() { println(f"out at {i * 12}, {done} done"); break; }
+        done += (row(short, i, 12) == 12) as usize;
+    }
+}

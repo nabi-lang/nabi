@@ -541,7 +541,7 @@ impl<T: PartialEq> List<T> {
 }
 
 /// Runs this short are insertion-sorted before merging.
-const SORT_RUN: usize = 16;
+const SORT_RUN: usize = 8;
 
 impl<T: Ord> List<T> {
     /// Ascending, stable.
@@ -656,6 +656,8 @@ pub(pkg) const unsafe fn sort_region<T>(
     let ao = base;
     let b: GcBuf<T> = buf_new(n);
     let bo: usize = 0;
+    // `a` is the extra slots.
+    let swapped = false;
     let width = SORT_RUN;
     while width < n {
         let start: usize = 0;
@@ -665,6 +667,18 @@ pub(pkg) const unsafe fn sort_region<T>(
             let i = start;
             let j = mid;
             let k = start;
+            if mid < end && !cmp(a[ao + mid], a[ao + mid - 1]).is_lt() {
+                // In order already.
+                while k < end {
+                    b[bo + k] = a[ao + k];
+                    k += 1;
+                }
+                i = mid;
+                j = end;
+            } else if end - start == 2 * width && merge_ends(a, ao + start, b, bo + start, width, cmp) {
+                i = mid;
+                j = end;
+            }
             while i < mid && j < end {
                 // Ties take the left run: stable.
                 if cmp(a[ao + j], a[ao + i]).is_lt() {
@@ -691,16 +705,51 @@ pub(pkg) const unsafe fn sort_region<T>(
         let t = a;
         a = b;
         b = t;
+        swapped = !swapped;
         let to = ao;
         ao = bo;
         bo = to;
         width *= 2;
     }
-    if !buf_same(a, src) {
+    if swapped {
         for i in 0..n {
             src[base + i] = a[ao + i];
         }
     }
+}
+
+/// Merge the two runs of `w` elements at `a[at..]` into `b[to..]`, from
+/// both ends at once: which run is next is as good as random, so
+/// nothing branches on it, and neither end waits for the other. `w` steps
+/// from each end stay within the runs whatever `cmp` answers; `false`
+/// when it is no order and the ends did not meet: `b` then holds no
+/// permutation.
+const unsafe fn merge_ends<T>(
+    a: GcBuf<T>,
+    at: usize,
+    b: GcBuf<T>,
+    to: usize,
+    w: usize,
+    cmp: fn(T, T) -> core::cmp::Ordering,
+) -> bool {
+    let i = at;
+    let j = at + w;
+    // One past the next element of each run from the back.
+    let p = at + w;
+    let q = at + 2 * w;
+    let last = to + 2 * w - 1;
+    for k in 0..w {
+        // Ties take the left run first, the right run last: stable.
+        let right = cmp(a[j], a[i]).is_lt() as usize;
+        b[to.wrapping_add(k)] = a[i ^ ((i ^ j) & 0usize.wrapping_sub(right))];
+        j = j.wrapping_add(right);
+        i = i.wrapping_add(1usize.wrapping_sub(right));
+        let left = cmp(a[q.wrapping_sub(1)], a[p.wrapping_sub(1)]).is_lt() as usize;
+        b[last.wrapping_sub(k)] = a[(q ^ ((q ^ p) & 0usize.wrapping_sub(left))).wrapping_sub(1)];
+        p = p.wrapping_sub(left);
+        q = q.wrapping_sub(1usize.wrapping_sub(left));
+    }
+    i == p && j == q
 }
 
 /// `xs.iter()` / `for x in xs`: walks a list front to back. Its state
@@ -890,12 +939,17 @@ impl<T: Debug> Debug for List<T> {
 /// `[a, b, c]`: a `List` - a fixed array only in a
 /// `[T; N]` slot, which the compiler builds itself.
 #[literal("[" {expr} % "," * "]")]
+#[inline]
 pub(pkg) const fn list_literal<T>(items: ...T) -> List<T> {
-    let l: List<T> = List::new();
-    for x in items {
-        l.push(x);
+    let n = items.len();
+    // Room for a few more, as `List::new`.
+    let l: List<T> = List::with_capacity(n.max(4));
+    unsafe {
+        let to = l.buffer();
+        for i in 0..n { to[i] = items[i]; }
+        l.set_len(n);
     }
-    return l;
+    l
 }
 
 /// `xs += x`: push.
