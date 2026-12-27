@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.14 (2026-12-27)
+
+<!-- begin summary -->
+Summary: Intel Macs are a supported target, and async WASI programs no longer hang after a socket is closed.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `nabi build --target x86_64-apple-darwin` builds for Intel Macs with macOS 10.12 and later, from an Apple silicon Mac; the test corpus runs on an Intel Mac every night (#443)
+- An async WASI program that closed a socket another task had waited for could hang at full CPU; it no longer does (#442)
+<!-- end highlights -->
+
+### Added
+
+- `x86_64-apple-darwin` (Intel Macs, macOS 10.12 and later) is a supported target; build for it on an Apple silicon Mac (#443)
+
+### Fixed
+
+- Async WASI programs no longer hang at full CPU after a socket is closed (#442)
+- C code that uses `__bf16` links into programs for Intel Macs (#443)
+
+<!-- silent: #441 -->
+
 ## 0.2.13 (2026-12-26)
 
 <!-- begin summary -->
