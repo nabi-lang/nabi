@@ -201,13 +201,26 @@ impl<K: Ord, V> SortedDict<K, V> {
     const fn seek(self, n: usize, k: K, strict: bool) -> usize {
         let kb = unsafe { self.keys.buffer() };
         let base = n * FULL;
-        let (lo, hi) = (0usize, self.count(n));
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let c = unsafe { kb[base + mid] }.cmp(k);
-            if c.is_lt() || (strict && c.is_eq()) { lo = mid + 1; } else { hi = mid; }
+        // Halves the keys left without a branch on what a comparison
+        // says: it is as good as random.
+        let lo = base;
+        let left = self.count(n);
+        if strict {
+            while left > 0 {
+                let half = (left + 1) / 2;
+                let on = !(unsafe { kb[lo + half - 1] }.cmp(k).is_gt());
+                lo += half & 0usize.wrapping_sub(on as usize);
+                left -= half;
+            }
+        } else {
+            while left > 0 {
+                let half = (left + 1) / 2;
+                let on = unsafe { kb[lo + half - 1] }.cmp(k).is_lt();
+                lo += half & 0usize.wrapping_sub(on as usize);
+                left -= half;
+            }
         }
-        lo
+        lo - base
     }
 
     /// The node and position of `k`, or `none`.

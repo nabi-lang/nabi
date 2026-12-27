@@ -60,6 +60,12 @@ pub(crate) fn lower_compound_assign(
             target,
         )));
     }
+    if let ExprKind::Index(d, k) = &target.kind
+        && trivial(k)
+        && plain_entry(ctx, d, value)
+    {
+        return Some(one_lookup(ctx, (d, k, None), op, value, span));
+    }
     if let Some(call) = assign_trait_call(ctx, target, op, value, span) {
         return Some(HirStmt::Expr(call));
     }
@@ -1288,6 +1294,84 @@ pub(crate) fn replace_default_index(t: &Expr, d2: &Expr, k2: &Expr) -> Expr {
     Expr { kind, span: t.span }
 }
 
+/// `d` is a `Dict` of primitives and `value` one that evaluating changes
+/// nothing: nothing between reading the entry and storing it can move it.
+fn plain_entry(ctx: &mut LowerCtx<'_>, d: &Expr, value: &Expr) -> bool {
+    let mut ty_of = |e: &Expr| {
+        let mark = ctx.probe_mark();
+        let ty = lower_expected(ctx, e, HirTy::Unknown).ty;
+        let ty = crate::lower::infer::zonk(ctx, &ty);
+        ctx.rollback(&mark);
+        ty
+    };
+    let literal = matches!(value.kind, ExprKind::Literal(_));
+    if !trivial(value) || !literal && !matches!(ty_of(value), HirTy::Prim(_)) {
+        return false;
+    }
+    let HirTy::Struct(id) = ty_of(d) else {
+        return false;
+    };
+    enum_base_name(&ctx.struct_name(id)) == DICT
+        && matches!(ctx.struct_args(id).get(1), Some(HirTy::Prim(_)))
+}
+
+/// `d[k, default: v] op= value`, or `d[k] op= value`, of a
+/// [`plain_entry`]: the key is looked up once, its entry read and stored
+/// by place.
+fn one_lookup(
+    ctx: &mut LowerCtx<'_>,
+    (d, k, v): (&Expr, &Expr, Option<&Expr>),
+    op: &str,
+    value: &Expr,
+    span: nabic_diagnostic::Span,
+) -> HirStmt {
+    let d2 = tmp_path(ctx, "dict", span);
+    let at = tmp_path(ctx, "at", span);
+    let call = |method: &str, args: Vec<Expr>| Expr {
+        span,
+        kind: ExprKind::MethodCall {
+            receiver: Box::new(d2.clone()),
+            method: method.to_owned(),
+            type_args: Vec::new(),
+            args: args.into_iter().map(CallArg::Positional).collect(),
+            trailing_closure: None,
+            // The methods are internal to `Dict`'s module.
+            origin: Some("core::collections::dict".to_owned()),
+            written: false,
+        },
+    };
+    let entry = match v {
+        Some(v) => call("entry_at", vec![k.clone(), v.clone()]),
+        None => call("entry_of", vec![k.clone()]),
+    };
+    let sum = Expr {
+        span,
+        kind: ExprKind::OpInfix {
+            op: op.trim_end_matches('=').to_owned(),
+            lhs: Box::new(call("value_at", vec![at.clone()])),
+            rhs: Box::new(value.clone()),
+        },
+    };
+    let stmts = vec![
+        let_stmt(&d2, d.clone()),
+        let_stmt(&at, entry),
+        Stmt {
+            span,
+            kind: StmtKind::Expr(call("set_value_at", vec![at.clone(), sum])),
+        },
+    ];
+    let block = Expr {
+        kind: ExprKind::Block(Block {
+            stmts,
+            trailing: None,
+            span,
+            label: None,
+        }),
+        span,
+    };
+    HirStmt::Expr(lower_expr(ctx, &block))
+}
+
 /// An assignment whose target starts from `d[k, default: v]`: `d` and
 /// `k` once into temps, `v` stored when `k` is absent, then the
 /// assignment through `d[k]`.
@@ -1315,6 +1399,13 @@ pub(crate) fn index_default_store(ctx: &mut LowerCtx<'_>, stmt: &Stmt, target: &
             written: false,
         },
     };
+    if let StmtKind::CompoundAssign { op, value, .. } = &stmt.kind
+        && std::ptr::eq(at, target)
+        && !op.starts_with('.')
+        && plain_entry(ctx, d, value)
+    {
+        return one_lookup(ctx, (d, k, Some(v)), op, value, span);
+    }
     let new_target = replace_default_index(target, &d2, &k2);
     let kind = match &stmt.kind {
         StmtKind::Assign(_, value) => StmtKind::Assign(new_target, value.clone()),

@@ -335,7 +335,31 @@ pub fn rfind_far(h: &[u8], n: &[u8], near: usize) -> isize {
 /// Whether `h[at..at + n.len()]` is `n`.
 #[inline]
 pub fn eq_at(h: &[u8], at: usize, n: &[u8]) -> bool {
-    at.checked_add(n.len()).and_then(|end| h.get(at..end)) == Some(n)
+    (at.checked_add(n.len()).and_then(|end| h.get(at..end))).is_some_and(|h| same(h, n))
+}
+
+/// `a == b`; up to 16 bytes (most keys and words) without a call.
+#[inline]
+pub fn same(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    // Two reads that overlap in the middle cover every length.
+    if let (Some(a0), Some(b0)) = (a.first_chunk::<8>(), b.first_chunk::<8>()) {
+        if n > 16 {
+            return a == b;
+        }
+        let (a1, b1) = (a.last_chunk::<8>(), b.last_chunk::<8>());
+        return u64::from_ne_bytes(*a0) == u64::from_ne_bytes(*b0)
+            && a1.map(|x| u64::from_ne_bytes(*x)) == b1.map(|x| u64::from_ne_bytes(*x));
+    }
+    if let (Some(a0), Some(b0)) = (a.first_chunk::<4>(), b.first_chunk::<4>()) {
+        let (a1, b1) = (a.last_chunk::<4>(), b.last_chunk::<4>());
+        return u32::from_ne_bytes(*a0) == u32::from_ne_bytes(*b0)
+            && a1.map(|x| u32::from_ne_bytes(*x)) == b1.map(|x| u32::from_ne_bytes(*x));
+    }
+    a.iter().zip(b).all(|(x, y)| x == y)
 }
 
 /// `h` with every non-overlapping `f` replaced by `t`, piece by piece

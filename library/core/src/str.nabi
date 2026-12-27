@@ -28,6 +28,13 @@ impl str {
         unsafe { nabi_str_from_buf(buf, at, n) }
     }
 
+    /// Where `bytes` stops being UTF-8, or -1.
+    #[internal]
+    pub const fn from_utf8_check(bytes: List<u8>) -> isize {
+        let (buf, at, n) = unsafe { bytes.byte_slice().raw_parts() };
+        utf8_error(buf, at, n)
+    }
+
     /// `bytes` as a `str` with each ill-formed run replaced by U+FFFD,
     /// one per maximal subpart (Unicode 3.9 "U+FFFD Substitution of
     /// Maximal Subparts", as WHATWG UTF-8 decode does).
@@ -295,15 +302,22 @@ impl str {
     /// moves with them). Python: `s[::-1]`.
     #[must_use]
     pub const fn reversed(self) -> str {
-        let cs: List<char> = List::new();
-        for c in self.chars() {
-            cs.push(c);
-        }
-        let out = StrBuf::with_capacity(self.len());
-        let i = cs.len();
-        while i > 0 {
-            i -= 1;
-            out.push(cs[i]);
+        let n = self.len();
+        let out = StrBuf::with_capacity(n);
+        let end = n;
+        // Each char's bytes as they are, the last char first.
+        unsafe {
+            while end > 0 {
+                let at = end - 1;
+                let b = nabi_str_byte(self, at);
+                if b < 0x80u8 {
+                    out.push_byte(b);
+                } else {
+                    while at > 0 && nabi_str_byte(self, at) & 0xC0u8 == 0x80u8 { at -= 1; }
+                    for i in at..end { out.push_byte(nabi_str_byte(self, i)); }
+                }
+                end = at;
+            }
         }
         out.to_str()
     }
@@ -484,24 +498,23 @@ impl Debug for Chars {
 impl Chars {
     /// The char at `pos` whose first byte, `b`, is not ASCII.
     const fn next_wide(ref self, b: u32) -> char {
-        let n = 1usize;
-        let c = b;
-        if b >= 0xF0u32 {
-            n = 4usize;
-            c = b & 0x07u32;
-        } else if b >= 0xE0u32 {
-            n = 3usize;
-            c = b & 0x0Fu32;
-        } else if b >= 0xC0u32 {
-            n = 2usize;
-            c = b & 0x1Fu32;
+        let (s, at) = (self.s, self.pos);
+        // 0 past the end: text cut short is no way out of the bytes.
+        let tail = |i: usize| -> u32 { unsafe { nabi_str_byte(s, at.wrapping_add(i)) as u32 & 0x3Fu32 } };
+        if b < 0xE0u32 {
+            if b < 0xC0u32 {
+                self.pos = at + 1;
+                return unsafe { char::from_u32_unchecked(b) };
+            }
+            self.pos = at + 2;
+            return unsafe { char::from_u32_unchecked(((b & 0x1Fu32) << 6u32) | tail(1)) };
         }
-        for i in 1..n {
-            let cont = unsafe { nabi_str_byte(self.s, self.pos + i) } as u32;
-            c = (c << 6u32) | (cont & 0x3Fu32);
+        if b < 0xF0u32 {
+            self.pos = at + 3;
+            return unsafe { char::from_u32_unchecked(((b & 0x0Fu32) << 12u32) | (tail(1) << 6u32) | tail(2)) };
         }
-        self.pos += n;
-        unsafe { char::from_u32_unchecked(c) }
+        self.pos = at + 4;
+        unsafe { char::from_u32_unchecked(((b & 0x07u32) << 18u32) | (tail(1) << 12u32) | (tail(2) << 6u32) | tail(3)) }
     }
 }
 
@@ -510,10 +523,11 @@ impl Iterator for Chars {
     // ASCII here, small enough to inline into a loop.
     #[inline]
     const fn next(ref self) -> char | none {
-        if self.pos >= self.s.len() { return none; }
-        let b = unsafe { nabi_str_byte(self.s, self.pos) } as u32;
+        let pos = self.pos;
+        if pos >= self.s.len() { return none; }
+        let b = unsafe { nabi_str_bytes_buf(self.s)[pos] } as u32;
         if b < 0x80u32 {
-            self.pos += 1;
+            self.pos = pos + 1;
             return unsafe { char::from_u32_unchecked(b) };
         }
         self.next_wide(b)
@@ -543,9 +557,11 @@ impl Iterator for Split {
             return self.rest;
         }
         let i = at as usize;
-        let piece = self.rest[:i];
-        self.rest = self.rest[i + self.sep.len():];
-        piece
+        unsafe {
+            let piece = nabi_str_sub(self.rest, 0, i);
+            self.rest = nabi_str_sub(self.rest, i + self.sep.len(), self.rest.len());
+            piece
+        }
     }
 }
 
@@ -691,8 +707,10 @@ impl Iterator for Lines {
             self.rest = "";
         } else {
             let i = at as usize;
-            line = self.rest[:i];
-            self.rest = self.rest[i + 1:];
+            unsafe {
+                line = nabi_str_sub(self.rest, 0, i);
+                self.rest = nabi_str_sub(self.rest, i + 1, self.rest.len());
+            }
         }
         if line.ends_with("\r") { return line[:line.len() - 1]; }
         line
@@ -809,7 +827,7 @@ impl SplitWhitespace {
             pos += 1usize;
         }
         self.pos = pos;
-        s[start:pos]
+        unsafe { nabi_str_sub(s, start, pos) }
     }
 }
 
@@ -841,7 +859,7 @@ impl Iterator for SplitWhitespace {
             pos += 1usize;
         }
         self.pos = pos;
-        s[start:pos]
+        unsafe { nabi_str_sub(s, start, pos) }
     }
 }
 
@@ -1142,11 +1160,17 @@ impl StrBuf {
     // that fits reaches no safepoint, so it keeps no frame.
 
     /// Append `c`, UTF-8 encoded.
+    #[inline]
     pub const fn push(self, c: char) {
         unsafe {
             let n = self.len();
             if self.capacity() - n < 4 {
                 return self.push_grown(c);
+            }
+            if (c as u32) < 0x80u32 {
+                self.h[0].bytes[n] = c as u8;
+                self.h[0].len = n + 1;
+                return;
             }
             self.h[0].len = n + nabi_buf_put_char(self.h[0].bytes, n, c as u32);
         }

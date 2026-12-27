@@ -1,0 +1,51 @@
+// expect-exit: 0
+//
+// `sort_by` merges from both ends: stable, for every length, in order,
+// in reverse and with many ties; a comparison that is no order still
+// leaves every element there once; and at compile time.
+// expect-stdout:
+// true true true true
+// true
+// [0, 1, 2, 3, 4]
+fn check(n: usize, key: fn(usize) -> i64) -> bool {
+    let xs: List<(i64, usize)> = [];
+    for i in 0..n { xs.push((key(i), i)); }
+    xs.sort_by(|a, b| a.0.cmp(b.0));
+    for i in 1..n {
+        let (p, q) = (xs[i - 1], xs[i]);
+        if p.0 > q.0 || (p.0 == q.0 && p.1 >= q.1) { return false; }
+    }
+    xs.len() == n
+}
+
+const fn at_compile_time() -> [i32; 5] {
+    let xs: List<i32> = [];
+    for i in 0..50 { xs.push(49 - i); }
+    xs.sort_by(|a, b| a.cmp(b));
+    [xs[0], xs[1], xs[2], xs[3], xs[4]]
+}
+const FIRST: [i32; 5] = at_compile_time();
+
+fn main() {
+    let (up, down, ties, mixed) = (true, true, true, true);
+    for n in 0..200usize {
+        up = up && check(n, |i| i as i64);
+        down = down && check(n, |i| -(i as i64));
+        ties = ties && check(n, |i| (i as i64 * 7) % 3);
+        mixed = mixed && check(n, |i| (i as i64 * 7919) % 101);
+    }
+    println(f"{up} {down} {ties} {mixed}");
+    // No order at all: a permutation all the same.
+    let kept = true;
+    for n in [33usize, 64, 100, 256, 1000] {
+        let xs: List<i64> = [];
+        for i in 0..n { xs.push(i as i64); }
+        let step = 0i64;
+        xs.sort_by([ref step] |_, _| { step = step * 31 % 1009 + 7; if step % 3 == 0 { Ordering::Less } else { Ordering::Greater } });
+        let seen: Set<i64> = Set::new();
+        for x in xs { seen.insert(x); }
+        kept = kept && seen.len() == n;
+    }
+    println(kept);
+    println(f"{FIRST:?}");
+}

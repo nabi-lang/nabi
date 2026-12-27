@@ -55,6 +55,7 @@ const READONLY: &[&str] = &[
     "nabi_str_byte",
     "nabi_str_bytes_buf",
     "nabi_str_trim",
+    "nabi_str_sub",
     "nabi_fmt_len",
     "nabi_buf_utf8_error",
     "nabi_buf_utf8_error_parked",

@@ -9,6 +9,7 @@
 //! buffer; a view of an array or `StrBuf` views a copy.
 
 use core::marker::{Memo, Transfer, buf_is_null, buf_slots, copy_buf, copy_shared};
+use core::rt::buf_copy;
 
 /// A zero-copy view of a buffer: element `i` is
 /// `buf[start + i * stride]`. A view of a `List` sees later element writes
@@ -139,7 +140,16 @@ impl<T> Slice<T> {
 
     /// A new list holding the viewed elements.
     pub const fn to_list(self) -> List<T> {
-        let out: List<T> = List::with_capacity(self.len);
+        let n = self.len;
+        let out: List<T> = List::with_capacity(n);
+        if num_kind::<T>() != 0u32 && self.stride == 1 && n > 0 {
+            unsafe {
+                let size = size_of::<T>();
+                buf_copy(buf_erase(out.buffer()), 0, buf_erase(self.buf), self.start * size, n * size);
+                out.set_len(n);
+            }
+            return out;
+        }
         for x in self {
             out.push(x);
         }
@@ -198,14 +208,10 @@ impl<T> ExactSizeIterator for SliceIter<T> {
 impl Slice<str> {
     /// The items with `sep` between each two: `names[1:].join(", ")`.
     pub const fn join(self, sep: str) -> str {
-        let b = StrBuf::new();
-        for (i, s) in self.iter().enumerate() {
-            if i > 0 {
-                b.push_str(sep);
-            }
-            b.push_str(s);
+        unsafe {
+            let (parts, at, n) = self.raw_parts();
+            nabi_str_join(parts, at, n, sep)
         }
-        b.to_str()
     }
 }
 
@@ -368,6 +374,7 @@ impl<T> Sliceable<Range<usize>> for List<T> {
 /// `a[i:j]` on a fixed array: a view of a GC copy (arrays are values).
 impl<T, const N: usize> Sliceable<Range<usize>> for [T; N] {
     type Output = Slice<T>;
+    #[inline]
     const fn slice(self, r: Range<usize>) -> Slice<T> {
         unsafe {
             let r = clamp_range(r, N);
@@ -700,7 +707,9 @@ impl<T> SliceMut<T> {
     /// Ascending by `key(x)`, stable; `key` runs twice per comparison.
     #[track_caller]
     pub const fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
-        self.sort_by(|a: T, b: T| key(a).cmp(key(b)));
+        if !core::collections::list::sort_by_ints(self.buf, self.start, self.len, key) {
+            self.sort_by(|a: T, b: T| key(a).cmp(key(b)));
+        }
     }
 
     /// Stable merge sort by `cmp`: O(n log n), n extra slots.

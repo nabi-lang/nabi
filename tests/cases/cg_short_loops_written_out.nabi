@@ -1,0 +1,49 @@
+// expect-exit: 0
+//
+// Loops of a few known iterations are written out, and objects nothing
+// reads are dropped: the same values, effects and panics.
+// expect-stdout:
+// [7, 8] ["a", "b", "c"] []
+// 0 1 2 3 4 5 6 7 done
+// 5 1
+// [1, 2, 3, 9] [1, 2, 3]
+// [[1, 2], [1, 2]] true
+// 28 0
+struct Pair { xs: List<str>; n: i32; }
+
+fn pair(a: str, b: str) -> Pair { Pair { xs: [a, b], n: 2 } }
+
+fn once(from: i32) -> i32 {
+    let k = 0;
+    let i = from;
+    loop {
+        k += 1;
+        i += 1;
+        if i >= 3 { break; }
+    }
+    k
+}
+
+fn total(xs: [i64; 8]) -> i64 {
+    let s = 0i64;
+    for x in xs { s += x; }
+    s
+}
+
+fn main() {
+    let none_of: List<i32> = [];
+    println(f"{[7, 8]:?} {["a", "b", "c"]:?} {none_of:?}");
+    for i in 0..8 { print(i, end: " "); }
+    println("done");
+    println(once(-2), once(5));
+    let a = [1, 2, 3];
+    let b = a[:].to_list();
+    a.push(9);
+    println(f"{a:?} {b:?}");
+    let row = [1, 2];
+    let grid = [row, row];
+    row[0] = 5;
+    row[0] = 1;
+    println(f"{grid:?} {pair("x", "y").xs == ["x", "y"]}");
+    println(total([0, 1, 2, 3, 4, 5, 6, 7]), total([0; 8]));
+}

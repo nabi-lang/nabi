@@ -68,6 +68,8 @@ extern "nabi" {
 
     // Strings, byte buffers, `char` properties.
     fn nabi_str_concat(a: str, b: str) -> str;
+    // The `n` elements of `parts` from `at` with `sep` between them.
+    fn nabi_str_join(parts: GcBuf<str>, at: usize, n: usize, sep: str) -> str;
     #[track_caller]
     fn nabi_str_slice(s: str, start: usize, end: usize) -> str;
     fn nabi_str_case(s: str, mode: i32) -> str;
@@ -297,6 +299,10 @@ extern "nabi" {
     fn nabi_buf_copy_parked(dst: GcBuf<u8>, doff: usize, src: GcBuf<u8>, soff: usize, len: usize);
     fn nabi_buf_put_str_parked(buf: GcBuf<u8>, off: usize, s: str);
     // `b[at..at + n]` ascending; a long one parked.
+    // The order of the `n` keys at the front of `keys`, integers of `kind`
+    // (`num_kind`): `pairs[2 * i + 1]` is the index of the `i`th, equal
+    // ones as they were.
+    fn nabi_sort_order(keys: GcBuf<u8>, n: usize, kind: u32, pairs: GcBuf<u64>);
     fn nabi_sort_i8(b: GcBuf<i8>, at: usize, n: usize);
     fn nabi_sort_i16(b: GcBuf<i16>, at: usize, n: usize);
     fn nabi_sort_i32(b: GcBuf<i32>, at: usize, n: usize);
@@ -339,6 +345,12 @@ extern "nabi" {
     fn nabi_thread_lost(id: u64) -> i32;
     fn nabi_lock_notes() -> i32;
     fn nabi_str_trim(s: str, which: i32) -> str;
+    // `s[start:end]` of a range known to be in bounds and on character
+    // boundaries.
+    fn nabi_str_sub(s: str, start: usize, end: usize) -> str;
+    // Bytes of a `GcBuf` that nothing writes any more, as a `str` sharing
+    // them; the buffer holds a byte past the end.
+    fn nabi_str_over_buf(buf: GcBuf<u8>, off: usize, len: usize) -> str;
     fn nabi_str_parse_int(s: str, radix: u32, signed: i32, bits: u32, out: GcBuf<i64>) -> i32;
     fn nabi_str_parse_float(s: str, out: GcBuf<f64>) -> i32;
     fn nabi_str_parse_narrow(s: str, kind: u32, out: GcBuf<u32>) -> i32;
@@ -356,6 +368,8 @@ extern "nabi" {
     fn nabi_os_getppid() -> u32;
     fn nabi_os_argc() -> usize;
     fn nabi_buf_put_str(buf: GcBuf<u8>, off: usize, s: str);
+    // The `n` bytes of `src` in hex, `gap` from `9` to the letters.
+    fn nabi_buf_put_hex(buf: GcBuf<u8>, off: usize, src: GcBuf<u8>, at: usize, n: usize, gap: u32);
     fn nabi_buf_put_char(buf: GcBuf<u8>, off: usize, c: u32) -> usize;
     fn nabi_str_len(s: str) -> usize;
     fn nabi_str_addr(s: str) -> usize;

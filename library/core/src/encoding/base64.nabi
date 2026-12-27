@@ -155,10 +155,31 @@ pub fn decode_into<B: AsBytes>(text: B, out: SliceMut<u8>, codec: Codec = STANDA
         panic(f"base64::decode_into: `out` holds {out.len()} bytes but the text may need {need}; size it with base64::decoded_len_max");
     }
     let url_safe = codec.url_safe();
+    let j = 0usize;
+    // Four characters to three bytes while all four are of the alphabet;
+    // the loop after takes the rest, and says what is wrong.
+    let whole = 0usize;
+    unsafe {
+        let (from, at, _) = t.raw_parts();
+        let (to, start, _) = out.raw_parts();
+        let table = if url_safe { SEXTETS_URL_SAFE } else { SEXTETS };
+        while whole + 4 <= end {
+            let a = table[from[at + whole] as usize] as u32;
+            let b = table[from[at + whole + 1] as usize] as u32;
+            let c = table[from[at + whole + 2] as usize] as u32;
+            let d = table[from[at + whole + 3] as usize] as u32;
+            if (a | b | c | d) > 63u32 { break; }
+            let w = (a << 18) | (b << 12) | (c << 6) | d;
+            to[start + j] = (w >> 16) as u8;
+            to[start + j + 1] = ((w >> 8) & 255u32) as u8;
+            to[start + j + 2] = (w & 255u32) as u8;
+            j += 3;
+            whole += 4;
+        }
+    }
     let acc = 0u32;
     let bits = 0u32;
-    let j = 0usize;
-    for i in 0..end {
+    for i in whole..end {
         let v = sextet(t[i], url_safe);
         if v < 0 { throw bad_byte(t[i], i, url_safe); }
         acc = (acc << 6) | (v as u32);
@@ -186,6 +207,19 @@ pub fn decode_into<B: AsBytes>(text: B, out: SliceMut<u8>, codec: Codec = STANDA
     }
     j
 }
+
+/// Per byte the six bits it stands for, 255 for one that does not.
+const fn sextets(url_safe: bool) -> [u8; 256] {
+    let t: [u8; 256] = [255u8; 256];
+    for i in 0..256usize {
+        let v = sextet(i as u8, url_safe);
+        if v >= 0 { t[i] = v as u8; }
+    }
+    t
+}
+
+const SEXTETS: [u8; 256] = sextets(false);
+const SEXTETS_URL_SAFE: [u8; 256] = sextets(true);
 
 const fn sextet(c: u8, url_safe: bool) -> i32 {
     if c >= 0x41u8 && c <= 0x5au8 { return (c - 0x41u8) as i32; }

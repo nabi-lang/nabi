@@ -2,19 +2,280 @@
 //! empty blocks go straight on, a block whose only predecessor jumps to
 //! it joins that predecessor, and unreachable blocks go.
 
-use crate::{BasicBlock, MirFunction, Operand, RValue, Statement, Terminator};
+use crate::{BasicBlock, MirFunction, MirTy, Operand, RValue, Statement, Terminator};
 use nabic_core::{HashMap, HashSet};
-use nabic_ir_common::{ConstVal, LocalId};
+use nabic_ir_common::{ConstVal, LocalId, PrimOp, PrimTy};
 
-pub fn run(f: &mut MirFunction) -> bool {
-    let mut changed = branches(f);
+pub fn run(f: &mut MirFunction, pw: u32) -> bool {
+    let mut changed = tests(f, pw);
+    changed |= set_tests(f, pw);
+    changed |= diamonds(f);
+    changed |= branches(f);
     changed |= thread(f);
     changed |= unreachable(f);
     changed |= merge(f);
     changed
 }
 
-/// `if true` / `if false`, and `if c` to one place.
+/// A block parameter that every edge gives a constant and that is read
+/// by one comparison with a constant carries the comparison's answer
+/// instead: an ordering made by branches (`a.cmp(b)`) and asked one
+/// thing (`is_lt()`) becomes the branches' own condition (`branches`).
+fn tests(f: &mut MirFunction, pw: u32) -> bool {
+    let constant = |o: &Operand| matches!(o, Operand::Const(_));
+    // By parameter: where it is, and whether every edge gives a constant.
+    let mut given: HashMap<LocalId, (u32, usize)> = HashMap::default();
+    for b in &f.blocks {
+        for (k, p) in b.params.iter().enumerate() {
+            if f.locals[p.0 as usize].name.is_none() {
+                given.insert(*p, (b.id.0, k));
+            }
+        }
+    }
+    if given.is_empty() {
+        return false;
+    }
+    let mut edges: HashMap<(u32, usize), bool> = HashMap::default();
+    for b in &f.blocks {
+        crate::opt::edges(&b.terminator, |to, args| {
+            for (k, a) in args.iter().enumerate() {
+                *edges.entry((to.0, k)).or_insert(true) &= constant(a);
+            }
+        });
+    }
+    given.retain(|_, at| edges.get(at) == Some(&true));
+    if given.is_empty() {
+        return false;
+    }
+    // Read once, by a comparison; assigned nowhere else.
+    let held = crate::opt::pinned(f);
+    let mut reads: HashMap<LocalId, usize> = HashMap::default();
+    let mut asked: Vec<(LocalId, usize, usize, PrimOp, MirTy, ConstVal)> = Vec::new();
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for (si, s) in b.stmts.iter().enumerate() {
+            crate::stmt_reads(s, &mut |l| *reads.entry(l).or_default() += 1);
+            if let Some(l) = crate::liveness::stmt_uses(s).1 {
+                given.remove(&l);
+            }
+            if let Statement::Assign {
+                rvalue:
+                    RValue::BinOp {
+                        op,
+                        op_ty,
+                        lhs: Operand::Copy(l),
+                        rhs: Operand::Const(c),
+                    },
+                ..
+            } = s
+                && given.contains_key(l)
+            {
+                asked.push((*l, bi, si, *op, op_ty.clone(), c.clone()));
+            }
+        }
+        crate::term_reads(&b.terminator, &mut |l| *reads.entry(l).or_default() += 1);
+    }
+    let mut changed = false;
+    for (l, bi, si, op, ty, c) in asked {
+        let Some(&(to, k)) = given.get(&l) else {
+            continue;
+        };
+        if reads.get(&l) != Some(&1) || held.contains(&l) {
+            continue;
+        }
+        let answer = |o: &Operand| match o {
+            Operand::Const(x) => crate::opt::thread::binop(op, &ty, x, &c, pw),
+            Operand::Copy(_) => None,
+        };
+        let mut all = true;
+        for b in &f.blocks {
+            crate::opt::edges(&b.terminator, |t, args| {
+                all &= t.0 != to || answer(&args[k]).is_some();
+            });
+        }
+        if !all {
+            continue;
+        }
+        for b in &mut f.blocks {
+            crate::opt::edges_mut(&mut b.terminator, |t, args| {
+                if t.0 == to
+                    && let Some(v) = answer(&args[k])
+                {
+                    args[k] = Operand::Const(v);
+                }
+            });
+        }
+        f.locals[l.0 as usize].ty = MirTy::Prim(PrimTy::Bool);
+        if let Statement::Assign { rvalue, .. } = &mut f.blocks[bi].stmts[si] {
+            *rvalue = RValue::Use(Operand::Copy(l));
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// [`tests`] of a local assigned constants only.
+fn set_tests(f: &mut MirFunction, pw: u32) -> bool {
+    // Each such local's constants, all integers.
+    let mut set: HashMap<LocalId, Option<Vec<ConstVal>>> = HashMap::default();
+    for p in f
+        .params
+        .iter()
+        .chain(f.blocks.iter().flat_map(|b| &b.params))
+    {
+        set.insert(*p, None);
+    }
+    for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        let (l, c) = match s {
+            Statement::Assign {
+                target,
+                rvalue:
+                    RValue::Use(Operand::Const(c @ (ConstVal::Int { .. } | ConstVal::UInt { .. }))),
+            } => (*target, Some(c)),
+            Statement::StorageDead(_) => continue,
+            _ => match crate::liveness::stmt_uses(s).1 {
+                Some(l) => (l, None),
+                None => continue,
+            },
+        };
+        let e = set.entry(l).or_insert_with(|| Some(Vec::new()));
+        match (c, &mut *e) {
+            (Some(c), Some(v)) => v.push(c.clone()),
+            _ => *e = None,
+        }
+    }
+    set.retain(|l, v| {
+        v.as_ref().is_some_and(|v| v.len() > 1) && f.locals[l.0 as usize].name.is_none()
+    });
+    if set.is_empty() {
+        return false;
+    }
+    let held = crate::opt::pinned(f);
+    let mut reads: HashMap<LocalId, usize> = HashMap::default();
+    let mut asked: HashMap<LocalId, (PrimOp, MirTy, ConstVal)> = HashMap::default();
+    for b in &f.blocks {
+        for s in &b.stmts {
+            crate::stmt_reads(s, &mut |l| *reads.entry(l).or_default() += 1);
+            if let Statement::Assign {
+                rvalue:
+                    RValue::BinOp {
+                        op,
+                        op_ty,
+                        lhs: Operand::Copy(l),
+                        rhs: Operand::Const(c),
+                    },
+                ..
+            } = s
+                && set.contains_key(l)
+            {
+                asked.insert(*l, (*op, op_ty.clone(), c.clone()));
+            }
+        }
+        crate::term_reads(&b.terminator, &mut |l| *reads.entry(l).or_default() += 1);
+    }
+    let answer = |(op, ty, c): &(PrimOp, MirTy, ConstVal), x: &ConstVal| {
+        crate::opt::thread::binop(*op, ty, x, c, pw)
+    };
+    asked.retain(|l, t| {
+        reads.get(l) == Some(&1)
+            && !held.contains(l)
+            && (set[l].iter().flatten()).all(|x| answer(t, x).is_some())
+    });
+    if asked.is_empty() {
+        return false;
+    }
+    for s in f.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        let Statement::Assign { target, rvalue } = s else {
+            continue;
+        };
+        match rvalue {
+            RValue::Use(Operand::Const(x)) => {
+                if let Some(v) = asked.get(target).and_then(|t| answer(t, x)) {
+                    *x = v;
+                }
+            }
+            RValue::BinOp {
+                lhs: Operand::Copy(l),
+                ..
+            } if asked.contains_key(l) => *rvalue = RValue::Use(Operand::Copy(*l)),
+            _ => {}
+        }
+    }
+    for l in asked.keys() {
+        f.locals[l.0 as usize].ty = MirTy::Prim(PrimTy::Bool);
+    }
+    true
+}
+
+/// `if c { l = true } else { l = false }`, both going on to one place, is
+/// `l = c`; the same constant on both ways, `l = k`.
+fn diamonds(f: &mut MirFunction) -> bool {
+    type Set = (LocalId, ConstVal, nabic_ir_common::BlockId, Vec<Operand>);
+    let arms: HashMap<u32, Set> = (f.blocks.iter())
+        .filter(|b| b.params.is_empty())
+        .filter_map(|b| {
+            let mut sets = b.stmts.iter().filter(|s| !matches!(s, Statement::Loc(..)));
+            let (Some(Statement::Assign { target, rvalue }), None) = (sets.next(), sets.next())
+            else {
+                return None;
+            };
+            let (RValue::Use(Operand::Const(c)), Terminator::Goto { target: to, args }) =
+                (rvalue, &b.terminator)
+            else {
+                return None;
+            };
+            Some((b.id.0, (*target, c.clone(), *to, args.clone())))
+        })
+        .collect();
+    if arms.len() < 2 {
+        return false;
+    }
+    let strips = f.strips.clone();
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let Terminator::If {
+            cond,
+            then_bb,
+            then_args,
+            else_bb,
+            else_args,
+        } = &b.terminator
+        else {
+            continue;
+        };
+        if !(then_args.is_empty() && else_args.is_empty())
+            || strips.contains(&then_bb.0)
+            || strips.contains(&else_bb.0)
+        {
+            continue;
+        }
+        let (Some((l, x, to, args)), Some((l2, y, to2, args2))) =
+            (arms.get(&then_bb.0), arms.get(&else_bb.0))
+        else {
+            continue;
+        };
+        if l != l2 || to != to2 || args != args2 {
+            continue;
+        }
+        let value = match (x, y) {
+            _ if x == y => Operand::Const(x.clone()),
+            (ConstVal::Bool(true), ConstVal::Bool(false)) => cond.clone(),
+            _ => continue,
+        };
+        b.stmts.push(Statement::Assign {
+            target: *l,
+            rvalue: RValue::Use(value),
+        });
+        b.terminator = Terminator::Goto {
+            target: *to,
+            args: args.clone(),
+        };
+        changed = true;
+    }
+    changed
+}
+
+/// `if true` / `if false`, and `if c` to one place, with the same values
+/// or with what `c` tells (`if c then J(true) else J(false)` is `J(c)`).
 fn branches(f: &mut MirFunction) -> bool {
     let mut changed = false;
     for b in &mut f.blocks {
@@ -31,9 +292,17 @@ fn branches(f: &mut MirFunction) -> bool {
         let to = match cond {
             Operand::Const(ConstVal::Bool(true)) => Some((*then_bb, then_args.clone())),
             Operand::Const(ConstVal::Bool(false)) => Some((*else_bb, else_args.clone())),
-            _ if then_bb == else_bb && then_args == else_args => {
-                Some((*then_bb, then_args.clone()))
-            }
+            _ if then_bb == else_bb => (then_args.iter().zip(else_args))
+                .map(|(t, e)| match (t, e) {
+                    _ if t == e => Some(t.clone()),
+                    (
+                        Operand::Const(ConstVal::Bool(true)),
+                        Operand::Const(ConstVal::Bool(false)),
+                    ) => Some(cond.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|args| (*then_bb, args)),
             _ => None,
         };
         if let Some((target, args)) = to {
