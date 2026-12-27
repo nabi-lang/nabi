@@ -1,0 +1,22 @@
+// expect-exit: 0
+//
+// A loop that steps its counter before it tests it, in one block, runs
+// as often optimized as not, whichever way the test is written.
+// expect-stdout:
+// 0 1 2
+// 5 1 5 6 5 1 5
+// 3 6 100 1
+fn ge(from: i32) -> i32 { let (k, i) = (0, from); loop { k += 1; i += 1; if i >= 3 { break; } } k }
+fn gt(from: i32) -> i32 { let (k, i) = (0, from); loop { k += 1; i += 1; if i > 3 { break; } } k }
+fn not_lt(from: i32) -> i32 { let (k, i) = (0, from); loop { k += 1; i += 1; if !(i < 3) { break; } } k }
+fn flipped(from: i32) -> i32 { let (k, i) = (0, from); loop { k += 1; i += 1; if 3 <= i { break; } } k }
+fn unsigned(from: usize, to: usize) -> usize { let (k, i) = (0usize, from); loop { k += 1; i += 1; if i >= to { break; } } k }
+fn sum(xs: List<i64>) -> i64 { let (s, i) = (0i64, 0usize); loop { s += xs[i]; i += 1; if i >= xs.len() { break; } } s }
+
+fn main() {
+    let shown: List<str> = [];
+    for i in 0..3 { shown.push(f"{i}"); }
+    println(shown.join(" "));
+    println(ge(-2), ge(5), gt(-1), gt(-2), not_lt(-2), not_lt(9), flipped(-2));
+    println(unsigned(0, 3), sum([1, 2, 3]), unsigned(0, 100), unsigned(7, 3));
+}

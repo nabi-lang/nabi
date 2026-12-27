@@ -132,7 +132,9 @@ fn counted(
     let [sb] = sets[..] else {
         return None;
     };
-    if sb == usize::MAX || !ls.iter().all(|l| cx.dom.dominates(sb, idx[l])) {
+    // A step in the header comes before its test (`i += 1; if i >= n`):
+    // put after it, the test would see the counter one behind.
+    if sb == usize::MAX || sb == idx[&h] || !ls.iter().all(|l| cx.dom.dominates(sb, idx[l])) {
         return None;
     }
     let st = step(f, sb, t.ctr, &cx.uses)?;
