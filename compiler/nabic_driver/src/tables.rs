@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use nabic_core::codec::{Codec as _, Enc};
 
 /// What a package's parse needs from the pre-pass: every meta block,
 /// and the package's own keywords with their handler paths.
@@ -30,10 +31,14 @@ impl MetaCtx {
         *self.key.get_or_init(|| {
             let mut levels: Vec<String> = ext.levels.iter().map(|l| format!("{l:?}")).collect();
             levels.sort();
+            // Encoded, not shown: it holds every token of the library's
+            // meta blocks.
+            let mut table = Enc::new(true);
+            self.table.enc(&mut table);
             incr::key(&[
                 levels.join(";").as_bytes(),
                 self.package.as_bytes(),
-                format!("{:?}", self.table).as_bytes(),
+                &table.buf,
                 format!("{:?}", self.keywords).as_bytes(),
                 format!("{:?}", self.literals).as_bytes(),
                 incr::target_key(&self.cfg, &self.target).as_bytes(),

@@ -737,6 +737,7 @@ nabic_core::codec_enum!(MetaKind {
     Attribute,
     Macro
 });
+nabic_core::codec_struct!(MetaTable { defs });
 nabic_core::codec_struct!(MetaDef {
     kind,
     name,

@@ -6,10 +6,13 @@
 //! a multiple of [`GRAIN`] bytes cut from a [`CHUNK`]; a freed one goes to
 //! the freeing thread's list for its size. Chunks are never given back.
 
+#![allow(clippy::cast_ptr_alignment)] // blocks are `GRAIN`-aligned
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
 use std::ptr;
 
+/// A block's size is a multiple of this, and its alignment.
 const GRAIN: usize = 16;
 /// The largest block served from the lists.
 const SMALL: usize = 1024;
