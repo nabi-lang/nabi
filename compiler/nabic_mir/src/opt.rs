@@ -26,6 +26,7 @@ mod counted;
 mod escape;
 mod fence;
 mod fill;
+mod flat;
 mod inline;
 mod licm;
 mod memo;
@@ -186,6 +187,14 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
             if range::run(f, pw, &bounds) {
                 clean(f, pw, k);
             }
+        }
+        // A few iterations are plain values: nothing to strip.
+        if flat::run(f, pw) {
+            sroa::run(f, &t);
+            clean(f, pw, k);
+        }
+        if flat::unread(f, pw) {
+            clean(f, pw, k);
         }
         // Its bounds checks gone, a loop may poll no more.
         if crate::strip::strip_quiet(f, &nosp, false) {

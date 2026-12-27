@@ -1160,6 +1160,7 @@ impl StrBuf {
     // that fits reaches no safepoint, so it keeps no frame.
 
     /// Append `c`, UTF-8 encoded.
+    #[inline]
     pub const fn push(self, c: char) {
         unsafe {
             let n = self.len();
