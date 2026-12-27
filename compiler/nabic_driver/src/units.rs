@@ -50,9 +50,10 @@ pub type Objects = (Vec<Vec<u8>>, UnitCounts, u32, Vec<(String, Summary)>);
 
 /// The objects of `module` (`applies`), from the function cache and the
 /// incremental directory `dir` where its units are unchanged, and how many
-/// GC types it has.
+/// GC types it has. `own`: the functions of `module`, taken out of it.
 pub fn objects(
     module: &CompiledModule,
+    own: Option<Vec<nabic_mir::MirFunction>>,
     sources: &SourceMap,
     opts: &BuildOptions,
     dir: Option<&Path>,
@@ -87,7 +88,7 @@ pub fn objects(
         shared: crate::fncache::shared(),
         ids: incr::Ids::of(sources),
     };
-    let optimized = crate::codegen::mir_with(module, opts, Some(&memo));
+    let optimized = crate::codegen::mir_with(module, own, opts, Some(&memo));
     let mir = &*optimized;
     if incr::verify().is_some() {
         verify(&crate::codegen::mir(module, opts), mir)?;

@@ -489,6 +489,27 @@ impl Asm {
         self.rec(at, &mn[1..], [Op::X(dst, false), Op::X(src, false), Op::No]);
     }
 
+    /// `roundss` / `roundsd` (`d`) `dst, src, mode` (SSE4.1).
+    pub fn round(&mut self, d: bool, dst: Xmm, src: Xmm, mode: u8) {
+        let (opc, mn) = if d {
+            (0x0b, "roundsd")
+        } else {
+            (0x0a, "roundss")
+        };
+        let at = self.pos();
+        self.legacy(
+            Some(0x66),
+            false,
+            false,
+            &[0x0f, 0x3a, opc],
+            dst.0,
+            Ea::R(src.0),
+        );
+        self.b(mode);
+        let mode = Op::I(i64::from(mode));
+        self.rec(at, mn, [Op::X(dst, false), Op::X(src, false), mode]);
+    }
+
     /// `op m, src` (the store forms).
     pub fn sse_st(&mut self, op: Sse, m: Addr, src: Xmm) {
         let (pre, opc, mn, ptr) = op.enc();

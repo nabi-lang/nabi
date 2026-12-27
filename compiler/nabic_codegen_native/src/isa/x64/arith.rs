@@ -311,6 +311,27 @@ impl Em<'_> {
             self.store_fp(XMM0, dst, k);
             return;
         }
+        // Down, up, toward zero; no inexact exception.
+        let mode = match op {
+            Un::Floor => Some(9),
+            Un::Ceil => Some(10),
+            Un::Trunc => Some(11),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            let d = k == K::F64;
+            if let Some(vd) = self.dst_x(dst) {
+                let va = self.freg(a, k, &[]);
+                self.w(vd, true);
+                self.a.round(d, Xmm(vd), Xmm(va), mode);
+                return;
+            }
+            self.load_fp(XMM0, a, k);
+            self.scratch();
+            self.a.round(d, Xmm(XMM0), Xmm(XMM0), mode);
+            self.store_fp(XMM0, dst, k);
+            return;
+        }
         self.load(RAX, a, k, op == Un::Neg && !k.is_float());
         self.scratch();
         match op {
@@ -334,7 +355,7 @@ impl Em<'_> {
                 }
             }
             Un::Floor | Un::Ceil | Un::Round | Un::Trunc => {
-                unreachable!("no SSE2 rounding")
+                unreachable!("above, or a call")
             }
             Un::Neg => self.a.un(enc::Un::Neg, s, Rm::r(RAX)),
             Un::Not => self.a.un(enc::Un::Not, s, Rm::r(RAX)),

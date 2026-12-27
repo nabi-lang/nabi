@@ -360,11 +360,19 @@ impl CompileResult {
     /// Build an executable at `out`; by codegen units with
     /// `opts.incremental`, and then how many it compiled.
     pub fn link(
-        &self,
+        &mut self,
         opts: &BuildOptions,
         out: &Path,
     ) -> Result<Option<UnitCounts>, NabiDiagnostic> {
-        nabic_driver::link_executable(self.module()?, &self.source_map, opts, out)
+        self.module()?;
+        let module = &mut self.modules[0];
+        // What only the checks and `--emit` read.
+        let done = (
+            std::mem::take(&mut module.hir),
+            std::mem::take(&mut self.sources),
+        );
+        nabic_core::pool::detach(move || drop(done));
+        nabic_driver::link_executable(module, &self.source_map, opts, out)
     }
 
     /// A REPL cell as an object for the host, with what codegen says

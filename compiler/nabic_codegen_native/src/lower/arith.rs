@@ -389,7 +389,8 @@ impl FnLower<'_, '_> {
 
     /// A call of the runtime's `floor`, `min` and the like above `-O0` as
     /// the CPU's instructions, where it has them: all on arm64, those
-    /// that round as C's on wasm, `abs` on x86-64.
+    /// that round as C's on wasm and on x86-64 with SSE4.1, `abs` on every
+    /// x86-64.
     pub(crate) fn float_op(&mut self, sym: SymId, args: &[Operand], dst: Option<Mem>) -> bool {
         let name = self.c.obj.syms[sym as usize].name.as_str();
         let (k, p, name) = match (
@@ -402,10 +403,12 @@ impl FnLower<'_, '_> {
         };
         let arch = self.c.t.arch.as_str();
         let (arm, wasm) = (arch == "aarch64", arch == "wasm32");
+        // `roundsd` with SSE4.1, which not every x86-64 has.
+        let rounds = arm || wasm || arch == "x86_64" && self.c.obj.sse41;
         let un = match name {
-            "floor" if arm || wasm => Some(Un::Floor),
-            "ceil" if arm || wasm => Some(Un::Ceil),
-            "trunc" if arm || wasm => Some(Un::Trunc),
+            "floor" if rounds => Some(Un::Floor),
+            "ceil" if rounds => Some(Un::Ceil),
+            "trunc" if rounds => Some(Un::Trunc),
             "round" if arm => Some(Un::Round),
             "abs" if arm || wasm || arch == "x86_64" => Some(Un::Abs),
             _ => None,
