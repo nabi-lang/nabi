@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.15 (2026-12-27)
+
+<!-- begin summary -->
+Summary: Release WebAssembly modules are up to 18 times smaller, and small programs compile a quarter faster.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- `nabi build --release` for WebAssembly leaves out the debug info of the runtime and the C library: a hello for the browser is 34 KB instead of 607, and one for `wasm32-wasip2` 57 KB instead of 913; `-g` keeps it (#447)
+- A hello compiles at `-O2` in 51 ms instead of 68 with a warm cache, on an Apple silicon Mac (#447)
+<!-- end highlights -->
+
+### Changed
+
+- A release build for WebAssembly leaves out the debug info of the runtime and C library: a hello for the browser is 34 KB, not 607; `-g` keeps it (#447)
+- A small program compiles in a quarter less time (#447)
+- The language server in the browser checks an edit about four times faster (#447)
+- Allocating, growing the heap and formatting integers take fewer instructions (#447)
+
+<!-- silent: #446 -->
+
 ## 0.2.14 (2026-12-27)
 
 <!-- begin summary -->
