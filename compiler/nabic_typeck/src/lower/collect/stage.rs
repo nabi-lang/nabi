@@ -813,6 +813,7 @@ codec_struct!(Impl {
     methods,
     consts,
     concrete,
+    header,
 });
 codec_struct!(Impls {
     all,

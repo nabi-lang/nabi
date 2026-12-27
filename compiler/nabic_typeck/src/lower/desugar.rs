@@ -429,7 +429,7 @@ pub(crate) fn bind_irrefutable(
                     .collect::<Vec<_>>(),
             )
             .as_deref()
-            == Some(enum_base_name(&ctx.struct_def(sid).name)) =>
+            == Some(enum_base_name(&ctx.struct_name(sid))) =>
         {
             crate::lower::pattern::struct_pattern_rest(ctx, pat, &value.ty);
             let expanded;

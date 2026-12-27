@@ -885,7 +885,7 @@ pub(crate) fn expected_arg_hint(
             span: item.span,
         };
         let h = ty_hint(ctx, def, subst, self_ty, Some(&list), e);
-        if !matches!(&h, HirTy::Struct(id) if ctx.struct_def(*id).generic_args.iter().any(|a| matches!(a, HirTy::Path(_))))
+        if !matches!(&h, HirTy::Struct(id) if ctx.struct_args(*id).iter().any(|a| matches!(a, HirTy::Path(_))))
         {
             return h;
         }
@@ -1014,7 +1014,7 @@ fn nd_literal_hint(
     let ty = ty_hint(ctx, def, &bound, self_ty, Some(t), e);
     let nd = ctx.lang("ndarray_type");
     match &ty {
-        HirTy::Struct(id) if !nd.is_empty() && enum_base_name(&ctx.struct_def(*id).name) == nd => {
+        HirTy::Struct(id) if !nd.is_empty() && enum_base_name(&ctx.struct_name(*id)) == nd => {
             Some(ty)
         }
         _ => None,

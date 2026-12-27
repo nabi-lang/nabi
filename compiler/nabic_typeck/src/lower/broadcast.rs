@@ -119,7 +119,7 @@ fn broadcast_scalar(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<HirTy> {
 /// `ty` is core's `Array`.
 fn is_ndarray(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
     let nd = ctx.lang("ndarray_type");
-    matches!(ty, HirTy::Struct(id) if !nd.is_empty() && enum_base_name(&ctx.struct_def(*id).name) == nd)
+    matches!(ty, HirTy::Struct(id) if !nd.is_empty() && enum_base_name(&ctx.struct_name(*id)) == nd)
 }
 
 /// A leaf of a type of one's own whose dot operators may change the
@@ -1292,7 +1292,7 @@ pub(crate) fn lower_into(
 
 /// The base path of a `List`.
 fn is_list(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
-    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_def(*id).name) == LIST)
+    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_name(*id)) == LIST)
 }
 
 fn slice_target(ctx: &LowerCtx<'_>, span: Span) -> HirExpr {

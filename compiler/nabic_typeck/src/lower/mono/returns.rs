@@ -315,8 +315,7 @@ pub(crate) fn unit_ret(
             if b.label.as_deref() == Some(crate::lower::FN_BLOCK_LABEL) =>
         {
             (
-                ctx.struct_def(*id)
-                    .generic_args
+                ctx.struct_args(*id)
                     .first()
                     .cloned()
                     .unwrap_or(HirTy::Unknown),

@@ -350,8 +350,8 @@ fn bind_open_literals(ctx: &LowerCtx<'_>, t: &HirTy, w: &HirTy) {
                 crate::lower::infer::unify(ctx, t, w);
             }
         }
-        HirTy::Struct(id) => ctx.struct_def(*id).generic_args.iter().for_each(rec),
-        HirTy::Enum(id) => ctx.enum_def(*id).generic_args.iter().for_each(rec),
+        HirTy::Struct(id) => ctx.struct_args(*id).iter().for_each(rec),
+        HirTy::Enum(id) => ctx.enum_args(*id).iter().for_each(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().for_each(rec),
         HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
         _ => {}

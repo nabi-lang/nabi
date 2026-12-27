@@ -273,7 +273,7 @@ pub(crate) fn lower_for_ref(
             let HirTy::Struct(sid) = view.ty else {
                 return None;
             };
-            let elem = ctx.struct_def(sid).generic_args.first().cloned()?;
+            let elem = ctx.struct_args(sid).first().cloned()?;
             // `#for ref x`: what a resize error names.
             let v = format!("#for ref {name}");
             let local = ctx.declare(Some(v.clone()), view.ty.clone());

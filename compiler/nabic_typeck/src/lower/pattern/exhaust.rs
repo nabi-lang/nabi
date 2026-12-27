@@ -80,7 +80,7 @@ fn seq_elem(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<(HirTy, Option<u32>)> {
     let fixed = crate::lower::pattern::seq_len(ctx, ty)?.fixed();
     match ty {
         HirTy::Array(t, _) => Some(((**t).clone(), fixed)),
-        HirTy::Struct(id) => Some((ctx.struct_def(*id).generic_args.first()?.clone(), fixed)),
+        HirTy::Struct(id) => Some((ctx.struct_args(*id).first()?.clone(), fixed)),
         _ => None,
     }
 }
@@ -797,8 +797,8 @@ pub(crate) fn missing_rest(
 /// package.
 pub(crate) fn foreign_non_exhaustive(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<String> {
     let name = match ty {
-        HirTy::Enum(id) => enum_base_name(&ctx.enum_def(*id).name).to_owned(),
-        HirTy::Struct(id) => enum_base_name(&ctx.struct_def(*id).name).to_owned(),
+        HirTy::Enum(id) => enum_base_name(&ctx.enum_name(*id)).to_owned(),
+        HirTy::Struct(id) => enum_base_name(&ctx.struct_name(*id)).to_owned(),
         _ => return None,
     };
     (ctx.env.is_non_exhaustive(&name)

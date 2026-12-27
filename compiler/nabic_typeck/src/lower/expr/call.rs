@@ -1147,7 +1147,7 @@ pub(crate) fn lower_path_call(
                 ctx.current_expected().cloned().filter(|t| {
                     returns_self
                         && matches!(t, HirTy::Struct(id)
-                            if enum_base_name(&ctx.struct_def(*id).name) == full)
+                            if enum_base_name(&ctx.struct_name(*id)) == full)
                 })
             });
             match bind_explicit(
@@ -1379,8 +1379,8 @@ pub(crate) fn lower_path_call(
                 // A generic impl's method: `Self` is the expected type
                 // (`let b: Box<i32> = Box::zero()`), else `self`'s.
                 let of_base = |ctx: &LowerCtx<'_>, t: &HirTy| match t {
-                    HirTy::Struct(id) => enum_base_name(&ctx.struct_def(*id).name) == full,
-                    HirTy::Enum(id) => enum_base_name(&ctx.enum_def(*id).name) == full,
+                    HirTy::Struct(id) => enum_base_name(&ctx.struct_name(*id)) == full,
+                    HirTy::Enum(id) => enum_base_name(&ctx.enum_name(*id)) == full,
                     _ => false,
                 };
                 let expected = ctx.current_expected().cloned().filter(|t| of_base(ctx, t));
@@ -1599,8 +1599,8 @@ pub(crate) fn class_call_help(
 /// `self`.
 pub(crate) fn not_a_method_help(ctx: &LowerCtx<'_>, ty: &HirTy, method: &str) -> Option<String> {
     let user = match ty {
-        HirTy::Struct(id) => !nabic_core::in_toolchain(&ctx.struct_def(*id).name),
-        HirTy::Enum(id) => !nabic_core::in_toolchain(&ctx.enum_def(*id).name),
+        HirTy::Struct(id) => !nabic_core::in_toolchain(&ctx.struct_name(*id)),
+        HirTy::Enum(id) => !nabic_core::in_toolchain(&ctx.enum_name(*id)),
         _ => false,
     };
     user.then(|| format!("or, to call it on a value, take `self` first: `fn {method}(self, ..)`"))

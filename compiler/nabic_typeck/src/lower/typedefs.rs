@@ -54,9 +54,49 @@ pub(crate) struct Impl {
     /// A concrete impl's resolved target, and the trait ref it provides
     /// (arguments with defaults filled, associated types as bindings).
     pub(crate) concrete: Option<(HirTy, Option<TraitRef>)>,
+    pub(crate) header: LazyHeader,
+}
+
+/// What matching a type against a generic impl asks of its header.
+#[derive(Clone)]
+pub(crate) struct Header {
+    /// Its type and const parameters.
+    pub(crate) params: nabic_core::HashSet<String>,
+    /// Those its target names; the trait arguments' own are left to the
+    /// call.
+    pub(crate) in_self: Vec<String>,
+}
+
+/// A `Header`, made at the first match and not stored.
+#[derive(Clone, Default)]
+pub(crate) struct LazyHeader(std::sync::OnceLock<Header>);
+
+impl nabic_core::codec::Codec for LazyHeader {
+    fn enc(&self, _: &mut nabic_core::codec::Enc) {}
+
+    fn dec(_: &mut nabic_core::codec::Dec<'_>) -> Option<Self> {
+        Some(Self::default())
+    }
 }
 
 impl Impl {
+    pub(crate) fn header(&self) -> &Header {
+        self.header.0.get_or_init(|| {
+            let params: nabic_core::HashSet<String> = (self.generics.params.iter())
+                .map(|gp| match gp {
+                    nabic_ast::GenericParam::Type { name, .. }
+                    | nabic_ast::GenericParam::Const { name, .. } => name.clone(),
+                })
+                .collect();
+            let in_self = super::collect::impl_def_display(&self.self_ty)
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|w| params.contains(*w))
+                .map(str::to_owned)
+                .collect();
+            Header { params, in_self }
+        })
+    }
+
     pub(crate) const fn is_generic(&self) -> bool {
         !self.generics.params.is_empty()
     }
@@ -293,6 +333,27 @@ impl<'a> TypeDefs<'a> {
     pub(crate) fn enum_at(&self, id: EnumId) -> HirEnumDef {
         incr::read(|| incr::Read::EnumDef(id));
         self.enums.borrow()[id.0 as usize].clone()
+    }
+
+    /// `struct_at(id).name`, without a copy of the whole definition.
+    pub(crate) fn struct_name(&self, id: StructId) -> String {
+        incr::read(|| incr::Read::StructDef(id));
+        self.structs.borrow()[id.0 as usize].name.clone()
+    }
+
+    pub(crate) fn enum_name(&self, id: EnumId) -> String {
+        incr::read(|| incr::Read::EnumDef(id));
+        self.enums.borrow()[id.0 as usize].name.clone()
+    }
+
+    pub(crate) fn struct_args(&self, id: StructId) -> Vec<HirTy> {
+        incr::read(|| incr::Read::StructDef(id));
+        self.structs.borrow()[id.0 as usize].generic_args.clone()
+    }
+
+    pub(crate) fn enum_args(&self, id: EnumId) -> Vec<HirTy> {
+        incr::read(|| incr::Read::EnumDef(id));
+        self.enums.borrow()[id.0 as usize].generic_args.clone()
     }
 
     /// `base` written without arguments names its all-defaults instance.

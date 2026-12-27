@@ -342,7 +342,7 @@ pub(crate) fn lower_list_lit(
 ) -> HirExpr {
     if let Some(HirTy::Struct(id)) = ctx.current_expected().cloned() {
         let nd = ctx.lang("ndarray_type");
-        if !nd.is_empty() && enum_base_name(&ctx.struct_def(id).name) == nd {
+        if !nd.is_empty() && enum_base_name(&ctx.struct_name(id)) == nd {
             return lower_nd_literal(ctx, items, id, span);
         }
     }

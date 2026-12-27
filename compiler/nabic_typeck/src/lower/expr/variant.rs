@@ -28,7 +28,7 @@ pub(crate) fn resolve_enum_variant(
             .iter()
             .position(|v| v.name == vname)
     };
-    let of_full = |e: &EnumId| enum_base_name(&ctx.enum_def(*e).name) == full;
+    let of_full = |e: &EnumId| enum_base_name(&ctx.enum_name(*e)) == full;
     // The expected type, or the one member of an expected sum
     // (`-> Result<T, E> | none`) that is an instance of this enum.
     let hinted: Option<EnumId> = match hint {

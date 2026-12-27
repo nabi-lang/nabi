@@ -892,8 +892,8 @@ pub(crate) fn trait_heads_may_match(ctx: &LowerCtx<'_>, gi: &Impl, args: &[HirTy
             continue;
         };
         let head = match have {
-            HirTy::Struct(id) => enum_base_name(&ctx.struct_def(*id).name).to_owned(),
-            HirTy::Enum(id) => enum_base_name(&ctx.enum_def(*id).name).to_owned(),
+            HirTy::Struct(id) => enum_base_name(&ctx.struct_name(*id)).to_owned(),
+            HirTy::Enum(id) => enum_base_name(&ctx.enum_name(*id)).to_owned(),
             HirTy::Prim(p) => p.name().to_owned(),
             _ => continue,
         };
@@ -1036,8 +1036,8 @@ pub(crate) fn may_implement(ctx: &LowerCtx<'_>, subject: &CanonTy, key: &str) ->
     let env = ctx.env;
     let concrete = env.impls.tys_of(key).any(|t| {
         let h = match t {
-            HirTy::Struct(id) => enum_base_name(&ctx.struct_def(*id).name).to_owned(),
-            HirTy::Enum(id) => enum_base_name(&ctx.enum_def(*id).name).to_owned(),
+            HirTy::Struct(id) => enum_base_name(&ctx.struct_name(*id)).to_owned(),
+            HirTy::Enum(id) => enum_base_name(&ctx.enum_name(*id)).to_owned(),
             HirTy::Tuple(ts) => format!("({})", ts.len()),
             HirTy::Array(..) => "[]".to_owned(),
             HirTy::Sum(_) => "|".to_owned(),

@@ -139,8 +139,8 @@ pub(crate) fn alias_path(ctx: &LowerCtx<'_>, p: &AstPath) -> Result<Option<AstPa
 pub(crate) fn self_path_segs(ctx: &LowerCtx<'_>, p: &AstPath) -> Vec<String> {
     let segs: Vec<String> = p.segments.iter().map(|s| s.name.clone()).collect();
     let owner = match (segs.first().map(String::as_str), &ctx.self_ty) {
-        (Some("Self"), Some(HirTy::Struct(id))) if segs.len() > 1 => ctx.struct_def(*id).name,
-        (Some("Self"), Some(HirTy::Enum(id))) if segs.len() > 1 => ctx.enum_def(*id).name,
+        (Some("Self"), Some(HirTy::Struct(id))) if segs.len() > 1 => ctx.struct_name(*id),
+        (Some("Self"), Some(HirTy::Enum(id))) if segs.len() > 1 => ctx.enum_name(*id),
         _ => return segs,
     };
     let root = (!nabic_core::in_toolchain(&owner)).then(|| "pkg".to_owned());
@@ -269,8 +269,8 @@ pub(crate) fn lower_assoc_const(
 /// The name a type's `Type::NAME` consts are keyed under.
 pub(crate) fn const_owner(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<String> {
     match ty {
-        HirTy::Struct(id) => Some(enum_base_name(&ctx.struct_def(*id).name).to_owned()),
-        HirTy::Enum(id) => Some(enum_base_name(&ctx.enum_def(*id).name).to_owned()),
+        HirTy::Struct(id) => Some(enum_base_name(&ctx.struct_name(*id)).to_owned()),
+        HirTy::Enum(id) => Some(enum_base_name(&ctx.enum_name(*id)).to_owned()),
         HirTy::Prim(p) => Some(p.name().to_owned()),
         _ => None,
     }
@@ -387,13 +387,8 @@ fn defaulted_owner(
         return None;
     }
     let base_of = |t: &HirTy| match t {
-        HirTy::Struct(id) => ctx
-            .struct_def(*id)
-            .name
-            .split("__")
-            .next()
-            .map(str::to_owned),
-        HirTy::Enum(id) => ctx.enum_def(*id).name.split("__").next().map(str::to_owned),
+        HirTy::Struct(id) => ctx.struct_name(*id).split("__").next().map(str::to_owned),
+        HirTy::Enum(id) => ctx.enum_name(*id).split("__").next().map(str::to_owned),
         _ => None,
     };
     if let Some(want) = ctx.current_expected().cloned() {

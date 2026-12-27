@@ -194,7 +194,7 @@ pub(crate) fn pattern_struct(
             return Some(id);
         }
         return match scrut {
-            HirTy::Struct(id) if enum_base_name(&ctx.struct_def(*id).name) == full => Some(*id),
+            HirTy::Struct(id) if enum_base_name(&ctx.struct_name(*id)) == full => Some(*id),
             _ => None,
         };
     }
@@ -302,8 +302,7 @@ pub(crate) fn lower_struct_init(
 
     let base_h = spread.map(|b| lower_update_base(ctx, b, &mut hint));
     let self_struct = self_struct_id(ctx, &segs);
-    let full =
-        self_struct.map_or_else(|| ctx.canon_type(&segs), |id| Some(ctx.struct_def(id).name));
+    let full = self_struct.map_or_else(|| ctx.canon_type(&segs), |id| Some(ctx.struct_name(id)));
     let Some(full) = full else {
         for (_, e) in fields {
             lower_expected(ctx, e, HirTy::Unknown);
@@ -365,8 +364,8 @@ pub(crate) fn lower_struct_init(
         // otherwise infer the type arguments from the field values.
         match &hint {
             Some(HirTy::Struct(h))
-                if enum_base_name(&ctx.struct_def(*h).name) == full
-                    && !ctx.struct_def(*h).generic_args.is_empty() =>
+                if enum_base_name(&ctx.struct_name(*h)) == full
+                    && !ctx.struct_args(*h).is_empty() =>
             {
                 *h
             }

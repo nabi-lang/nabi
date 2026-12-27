@@ -220,7 +220,7 @@ pub(crate) fn lower_fstring_expr(
 /// piece by piece (`lower_fstring_args`), not made into a `str` here.
 fn wants_arguments(ctx: &LowerCtx<'_>) -> bool {
     matches!(ctx.current_expected(), Some(HirTy::Struct(id))
-        if ctx.struct_def(*id).name == "core::fmt::Arguments")
+        if ctx.struct_name(*id) == "core::fmt::Arguments")
 }
 
 /// `f"a {x} b {y:>4}"` in an `Arguments` slot:

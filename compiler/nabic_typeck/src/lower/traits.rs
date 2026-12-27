@@ -136,8 +136,8 @@ impl<'a> LowerCtx<'a> {
             return true;
         }
         let base = match ty {
-            HirTy::Struct(id) => Some(self.struct_def(*id).name),
-            HirTy::Enum(id) => Some(self.enum_def(*id).name),
+            HirTy::Struct(id) => Some(self.struct_name(*id)),
+            HirTy::Enum(id) => Some(self.enum_name(*id)),
             _ => None,
         };
         if let Some(b) = base {
@@ -621,20 +621,11 @@ impl<'a> LowerCtx<'a> {
         subst: &TySubst,
         want: Option<&TraitRef>,
     ) -> TraitRef {
-        let names: nabic_core::HashSet<String> = gi
-            .generics
-            .params
-            .iter()
-            .map(|gp| match gp {
-                nabic_ast::GenericParam::Type { name, .. }
-                | nabic_ast::GenericParam::Const { name, .. } => name.clone(),
-            })
-            .collect();
         let mut subst = subst.clone();
         for (a, t) in gi.trait_args.iter().zip(want.map_or(&[][..], |w| &w.args)) {
             let t = infer::resolve(self, t);
             if !infer::has_var(self, &t) {
-                unify_param_ty_with(a, &t, &names, &mut subst, self);
+                unify_param_ty_with(a, &t, &gi.header().params, &mut subst, self);
             }
         }
         for gp in &gi.generics.params {
@@ -648,7 +639,8 @@ impl<'a> LowerCtx<'a> {
             }
         }
         let open = |t: &Ty| {
-            names
+            gi.header()
+                .params
                 .iter()
                 .any(|n| !subst.contains_key(n) && crate::lower::expr::ast_ty_mentions(t, n))
         };
@@ -704,25 +696,26 @@ impl<'a> LowerCtx<'a> {
         ))
     }
 
-    /// Whether `t`, written in this context's module, is a generic type
+    /// Whether `t`, written in `module`, is a generic type
     /// other than `ty`'s (`Rev<I>` against `List<i32>`, `T<N>` against
     /// `GcBuf<f64>`): binding its parameters from `ty`'s arguments would
     /// instantiate a bogus type.
-    pub(crate) fn other_template(&self, t: &Ty, ty: &HirTy) -> bool {
+    pub(crate) fn other_template(&self, t: &Ty, module: &str, ty: &HirTy) -> bool {
         let AstTyKind::Path(p) = &t.kind else {
             return false;
-        };
-        let name = match ty {
-            HirTy::Struct(id) => self.struct_def(*id).name,
-            HirTy::Enum(id) => self.enum_def(*id).name,
-            HirTy::GcBuf(_) => resolve::GC_BUF.to_owned(),
-            _ => return false,
         };
         if p.segments.last().is_none_or(|s| s.generics.is_empty()) {
             return false;
         }
+        let name = match ty {
+            HirTy::Struct(id) => self.struct_name(*id),
+            HirTy::Enum(id) => self.enum_name(*id),
+            HirTy::GcBuf(_) => resolve::GC_BUF.to_owned(),
+            _ => return false,
+        };
         let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
-        self.canon_type(&segs).as_deref() != Some(enum_base_name(&name))
+        let key = self.env.names.canon(&segs, module, &[], self.here());
+        key.as_deref() != Some(enum_base_name(&name))
     }
 
     /// The impl's type-parameter bindings when generic impl `gi` covers
@@ -750,23 +743,13 @@ impl<'a> LowerCtx<'a> {
         if depth > 8 || matches!(ty, HirTy::Unknown) {
             return Err(None);
         }
-        let params: nabic_core::HashSet<String> = gi
-            .generics
-            .params
-            .iter()
-            .map(|gp| match gp {
-                nabic_ast::GenericParam::Type { name, .. }
-                | nabic_ast::GenericParam::Const { name, .. } => name.clone(),
-            })
-            .collect();
+        if self.other_template(&gi.self_ty, &gi.module, ty) {
+            return Err(None);
+        }
+        let header = gi.header();
         let mut subst = HashMap::default();
-        unify_param_ty_with(&gi.self_ty, ty, &params, &mut subst, self);
-        // Parameters only the trait arguments name are left to the call.
-        let shown = collect::impl_def_display(&gi.self_ty);
-        let mut in_self = shown
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|w| params.contains(*w));
-        if in_self.any(|p| !subst.contains_key(p)) {
+        unify_param_ty_with(&gi.self_ty, ty, &header.params, &mut subst, self);
+        if header.in_self.iter().any(|p| !subst.contains_key(p)) {
             return Err(None);
         }
         // `impl<T, const N: usize> Tr for [T; N]`: `N` takes its type.
@@ -789,9 +772,6 @@ impl<'a> LowerCtx<'a> {
         let mut rcx = LowerCtx::new(self.env, &subst, None, self.here());
         rcx.current_module.clone_from(&gi.module);
         rcx.set_bounds(&gi.generics, &gi.where_clause);
-        if rcx.other_template(&gi.self_ty, ty) {
-            return Err(None);
-        }
         let target = rcx.resolve_ast_ty(&gi.self_ty);
         // `impl<const N: usize> Tr for fn(L<N>) -> f64` takes a `fn` value
         // whatever bounds its type carries (`+ Send + Sync`).

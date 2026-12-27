@@ -102,8 +102,8 @@ fn generic_base(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<String> {
 /// on it.
 fn is_std(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
     match ty {
-        HirTy::Struct(id) => nabic_core::in_toolchain(&ctx.struct_def(*id).name),
-        HirTy::Enum(id) => nabic_core::in_toolchain(&ctx.enum_def(*id).name),
+        HirTy::Struct(id) => nabic_core::in_toolchain(&ctx.struct_name(*id)),
+        HirTy::Enum(id) => nabic_core::in_toolchain(&ctx.enum_name(*id)),
         HirTy::Prim(_) | HirTy::GcBuf(_) | HirTy::Array(..) => true,
         _ => false,
     }
