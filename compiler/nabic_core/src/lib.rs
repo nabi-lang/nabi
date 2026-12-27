@@ -376,6 +376,17 @@ fn unverbatim(s: &str) -> Option<String> {
         .then(|| rest.to_owned())
 }
 
+/// This process's id, for a file name of its own; 0 where there are no
+/// processes (`wasm32-wasip1`, where asking panics).
+#[must_use]
+pub fn pid() -> u32 {
+    if cfg!(target_family = "wasm") {
+        0
+    } else {
+        std::process::id()
+    }
+}
+
 /// The running executable, through symlinks ([`real_path`]).
 #[must_use]
 pub fn current_exe() -> Option<PathBuf> {

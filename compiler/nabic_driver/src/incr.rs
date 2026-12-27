@@ -166,7 +166,7 @@ impl Store {
         }
         let tmp = self.path.with_extension(format!(
             "tmp{}.{}",
-            std::process::id(),
+            nabic_core::pid(),
             TMP.fetch_add(1, Ordering::Relaxed)
         ));
         // Streamed: a large entry (the library stage) is not copied again.

@@ -95,7 +95,7 @@ fn writable(dir: &Path) -> bool {
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let probe = dir.join(format!(".probe-{}", std::process::id()));
+    let probe = dir.join(format!(".probe-{}", nabic_core::pid()));
     let ok = std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(&probe);
     ok
@@ -166,7 +166,7 @@ impl FnCache {
         data.extend_from_slice(MAGIC);
         data.extend_from_slice(&nabic_core::hash::fast(bytes).to_le_bytes());
         data.extend_from_slice(bytes);
-        let tmp = dir.join(format!(".{key}.{}", std::process::id()));
+        let tmp = dir.join(format!(".{key}.{}", nabic_core::pid()));
         if std::fs::write(&tmp, &data).is_err() || std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         } else {

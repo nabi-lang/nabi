@@ -152,7 +152,7 @@ fn record(dir: &Path, size: u64, max: u64, low: u64) {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let ledger = dir.join(LEDGER);
-    let tmp = dir.join(format!(".{LEDGER}.{}", std::process::id()));
+    let tmp = dir.join(format!(".{LEDGER}.{}", nabic_core::pid()));
     let text = format!("{size} {next} {now}\n");
     if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, &ledger).is_err() {
         let _ = std::fs::remove_file(&tmp);
