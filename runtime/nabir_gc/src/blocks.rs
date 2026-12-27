@@ -29,6 +29,14 @@ pub fn alloc(size: usize, align: usize, type_id: u32) -> *mut u8 {
         init_header(obj, type_id, size8, 0);
         return obj;
     }
+    miss(tlab, size8, type_id)
+}
+
+/// [`alloc`] of an object that does not fit the TLAB: off the medium
+/// range, or a refill. Apart, so that a TLAB hit saves no registers for
+/// it.
+#[inline(never)]
+fn miss(tlab: [*mut usize; 2], size8: usize, type_id: u32) -> *mut u8 {
     if !CLAIMS.configured.load(Ordering::Acquire) {
         world::lock();
         configure(heap());
@@ -298,6 +306,7 @@ pub(crate) fn take_young() -> usize {
 /// object off it: the next run of its block, else the first of a newly
 /// claimed block. The run's lines become `TAKEN` (`BLACK` while a
 /// concurrent mark runs) and are zeroed.
+#[inline(never)]
 fn refill(slots: [*mut usize; 2], size8: usize, medium: bool) -> *mut u8 {
     let lines = size8.div_ceil(LINE_SIZE);
     // SAFETY: this thread's own slot.

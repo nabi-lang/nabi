@@ -146,6 +146,14 @@ fn block() -> *mut u8 {
     BLOCK.0.get().cast()
 }
 
+/// Addresses of slots `a` and `b` of this thread's block, which is looked
+/// up once: on some targets that is a call.
+fn pair(a: Slot, b: Slot) -> [*mut u8; 2] {
+    let block = block();
+    // SAFETY: the slots lie inside the block.
+    [a, b].map(|s| unsafe { block.add(s.offset(size_of::<usize>() as u32) as usize) })
+}
+
 /// Address of slot `s` of this thread's block.
 fn at(s: Slot) -> *mut u8 {
     // SAFETY: the slot lies inside the block.
@@ -268,10 +276,7 @@ pub fn satb_log() -> [*mut usize; 2] {
 /// `nabi_tls_tlab_limit` (the bump range compiled code allocates from).
 #[allow(clippy::cast_ptr_alignment)] // pointer-aligned slots
 pub fn tlab() -> [*mut usize; 2] {
-    [
-        at(tls_abi::TLAB_CURSOR).cast(),
-        at(tls_abi::TLAB_LIMIT).cast(),
-    ]
+    pair(tls_abi::TLAB_CURSOR, tls_abi::TLAB_LIMIT).map(<*mut u8>::cast)
 }
 
 /// Addresses of this thread's medium cursor and limit (implementation-
@@ -279,10 +284,7 @@ pub fn tlab() -> [*mut usize; 2] {
 /// the TLAB).
 #[allow(clippy::cast_ptr_alignment)] // pointer-aligned slots
 pub fn medium() -> [*mut usize; 2] {
-    [
-        at(tls_abi::MEDIUM_CURSOR).cast(),
-        at(tls_abi::MEDIUM_LIMIT).cast(),
-    ]
+    pair(tls_abi::MEDIUM_CURSOR, tls_abi::MEDIUM_LIMIT).map(<*mut u8>::cast)
 }
 
 /// Address of this thread's `nabi_tls_task_worker`.
