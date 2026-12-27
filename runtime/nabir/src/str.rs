@@ -491,20 +491,28 @@ pub extern "C" fn nabi_char_to_case(c: u32, mode: i32) -> u32 {
     unicode::to_case(c, mode)
 }
 
+/// `s` with the case of its ASCII letters mapped, each on its own.
+fn ascii_case(s: NabiStr, mode: i32) -> NabiStr {
+    let out = build(&[s.bytes()]);
+    // SAFETY: `out` is a fresh GC string of `len` bytes.
+    let b = unsafe { core::slice::from_raw_parts_mut(out.ptr.cast_mut(), out.len) };
+    if mode == unicode::LOWER {
+        b.make_ascii_lowercase();
+    } else {
+        b.make_ascii_uppercase();
+    }
+    out
+}
+
 /// Full case mapping of each char (`unicode::case`), `mode` as
 /// `nabi_char_to_case`; ASCII only when `s` is not UTF-8.
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_str_case(s: NabiStr, mode: i32) -> NabiStr {
+    if s.bytes().is_ascii() {
+        return ascii_case(s, mode);
+    }
     let Ok(text) = core::str::from_utf8(s.bytes()) else {
-        let out = build(&[s.bytes()]);
-        // SAFETY: `out` is a fresh GC string of `len` bytes.
-        let b = unsafe { core::slice::from_raw_parts_mut(out.ptr.cast_mut(), out.len) };
-        if mode == unicode::LOWER {
-            b.make_ascii_lowercase();
-        } else {
-            b.make_ascii_uppercase();
-        }
-        return out;
+        return ascii_case(s, mode);
     };
     // Two passes: measure, then encode.
     let mut len = 0;
