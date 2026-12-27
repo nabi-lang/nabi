@@ -393,6 +393,26 @@ pub(crate) fn lower_transfer(
         let x = lower_expected(ctx, x, t.clone());
         return coerce(ctx, &t, x, &|| format!("the value of `{name}`"));
     }
+    if op == Intrinsic::NumKind {
+        discard_args(ctx, args);
+        // Its bits, 100 more when it is signed, 200 more a float; 0: no
+        // number.
+        let bits = |p: PrimTy| p.bit_width(crate::lower::consteval::pointer_width());
+        let kind = match &t {
+            HirTy::Prim(p) if p.is_signed_int() => 100 + bits(*p),
+            HirTy::Prim(p) if p.is_unsigned_int() => bits(*p),
+            HirTy::Prim(p @ (PrimTy::F32 | PrimTy::F64)) => 200 + bits(*p),
+            _ => 0,
+        };
+        return HirExpr {
+            kind: HirExprKind::Const(ConstVal::UInt {
+                value: kind.into(),
+                ty: PrimTy::U32,
+            }),
+            ty: HirTy::Prim(PrimTy::U32),
+            span,
+        };
+    }
     if matches!(
         op,
         Intrinsic::TransferNeeded | Intrinsic::TransferPlain | Intrinsic::TransferFlat

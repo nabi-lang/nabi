@@ -65,7 +65,62 @@ pub fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     if n.is_empty() {
         return Some(0);
     }
-    two_way(&Fwd(h), &Fwd(n))
+    if n.len() > PAIR {
+        return two_way(&Fwd(h), &Fwd(n));
+    }
+    match by_ends(h, n) {
+        Ok(at) => at,
+        Err(from) => two_way(&Fwd(&h[from..]), &Fwd(n)).map(|i| from + i),
+    }
+}
+
+/// The longest needle [`by_ends`] looks for: a false candidate costs its
+/// length at most.
+const PAIR: usize = 64;
+
+/// [`find`] of an `n` of 2 to `PAIR` bytes by its first and last byte,
+/// 16 places a step (plain loops, which the compiler turns into vector
+/// code). `Err(i)`: too many places had both bytes and were no match;
+/// none starts before `i`.
+#[allow(clippy::many_single_char_names)] // the algorithm's names
+fn by_ends(h: &[u8], n: &[u8]) -> Result<Option<usize>, usize> {
+    const STEP: usize = 16;
+    let last = n.len() - 1;
+    let (a, z) = (n[0], n[last]);
+    let Some(places) = h.len().checked_sub(last) else {
+        return Ok(None);
+    };
+    let mut misses = 0;
+    let mut i = 0;
+    while i < places {
+        let (from, to) = (&h[i..], &h[i + last..places + last]);
+        if let (Some(x), Some(y)) = (from.first_chunk::<STEP>(), to.first_chunk::<STEP>()) {
+            let mut hits = [0u8; STEP];
+            let mut any = 0;
+            for k in 0..STEP {
+                hits[k] = u8::from(x[k] == a) & u8::from(y[k] == z);
+                any |= hits[k];
+            }
+            if any == 0 {
+                i += STEP;
+                continue;
+            }
+        }
+        for k in i..places.min(i + STEP) {
+            if h[k] == a && h[k + last] == z {
+                if h[k..=k + last] == *n {
+                    return Ok(Some(k));
+                }
+                misses += 1;
+            }
+        }
+        i += STEP;
+        // Linear all the same: what the misses cost stays in proportion.
+        if misses > 16 + i / 16 && i < places {
+            return Err(i);
+        }
+    }
+    Ok(None)
 }
 
 /// Byte offset of the last `n` in `h`.
@@ -297,15 +352,20 @@ pub fn replace(h: &[u8], f: &[u8], t: &[u8], mut put: impl FnMut(&[u8])) {
         }
         return;
     }
-    let (mut i, mut run) = (0, 0);
-    while i + f.len() <= h.len() {
-        if &h[i..i + f.len()] == f {
-            put(&h[run..i]);
+    let mut run = 0;
+    if let [c] = f {
+        for (i, b) in h.iter().enumerate() {
+            if b == c {
+                put(&h[run..i]);
+                put(t);
+                run = i + 1;
+            }
+        }
+    } else {
+        while let Some(i) = find(&h[run..], f) {
+            put(&h[run..run + i]);
             put(t);
-            i += f.len();
-            run = i;
-        } else {
-            i += 1;
+            run += i + f.len();
         }
     }
     put(&h[run..]);
@@ -327,12 +387,27 @@ pub fn parse_int(s: &[u8], radix: u32, signed: bool, bits: u32) -> Result<u64, i
     if digits.is_empty() {
         return Err(1);
     }
-    if !(2..=36).contains(&radix) || !digits.iter().all(|&c| char::from(c).is_digit(radix)) {
+    // Of 18 decimal digits none passes `u64`: one loop, no check of it.
+    let short = radix == 10 && digits.len() <= 18;
+    let plain = short.then(|| {
+        digits.iter().try_fold(0u64, |m, &c| {
+            let d = c.wrapping_sub(b'0');
+            (d < 10).then_some(m * 10 + u64::from(d))
+        })
+    });
+    if plain == Some(None) {
         return Err(2);
     }
-    let mag = digits.iter().try_fold(0u64, |m, &c| {
-        let d = char::from(c).to_digit(radix).unwrap_or(0);
-        m.checked_mul(radix.into())?.checked_add(d.into())
+    if !short
+        && (!(2..=36).contains(&radix) || !digits.iter().all(|&c| char::from(c).is_digit(radix)))
+    {
+        return Err(2);
+    }
+    let mag = plain.unwrap_or_else(|| {
+        digits.iter().try_fold(0u64, |m, &c| {
+            let d = char::from(c).to_digit(radix).unwrap_or(0);
+            m.checked_mul(radix.into())?.checked_add(d.into())
+        })
     });
     let bits = bits.clamp(1, 64);
     let limit = match (signed, neg) {
@@ -387,4 +462,72 @@ pub fn parse_narrow(t: &str, kind: u32) -> Result<u32, i32> {
 #[inline]
 pub fn utf8_error(b: &[u8]) -> isize {
     core::str::from_utf8(b).map_or_else(|e| e.valid_up_to() as isize, |_| -1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn naive(h: &[u8], n: &[u8]) -> Option<usize> {
+        (0..=h.len().checked_sub(n.len())?).find(|&i| h[i..].starts_with(n))
+    }
+
+    /// Every search agrees with the plain one, on texts of few letters,
+    /// where nearly every place is a candidate.
+    #[test]
+    fn find_and_replace_are_the_plain_search() {
+        let mut s = 1u64;
+        let mut next = |n: usize| {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (s >> 33) as usize % n
+        };
+        for round in 0..20_000 {
+            let letters = 1 + round % 4;
+            let h: Vec<u8> = (0..next(120)).map(|_| b'a' + next(letters) as u8).collect();
+            let n: Vec<u8> = if round % 3 == 0 && !h.is_empty() {
+                let a = next(h.len());
+                h[a..(a + 1 + next(80)).min(h.len())].to_vec()
+            } else {
+                (0..=next(9)).map(|_| b'a' + next(letters) as u8).collect()
+            };
+            assert_eq!(find(&h, &n), naive(&h, &n), "{h:?} {n:?}");
+            let (mut got, mut want) = (Vec::new(), Vec::new());
+            replace(&h, &n, b"-+", |b| got.extend_from_slice(b));
+            let mut at = 0;
+            while let Some(i) = naive(&h[at..], &n) {
+                want.extend_from_slice(&h[at..at + i]);
+                want.extend_from_slice(b"-+");
+                at += i + n.len();
+            }
+            want.extend_from_slice(&h[at..]);
+            assert_eq!(got, want, "{h:?} {n:?}");
+        }
+        // Candidates everywhere, a match nowhere, then at the end.
+        let mut h = vec![b'a'; 5000];
+        assert_eq!(find(&h, b"aabaa"), None);
+        h.extend(b"aabaa");
+        assert_eq!(find(&h, b"aabaa"), Some(5000));
+    }
+
+    #[test]
+    fn decimal_digits_past_and_below_the_short_loop() {
+        let p = |s: &str| parse_int(s.as_bytes(), 10, true, 64);
+        assert_eq!(p("999999999999999999"), Ok(999_999_999_999_999_999));
+        assert_eq!(
+            p("-999999999999999999").map(|v| v as i64),
+            Ok(-999_999_999_999_999_999)
+        );
+        assert_eq!(p("9223372036854775807"), Ok(i64::MAX as u64));
+        assert_eq!(p("9223372036854775808"), Err(3));
+        assert_eq!(p("000000000000000000000000000012"), Ok(12));
+        assert_eq!(
+            (p(""), p("-"), p("1x"), p("+-1"), p("1:")),
+            (Err(1), Err(1), Err(2), Err(2), Err(2))
+        );
+        assert_eq!(parse_int(b"256", 10, false, 8), Err(3));
+        assert_eq!(parse_int(b"-1", 10, false, 8), Err(3));
+        assert_eq!(parse_int(b"99999999999999999999x", 10, true, 64), Err(2));
+    }
 }

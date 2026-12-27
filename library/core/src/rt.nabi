@@ -296,6 +296,15 @@ extern "nabi" {
     fn nabi_buf_utf8_error_parked(buf: GcBuf<u8>, off: usize, len: usize) -> isize;
     fn nabi_buf_copy_parked(dst: GcBuf<u8>, doff: usize, src: GcBuf<u8>, soff: usize, len: usize);
     fn nabi_buf_put_str_parked(buf: GcBuf<u8>, off: usize, s: str);
+    // `b[at..at + n]` ascending; a long one parked.
+    fn nabi_sort_i8(b: GcBuf<i8>, at: usize, n: usize);
+    fn nabi_sort_i16(b: GcBuf<i16>, at: usize, n: usize);
+    fn nabi_sort_i32(b: GcBuf<i32>, at: usize, n: usize);
+    fn nabi_sort_i64(b: GcBuf<i64>, at: usize, n: usize);
+    fn nabi_sort_u8(b: GcBuf<u8>, at: usize, n: usize);
+    fn nabi_sort_u16(b: GcBuf<u16>, at: usize, n: usize);
+    fn nabi_sort_u32(b: GcBuf<u32>, at: usize, n: usize);
+    fn nabi_sort_u64(b: GcBuf<u64>, at: usize, n: usize);
 }
 
 // Neither allocates nor blocks: a call is no safepoint. The

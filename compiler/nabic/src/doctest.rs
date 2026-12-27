@@ -568,6 +568,14 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
         }
         write_file(&main, &root);
         let mut session = session(a, &pkg);
+        // With the library's own builds: `dir` is emptied by each build.
+        session.set_incremental(incremental_dir(
+            a,
+            &Package {
+                name: pkg.name.clone(),
+                ..lib.clone()
+            },
+        ));
         session.set_test(true);
         session.set_keep_ast(true);
         let result = session.compile_file(&pkg.root);

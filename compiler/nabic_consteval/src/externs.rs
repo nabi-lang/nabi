@@ -68,6 +68,14 @@ pub(crate) const EVALUABLE: &[&str] = &[
     "nabi_buf_utf8_error",
     "nabi_buf_utf8_error_parked",
     "nabi_buf_slice_str",
+    "nabi_sort_i8",
+    "nabi_sort_i16",
+    "nabi_sort_i32",
+    "nabi_sort_i64",
+    "nabi_sort_u8",
+    "nabi_sort_u16",
+    "nabi_sort_u32",
+    "nabi_sort_u64",
     "nabi_char_props",
     "nabi_char_to_case",
     "nabi_char_width",
@@ -471,6 +479,14 @@ pub(crate) fn run_extern(name: &str, args: &[Value]) -> Result<Value, Ext> {
         ("nabi_buf_utf8_error" | "nabi_buf_utf8_error_parked", [buf, off, len]) => {
             let b = bytes_of(buf, usize_of(off)?, usize_of(len)?)?;
             Value::Int(str_ops::utf8_error(&b) as i128, PrimTy::Isize)
+        }
+        (sort, [buf, at, n]) if sort.starts_with("nabi_sort_") => {
+            let (at, n) = (usize_of(at)?, usize_of(n)?);
+            let mut items = buf_of(buf)?.borrow_mut();
+            let part = items.get_mut(at..at + n).ok_or(Ext::No)?;
+            // Integers alone: an equal pair is one value twice.
+            part.sort_by_key(|v| int_of(v).unwrap_or(0));
+            Value::Unit
         }
         ("nabi_buf_slice_str", [buf, len, a, b, ..]) => {
             let bytes = bytes_of(buf, 0, usize_of(len)?)?;

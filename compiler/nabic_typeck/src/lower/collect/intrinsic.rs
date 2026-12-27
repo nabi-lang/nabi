@@ -54,6 +54,8 @@ pub(crate) enum Intrinsic {
     TransferNeeded,
     /// `nabi.transfer_plain`: whether a type holds no GC reference.
     TransferPlain,
+    /// `nabi.num_kind`: which number type a type is.
+    NumKind,
     /// `nabi.transfer_flat`: one listed handle whose elements need no copy.
     TransferFlat,
     /// `nabi.hand_over`: the value itself when `nabi.transfer` would copy
@@ -95,6 +97,7 @@ impl Intrinsic {
             "transfer_visit" => Self::TransferVisit,
             "transfer_needed" => Self::TransferNeeded,
             "transfer_plain" => Self::TransferPlain,
+            "num_kind" => Self::NumKind,
             "transfer_flat" => Self::TransferFlat,
             "hand_over" => Self::HandOver,
             "plugin_get" => Self::PluginGet,

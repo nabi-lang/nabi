@@ -725,7 +725,9 @@ impl<T: Ord> SliceMut<T> {
     /// Ascending, stable.
     #[track_caller]
     pub const fn sort(self) {
-        self.sort_by(|a: T, b: T| a.cmp(b));
+        if !core::collections::list::sort_ints(self.buf, self.start, self.len) {
+            self.sort_by(|a: T, b: T| a.cmp(b));
+        }
     }
 }
 
