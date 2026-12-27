@@ -198,14 +198,10 @@ impl<T> ExactSizeIterator for SliceIter<T> {
 impl Slice<str> {
     /// The items with `sep` between each two: `names[1:].join(", ")`.
     pub const fn join(self, sep: str) -> str {
-        let b = StrBuf::new();
-        for (i, s) in self.iter().enumerate() {
-            if i > 0 {
-                b.push_str(sep);
-            }
-            b.push_str(s);
+        unsafe {
+            let (parts, at, n) = self.raw_parts();
+            nabi_str_join(parts, at, n, sep)
         }
-        b.to_str()
     }
 }
 

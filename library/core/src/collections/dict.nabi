@@ -437,6 +437,34 @@ impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
         default
     }
 
+    /// The entry of `k`, first made with `default` when there is none:
+    /// `d[k, default: v] op= x` looks its key up once.
+    #[internal]
+    pub const fn entry_at(self, k: K, default: V) -> usize {
+        let h = self.hash_of(k);
+        let at = self.find(k, h);
+        if at != ABSENT { return at; }
+        self.insert(k, default);
+        unsafe { self.h[0].n - 1 }
+    }
+
+    /// The entry of `k`; panics as `d[k]` when there is none.
+    #[internal]
+    #[track_caller]
+    pub const fn entry_of(self, k: K) -> usize {
+        let at = self.find(k, self.hash_of(k));
+        if at == ABSENT { return key_missing::<K, V>(k); }
+        at
+    }
+
+    /// The value of the entry `entry_at` gave; the dict is as it was.
+    #[internal]
+    pub const fn value_at(self, at: usize) -> V { unsafe { self.h[0].vals[at] } }
+
+    /// Store the value of the entry `entry_at` gave.
+    #[internal]
+    pub const fn set_value_at(self, at: usize, v: V) { unsafe { self.h[0].vals[at] = v; } }
+
     /// `true` when `k` has an entry.
     pub const fn contains_key(self, k: K) -> bool {
         self.find(k, self.hash_of(k)) != ABSENT

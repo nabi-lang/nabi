@@ -98,7 +98,7 @@ pub extern "C" fn nabi_str_cmp(a: NabiStr, b: NabiStr) -> i32 {
 /// 1 if `a` and `b` hold the same bytes, else 0 (`str`'s `==`).
 #[unsafe(no_mangle)]
 pub extern "C" fn nabi_str_eq(a: NabiStr, b: NabiStr) -> i32 {
-    i32::from(a.bytes() == b.bytes())
+    i32::from(str_ops::same(a.bytes(), b.bytes()))
 }
 
 /// [`nabi_str_cmp`] of two long strings; parked.
@@ -126,6 +126,120 @@ pub extern "C" fn nabi_str_slice(s: NabiStr, start: usize, end: usize, at: NabiS
         crate::fmt::panic_with(&m, Some(at.bytes()));
     }
     sub(&s, &b[start..end])
+}
+
+/// The `n` elements of the `GcBuf<str>` `parts` from `at`, `sep` between
+/// them.
+///
+/// # Safety
+/// `parts` is a live `GcBuf<str>` of at least `at + n` elements.
+#[unsafe(no_mangle)]
+#[allow(clippy::cast_ptr_alignment)] // a buffer's elements are aligned
+pub unsafe extern "C" fn nabi_str_join(
+    parts: *mut u8,
+    at: usize,
+    n: usize,
+    sep: NabiStr,
+) -> NabiStr {
+    // SAFETY: caller contract; elements start after the header.
+    let part = |i: usize| unsafe { *parts.add(HEADER_SIZE).cast::<NabiStr>().add(at + i) };
+    let len = (0..n).fold(sep.len.saturating_mul(n.saturating_sub(1)), |sum, i| {
+        sum.saturating_add(part(i).len)
+    });
+    let out = alloc_str(len);
+    let mut end = 0;
+    let mut put = |s: &[u8]| {
+        // SAFETY: `len` is the sum of every piece; `out` is fresh. A
+        // short piece is copied without a call, by two pieces that may
+        // overlap.
+        unsafe {
+            let (from, to, n) = (s.as_ptr(), out.add(end), s.len());
+            match n {
+                0 => {}
+                1 => *to = *from,
+                2..4 => {
+                    to.cast::<[u8; 2]>().write(from.cast::<[u8; 2]>().read());
+                    *to.add(n - 1) = *from.add(n - 1);
+                }
+                4..8 => {
+                    to.cast::<[u8; 4]>().write(from.cast::<[u8; 4]>().read());
+                    let last = from.add(n - 4).cast::<[u8; 4]>().read();
+                    to.add(n - 4).cast::<[u8; 4]>().write(last);
+                }
+                8..=16 => {
+                    to.cast::<[u8; 8]>().write(from.cast::<[u8; 8]>().read());
+                    let last = from.add(n - 8).cast::<[u8; 8]>().read();
+                    to.add(n - 8).cast::<[u8; 8]>().write(last);
+                }
+                _ => ptr::copy_nonoverlapping(from, to, n),
+            }
+        }
+        end += s.len();
+    };
+    // The allocation may have collected: each element is read after it.
+    for i in 0..n {
+        if i > 0 {
+            put(sep.bytes());
+        }
+        put(part(i).bytes());
+    }
+    NabiStr { ptr: out, len }
+}
+
+/// The `n` bytes of `src` from `at` in hex at byte `off` of `buf`;
+/// `gap` is added past the digit 9.
+///
+/// # Safety
+/// `src` holds `at + n` bytes and `buf` `off + 2 * n`, apart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nabi_buf_put_hex(
+    buf: *mut u8,
+    off: usize,
+    src: *const u8,
+    at: usize,
+    n: usize,
+    gap: u32,
+) {
+    // SAFETY: caller contract.
+    let (out, src) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(buf.add(HEADER_SIZE + off), 2 * n),
+            core::slice::from_raw_parts(src.add(HEADER_SIZE + at), n),
+        )
+    };
+    let gap = gap as u8;
+    let digit = |d: u8| b'0' + d + if d > 9 { gap } else { 0 };
+    for (o, &x) in out.as_chunks_mut::<2>().0.iter_mut().zip(src) {
+        *o = [digit(x >> 4), digit(x & 15)];
+    }
+}
+
+/// `s[start:end]`, unchecked.
+///
+/// # Safety
+/// `start <= end <= s.len`, both on character boundaries.
+#[unsafe(no_mangle)]
+pub const unsafe extern "C" fn nabi_str_sub(s: NabiStr, start: usize, end: usize) -> NabiStr {
+    NabiStr {
+        // SAFETY: caller contract.
+        ptr: unsafe { s.ptr.add(start) },
+        len: end - start,
+    }
+}
+
+/// `len` bytes of the `GcBuf<u8>` `buf` from `off`, as a `str` sharing
+/// them.
+///
+/// # Safety
+/// The bytes are UTF-8, nothing writes `buf` any more, and it holds a
+/// byte after them ([`nabi_str_cstr`] reads it).
+#[unsafe(no_mangle)]
+pub const unsafe extern "C" fn nabi_str_over_buf(buf: *mut u8, off: usize, len: usize) -> NabiStr {
+    NabiStr {
+        // SAFETY: caller contract.
+        ptr: unsafe { buf.add(HEADER_SIZE + off) },
+        len,
+    }
 }
 
 /// `part`, a subslice of `s.bytes()`, as a `str` sharing `s`'s bytes.

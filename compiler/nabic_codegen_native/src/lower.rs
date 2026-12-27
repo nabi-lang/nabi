@@ -258,7 +258,8 @@ pub struct FnLower<'c, 'a> {
 
 /// The integer locals of `f` assigned once (no block parameter, no
 /// address taken) by `x & c` or unsigned `x % c` of a constant `c`: the
-/// most each holds. A shift by one below its width needs no check.
+/// most each holds; or by a cast or a constant multiple of such a one. A
+/// shift by one below its width needs no check.
 fn masks(f: &MirFunction) -> HashMap<LocalId, i128> {
     let addressed = nabic_mir::addressed(f);
     let mut defs: HashMap<LocalId, Option<i128>> = HashMap::default();
@@ -279,17 +280,49 @@ fn masks(f: &MirFunction) -> HashMap<LocalId, i128> {
         } if p.is_unsigned_int() => const_int(rhs).filter(|c| *c > 0).map(|c| c - 1),
         _ => None,
     };
+    // `(target, source, factor)`: `target` is `source` times `factor`.
+    let int = |t: &MirTy| matches!(t, MirTy::Prim(p) if p.is_signed_int() || p.is_unsigned_int());
+    let multiple = |rv: &RValue| match rv {
+        RValue::Use(Operand::Copy(s)) => Some((*s, 1)),
+        RValue::Cast {
+            source: Operand::Copy(s),
+            from_ty,
+            to_ty,
+        } if int(from_ty) && int(to_ty) => Some((*s, 1)),
+        RValue::BinOp {
+            op,
+            op_ty,
+            lhs: Operand::Copy(s),
+            rhs,
+        } if int(op_ty) => match (op, const_int(rhs)?) {
+            (PrimOp::Mul | PrimOp::WrappingMul, k @ 1..=127) => Some((*s, k)),
+            (PrimOp::Shl, k @ 0..=6) => Some((*s, 1 << k)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut derived = Vec::new();
+    let mut single: HashMap<LocalId, bool> = HashMap::default();
     for b in &f.blocks {
         for p in &b.params {
+            single.insert(*p, false);
             defs.insert(*p, None);
         }
         for s in &b.stmts {
             match s {
                 Statement::Assign { target, rvalue } => {
                     let v = bound(rvalue);
+                    if let Some((source, k)) = multiple(rvalue) {
+                        derived.push((*target, source, k));
+                    }
+                    single
+                        .entry(*target)
+                        .and_modify(|x| *x = false)
+                        .or_insert(true);
                     defs.entry(*target).and_modify(|d| *d = None).or_insert(v);
                 }
                 Statement::ArrayWrite { array: l, .. } | Statement::StorageDead(l) => {
+                    single.insert(*l, false);
                     defs.insert(*l, None);
                 }
                 _ => {}
@@ -297,12 +330,27 @@ fn masks(f: &MirFunction) -> HashMap<LocalId, i128> {
         }
     }
     for p in &f.params {
+        single.insert(*p, false);
         defs.insert(*p, None);
     }
-    defs.into_iter()
+    let mut out: HashMap<LocalId, i128> = defs
+        .into_iter()
         .filter(|(l, _)| !addressed.contains(l))
         .filter_map(|(l, v)| Some((l, v?)))
-        .collect()
+        .collect();
+    // Up to 127 a value is the same in every integer type.
+    derived.retain(|(l, ..)| single.get(l) == Some(&true) && !addressed.contains(l));
+    loop {
+        let known = out.len();
+        for (l, s, k) in &derived {
+            if let Some(c) = out.get(s).map(|c| c * k).filter(|c| *c <= 127) {
+                out.entry(*l).or_insert(c);
+            }
+        }
+        if out.len() == known {
+            return out;
+        }
+    }
 }
 
 /// Where a read-only array local's elements are.

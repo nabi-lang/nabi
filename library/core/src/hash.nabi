@@ -510,12 +510,14 @@ const fn le_word8(buf: GcBuf<u8>, at: usize) -> u64 {
 /// The 4 bytes of `buf` from `at`, little-endian.
 #[inline(always)]
 const fn le_word4(buf: GcBuf<u8>, at: usize) -> u64 {
-    unsafe {
-        (buf[at] as u64)
-            | ((buf[at.wrapping_add(1)] as u64) << 8u64)
-            | ((buf[at.wrapping_add(2)] as u64) << 16u64)
-            | ((buf[at.wrapping_add(3)] as u64) << 24u64)
-    }
+    // As `u32`: four bytes that fill the integer are one load.
+    let w = unsafe {
+        (buf[at] as u32)
+            | ((buf[at.wrapping_add(1)] as u32) << 8u32)
+            | ((buf[at.wrapping_add(2)] as u32) << 16u32)
+            | ((buf[at.wrapping_add(3)] as u32) << 24u32)
+    };
+    w as u64
 }
 
 /// The `n` (1 to 7) bytes of `buf` from `at`, little-endian, the rest

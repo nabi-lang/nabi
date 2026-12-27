@@ -1,0 +1,56 @@
+// expect-exit: 0
+//
+// `d[k, default: v] op= x` on numbers looks the key up once: the same
+// result across growth, removal, every kind of value, and at compile
+// time; the default is evaluated also for a present key.
+// expect-stdout:
+// 1000 3000 1000
+// {"a": 7, "b": -1}
+// {1: 2.5}
+// {"x": 100000000000000000000}
+// xx {1: 12}
+// 3
+// {"l": [1, 2], "m": [3]}
+struct Bag { d: Dict<i32, i32>; }
+const fn count() -> i64 {
+    let d: Dict<i64, i64> = Dict::new();
+    for i in 0..9i64 { d[i % 3, default: 0] += 1; }
+    d[1]
+}
+const THREE: i64 = count();
+
+fn seen() -> i32 {
+    print("x");
+    10
+}
+
+fn main() {
+    let d: Dict<i64, i64> = Dict::new();
+    for i in 0..3000i64 {
+        d[i % 1000, default: 0] += 1;
+        if i == 1500 { for j in 0..400i64 { d.remove(j); } for j in 0..400i64 { d[j, default: 0] += if j < 0 { 0 } else { 2 }; } }
+    }
+    let all: i64 = 0;
+    let low: i64 = 0;
+    for (k, v) in d { all += v; if v == 3 { low += 1; } }
+    println(f"{d.len()} {all} {low}");
+    let e: Dict<str, i8> = Dict::new();
+    let n = 7i8;
+    e["a", default: 0] += n;
+    e["b", default: 9] -= 10;
+    println(f"{e:?}");
+    let f: Dict<i32, f64> = Dict::new();
+    f[1, default: 5.0] /= 2.0;
+    println(f"{f:?}");
+    let g: Dict<str, int> = Dict::new();
+    g["x", default: 10000000000] *= 10000000000;
+    println(f"{g:?}");
+    let b = Bag { d: Dict::new() };
+    b.d[1, default: seen()] += 1;
+    b.d[1, default: seen()] += 1;
+    println(f" {b.d:?}");
+    println(THREE);
+    let l: Dict<str, List<i32>> = Dict::new();
+    for (k, x) in [("l", 1), ("l", 2), ("m", 3)] { l[k, default: []] += [x]; }
+    println(f"{l:?}");
+}

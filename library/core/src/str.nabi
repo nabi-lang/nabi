@@ -28,6 +28,13 @@ impl str {
         unsafe { nabi_str_from_buf(buf, at, n) }
     }
 
+    /// Where `bytes` stops being UTF-8, or -1.
+    #[internal]
+    pub const fn from_utf8_check(bytes: List<u8>) -> isize {
+        let (buf, at, n) = unsafe { bytes.byte_slice().raw_parts() };
+        utf8_error(buf, at, n)
+    }
+
     /// `bytes` as a `str` with each ill-formed run replaced by U+FFFD,
     /// one per maximal subpart (Unicode 3.9 "U+FFFD Substitution of
     /// Maximal Subparts", as WHATWG UTF-8 decode does).
@@ -550,9 +557,11 @@ impl Iterator for Split {
             return self.rest;
         }
         let i = at as usize;
-        let piece = self.rest[:i];
-        self.rest = self.rest[i + self.sep.len():];
-        piece
+        unsafe {
+            let piece = nabi_str_sub(self.rest, 0, i);
+            self.rest = nabi_str_sub(self.rest, i + self.sep.len(), self.rest.len());
+            piece
+        }
     }
 }
 
@@ -698,8 +707,10 @@ impl Iterator for Lines {
             self.rest = "";
         } else {
             let i = at as usize;
-            line = self.rest[:i];
-            self.rest = self.rest[i + 1:];
+            unsafe {
+                line = nabi_str_sub(self.rest, 0, i);
+                self.rest = nabi_str_sub(self.rest, i + 1, self.rest.len());
+            }
         }
         if line.ends_with("\r") { return line[:line.len() - 1]; }
         line
@@ -816,7 +827,7 @@ impl SplitWhitespace {
             pos += 1usize;
         }
         self.pos = pos;
-        s[start:pos]
+        unsafe { nabi_str_sub(s, start, pos) }
     }
 }
 
@@ -848,7 +859,7 @@ impl Iterator for SplitWhitespace {
             pos += 1usize;
         }
         self.pos = pos;
-        s[start:pos]
+        unsafe { nabi_str_sub(s, start, pos) }
     }
 }
 

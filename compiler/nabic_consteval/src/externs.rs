@@ -42,6 +42,8 @@ pub(crate) const EVALUABLE: &[&str] = &[
     "nabi_str_rfind_parked",
     "nabi_str_concat",
     "nabi_str_slice",
+    "nabi_str_sub",
+    "nabi_str_join",
     "nabi_str_replace",
     "nabi_str_from_char",
     "nabi_str_from_buf",
@@ -366,6 +368,18 @@ pub(crate) fn run_extern(name: &str, args: &[Value]) -> Result<Value, Ext> {
         ("nabi_str_slice", [s, a, b, ..]) => {
             let (s, a, b) = (str_of(s)?, usize_of(a)?, usize_of(b)?);
             str_ops::slice_check(s.as_bytes(), a, b).map_err(|m| Ext::Panic(m.to_string()))?;
+            Value::Str(s.get(a..b).ok_or(Ext::No)?.into())
+        }
+        ("nabi_str_join", [parts, at, n, sep]) => {
+            let (at, n, sep) = (usize_of(at)?, usize_of(n)?, str_of(sep)?);
+            let parts = buf_of(parts)?.borrow();
+            let parts: Vec<&str> = (parts.iter().skip(at).take(n))
+                .map(str_of)
+                .collect::<Result<_, Ext>>()?;
+            Value::Str(parts.join(&*sep).into())
+        }
+        ("nabi_str_sub", [s, a, b]) => {
+            let (s, a, b) = (str_of(s)?, usize_of(a)?, usize_of(b)?);
             Value::Str(s.get(a..b).ok_or(Ext::No)?.into())
         }
         ("nabi_str_replace", [s, from, to]) => {

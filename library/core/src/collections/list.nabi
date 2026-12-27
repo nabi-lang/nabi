@@ -29,14 +29,7 @@ const VIEWED: usize = !(usize::MAX >> 1);
 impl List<str> {
     /// The items with `sep` between each two: `["a", "b"].join(", ")`.
     pub const fn join(self, sep: str) -> str {
-        let b = StrBuf::new();
-        for (i, s) in self.iter().enumerate() {
-            if i > 0 {
-                b.push_str(sep);
-            }
-            b.push_str(s);
-        }
-        b.to_str()
+        unsafe { nabi_str_join(self.h[0].buf, 0, self.len(), sep) }
     }
 }
 
