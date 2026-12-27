@@ -109,7 +109,7 @@ pub(crate) fn prepass_parse(
     let mut seen = nabic_core::HashSet::default();
     let mut level = roots;
     while !level.is_empty() {
-        let jobs: Vec<(PathBuf, Option<PathBuf>, String, u32)> = level
+        let jobs: Vec<(PathBuf, Option<PathBuf>, String, u32)> = std::mem::take(&mut level)
             .into_iter()
             .filter(|(path, ..)| seen.insert(path.clone()))
             .filter_map(|(path, source, sub_dir)| {
@@ -123,7 +123,6 @@ pub(crate) fn prepass_parse(
             let (path, _, source, id) = &jobs[i];
             prepass_file(path, source, *id, store.zip(ids.as_ref()))
         });
-        level = Vec::new();
         for ((path, sub_dir, _, id), file) in jobs.into_iter().zip(parsed) {
             mod_files(&file.sum.skeleton, sub_dir.as_deref(), &mut level);
             files.insert(path, (id, file));

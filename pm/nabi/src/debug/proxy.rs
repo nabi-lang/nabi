@@ -162,7 +162,7 @@ pub(crate) fn serve(backend: &Backend) -> i32 {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || from_adapter(&shared, &mut BufReader::new(from)))
     };
-    let mut input = BufReader::new(std::io::stdin());
+    let mut input = std::io::stdin().lock();
     while let Some(msg) = read_message(&mut input) {
         from_client(&shared, backend, msg);
     }

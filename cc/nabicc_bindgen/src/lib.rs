@@ -1354,7 +1354,7 @@ impl Gen<'_> {
                          out: &mut Vec<Field>| {
             if let Some((start, end, members)) = run.take() {
                 let off = start / 8;
-                let size = end_byte.unwrap_or_else(|| (end + 7) / 8) - off;
+                let size = end_byte.unwrap_or((end + 7) / 8) - off;
                 out.push(Field {
                     name: format!("_bitfield{runs}"),
                     ty: format!("[u8; {size}]"),
