@@ -995,7 +995,7 @@ fn release_link_args(t: &TargetSpec, opts: &BuildOptions) -> Vec<&'static str> {
             ObjectFormat::MachO => a.extend(["-x", "-no_exported_symbols"]),
             ObjectFormat::Elf => a.push("--strip-all"),
             ObjectFormat::Wasm => a.push("--strip-debug"),
-            _ => {}
+            ObjectFormat::Coff => {}
         }
     }
     a
@@ -1010,7 +1010,7 @@ fn cc_profile_args(t: &TargetSpec, opts: &BuildOptions) -> &'static [&'static st
         ObjectFormat::MachO => &["-Wl,-x,-no_exported_symbols"],
         ObjectFormat::Elf => &["-s"],
         ObjectFormat::Wasm => &["-Wl,--strip-debug"],
-        _ => &[],
+        ObjectFormat::Coff => &[],
     }
 }
 
