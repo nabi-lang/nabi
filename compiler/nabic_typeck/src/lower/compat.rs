@@ -670,7 +670,7 @@ pub(crate) fn mismatch_help(ctx: &LowerCtx<'_>, slot: &HirTy, v: &HirExpr) {
     };
     // Text where C wants a pointer.
     if let (HirTy::Struct(a), HirTy::Prim(PrimTy::Str)) = (slot, &v.ty) {
-        if pointer(&ctx.struct_def(*a).name) {
+        if pointer(&ctx.struct_name(*a)) {
             let s = src.unwrap_or("s");
             ctx.help_last(Some(format!(
                 "C takes text as a NUL-terminated pointer: pass `CString::new({s})?.as_ptr()` \
@@ -1156,7 +1156,7 @@ pub(crate) fn sum_member_for(ctx: &LowerCtx<'_>, e: &Expr, ty: &HirTy) -> Option
     let fits = |m: &HirTy| match (&e.kind, m) {
         (ExprKind::Tuple(es), HirTy::Tuple(ts)) => es.len() == ts.len() && !es.is_empty(),
         (ExprKind::List(_), HirTy::Struct(id)) => {
-            ctx.struct_def(*id).name.split("__").next() == Some(expr::LIST)
+            ctx.struct_name(*id).split("__").next() == Some(expr::LIST)
         }
         _ => false,
     };
@@ -1173,7 +1173,7 @@ pub(crate) fn sum_member_for(ctx: &LowerCtx<'_>, e: &Expr, ty: &HirTy) -> Option
     };
     let nd = ctx.lang("ndarray_type");
     let builds = |m: &HirTy| match m {
-        HirTy::Struct(id) => !nd.is_empty() && enum_base_name(&ctx.struct_def(*id).name) == nd,
+        HirTy::Struct(id) => !nd.is_empty() && enum_base_name(&ctx.struct_name(*id)) == nd,
         HirTy::Array(_, n) => usize::try_from(*n).is_ok_and(|n| n == items.len()),
         _ => false,
     };

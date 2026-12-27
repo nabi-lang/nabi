@@ -387,6 +387,86 @@ impl FnLower<'_, '_> {
         true
     }
 
+    /// A call of the runtime's `floor`, `min` and the like above `-O0` as
+    /// the CPU's instructions, where it has them: all on arm64, those
+    /// that round as C's on wasm and on x86-64 with SSE4.1, `abs` on every
+    /// x86-64.
+    pub(crate) fn float_op(&mut self, sym: SymId, args: &[Operand], dst: Option<Mem>) -> bool {
+        let name = self.c.obj.syms[sym as usize].name.as_str();
+        let (k, p, name) = match (
+            name.strip_prefix("nabi_f64_"),
+            name.strip_prefix("nabi_f32_"),
+        ) {
+            (Some(n), _) => (K::F64, PrimTy::F64, n),
+            (_, Some(n)) => (K::F32, PrimTy::F32, n),
+            _ => return false,
+        };
+        let arch = self.c.t.arch.as_str();
+        let (arm, wasm) = (arch == "aarch64", arch == "wasm32");
+        // `roundsd` with SSE4.1, which not every x86-64 has.
+        let rounds = arm || wasm || arch == "x86_64" && self.c.obj.sse41;
+        let un = match name {
+            "floor" if rounds => Some(Un::Floor),
+            "ceil" if rounds => Some(Un::Ceil),
+            "trunc" if rounds => Some(Un::Trunc),
+            "round" if arm => Some(Un::Round),
+            "abs" if arm || wasm || arch == "x86_64" => Some(Un::Abs),
+            _ => None,
+        };
+        let bin = match name {
+            "min" if arm => Some(Bin::FMin),
+            "max" if arm => Some(Bin::FMax),
+            "copysign" if arm || wasm => Some(Bin::CopySign),
+            _ => None,
+        };
+        if !self.c.opt || args.len() != if bin.is_some() { 2 } else { 1 } {
+            return false;
+        }
+        if un.is_none() && bin.is_none() {
+            return false;
+        }
+        let Some(dst) = dst else {
+            return true;
+        };
+        let ty = MirTy::Prim(p);
+        let Val::S(mut a, _) = self.val(&args[0], &ty) else {
+            return false;
+        };
+        if let Some(op) = un {
+            self.push(Inst::Un { op, k, dst, a });
+            return true;
+        }
+        let (Some(op), Val::S(mut b, _)) = (bin, self.val(&args[1], &ty)) else {
+            return false;
+        };
+        let signed = false;
+        if op != Bin::CopySign {
+            // The instruction gives a NaN for a signaling one: make each
+            // quiet first, so that it loses to a number too.
+            for v in [&mut a, &mut b] {
+                let q = self.tmp_k(k);
+                self.push(Inst::Bin {
+                    op,
+                    k,
+                    signed,
+                    dst: q,
+                    a: *v,
+                    b: *v,
+                });
+                *v = V::M(q);
+            }
+        }
+        self.push(Inst::Bin {
+            op,
+            k,
+            signed,
+            dst,
+            a,
+            b,
+        });
+        true
+    }
+
     /// A call of the runtime's `nabi_f16_from_f32` / `nabi_f16_to_f32`
     /// as the CPU's conversion: x86-64 with F16C, arm64 (base `fcvt`).
     pub(crate) fn half_conv(&mut self, sym: SymId, args: &[Operand], dst: Option<Mem>) -> bool {

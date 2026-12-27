@@ -54,14 +54,15 @@ fn block_quiet(b: &BasicBlock, leaf: &HashSet<FunctionId>, panics: bool) -> bool
 /// codegen finds quiet, which decides the polls.
 fn leaves(fns: &[MirFunction], panics: bool) -> HashSet<FunctionId> {
     let mut out: HashSet<FunctionId> = HashSet::default();
+    let straight: Vec<&MirFunction> = (fns.iter())
+        .filter(|f| {
+            !f.blocks.is_empty() && f.facts.linkage == Linkage::Defined && back_edges(f).is_empty()
+        })
+        .collect();
     loop {
         let before = out.len();
-        for f in fns {
-            if out.contains(&f.id)
-                || f.blocks.is_empty()
-                || f.facts.linkage != Linkage::Defined
-                || !back_edges(f).is_empty()
-            {
+        for f in &straight {
+            if out.contains(&f.id) {
                 continue;
             }
             if f.blocks.iter().all(|b| {

@@ -223,6 +223,9 @@ impl Em<'_> {
         let bits = k.bits();
         let d = self.dst_r(dst).unwrap_or(R11);
         let clean = match op {
+            Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                unreachable!("a float operation")
+            }
             Un::Neg => {
                 let ra = self.src(a, k, true, R11);
                 self.alu(Alu::Neg, d, ra, 0);

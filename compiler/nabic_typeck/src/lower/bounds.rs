@@ -77,8 +77,8 @@ pub(crate) fn mentions(ctx: &LowerCtx<'_>, t: &HirTy, hit: &dyn Fn(&HirTy) -> bo
     let rec = |t: &HirTy| mentions(ctx, t, hit);
     match t {
         _ if hit(t) => true,
-        HirTy::Struct(id) => ctx.struct_def(*id).generic_args.iter().any(rec),
-        HirTy::Enum(id) => ctx.enum_def(*id).generic_args.iter().any(rec),
+        HirTy::Struct(id) => ctx.struct_args(*id).iter().any(rec),
+        HirTy::Enum(id) => ctx.enum_args(*id).iter().any(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
         HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
         HirTy::Fn(a, r, _) => a.iter().any(rec) || rec(r),

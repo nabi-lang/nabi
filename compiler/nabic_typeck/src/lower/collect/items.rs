@@ -1261,6 +1261,7 @@ pub(crate) fn collect<'a>(
             methods: HashMap::default(),
             consts,
             concrete: None,
+            header: crate::lower::typedefs::LazyHeader::default(),
         });
     }
 

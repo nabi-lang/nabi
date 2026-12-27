@@ -393,6 +393,7 @@ pub(crate) fn generic_trait_impl(
         methods,
         consts: Vec::new(),
         concrete: None,
+        header: crate::lower::typedefs::LazyHeader::default(),
     }
 }
 

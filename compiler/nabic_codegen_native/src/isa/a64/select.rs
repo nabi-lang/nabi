@@ -221,10 +221,17 @@ impl Em<'_> {
                     let va = self.freg(*a, *k, &[]);
                     let vb = if b == a { va } else { self.freg(*b, *k, &[va]) };
                     let vd = self.dst_v(*dst).unwrap_or_else(|| self.pick(&FP_POOL, &[]));
+                    if *op == Bin::CopySign {
+                        self.copysign(*k == K::F64, vd, va, vb);
+                        self.store_fp(vd, *dst, *k);
+                        return;
+                    }
                     let op = match op {
                         Bin::Add => Fp::Fadd,
                         Bin::Sub => Fp::Fsub,
                         Bin::Mul => Fp::Fmul,
+                        Bin::FMin => Fp::Fminnm,
+                        Bin::FMax => Fp::Fmaxnm,
                         _ => Fp::Fdiv,
                     };
                     self.ins(enc::fp(op, *k == K::F64, Vr(vd), Vr(va), Vr(vb)));

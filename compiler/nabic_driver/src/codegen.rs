@@ -59,12 +59,19 @@ pub fn mir<'m>(
     module: &'m CompiledModule,
     opts: &BuildOptions,
 ) -> std::borrow::Cow<'m, nabic_mir::MirModule> {
-    mir_with(module, opts, None)
+    mir_with(module, None, opts, None)
 }
 
-/// `mir`, taking the results of unchanged bodies from `memo`.
+/// Whether `opts` optimizes the MIR before codegen.
+pub fn optimizes(opts: &BuildOptions) -> bool {
+    matches!(opts.opt_level.as_str(), "1" | "2" | "3" | "s" | "z") && opts.repl.is_none()
+}
+
+/// `mir`, taking the results of unchanged bodies from `memo`; `own`: the
+/// functions of `module`, taken out of it.
 pub fn mir_with<'m>(
     module: &'m CompiledModule,
+    own: Option<Vec<nabic_mir::MirFunction>>,
     opts: &BuildOptions,
     memo: Option<&dyn nabic_mir::Memo>,
 ) -> std::borrow::Cow<'m, nabic_mir::MirModule> {
@@ -79,6 +86,9 @@ pub fn mir_with<'m>(
         return std::borrow::Cow::Borrowed(&module.mir);
     }
     let mut m = module.mir.clone();
+    if let Some(fs) = own {
+        m.functions = fs;
+    }
     m.float_reassoc = opts.float_reassoc;
     take_facts(&mut m, &module.facts);
     nabic_diagnostic::time("opt", || nabic_mir::optimize_with(&mut m, opt, memo));

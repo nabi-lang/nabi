@@ -42,6 +42,8 @@ impl Em<'_> {
             (F64, Bin::Sub) => Num::F64Sub,
             (F64, Bin::Mul) => Num::F64Mul,
             (F64, Bin::Div) => Num::F64Div,
+            (F32, Bin::CopySign) => Num::F32Copysign,
+            (F64, Bin::CopySign) => Num::F64Copysign,
             _ => panic!("wasm32: no {op:?} on {k:?}"),
         };
         self.a.num(o);
@@ -73,6 +75,20 @@ impl Em<'_> {
                 self.a
                     .num(if t == F32 { Num::F32Sqrt } else { Num::F64Sqrt });
             }
+            Un::Floor | Un::Ceil | Un::Trunc | Un::Abs => {
+                self.val(a, k);
+                self.a.num(match (op, t == F32) {
+                    (Un::Floor, true) => Num::F32Floor,
+                    (Un::Floor, false) => Num::F64Floor,
+                    (Un::Ceil, true) => Num::F32Ceil,
+                    (Un::Ceil, false) => Num::F64Ceil,
+                    (Un::Trunc, true) => Num::F32Trunc,
+                    (Un::Trunc, false) => Num::F64Trunc,
+                    (_, true) => Num::F32Abs,
+                    (_, false) => Num::F64Abs,
+                });
+            }
+            Un::Round => unreachable!("wasm rounds ties to even"),
             Un::Popcnt => {
                 self.val(a, k);
                 self.a.num(if t == I32 {

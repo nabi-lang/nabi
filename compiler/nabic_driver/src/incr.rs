@@ -27,6 +27,27 @@ pub struct Store {
     index: HashMap<u64, (usize, usize)>,
     /// Entries to write back: read ones (their range) and new ones.
     kept: Mutex<Vec<(u64, Kept)>>,
+    /// Kept in this process, not written (`in_memory`).
+    memory: bool,
+}
+
+/// The stores of a process that compiles the same packages again and
+/// again (the language server), by path.
+static MEMORY: Mutex<Option<HashMap<PathBuf, std::sync::Arc<[u8]>>>> = Mutex::new(None);
+
+/// At most this many stores stay in memory: a few packages' two each.
+const IN_MEMORY: usize = 16;
+
+/// Keep the incremental stores of this process's compiles in memory from
+/// now on: `CompilerConfig::incremental` only names them.
+pub fn in_memory() {
+    memory().get_or_insert_default();
+}
+
+fn memory() -> std::sync::MutexGuard<'static, Option<HashMap<PathBuf, std::sync::Arc<[u8]>>>> {
+    MEMORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 enum Kept {
@@ -43,7 +64,22 @@ impl Store {
             data: std::sync::Arc::from([]),
             index: HashMap::default(),
             kept: Mutex::new(Vec::new()),
+            memory: false,
         }
+    }
+
+    /// `open`, or this process's store of that name (`in_memory`).
+    fn open_kept(path: PathBuf, magic: &str) -> Self {
+        let data = memory().as_ref().map(|m| m.get(&path).cloned());
+        let Some(data) = data else {
+            return Self::open(path, magic);
+        };
+        let mut s = Self::new(path);
+        s.memory = true;
+        if let Some(data) = data {
+            s.fill(data, magic);
+        }
+        s
     }
 
     /// The store at `path` (empty when missing, of another compiler or
@@ -54,25 +90,30 @@ impl Store {
 
     fn read(path: PathBuf, magic: &str) -> Self {
         let mut s = Self::new(path);
+        if let Ok(data) = std::fs::read(&s.path) {
+            s.fill(data.into(), magic);
+        }
+        s
+    }
+
+    /// Take the entries of `data`, a store's file (none when it is of
+    /// another compiler or unreadable).
+    fn fill(&mut self, data: std::sync::Arc<[u8]>, magic: &str) {
         let head = header(magic);
-        let Ok(data) = std::fs::read(&s.path) else {
-            return s;
-        };
         if !data.starts_with(&head) {
-            return s;
+            return;
         }
         let mut d = Dec::new(&data[head.len()..]);
         let mut index = HashMap::default();
         while !d.done() {
             let (Some(k), Some(b)) = (d.u(), d.bytes()) else {
-                return s;
+                return;
             };
             let start = b.as_ptr() as usize - data.as_ptr() as usize;
             index.insert(k, (start, start + b.len()));
         }
-        s.data = data.into();
-        s.index = index;
-        s
+        self.data = data;
+        self.index = index;
     }
 
     /// The value at `k`, read with spans renumbered for this build.
@@ -158,20 +199,8 @@ impl Store {
         let mut last: Vec<&(u64, Kept)> =
             kept.iter().rev().filter(|(k, _)| seen.insert(*k)).collect();
         last.sort_unstable_by_key(|(k, _)| *k);
-        let Some(dir) = self.path.parent() else {
-            return 0;
-        };
-        if std::fs::create_dir_all(dir).is_err() {
-            return 0;
-        }
-        let tmp = self.path.with_extension(format!(
-            "tmp{}.{}",
-            nabic_core::pid(),
-            TMP.fetch_add(1, Ordering::Relaxed)
-        ));
         // Streamed: a large entry (the library stage) is not copied again.
-        let write = || -> std::io::Result<u64> {
-            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        let write = |f: &mut dyn Write| -> std::io::Result<u64> {
             let head = header(magic);
             f.write_all(&head)?;
             let mut n = head.len();
@@ -188,9 +217,36 @@ impl Store {
                     n += b.len();
                 }
             }
+            Ok(n as u64)
+        };
+        if self.memory {
+            let mut out = Vec::new();
+            let n = write(&mut out).unwrap_or(0);
+            if let Some(m) = &mut *memory() {
+                if m.len() >= IN_MEMORY && !m.contains_key(&self.path) {
+                    m.clear();
+                }
+                m.insert(self.path.clone(), out.into());
+            }
+            return n;
+        }
+        let Some(dir) = self.path.parent() else {
+            return 0;
+        };
+        if std::fs::create_dir_all(dir).is_err() {
+            return 0;
+        }
+        let tmp = self.path.with_extension(format!(
+            "tmp{}.{}",
+            nabic_core::pid(),
+            TMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let write = || -> std::io::Result<u64> {
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+            let n = write(&mut f)?;
             f.into_inner()
                 .map_err(std::io::IntoInnerError::into_error)?;
-            Ok(n as u64)
+            Ok(n)
         };
         let Ok(n) = write() else {
             let _ = std::fs::remove_file(&tmp);
@@ -413,8 +469,8 @@ const LIBRARY: &str = "NABICOL";
 impl Incr {
     fn open(dir: &Path) -> Self {
         Self {
-            parse: Store::open(dir.join("parse.nabiast"), PARSE),
-            bodies: Store::open(dir.join("bodies.nabibody"), BODIES),
+            parse: Store::open_kept(dir.join("parse.nabiast"), PARSE),
+            bodies: Store::open_kept(dir.join("bodies.nabibody"), BODIES),
             parsed_reused: AtomicUsize::new(0),
             parsed: AtomicUsize::new(0),
             body_reuse: std::sync::Mutex::new(nabic_hir::BodyReuse::default()),

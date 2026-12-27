@@ -750,7 +750,11 @@ pub(crate) fn compile_unit_in(
         return Err(diags);
     }
     let own = (config.coverage).then(|| root_own(&mut hir, own_files(&root_dir, &roots, files)));
-    let mut mir = nabic_diagnostic::time("mir", || nabic_mir::lower(&hir, &config.target));
+    // An analysis has no use for the MIR: that of an empty module.
+    let empty = config.hir_only.then(HirModule::default);
+    let mut mir = nabic_diagnostic::time("mir", || {
+        nabic_mir::lower(empty.as_ref().unwrap_or(&hir), &config.target)
+    });
     let full = package_hashes(&root_dir, &roots, files, &lib_hashes);
     (mir.link.packages, mir.link.sha256) = split_hashes(full);
     for p in prebuilt {

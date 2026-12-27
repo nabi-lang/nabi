@@ -1,6 +1,10 @@
 //! `nabi`: see the library. Installed as `$NABI_HOME/bin/{nabi,nabic,nabils}`
 //! it is the toolchain proxy.
 
+// The language server compiles in this process.
+#[global_allocator]
+static ALLOC: nabic_core::alloc::Alloc = nabic_core::alloc::Alloc;
+
 fn main() {
     nabi::take_guard();
     let default_hook = std::panic::take_hook();

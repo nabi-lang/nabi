@@ -562,7 +562,7 @@ pub(crate) fn method_call_on(
                 // type argument.
                 lower_args_only(ctx);
                 let pointee = match &recv_h.ty {
-                    HirTy::Struct(sid) => ctx.struct_def(*sid).generic_args.first().cloned(),
+                    HirTy::Struct(sid) => ctx.struct_args(*sid).first().cloned(),
                     _ => None,
                 };
                 let pointee = pointee.unwrap_or_else(|| recv_h.ty.clone());

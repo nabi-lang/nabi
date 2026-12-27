@@ -230,11 +230,11 @@ impl<'h> Walk<'_, 'h> {
         for (_, s) in &self.cur.0 {
             for (g, tied) in &s.tied {
                 let mut probe = St {
-                    gone: BTreeMap::new(),
-                    tied: BTreeMap::new(),
+                    gone: Shared::default(),
+                    tied: Shared::default(),
                     edges: s.edges.clone(),
-                    dup: BTreeSet::new(),
-                    stored: BTreeMap::new(),
+                    dup: Shared::default(),
+                    stored: Shared::default(),
                     folds: false,
                 };
                 for q in tied.keys() {
@@ -556,11 +556,11 @@ impl<'h> Walk<'_, 'h> {
                     continue;
                 }
                 let mut probe = St {
-                    gone: BTreeMap::new(),
-                    tied: BTreeMap::new(),
+                    gone: Shared::default(),
+                    tied: Shared::default(),
                     edges: s.edges.clone(),
-                    dup: BTreeSet::new(),
-                    stored: BTreeMap::new(),
+                    dup: Shared::default(),
+                    stored: Shared::default(),
                     folds: false,
                 };
                 for q in tied.keys() {
@@ -709,11 +709,11 @@ impl<'h> Walk<'_, 'h> {
         let Some(arg) = arg else { return };
         let shared = self.cur.0.iter().any(|(_, s)| {
             let mut probe = St {
-                gone: BTreeMap::new(),
-                tied: BTreeMap::new(),
+                gone: Shared::default(),
+                tied: Shared::default(),
                 edges: s.edges.clone(),
                 dup: s.dup.clone(),
-                stored: BTreeMap::new(),
+                stored: Shared::default(),
                 folds: false,
             };
             for q in qs {

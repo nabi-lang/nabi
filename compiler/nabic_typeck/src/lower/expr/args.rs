@@ -604,8 +604,7 @@ pub(crate) fn plain_param_ty(ty: &Ty) -> HirTy {
 pub(crate) fn dict_value_ty(ctx: &LowerCtx<'_>, ty: &HirTy) -> HirTy {
     match ty {
         HirTy::Struct(id) => ctx
-            .struct_def(*id)
-            .generic_args
+            .struct_args(*id)
             .get(1)
             .cloned()
             .unwrap_or(HirTy::Unknown),
@@ -632,17 +631,17 @@ pub(crate) const SLICE_MUT: &str = "core::collections::slice::SliceMut";
 
 /// `ty` is `Slice<T>`.
 pub(crate) fn is_slice(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
-    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_def(*id).name) == SLICE)
+    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_name(*id)) == SLICE)
 }
 
 /// `ty` is `SliceMut<T>`.
 pub(crate) fn is_slice_mut(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
-    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_def(*id).name) == SLICE_MUT)
+    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_name(*id)) == SLICE_MUT)
 }
 
 /// `ty` is `List<T>`.
 pub(crate) fn is_list(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
-    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_def(*id).name) == LIST)
+    matches!(ty, HirTy::Struct(id) if enum_base_name(&ctx.struct_name(*id)) == LIST)
 }
 
 /// A `List<T>` in a `SliceMut<T>` slot: a writable view of the whole
@@ -656,7 +655,7 @@ pub(crate) fn list_into_view(ctx: &mut LowerCtx<'_>, slot: &HirTy, value: HirExp
     if !(read_only || is_slice_mut(ctx, slot)) || !is_list(ctx, &value.ty) {
         return value;
     }
-    if ctx.struct_def(*want).generic_args != ctx.struct_def(*have).generic_args {
+    if ctx.struct_args(*want) != ctx.struct_args(*have) {
         return value;
     }
     let span = value.span;
@@ -763,7 +762,7 @@ pub(crate) fn spreads_at_run_time(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
     let HirTy::Struct(id) = ty else {
         return false;
     };
-    let name = ctx.struct_def(*id).name;
+    let name = ctx.struct_name(*id);
     matches!(enum_base_name(&name), LIST | SLICE)
 }
 
@@ -811,8 +810,7 @@ pub(crate) enum VarPart<'e> {
 pub(crate) fn variadic_elem(ctx: &LowerCtx<'_>, ty: &HirTy) -> HirTy {
     match ty {
         HirTy::Struct(sid) => ctx
-            .struct_def(*sid)
-            .generic_args
+            .struct_args(*sid)
             .first()
             .cloned()
             .unwrap_or(HirTy::Unknown),

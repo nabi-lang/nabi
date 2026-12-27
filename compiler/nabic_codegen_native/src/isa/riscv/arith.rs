@@ -525,6 +525,9 @@ impl Em<'_> {
         }
         let bits = k.bits();
         match op {
+            Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                unreachable!("a float operation")
+            }
             Un::Neg | Un::Not => {
                 let x = self.reg(a, k, op == Un::Neg, T0);
                 let rd = self.dst_x(dst).unwrap_or(T0);
@@ -561,6 +564,9 @@ impl Em<'_> {
     pub(crate) fn un64(&mut self, op: Un, a: V) {
         self.ld2(T0, T1, a);
         match op {
+            Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                unreachable!("a float operation")
+            }
             Un::Neg => self.neg64(T0, T1),
             Un::Not => {
                 self.xori(T0, T0, -1);

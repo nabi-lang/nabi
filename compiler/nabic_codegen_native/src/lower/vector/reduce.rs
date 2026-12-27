@@ -293,9 +293,11 @@ impl Builder<'_, '_, '_> {
                 tail(self, VBin::AndNot, p, x, m);
                 tail(self, VBin::AndNot, q, m, x);
                 tail(self, VBin::Add, pos, pos, p);
-                tail(self, VBin::Or, ovf, ovf, pos);
                 tail(self, VBin::Add, neg, neg, q);
-                tail(self, VBin::Or, ovf, ovf, neg);
+                // Both sums first, so that an iteration waits for one
+                // operation on `ovf`, not two.
+                tail(self, VBin::Or, p, pos, neg);
+                tail(self, VBin::Or, ovf, ovf, p);
                 tail(self, VBin::Add, cnt, cnt, m);
                 vec![pos, neg, cnt, ovf]
             }

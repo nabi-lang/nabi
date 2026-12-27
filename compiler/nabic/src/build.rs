@@ -610,7 +610,7 @@ pub fn build_fresh(
     a: &Args,
     pkg: &Package,
     fp: Fingerprint,
-    link: impl FnOnce(&Args, &CompileResult),
+    link: impl FnOnce(&Args, &mut CompileResult),
 ) {
     if let Some(warnings) = fp.fresh() {
         if !a.quiet {
@@ -620,11 +620,11 @@ pub fn build_fresh(
         return;
     }
     fp.clear();
-    let (result, warnings, started) = compile(a, pkg, Mode::Build);
+    let (mut result, warnings, started) = compile(a, pkg, Mode::Build);
     let t = Instant::now();
     // Codegen and link warnings are replayed too.
     let ((), more) = nabic_interface::capture_warnings(|| {
-        nabic_core::timing::time("backend", || link(a, &result));
+        nabic_core::timing::time("backend", || link(a, &mut result));
     });
     fp.save(&result.files, &(warnings + &more));
     stage(a, "codegen + link", t);
@@ -674,7 +674,7 @@ pub fn report_units(a: &Args, counts: Option<nabic_interface::UnitCounts>) {
 }
 
 /// Link `result`'s executable at `out`, by codegen units (`unit_opts`).
-pub fn link_exe(a: &Args, pkg: &Package, result: &CompileResult, out: &Path, unit: &str) {
+pub fn link_exe(a: &Args, pkg: &Package, result: &mut CompileResult, out: &Path, unit: &str) {
     let opts = unit_opts(a, pkg, unit);
     let counts = fail_on(result.link(&opts, out), &result.source_map);
     report_units(a, counts);
@@ -682,6 +682,19 @@ pub fn link_exe(a: &Args, pkg: &Package, result: &CompileResult, out: &Path, uni
 
 /// The incremental-build key of `pkg` built into `out` (see `Fingerprint`).
 pub fn fingerprint(a: &Args, pkg: &Package, out: &Path) -> Fingerprint {
+    fingerprint_with(a, pkg, out, also(a, pkg, out), &[], &[])
+}
+
+/// `fingerprint` of a build that makes `also`, with more options (`more`)
+/// and of `trees` the files and directories there are.
+pub fn fingerprint_with(
+    a: &Args,
+    pkg: &Package,
+    out: &Path,
+    also: Vec<PathBuf>,
+    more: &[String],
+    trees: &[PathBuf],
+) -> Fingerprint {
     let mut words = vec![
         format!("{:?}", a.opts),
         format!("lints {:?}", a.lint_levels),
@@ -707,6 +720,11 @@ pub fn fingerprint(a: &Args, pkg: &Package, out: &Path) -> Fingerprint {
             .parent()
             .map_or_else(|| pkg.dir.clone(), Path::to_path_buf)
     }];
+    words.extend(more.iter().cloned());
+    for t in trees {
+        words.push(format!("{} {}", t.display(), t.exists()));
+        inputs.extend(t.exists().then(|| t.clone()));
+    }
     let mut stamped = vec![PathBuf::from(&a.opts.nabir)];
     // A code generator component: a new one rebuilds.
     if a.opts.external_backend() {
@@ -739,7 +757,7 @@ pub fn fingerprint(a: &Args, pkg: &Package, out: &Path) -> Fingerprint {
     stamped.extend(a.opts.runtime_files.iter().cloned());
     stamped.extend(a.opts.objects.iter().cloned());
     stamped.extend(a.opts.js_modules.iter().map(|(_, f)| f.clone()));
-    Fingerprint::new(out, also(a, pkg, out), &words, &inputs, &stamped)
+    Fingerprint::new(out, also, &words, &inputs, &stamped)
 }
 
 /// Files a build makes besides `out` (NABIHIR, copied shared libraries).

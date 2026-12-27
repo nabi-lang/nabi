@@ -431,7 +431,9 @@ pub(crate) fn text(w: u32, f: F, at: i64, l: &Listing<'_>) -> String {
                     0 => "fmul",
                     1 => "fdiv",
                     2 => "fadd",
-                    _ => "fsub",
+                    3 => "fsub",
+                    6 => "fmaxnm",
+                    _ => "fminnm",
                 };
                 format!("{mn}\t{t}{rd}, {t}{rn}, {t}{rm}")
             } else if bits(w, 10, 4) == 8 {
@@ -439,8 +441,13 @@ pub(crate) fn text(w: u32, f: F, at: i64, l: &Listing<'_>) -> String {
             } else {
                 match bits(w, 15, 6) {
                     0 => format!("fmov\t{t}{rd}, {t}{rn}"),
+                    1 => format!("fabs\t{t}{rd}, {t}{rn}"),
                     2 => format!("fneg\t{t}{rd}, {t}{rn}"),
                     3 => format!("fsqrt\t{t}{rd}, {t}{rn}"),
+                    9 => format!("frintp\t{t}{rd}, {t}{rn}"),
+                    10 => format!("frintm\t{t}{rd}, {t}{rn}"),
+                    11 => format!("frintz\t{t}{rd}, {t}{rn}"),
+                    12 => format!("frinta\t{t}{rd}, {t}{rn}"),
                     _ => format!("fcvt\t{o}{rd}, {t}{rn}"),
                 }
             }

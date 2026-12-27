@@ -42,6 +42,7 @@ impl Em<'_> {
         };
         let bits = if w { 63 } else { 31 };
         match op {
+            Bin::FMin | Bin::FMax | Bin::CopySign => unreachable!("a float operation"),
             Bin::Add | Bin::Or | Bin::And | Bin::Sub | Bin::Xor => {
                 self.mov_rr(rd, ra);
                 self.alu_imm(alu(op), Sz::dq(w), Rm::r(rd), i);
@@ -64,6 +65,7 @@ impl Em<'_> {
     pub(crate) fn bin_rr(&mut self, op: Bin, k: K, signed: bool, rd: u32, rb: u32) {
         let s = Sz::dq(k == K::I64);
         match op {
+            Bin::FMin | Bin::FMax | Bin::CopySign => unreachable!("a float operation"),
             Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor => {
                 self.a.alu_rr(alu(op), s, Gpr(rd), Gpr(rb));
             }
@@ -309,6 +311,27 @@ impl Em<'_> {
             self.store_fp(XMM0, dst, k);
             return;
         }
+        // Down, up, toward zero; no inexact exception.
+        let mode = match op {
+            Un::Floor => Some(9),
+            Un::Ceil => Some(10),
+            Un::Trunc => Some(11),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            let d = k == K::F64;
+            if let Some(vd) = self.dst_x(dst) {
+                let va = self.freg(a, k, &[]);
+                self.w(vd, true);
+                self.a.round(d, Xmm(vd), Xmm(va), mode);
+                return;
+            }
+            self.load_fp(XMM0, a, k);
+            self.scratch();
+            self.a.round(d, Xmm(XMM0), Xmm(XMM0), mode);
+            self.store_fp(XMM0, dst, k);
+            return;
+        }
         self.load(RAX, a, k, op == Un::Neg && !k.is_float());
         self.scratch();
         match op {
@@ -321,6 +344,18 @@ impl Em<'_> {
                 } else {
                     self.a.alu_eax(Alu::Xor, i32::MIN);
                 }
+            }
+            Un::Abs => {
+                // Clear the sign bit.
+                if k == K::F64 {
+                    self.mov_imm(RCX, i64::MAX as u64);
+                    self.alu(Alu::And, true, RAX, RCX);
+                } else {
+                    self.a.alu_eax(Alu::And, i32::MAX);
+                }
+            }
+            Un::Floor | Un::Ceil | Un::Round | Un::Trunc => {
+                unreachable!("above, or a call")
             }
             Un::Neg => self.a.un(enc::Un::Neg, s, Rm::r(RAX)),
             Un::Not => self.a.un(enc::Un::Not, s, Rm::r(RAX)),

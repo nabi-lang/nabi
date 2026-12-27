@@ -87,8 +87,8 @@ impl<'a> LowerCtx<'a> {
     /// Remember that alias `written` named `ty` (see `name_aliases`).
     pub(crate) fn note_alias(&self, written: &nabic_ast::Ty, ty: &HirTy, module: &str) {
         let generic = match ty {
-            HirTy::Struct(id) => !self.struct_def(*id).generic_args.is_empty(),
-            HirTy::Enum(id) => !self.enum_def(*id).generic_args.is_empty(),
+            HirTy::Struct(id) => !self.struct_args(*id).is_empty(),
+            HirTy::Enum(id) => !self.enum_args(*id).is_empty(),
             _ => false,
         };
         if !generic || crate::lower::resolve::is_toolchain_module(module) {

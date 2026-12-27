@@ -247,7 +247,7 @@ pub(crate) fn transfer_type(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
     let HirTy::Struct(sid) = ty else {
         return false;
     };
-    let name = ctx.struct_def(*sid).name;
+    let name = ctx.struct_name(*sid);
     let base = name.split("__").next().unwrap_or(&name);
     TRANSFER_TYPES.contains(&base)
 }
@@ -294,8 +294,7 @@ pub(crate) fn transfer_flat(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
     };
     transfer_type(ctx, ty)
         && ctx
-            .struct_def(*sid)
-            .generic_args
+            .struct_args(*sid)
             .iter()
             .all(|t| !transfer_needs(ctx, t, 1))
 }

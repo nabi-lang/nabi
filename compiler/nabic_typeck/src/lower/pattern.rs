@@ -1098,7 +1098,7 @@ pub(crate) fn seq_len(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<SeqLen> {
     match ty {
         HirTy::Array(_, n) => Some(SeqLen::Fixed(*n)),
         HirTy::Struct(id) => seq
-            .contains(&enum_base_name(&ctx.struct_def(*id).name))
+            .contains(&enum_base_name(&ctx.struct_name(*id)))
             .then_some(SeqLen::Dynamic),
         _ => None,
     }
@@ -1621,5 +1621,5 @@ fn variant_named(
         return None;
     };
     let (id, idx) = crate::lower::expr::target_variant(ctx, name, &HirTy::Enum(*id))?;
-    Some((id, idx, enum_base_name(&ctx.enum_def(id).name).to_owned()))
+    Some((id, idx, enum_base_name(&ctx.enum_name(id)).to_owned()))
 }

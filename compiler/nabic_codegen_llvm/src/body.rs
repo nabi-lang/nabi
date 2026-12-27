@@ -334,8 +334,12 @@ impl<'g, 'a> Body<'g, 'a> {
                 a,
                 b,
             } => {
-                let (a, b) = (self.val(*k, *a), self.val(*k, *b));
-                let x = self.bin(*op, *k, *signed, a, b);
+                let x = if matches!(op, Bin::FMin | Bin::FMax) && a == b {
+                    self.quiet(*k, self.val(*k, *a))
+                } else {
+                    let (a, b) = (self.val(*k, *a), self.val(*k, *b));
+                    self.bin(*op, *k, *signed, a, b)
+                };
                 self.store_k(*k, x, *dst);
             }
             Inst::Ovf {
@@ -542,6 +546,21 @@ impl<'g, 'a> Body<'g, 'a> {
         }
     }
 
+    /// The float `a`, a signaling NaN made quiet: what the smaller of `a`
+    /// and `a` asks for (`FnLower::float_op`). On the bits: LLVM takes
+    /// `minnum(a, a)` for `a`, and any other operation that would only
+    /// quiet it too.
+    fn quiet(&self, k: K, a: Val) -> Val {
+        let ir = &self.g.ir;
+        let int = ir.int(k.bits());
+        let nan = ir.cast(sys::ZEXT, ir.fcmp(sys::REAL_UNE, a, a), int);
+        // The top bit of the fraction.
+        let at = if k == K::F64 { 51 } else { 22 };
+        let bit = ir.bin(sys::SHL, nan, ir.const_int(int, at));
+        let bits = ir.bin(sys::OR, ir.cast(sys::BITCAST, a, int), bit);
+        ir.cast(sys::BITCAST, bits, k_ty(ir, k))
+    }
+
     fn bin(&self, op: Bin, k: K, signed: bool, a: Val, b: Val) -> Val {
         let ir = &self.g.ir;
         let float = k.is_float();
@@ -576,6 +595,9 @@ impl<'g, 'a> Body<'g, 'a> {
                 let hi = ir.bin(sys::LSHR, p, ir.const_int(w, u64::from(k.bits())));
                 return ir.cast(sys::TRUNC, hi, t);
             }
+            Bin::FMin => return self.intrinsic("llvm.minnum", &[k_ty(ir, k)], &[a, b]),
+            Bin::FMax => return self.intrinsic("llvm.maxnum", &[k_ty(ir, k)], &[a, b]),
+            Bin::CopySign => return self.intrinsic("llvm.copysign", &[k_ty(ir, k)], &[a, b]),
         };
         ir.bin(code, a, b)
     }
@@ -593,6 +615,11 @@ impl<'g, 'a> Body<'g, 'a> {
             Un::Clz => self.intrinsic("llvm.ctlz", &[t], &[a, f]),
             Un::Ctz => self.intrinsic("llvm.cttz", &[t], &[a, f]),
             Un::Bswap => self.intrinsic("llvm.bswap", &[t], &[a]),
+            Un::Floor => self.intrinsic("llvm.floor", &[t], &[a]),
+            Un::Ceil => self.intrinsic("llvm.ceil", &[t], &[a]),
+            Un::Round => self.intrinsic("llvm.round", &[t], &[a]),
+            Un::Trunc => self.intrinsic("llvm.trunc", &[t], &[a]),
+            Un::Abs => self.intrinsic("llvm.fabs", &[t], &[a]),
         }
     }
 

@@ -16,8 +16,8 @@ pub use nabic_driver::units::UnitCounts;
 pub use nabic_driver::{
     BuildOptions, CfgEnv, Demangled, EmitKind, ReplCell, ReplFn, SourceFile, Subsystem, TargetSpec,
     TempDir, TestCase, attr_lines_pass, bootstrap_tiers, cache, cache_dir, component, demangle,
-    feature_of, fncache, glue, keep_partial, link_host, nabihir, repl_host, take_partial,
-    target_env,
+    feature_of, fncache, glue, incremental_in_memory, keep_partial, link_host, nabihir, repl_host,
+    take_partial, target_env,
 };
 pub use nabic_parser::include::confine as confine_includes;
 pub use nabic_target::{available as available_targets, cpu as target_cpu};
@@ -98,6 +98,11 @@ impl Session {
     /// `nabic test --coverage`: count the package's own lines.
     pub const fn set_coverage(&mut self, on: bool) {
         self.config.coverage = on;
+    }
+
+    /// Make no MIR: only the diagnostics and the HIR are used.
+    pub const fn set_hir_only(&mut self, on: bool) {
+        self.config.hir_only = on;
     }
 
     /// Keep each parsed file's AST in `CompileResult::sources` (lint,
@@ -360,11 +365,19 @@ impl CompileResult {
     /// Build an executable at `out`; by codegen units with
     /// `opts.incremental`, and then how many it compiled.
     pub fn link(
-        &self,
+        &mut self,
         opts: &BuildOptions,
         out: &Path,
     ) -> Result<Option<UnitCounts>, NabiDiagnostic> {
-        nabic_driver::link_executable(self.module()?, &self.source_map, opts, out)
+        self.module()?;
+        let module = &mut self.modules[0];
+        // What only the checks and `--emit` read.
+        let done = (
+            std::mem::take(&mut module.hir),
+            std::mem::take(&mut self.sources),
+        );
+        nabic_core::pool::detach(move || drop(done));
+        nabic_driver::link_executable(module, &self.source_map, opts, out)
     }
 
     /// A REPL cell as an object for the host, with what codegen says

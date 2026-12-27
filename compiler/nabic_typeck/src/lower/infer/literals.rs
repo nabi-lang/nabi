@@ -152,8 +152,8 @@ pub(crate) fn open_literals_in(ctx: &LowerCtx<'_>, t: &HirTy, out: &mut Vec<usiz
                 out.push(v);
             }
         }
-        HirTy::Struct(id) => ctx.struct_def(*id).generic_args.iter().for_each(rec),
-        HirTy::Enum(id) => ctx.enum_def(*id).generic_args.iter().for_each(rec),
+        HirTy::Struct(id) => ctx.struct_args(*id).iter().for_each(rec),
+        HirTy::Enum(id) => ctx.enum_args(*id).iter().for_each(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().for_each(rec),
         HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
         HirTy::Fn(a, r, _) => {

@@ -42,6 +42,57 @@ fn lib_package_builds_archive_and_runs_tests() {
     assert_exit(&nabic(Some(&env), &lib, &["build"]), 0);
 }
 
+/// An unchanged package's tests run without a build; a change to its
+/// source, its `tests/` or a doc test builds what it is in.
+#[test]
+fn unchanged_tests_are_not_built_again() {
+    let env = setup();
+    let dir = scratch("freshtests");
+    let lib = new_package(&dir, "kept", true);
+    put(
+        lib.join("README.md"),
+        "# kept\n\n```nabi\nassert(add(1, 2) == 3);\n```\n",
+    )
+    .unwrap();
+    // The passed tests, and which of the package's and the doc tests'
+    // harness was built.
+    let run = |args: &[&str]| {
+        let (code, out, err) = harness(&env, &lib, "test", args);
+        assert_eq!(code, 0, "{out}{err}");
+        let passed = out.matches(" ... ok").count();
+        let built = |what: &str| err.contains(&format!("Compiling {what}"));
+        (passed, built("kept ("), built("kept doc tests"))
+    };
+    let first = run(&[]);
+    assert_eq!(first, (2, true, true));
+    assert_eq!(run(&[]), (2, false, false));
+    // The filter is the runner's: nothing to build.
+    assert_eq!(run(&["adds"]).0, 1);
+
+    fs::create_dir_all(lib.join("tests")).unwrap();
+    let extra = lib.join("tests/more.nabi");
+    put(&extra, "#[test]\nfn more() {}\n").unwrap();
+    assert_eq!(run(&[]), (3, true, false));
+    assert_eq!(run(&[]), (3, false, false));
+    fs::remove_file(&extra).unwrap();
+    assert_eq!(run(&[]), (2, true, false));
+
+    put(
+        lib.join("README.md"),
+        "# kept\n\n```nabi\nassert(add(2, 2) == 4);\n```\n",
+    )
+    .unwrap();
+    assert_eq!(run(&[]), (2, false, true));
+
+    // A failed build leaves nothing to run.
+    let src = lib.join("src/lib.nabi");
+    let good = fs::read_to_string(&src).unwrap();
+    put(&src, format!("{good}fn bad() -> i32 {{ return \"x\"; }}\n")).unwrap();
+    assert_ne!(harness(&env, &lib, "test", &[]).0, 0);
+    put(&src, good).unwrap();
+    assert_eq!(run(&[]).0, 2);
+}
+
 #[test]
 fn tests_in_private_modules_run() {
     let env = setup();

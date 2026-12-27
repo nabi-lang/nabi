@@ -633,8 +633,8 @@ fn method_table(ctx: &LowerCtx<'_>, ty: &HirTy) -> String {
         }
     }
     let base = match ty {
-        HirTy::Struct(id) => Some(ctx.struct_def(*id).name),
-        HirTy::Enum(id) => Some(ctx.enum_def(*id).name),
+        HirTy::Struct(id) => Some(ctx.struct_name(*id)),
+        HirTy::Enum(id) => Some(ctx.enum_name(*id)),
         _ => None,
     };
     if let Some(base) = base {

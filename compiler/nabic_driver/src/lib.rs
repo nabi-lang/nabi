@@ -28,6 +28,7 @@ mod windows;
 mod wit;
 
 pub use crate::harness::TestCase;
+pub use crate::incr::in_memory as incremental_in_memory;
 pub use crate::package::*;
 pub use crate::parse::operator_tokens;
 #[allow(clippy::wildcard_imports)]
@@ -89,6 +90,8 @@ pub struct CompilerConfig {
     /// Keep every parsed file's AST in `CompiledProject::sources`
     /// (`nabi lint` / `nabi doc`).
     pub keep_ast: bool,
+    /// Only the diagnostics and the HIR are used: no MIR is made.
+    pub hir_only: bool,
     /// With `keep_ast`: a library stage may stand for the library's files,
     /// items in `CompiledProject::library` (lints and tools read items;
     /// `nabi doc` reads files).

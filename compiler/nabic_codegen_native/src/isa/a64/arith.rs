@@ -9,6 +9,7 @@ impl Em<'_> {
         let (rd, a, b) = (R(rd), R(a), R(b));
         let div = if signed { Dp2::Sdiv } else { Dp2::Udiv };
         let w = match op {
+            Bin::FMin | Bin::FMax | Bin::CopySign => unreachable!("a float operation"),
             Bin::Add => enc::add_reg(AddOp::Add, s, rd, a, b, Shift::Lsl, 0),
             Bin::Sub => enc::add_reg(AddOp::Sub, s, rd, a, b, Shift::Lsl, 0),
             Bin::Mul => enc::mul(s, rd, a, b),
@@ -297,13 +298,35 @@ impl Em<'_> {
         self.store(out, dst, k);
     }
 
+    /// `vd` = `va` with the sign of `vb`, through `x9` and `x10`.
+    pub(crate) fn copysign(&mut self, d: bool, vd: u32, va: u32, vb: u32) {
+        let bits = if d { 64 } else { 32 };
+        let sign = enc::bitmask(1 << (bits - 1), bits).expect("one bit");
+        let rest = enc::bitmask((1 << (bits - 1)) - 1, bits).expect("a run of bits");
+        let (x9, x10) = (R(X9), R(X10));
+        self.ins(enc::fmov_gpr(true, d, X9, va));
+        self.ins(enc::fmov_gpr(true, d, X10, vb));
+        self.ins(enc::log_imm(Log::And, d, x9, x9, rest));
+        self.ins(enc::log_imm(Log::And, d, x10, x10, sign));
+        self.ins(enc::log_reg(Log::Orr, false, d, x9, x9, x10));
+        self.ins(enc::fmov_gpr(false, d, vd, X9));
+    }
+
     pub(crate) fn un(&mut self, op: Un, k: K, dst: Mem, a: V) {
         if k.is_float() {
             let va = self.freg(a, k, &[]);
             let vd = self
                 .dst_v(dst)
                 .unwrap_or_else(|| self.pick(&FP_POOL, &[va]));
-            let op = if op == Un::Sqrt { Fp::Fsqrt } else { Fp::Fneg };
+            let op = match op {
+                Un::Sqrt => Fp::Fsqrt,
+                Un::Abs => Fp::Fabs,
+                Un::Floor => Fp::Frintm,
+                Un::Ceil => Fp::Frintp,
+                Un::Round => Fp::Frinta,
+                Un::Trunc => Fp::Frintz,
+                _ => Fp::Fneg,
+            };
             self.ins(enc::fp(op, k == K::F64, Vr(vd), Vr(va), Vr(0)));
             self.store_fp(vd, dst, k);
             return;
@@ -353,7 +376,9 @@ impl Em<'_> {
                     _ => {}
                 }
             }
-            Un::Sqrt => self.load(X9, a, k, false),
+            Un::Sqrt | Un::Floor | Un::Ceil | Un::Round | Un::Trunc | Un::Abs => {
+                unreachable!("a float operation")
+            }
         }
         self.store(X9, dst, k);
     }

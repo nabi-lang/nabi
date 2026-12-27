@@ -348,6 +348,14 @@ pub fn serve_with(
     i32::from(!server.shutdown)
 }
 
+/// The name of the incremental stores for checks of root `root`, which
+/// stay in memory: an edit checks what it changed, not the program.
+fn kept_for(root: &Path) -> PathBuf {
+    nabic_interface::incremental_in_memory();
+    let id = nabic_core::hash::fnv(root.as_os_str().as_encoded_bytes());
+    PathBuf::from(format!("nabils-{id:016x}"))
+}
+
 impl<W: Write> Server<W> {
     fn new(
         out: W,
@@ -1227,8 +1235,10 @@ impl<W: Write> Server<W> {
             .ok()
             .filter(|p| !p.anonymous)
         else {
+            let mut session = self.session(true, path);
+            session.set_incremental(Some(kept_for(path)));
             let root = Root {
-                session: self.session(true, path),
+                session,
                 text: text.to_owned(),
                 path: path.to_path_buf(),
             };
@@ -1257,6 +1267,7 @@ impl<W: Write> Server<W> {
     /// `src/lib.nabi`) as a dependency.
     fn root(&self, root: &Path, path: &Path, text: &str, library: Option<(&str, PathBuf)>) -> Root {
         let mut session = self.session(false, path);
+        session.set_incremental(Some(kept_for(root)));
         if let Some((name, lib)) = library {
             let name = nabic_interface::code_name(name);
             session.add_extern(name.clone(), lib);

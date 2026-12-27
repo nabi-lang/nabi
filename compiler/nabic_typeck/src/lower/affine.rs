@@ -185,7 +185,7 @@ fn arm_back(value: &HirExpr) -> bool {
 /// `std::process::Stdio`, whose moves the command takes over.
 fn is_stdio(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
     matches!(ty, HirTy::Enum(e)
-        if ctx.enum_def(*e).name.split("__").next() == Some("std::process::Stdio"))
+        if ctx.enum_name(*e).split("__").next() == Some("std::process::Stdio"))
 }
 
 // The check.

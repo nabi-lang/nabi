@@ -138,8 +138,8 @@ pub fn has_var(ctx: &LowerCtx<'_>, t: &HirTy) -> bool {
     let rec = |t: &HirTy| has_var(ctx, t);
     match t {
         HirTy::Var(_) => true,
-        HirTy::Struct(id) => ctx.struct_def(*id).generic_args.iter().any(rec),
-        HirTy::Enum(id) => ctx.enum_def(*id).generic_args.iter().any(rec),
+        HirTy::Struct(id) => ctx.struct_args(*id).iter().any(rec),
+        HirTy::Enum(id) => ctx.enum_args(*id).iter().any(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
         HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
         HirTy::Fn(a, r, _) => a.iter().any(rec) || rec(r),
@@ -211,8 +211,8 @@ pub(crate) fn unsolved(ctx: &LowerCtx<'_>, t: &HirTy) -> bool {
                 .clone();
             bound.is_none_or(|b| rec(&b))
         }
-        HirTy::Struct(id) => ctx.struct_def(*id).generic_args.iter().any(rec),
-        HirTy::Enum(id) => ctx.enum_def(*id).generic_args.iter().any(rec),
+        HirTy::Struct(id) => ctx.struct_args(*id).iter().any(rec),
+        HirTy::Enum(id) => ctx.enum_args(*id).iter().any(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
         HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
         HirTy::Fn(a, r, _) => a.iter().any(rec) || rec(r),
@@ -432,13 +432,8 @@ pub(crate) fn unify_member(ctx: &LowerCtx<'_>, ms: &[HirTy], t: &HirTy) -> bool 
         return false;
     }
     let base = |t: &HirTy| match t {
-        HirTy::Struct(id) => ctx
-            .struct_def(*id)
-            .name
-            .split("__")
-            .next()
-            .map(str::to_owned),
-        HirTy::Enum(id) => ctx.enum_def(*id).name.split("__").next().map(str::to_owned),
+        HirTy::Struct(id) => ctx.struct_name(*id).split("__").next().map(str::to_owned),
+        HirTy::Enum(id) => ctx.enum_name(*id).split("__").next().map(str::to_owned),
         HirTy::Tuple(ts) => Some(format!("({})", ts.len())),
         _ => None,
     };
@@ -667,8 +662,8 @@ fn zonk_has(ctx: &LowerCtx<'_>, t: &HirTy, v: usize) -> bool {
                     .is_some_and(|b| rec(&b)),
                 None => false,
             },
-            HirTy::Struct(id) => ctx.struct_def(*id).generic_args.iter().any(rec),
-            HirTy::Enum(id) => ctx.enum_def(*id).generic_args.iter().any(rec),
+            HirTy::Struct(id) => ctx.struct_args(*id).iter().any(rec),
+            HirTy::Enum(id) => ctx.enum_args(*id).iter().any(rec),
             HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
             HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
             HirTy::Fn(a, r, _) => a.iter().any(rec) || rec(r),

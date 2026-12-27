@@ -838,8 +838,8 @@ pub(crate) fn handler_ret_leaf(ctx: &LowerCtx<'_>, name: &str) -> Option<String>
     }
     ctx.env.sig(name)?;
     match &ctx.sig_of_key(name).ret_ty {
-        HirTy::Struct(id) => Some(leaf_name(enum_base_name(&ctx.struct_def(*id).name)).to_owned()),
-        HirTy::Enum(id) => Some(leaf_name(enum_base_name(&ctx.enum_def(*id).name)).to_owned()),
+        HirTy::Struct(id) => Some(leaf_name(enum_base_name(&ctx.struct_name(*id))).to_owned()),
+        HirTy::Enum(id) => Some(leaf_name(enum_base_name(&ctx.enum_name(*id))).to_owned()),
         HirTy::Prim(p) => Some(p.name().to_owned()),
         _ => None,
     }
@@ -854,8 +854,8 @@ pub(crate) fn lower_magic(
 ) -> HirExpr {
     let expected = ctx.current_expected().cloned().unwrap_or(HirTy::Unknown);
     let slot_leaf = match &expected {
-        HirTy::Struct(id) => Some(leaf_name(enum_base_name(&ctx.struct_def(*id).name)).to_owned()),
-        HirTy::Enum(id) => Some(leaf_name(enum_base_name(&ctx.enum_def(*id).name)).to_owned()),
+        HirTy::Struct(id) => Some(leaf_name(enum_base_name(&ctx.struct_name(*id))).to_owned()),
+        HirTy::Enum(id) => Some(leaf_name(enum_base_name(&ctx.enum_name(*id))).to_owned()),
         // `let f: f64 = 5ms` picks the handler returning `f64`.
         HirTy::Prim(p) => Some(p.name().to_owned()),
         _ => None,

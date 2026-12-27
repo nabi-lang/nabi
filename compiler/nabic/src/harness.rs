@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::*;
+use nabic_core::codec::Codec;
 use nabic_harness::test::{Case, Settled};
 use std::fmt::Write as _;
 
@@ -68,21 +69,31 @@ pub fn cmd_harness(mut a: Args, mode: Mode) {
 /// executable, the cases in it and the source files it read.
 pub fn build_harness(a: &Args, pkg: &Package, mode: Mode) -> (PathBuf, Vec<Case>, Vec<PathBuf>) {
     let kind = if mode == Mode::Bench { "bench" } else { "test" };
-    let (result, _, started) = compile(a, pkg, mode);
     let unit = format!("{}-{kind}", unit_name(pkg));
     let dir = out_dir(a, Some(pkg)).join("harness");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         fail(&format!("{}: {e}", dir.display()));
     }
     let exe = dir.join(exe_file(a, &unit));
+    let kept = Kept::new(a, pkg, &exe, &exe, Some(mode));
+    if let Some((warnings, cases, files)) = kept.get() {
+        if !a.quiet {
+            term::status("Fresh", &format!("{} ({})", pkg.name, pkg.dir.display()));
+        }
+        print_rendered(&warnings);
+        return (exe, cases, files);
+    }
+    kept.clear();
+    let (mut result, warnings, started) = compile(a, pkg, mode);
     let t = Instant::now();
-    link_exe(a, pkg, &result, &exe, &unit);
+    let ((), more) =
+        nabic_interface::capture_warnings(|| link_exe(a, pkg, &mut result, &exe, &unit));
     stage(a, "codegen + link", t);
     finished(a, started);
     if a.coverage {
         write_covmap(&exe, &result.coverage);
     }
-    let cases = result
+    let cases: Vec<Case> = result
         .tests
         .iter()
         .map(|t| Case {
@@ -92,7 +103,119 @@ pub fn build_harness(a: &Args, pkg: &Package, mode: Mode) -> (PathBuf, Vec<Case>
             ..Case::default()
         })
         .collect();
+    kept.put(&(warnings + &more), &cases, &result.files);
     (exe, cases, result.files)
+}
+
+/// A harness built before: its record beside the executable, and with it
+/// the cases and the source files, so an unchanged one is not compiled.
+pub struct Kept {
+    fp: nabic_interface::Fingerprint,
+    list: PathBuf,
+    /// A code generator component is asked each time: what it makes may
+    /// depend on more than its file.
+    always: bool,
+}
+
+impl Kept {
+    /// The harness at `exe` of `pkg`'s tests or benchmarks (`None`: of its
+    /// doc tests), its record and list named after `at`.
+    pub fn new(a: &Args, pkg: &Package, exe: &Path, at: &Path, mode: Option<Mode>) -> Self {
+        let mut list = at.as_os_str().to_owned();
+        list.push(".cases");
+        let list = PathBuf::from(list);
+        let mut also = vec![list.clone()];
+        if a.coverage {
+            also.push(covmap(exe));
+        }
+        // The package's `tests/` or `benches/` beside its `src/`: a file
+        // that comes or goes is a change.
+        let more = match mode {
+            _ if pkg.anonymous => Vec::new(),
+            Some(Mode::Bench) => vec![pkg.dir.join("benches")],
+            Some(_) => vec![pkg.dir.join("tests")],
+            None => vec![pkg.dir.join("README.md")],
+        };
+        let words = [format!("harness {}", a.coverage)];
+        Self {
+            fp: fingerprint_with(a, pkg, exe, also, &words, &more).kept_in(at.with_file_name(
+                format!(
+                    ".{}.fp",
+                    at.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            )),
+            list,
+            always: a.opts.external_backend(),
+        }
+    }
+
+    /// The warnings, cases and source files of the harness, up to date.
+    pub fn get(&self) -> Option<(String, Vec<Case>, Vec<PathBuf>)> {
+        let warnings = self.fp.fresh().filter(|_| !self.always)?;
+        let data = std::fs::read(&self.list).ok()?;
+        let mut d = nabic_core::codec::Dec::new(&data);
+        let mut cases = Vec::new();
+        for _ in 0..d.u()? {
+            cases.push(Case {
+                name: Codec::dec(&mut d)?,
+                call: Codec::dec(&mut d)?,
+                ignore: Codec::dec(&mut d)?,
+                panics: Codec::dec(&mut d)?,
+                outcome: match d.u()? {
+                    0 => None,
+                    1 => Some(Settled::Passed),
+                    _ => Some(Settled::Ignored(Codec::dec(&mut d)?)),
+                },
+            });
+        }
+        let files: Vec<String> = Codec::dec(&mut d)?;
+        d.done().then(|| {
+            (
+                warnings,
+                cases,
+                files.into_iter().map(PathBuf::from).collect(),
+            )
+        })
+    }
+
+    /// Before building: a failed build leaves no record.
+    pub fn clear(&self) {
+        self.fp.clear();
+    }
+
+    /// Keep what was built; a failed case is built, and told, again.
+    pub fn put(&self, warnings: &str, cases: &[Case], files: &[PathBuf]) {
+        let failed = |c: &Case| matches!(c.outcome, Some(Settled::Failed(_)));
+        let names: Option<Vec<String>> = files
+            .iter()
+            .map(|f| f.to_str().map(str::to_owned))
+            .collect();
+        let Some(names) = names.filter(|_| !cases.iter().any(failed)) else {
+            return self.fp.clear();
+        };
+        let mut e = nabic_core::codec::Enc::new(false);
+        e.u(cases.len() as u64);
+        for c in cases {
+            c.name.enc(&mut e);
+            c.call.enc(&mut e);
+            c.ignore.enc(&mut e);
+            c.panics.enc(&mut e);
+            match &c.outcome {
+                None => e.u(0),
+                Some(Settled::Ignored(why)) => {
+                    e.u(2);
+                    why.enc(&mut e);
+                }
+                Some(_) => e.u(1),
+            }
+        }
+        names.enc(&mut e);
+        if std::fs::write(&self.list, &e.buf).is_ok() {
+            self.fp.save(files, warnings);
+        } else {
+            self.fp.clear();
+        }
+    }
 }
 
 /// Where `exe`'s coverage map is: beside it, `.covmap` added.

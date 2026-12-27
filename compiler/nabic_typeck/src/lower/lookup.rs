@@ -8,6 +8,23 @@ impl LowerCtx<'_> {
         self.env.defs.struct_at(id)
     }
 
+    pub(crate) fn struct_name(&self, id: StructId) -> String {
+        self.env.defs.struct_name(id)
+    }
+
+    pub(crate) fn enum_name(&self, id: EnumId) -> String {
+        self.env.defs.enum_name(id)
+    }
+
+    /// The arguments struct `id` was instantiated with.
+    pub(crate) fn struct_args(&self, id: StructId) -> Vec<HirTy> {
+        self.env.defs.struct_args(id)
+    }
+
+    pub(crate) fn enum_args(&self, id: EnumId) -> Vec<HirTy> {
+        self.env.defs.enum_args(id)
+    }
+
     /// Struct id by table key (a declared struct or an instance).
     pub(crate) fn lookup_struct(&self, key: &str) -> Option<StructId> {
         self.env.defs.struct_id(key)
@@ -433,7 +450,7 @@ impl LowerCtx<'_> {
     pub(crate) fn check_field_visible_at(&self, sid: StructId, field: &str, at: Span) {
         // The struct's own methods still set and read its marked fields.
         if self.marks_checked() && self.self_ty != Some(HirTy::Struct(sid)) {
-            let name = self.struct_def(sid).name;
+            let name = self.struct_name(sid);
             let base = name.split("__").next().unwrap_or(&name);
             if let Some(m) = self.env.mark(&format!("{base}.{field}")) {
                 let shown = format!("{}.{field}", leaf_name(base));

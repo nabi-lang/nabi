@@ -476,8 +476,6 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
         }
     }
     let dir = out_dir(a, Some(lib)).join("harness").join("doc");
-    let _ = std::fs::remove_dir_all(&dir);
-    create_dir(&dir);
     // The library, as the blocks' dependency under its name. A package
     // with an executable has it mounted already, for that side's
     // harness: drop it first, or the library builds against itself.
@@ -486,6 +484,19 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
     let archive = build_lib(a, lib, None);
     a.externs
         .push((name, nabic_interface::nabihir::companions(&archive).0));
+    // Beside the directory, which each build empties.
+    let exe = dir.join(exe_file(a, &format!("{}-doc", lib.name)));
+    let kept = crate::harness::Kept::new(a, lib, &exe, &dir, None);
+    if let Some((_, cases, _)) = kept.get() {
+        if !a.quiet {
+            let what = format!("{} doc tests ({} blocks)", lib.name, blocks.len());
+            term::status("Fresh", &what);
+        }
+        return Some((exe, cases));
+    }
+    kept.clear();
+    let _ = std::fs::remove_dir_all(&dir);
+    create_dir(&dir);
     // Each block sees the library's public items by their names.
     let glob = format!("use {}::*;", lib_name(lib));
     let mut cases = Vec::new();
@@ -535,7 +546,7 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
     let main = dir.join("main.nabi");
     let pkg = Package {
         root: main.clone(),
-        dir: dir.clone(),
+        dir,
         name: format!("{}-doc", lib.name),
         lib: false,
         anonymous: true,
@@ -550,7 +561,7 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
     }
     // A block that does not build fails as its own case; the rest build
     // again without it.
-    let result = loop {
+    let mut result = loop {
         let mut root = format!("// The doc tests of {}, built by `nabic test`.\n", lib.name);
         for (_, line, _) in &built {
             root.push_str(line);
@@ -606,12 +617,12 @@ pub fn build(a: &mut Args, lib: &Package, files: &[PathBuf]) -> Option<(PathBuf,
     };
     stage(a, "doc tests front end", t);
     let runs = built.iter().any(|(k, _, _)| cases[*k].outcome.is_none());
-    let exe = runs.then(|| {
-        let exe = dir.join(exe_file(a, &format!("{}-doc", lib.name)));
-        link_exe(a, &pkg, &result, &exe, &format!("{}-doc", lib.name));
-        exe
-    });
-    Some((exe.unwrap_or_default(), cases))
+    if !runs {
+        return Some((PathBuf::new(), cases));
+    }
+    link_exe(a, &pkg, &mut result, &exe, &format!("{}-doc", lib.name));
+    kept.put("", &cases, files);
+    Some((exe, cases))
 }
 
 /// Whether the block at `path` fails to build, with each of `codes`.

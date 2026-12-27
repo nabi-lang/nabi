@@ -30,6 +30,13 @@ pub fn succs(b: &BasicBlock) -> Vec<u32> {
 /// DFS from the entry block.
 #[must_use]
 pub fn back_edges(f: &MirFunction) -> HashMap<u32, HashSet<u32>> {
+    // Most functions only go forward: no search.
+    let ahead = |(i, b): (usize, &BasicBlock)| {
+        b.id.0 as usize == i && succs(b).iter().all(|&t| t as usize > i)
+    };
+    if f.blocks.iter().enumerate().all(ahead) {
+        return HashMap::default();
+    }
     let index: HashMap<u32, usize> = f
         .blocks
         .iter()
@@ -103,6 +110,9 @@ pub fn short_loops(f: &MirFunction) -> HashMap<u32, HashSet<u32>> {
         for h in hs {
             latches.entry(h).or_default().push(l);
         }
+    }
+    if latches.is_empty() {
+        return HashMap::default();
     }
     let mut defs: Defs<'_> = HashMap::default();
     let mut other_defs: HashSet<LocalId> = crate::addressed(f);

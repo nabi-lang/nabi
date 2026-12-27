@@ -293,9 +293,10 @@ pub fn emit(
 }
 
 /// Build an executable at `out`; by codegen units with
-/// `opts.incremental`, returning how many it compiled.
+/// `opts.incremental`, returning how many it compiled. `module` is used
+/// up.
 pub fn link_executable(
-    module: &CompiledModule,
+    module: &mut CompiledModule,
     sources: &SourceMap,
     opts: &BuildOptions,
     out: &Path,
@@ -303,7 +304,15 @@ pub fn link_executable(
     let mut counts = None;
     let objects = if crate::units::applies(module, opts) {
         let dir = opts.incremental.as_deref();
-        let (objects, c, _, _) = crate::units::objects(module, sources, opts, dir)?;
+        // Not needed after: a second copy of every body is much memory.
+        let own = (crate::codegen::optimizes(opts) && crate::incr::verify().is_none())
+            .then(|| std::mem::take(&mut module.mir.functions));
+        // The link still asks which outside functions are called.
+        let outside = |f: &&nabic_mir::MirFunction| f.blocks.is_empty();
+        if let Some(fs) = &own {
+            module.mir.functions = fs.iter().filter(outside).cloned().collect();
+        }
+        let (objects, c, _, _) = crate::units::objects(module, own, sources, opts, dir)?;
         counts = Some(c);
         objects
     } else {
@@ -352,7 +361,8 @@ pub fn build_archive(
     let mut counts = None;
     let (objects, gc_types, facts) = if crate::units::applies(module, opts) {
         let dir = opts.incremental.as_deref();
-        let (objects, c, gc_types, facts) = crate::units::objects(module, sources, opts, dir)?;
+        let (objects, c, gc_types, facts) =
+            crate::units::objects(module, None, sources, opts, dir)?;
         counts = Some(c);
         (objects, gc_types, facts)
     } else {

@@ -212,6 +212,8 @@ fn cases() -> Vec<Case> {
         (|a| a.sse(Sse::Pmuludq, Xmm(15), Xrm::X(Xmm(4))), &[0x66, 0x44, 0x0f, 0xf4, 0xfc], "pmuludq\txmm15, xmm4", None),
         (|a| a.sse(Sse::Pmaddwd, Xmm(15), Xrm::X(Xmm(3))), &[0x66, 0x44, 0x0f, 0xf5, 0xfb], "pmaddwd\txmm15, xmm3", None),
         (|a| a.sse38(Avx::Pmulld, Xmm(4), Xmm(9)), &[0x66, 0x41, 0x0f, 0x38, 0x40, 0xe1], "pmulld\txmm4, xmm9", None),
+        (|a| a.round(true, Xmm(1), Xmm(2), 9), &[0x66, 0x0f, 0x3a, 0x0b, 0xca, 0x09], "roundsd\txmm1, xmm2, 0x9", None),
+        (|a| a.round(false, Xmm(9), Xmm(10), 11), &[0x66, 0x45, 0x0f, 0x3a, 0x0a, 0xca, 0x0b], "roundss\txmm9, xmm10, 0xb", None),
         (|a| a.sse38(Avx::Pmulld, Xmm(1), Xmm(2)), &[0x66, 0x0f, 0x38, 0x40, 0xca], "pmulld\txmm1, xmm2", None),
         (|a| a.sse(Sse::Addps, Xmm(0), Xrm::X(Xmm(1))), &[0x0f, 0x58, 0xc1], "addps\txmm0, xmm1", None),
         (|a| a.sse(Sse::Addpd, Xmm(0), Xrm::X(Xmm(1))), &[0x66, 0x0f, 0x58, 0xc1], "addpd\txmm0, xmm1", None),
