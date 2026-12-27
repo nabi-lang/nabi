@@ -1,9 +1,7 @@
 //! `nabic`: see the library.
 
-mod alloc;
-
 #[global_allocator]
-static ALLOC: alloc::Alloc = alloc::Alloc;
+static ALLOC: nabic_core::alloc::Alloc = nabic_core::alloc::Alloc;
 
 fn main() {
     nabic::main();

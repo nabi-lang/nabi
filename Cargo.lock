@@ -484,6 +484,7 @@ dependencies = [
 name = "nabils_wasm"
 version = "0.2.14"
 dependencies = [
+ "nabic_core",
  "nabils",
 ]
 

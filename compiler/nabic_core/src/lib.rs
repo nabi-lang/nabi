@@ -1,5 +1,6 @@
 //! Definitions shared by the compiler and the `nabi` tool.
 
+pub mod alloc;
 pub mod cli;
 pub mod codec;
 pub mod completions;
@@ -428,7 +429,11 @@ pub const TIERS: [&str; 3] = ["bare", "core", "std"];
 /// `path` (a module or item path) is in one of the [`TIERS`].
 #[must_use]
 pub fn in_toolchain(path: &str) -> bool {
-    TIERS.contains(&path.split("::").next().unwrap_or_default())
+    // Asked of every item of the library: no search for the `::`.
+    TIERS.iter().any(|t| {
+        path.strip_prefix(t)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    })
 }
 
 /// Reserved keywords; the lexer's list.

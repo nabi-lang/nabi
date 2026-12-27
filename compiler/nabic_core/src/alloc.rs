@@ -1,4 +1,5 @@
-//! The compiler process's allocator: small blocks come from lists the
+//! An allocator for processes that compile (`nabic`, the browser's
+//! language server; each names it `#[global_allocator]`): small blocks come from lists the
 //! thread keeps, larger ones from the system's.
 //!
 //! A compile makes hundreds of thousands of small values (the library's
@@ -37,6 +38,8 @@ thread_local! {
     };
 }
 
+/// The system's allocator behind lists of small blocks.
+#[derive(Debug)]
 pub struct Alloc;
 
 const fn small(l: Layout) -> bool {

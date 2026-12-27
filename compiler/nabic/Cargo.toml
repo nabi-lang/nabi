@@ -15,6 +15,8 @@ doctest = false
 [[bin]]
 name = "nabic"
 path = "src/main.rs"
+# No unit tests: src/main.rs only calls the library.
+test = false
 
 [dependencies]
 nabic_core = { workspace = true }
