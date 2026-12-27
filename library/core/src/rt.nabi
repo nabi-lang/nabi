@@ -68,9 +68,9 @@ extern "nabi" {
 
     // Strings, byte buffers, `char` properties.
     fn nabi_str_concat(a: str, b: str) -> str;
-    #[track_caller]
     // The `n` elements of `parts` from `at` with `sep` between them.
     fn nabi_str_join(parts: GcBuf<str>, at: usize, n: usize, sep: str) -> str;
+    #[track_caller]
     fn nabi_str_slice(s: str, start: usize, end: usize) -> str;
     fn nabi_str_case(s: str, mode: i32) -> str;
     fn nabi_str_casefold(s: str) -> str;
