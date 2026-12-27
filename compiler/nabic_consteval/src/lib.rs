@@ -245,6 +245,48 @@ pub fn describe(v: &Value) -> String {
     }
 }
 
+/// Whether `e` is a local or a field of one, which `place` can borrow.
+fn in_place(e: &HirExpr) -> bool {
+    match &e.kind {
+        K::Local(_) => true,
+        K::FieldRead { target, .. } | K::TupleField { target, .. } => in_place(target),
+        _ => false,
+    }
+}
+
+/// The value a local or a field of one holds, without a copy: reading an
+/// element must not cost the whole array.
+fn place<'f>(e: &HirExpr, f: &'f Frame) -> Option<&'f Value> {
+    match &e.kind {
+        K::Local(id) => f.get(id),
+        K::FieldRead {
+            target,
+            field_index,
+            ..
+        } => match place(target, f)? {
+            Value::Struct(_, fs) => fs.get(*field_index as usize),
+            _ => None,
+        },
+        K::TupleField { target, index, .. } => match place(target, f)? {
+            Value::Tuple(fs) => fs.get(*index as usize),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether evaluating `e` writes nothing.
+fn plain(e: &HirExpr) -> bool {
+    match &e.kind {
+        K::Const(_) | K::Local(_) => true,
+        K::Cast { operand, .. } | K::PrimUnaryOp { operand, .. } => plain(operand),
+        K::PrimBinOp { lhs, rhs, .. } => plain(lhs) && plain(rhs),
+        K::FieldRead { target, .. } | K::TupleField { target, .. } => plain(target),
+        K::ArrayIndex { array, index, .. } => plain(array) && plain(index),
+        _ => false,
+    }
+}
+
 impl<'b> Interp<'b> {
     pub fn new(bodies: &'b mut dyn Bodies) -> Self {
         Self {
@@ -536,6 +578,10 @@ impl<'b> Interp<'b> {
             K::StructInit { struct_id, fields } => {
                 Ok(Value::Struct(*struct_id, self.exprs(fields, f)?))
             }
+            K::FieldRead { target, .. } if in_place(target) && place(e, f).is_some() => {
+                self.steps_of(target)?;
+                Ok(place(e, f).cloned().expect("a place"))
+            }
             K::FieldRead {
                 target,
                 field_index,
@@ -591,6 +637,21 @@ impl<'b> Interp<'b> {
                 self.steps += u64::from(*len);
                 self.step(span)?;
                 Ok(Value::Array(vec![v; *len as usize]))
+            }
+            K::ArrayIndex { array, index, .. } if in_place(array) && plain(index) => {
+                self.steps_of(array)?;
+                if place(array, f).is_none() {
+                    // The error is the copying path's.
+                    self.expr(array, f)?;
+                }
+                let i = self.expr(index, f)?;
+                match place(array, f) {
+                    Some(Value::Array(items)) => {
+                        let slot = index_of(&i, items.len(), span)?;
+                        Ok(items[slot].clone())
+                    }
+                    _ => runtime("indexes a run-time array"),
+                }
             }
             K::ArrayIndex { array, index, .. } => {
                 let a = self.expr(array, f)?;
@@ -660,6 +721,15 @@ impl<'b> Interp<'b> {
                 _ => runtime("reads a run-time union"),
             },
             K::Suspend { .. } | K::CoroNew { .. } => runtime("runs a coroutine"),
+        }
+    }
+
+    /// The steps `expr` would take to read the place `e`.
+    fn steps_of(&mut self, e: &HirExpr) -> R<()> {
+        self.step(e.span)?;
+        match &e.kind {
+            K::FieldRead { target, .. } | K::TupleField { target, .. } => self.steps_of(target),
+            _ => Ok(()),
         }
     }
 
