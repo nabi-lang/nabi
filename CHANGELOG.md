@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.2.16 (2026-12-27)
+
+<!-- begin summary -->
+Summary: A loop that could run once too often in an optimized build is fixed, and sorting, dict counting, text operations and `nabi check` are several times faster.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- **Wrong results fixed; rebuild release programs.** In every version since 0.1.0, a `loop` or `while true` that adds one to its counter and then tests it with `>=`, as in `loop { i += 1; if i >= n { break; } }`, could run one round too many at `-O1` and above, with no error. `for` loops, `while i < n` and `-O0` builds were right (#452)
+- Sorting a list of integers is about six times faster, a matrix product up to four times, and counting words in a dict about twice (#451, #453)
+- The first `nabi check` of a package that computes tables at compile time takes 0.7 s instead of 7.7 in our largest case, and checking an unchanged package takes 0.06 s instead of 0.74 (#450)
+<!-- end highlights -->
+
+### Changed
+
+- The first `nabi check` or build of a package that computes tables at compile time is up to ten times faster (#450)
+- The language server checks an edit three to ten times faster in a large package (#450)
+- `nabi check`, `nabi lint` and `nabi test` do not compile an unchanged package again (#450)
+- A release build after an edit takes a third less time (#450)
+- `floor`, `ceil`, `round`, `trunc`, `abs`, `min`, `max` and `copysign` of floats are inline instructions on arm64, and most of them on WebAssembly (#450)
+- A checked sum of an integer list takes a third fewer cycles (#450)
+- Sorting a list of integers is about six times faster (#451)
+- `find`, `replace`, ASCII case mapping and integer parsing of strings are faster (#451)
+- `sum` at the end of an iterator chain takes less than half the time (#451)
+- `nabi test` compiles doc tests incrementally (#451)
+- Loops over `xs[i * n + j]`, such as a matrix product, run up to four times faster (#453)
+- Counting in a dict (`d[k] += 1`, `d[k, default: 0] += 1`) looks the key up once (#453)
+- `sort_by`, `sort_by_key`, `Deque`, `join`, `trim`, `reversed`, hex and base64 are two to twenty times faster (#453)
+- List literals allocate less, and copying a list of numbers is one block copy (#453)
+- Lookups in large dicts and sorted dicts are faster (#453)
+
+### Fixed
+
+- A `loop` that steps its counter before it tests it could run once too often in an optimized build (#452)
+- `sort_by` on more than 16 elements works at compile time (#453)
+
+<!-- silent: #449 -->
+
 ## 0.2.15 (2026-12-27)
 
 <!-- begin summary -->
