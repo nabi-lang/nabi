@@ -59,7 +59,11 @@ impl<T> Deque<T> {
     /// Ring position of element `i`.
     const fn slot(self, i: usize) -> usize {
         unsafe {
-            (self.meta[0] + i) % self.meta[2]
+            // `i` is at most the ring's size: past the end once at most,
+            // and no division.
+            let at = self.meta[0] + i;
+            let cap = self.meta[2];
+            if at >= cap { at - cap } else { at }
         }
     }
 
@@ -98,7 +102,7 @@ impl<T> Deque<T> {
         unsafe {
             self.grow();
             let cap = self.meta[2];
-            let head = (self.meta[0] + cap - 1) % cap;
+            let head = self.slot(cap - 1);
             self.data[0][head] = x;
             self.meta[0] = head;
             self.meta[1] += 1;
@@ -117,7 +121,7 @@ impl<T> Deque<T> {
             let store = self.data[0];
             let x = store[head];
             store[head] = self.zero[0];
-            self.meta[0] = (head + 1) % self.meta[2];
+            self.meta[0] = self.slot(1);
             self.meta[1] = n - 1;
             x
         }

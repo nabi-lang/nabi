@@ -573,9 +573,12 @@ impl<T> List<T> {
         self[:].partition_point(pred)
     }
 
-    /// Ascending by `key(x)`, stable; `key` runs twice per comparison.
+    /// Ascending by `key(x)`, stable; `key` runs once for each element
+    /// when it gives an integer, else twice per comparison.
     pub const fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
-        self.sort_by(|a: T, b: T| key(a).cmp(key(b)));
+        if !sort_by_ints(unsafe { self.h[0].buf }, 0, self.len(), key) {
+            self.sort_by(|a: T, b: T| key(a).cmp(key(b)));
+        }
     }
 
     /// Stable bottom-up merge sort by `cmp`: O(n log n), n extra slots.
@@ -602,6 +605,26 @@ pub(pkg) const fn sort_ints<T>(b: GcBuf<T>, at: usize, n: usize) -> bool {
             164u32 => nabi_sort_i64(buf_cast(b), at, n),
             _ => { return false; }
         }
+    }
+    true
+}
+
+/// Sort `b[at..at + n]` by `key`, stable, when the keys are integers:
+/// each key once, their order from the runtime, then each element to its
+/// place. `false`: they are none or too few, nothing was done.
+pub(pkg) const fn sort_by_ints<T, K>(b: GcBuf<T>, at: usize, n: usize, key: fn(T) -> K) -> bool {
+    let kind = num_kind::<K>();
+    if kind == 0u32 || kind > 200u32 || n <= SORT_RUN {
+        return false;
+    }
+    unsafe {
+        let keys: GcBuf<K> = buf_new(buf_len(n, size_of::<K>()));
+        for i in 0..n { keys[i] = key(b[at + i]); }
+        let pairs: GcBuf<u64> = buf_new(buf_len(cap_mul(n, 2), 8));
+        nabi_sort_order(buf_erase(keys), n, kind, pairs);
+        let out: GcBuf<T> = buf_new(buf_len(n, size_of::<T>()));
+        for i in 0..n { out[i] = b[at + pairs[2 * i + 1] as usize]; }
+        for i in 0..n { b[at + i] = out[i]; }
     }
     true
 }

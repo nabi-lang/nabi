@@ -1,0 +1,56 @@
+// expect-exit: 0
+//
+// `sort_by_key` with integer keys (the runtime's order) keeps equal
+// elements as they were, for every width, on lists and parts of them,
+// and at compile time; references in the elements survive a collection.
+// expect-stdout:
+// true true true true true true true true
+// true true
+// [(9, "a"), (0, "t0"), (0, "t3"), (0, "t6"), (0, "t9"), (0, "t12")] (9, "z")
+// [0, 20, 1, 21, 2]
+fn rnd(n: usize) -> List<i64> {
+    let xs: List<i64> = [];
+    let s: u64 = 1;
+    for _ in 0..n {
+        s = s.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64);
+        xs.push(s as i64 >> 40);
+    }
+    xs
+}
+
+fn same<K: Ord>(key: fn(i64) -> K) -> bool {
+    let xs: List<(i64, str)> = [];
+    for (i, x) in rnd(3000).iter().enumerate() { xs.push((x, f"{i}")); }
+    let ys = xs[:].to_list();
+    xs.sort_by_key(|p| key(p.0));
+    ys.sort_by(|a, b| key(a.0).cmp(key(b.0)));
+    xs == ys
+}
+
+const fn at_compile_time() -> [i32; 5] {
+    let xs: List<i32> = [];
+    for i in 0..40 { xs.push(i); }
+    xs.sort_by_key(|x| x % 20);
+    [xs[0], xs[1], xs[2], xs[3], xs[4]]
+}
+const FIRST: [i32; 5] = at_compile_time();
+
+fn main() {
+    let a = same(|x| (x % 100) as i8);
+    let b = same(|x| (x & 15) as u8);
+    let c = same(|x| (x % 1000) as i16);
+    let d = same(|x| (x & 255) as u16);
+    let e = same(|x| (x % 77) as i32);
+    let f = same(|x| (x & 1023) as u32);
+    let g = same(|x| -x);
+    let h = same(|x| x as u64);
+    println(f"{a} {b} {c} {d} {e} {f} {g} {h}");
+    println(f"{same(|x| (x % 9) as isize)} {same(|x| (x & 7) as usize)}");
+    let xs: List<(i32, str)> = [(9, "a")];
+    for i in 0..60 { xs.push((i % 3, f"t{i}")); }
+    xs.push((9, "z"));
+    let part: SliceMut<(i32, str)> = xs[1:61];
+    part.sort_by_key(|p| p.0);
+    println(f"{xs[0:6]:?} {xs[61]:?}");
+    println(f"{FIRST:?}");
+}

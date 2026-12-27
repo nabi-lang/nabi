@@ -3,9 +3,6 @@
 
 use core::encoding::{DecodeError, DecodeErrorKind, ascii, shown_byte, zeroed};
 
-const DIGITS_LOWER: str = "0123456789abcdef";
-const DIGITS_UPPER: str = "0123456789ABCDEF";
-
 /// The case of the digits `a` to `f` that `encode` writes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Case {
@@ -30,17 +27,29 @@ pub fn encode_into<B: AsBytes>(data: B, out: SliceMut<u8>, case: Case = Case::Lo
     if out.len() < need {
         panic(f"hex::encode_into: `out` holds {out.len()} bytes but the text needs {need}, two per byte; size `out` as `2 * data.len()`");
     }
-    let digits = match case {
-        Case::Lower => DIGITS_LOWER,
-        Case::Upper => DIGITS_UPPER,
+    // From the digit after `9` to the letter.
+    let gap = match case {
+        Case::Lower => 39u8,
+        Case::Upper => 7u8,
     };
-    let j = 0usize;
-    for x in b {
-        out[j] = digits.byte((x >> 4) as usize);
-        out[j + 1] = digits.byte((x & 0x0fu8) as usize);
-        j += 2;
+    // Sized above: read and written without a check of each index.
+    unsafe {
+        let (from, at, n) = b.raw_parts();
+        let (to, start, _) = out.raw_parts();
+        for i in 0..n {
+            let x = from[at + i];
+            to[start + 2 * i] = digit_of(x >> 4, gap);
+            to[start + 2 * i + 1] = digit_of(x & 0x0fu8, gap);
+        }
     }
-    j
+    need
+}
+
+/// The hex digit of `d` below 16, computed: a table is a load each.
+const fn digit_of(d: u8, gap: u8) -> u8 {
+    // 1 past 9: the difference wraps into the top bit.
+    let past = 9u8.wrapping_sub(d) >> 7;
+    48u8 + d + past * gap
 }
 
 /// The bytes `text` spells in hex, two digits each (either case).

@@ -295,15 +295,22 @@ impl str {
     /// moves with them). Python: `s[::-1]`.
     #[must_use]
     pub const fn reversed(self) -> str {
-        let cs: List<char> = List::new();
-        for c in self.chars() {
-            cs.push(c);
-        }
-        let out = StrBuf::with_capacity(self.len());
-        let i = cs.len();
-        while i > 0 {
-            i -= 1;
-            out.push(cs[i]);
+        let n = self.len();
+        let out = StrBuf::with_capacity(n);
+        let end = n;
+        // Each char's bytes as they are, the last char first.
+        unsafe {
+            while end > 0 {
+                let at = end - 1;
+                let b = nabi_str_byte(self, at);
+                if b < 0x80u8 {
+                    out.push_byte(b);
+                } else {
+                    while at > 0 && nabi_str_byte(self, at) & 0xC0u8 == 0x80u8 { at -= 1; }
+                    for i in at..end { out.push_byte(nabi_str_byte(self, i)); }
+                }
+                end = at;
+            }
         }
         out.to_str()
     }
@@ -1147,6 +1154,11 @@ impl StrBuf {
             let n = self.len();
             if self.capacity() - n < 4 {
                 return self.push_grown(c);
+            }
+            if (c as u32) < 0x80u32 {
+                self.h[0].bytes[n] = c as u8;
+                self.h[0].len = n + 1;
+                return;
             }
             self.h[0].len = n + nabi_buf_put_char(self.h[0].bytes, n, c as u32);
         }

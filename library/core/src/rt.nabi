@@ -297,6 +297,10 @@ extern "nabi" {
     fn nabi_buf_copy_parked(dst: GcBuf<u8>, doff: usize, src: GcBuf<u8>, soff: usize, len: usize);
     fn nabi_buf_put_str_parked(buf: GcBuf<u8>, off: usize, s: str);
     // `b[at..at + n]` ascending; a long one parked.
+    // The order of the `n` keys at the front of `keys`, integers of `kind`
+    // (`num_kind`): `pairs[2 * i + 1]` is the index of the `i`th, equal
+    // ones as they were.
+    fn nabi_sort_order(keys: GcBuf<u8>, n: usize, kind: u32, pairs: GcBuf<u64>);
     fn nabi_sort_i8(b: GcBuf<i8>, at: usize, n: usize);
     fn nabi_sort_i16(b: GcBuf<i16>, at: usize, n: usize);
     fn nabi_sort_i32(b: GcBuf<i32>, at: usize, n: usize);

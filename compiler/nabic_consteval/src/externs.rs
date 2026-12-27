@@ -68,6 +68,7 @@ pub(crate) const EVALUABLE: &[&str] = &[
     "nabi_buf_utf8_error",
     "nabi_buf_utf8_error_parked",
     "nabi_buf_slice_str",
+    "nabi_sort_order",
     "nabi_sort_i8",
     "nabi_sort_i16",
     "nabi_sort_i32",
@@ -479,6 +480,18 @@ pub(crate) fn run_extern(name: &str, args: &[Value]) -> Result<Value, Ext> {
         ("nabi_buf_utf8_error" | "nabi_buf_utf8_error_parked", [buf, off, len]) => {
             let b = bytes_of(buf, usize_of(off)?, usize_of(len)?)?;
             Value::Int(str_ops::utf8_error(&b) as i128, PrimTy::Isize)
+        }
+        ("nabi_sort_order", [keys, n, _, pairs]) => {
+            let n = usize_of(n)?;
+            let mut order: Vec<(i128, u64)> = (buf_of(keys)?.borrow().iter().take(n))
+                .zip(0..)
+                .map(|(k, i)| Ok((int_of(k)?, i)))
+                .collect::<Result<_, Ext>>()?;
+            order.sort_unstable();
+            for (at, (_, i)) in order.into_iter().enumerate() {
+                put_bits(pairs, 2 * at + 1, i)?;
+            }
+            Value::Unit
         }
         (sort, [buf, at, n]) if sort.starts_with("nabi_sort_") => {
             let (at, n) = (usize_of(at)?, usize_of(n)?);

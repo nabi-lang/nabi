@@ -700,7 +700,9 @@ impl<T> SliceMut<T> {
     /// Ascending by `key(x)`, stable; `key` runs twice per comparison.
     #[track_caller]
     pub const fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
-        self.sort_by(|a: T, b: T| key(a).cmp(key(b)));
+        if !core::collections::list::sort_by_ints(self.buf, self.start, self.len, key) {
+            self.sort_by(|a: T, b: T| key(a).cmp(key(b)));
+        }
     }
 
     /// Stable merge sort by `cmp`: O(n log n), n extra slots.

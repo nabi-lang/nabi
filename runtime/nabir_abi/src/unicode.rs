@@ -142,6 +142,26 @@ pub fn casefold(text: &str, mut f: impl FnMut(char)) {
 /// `b` trimmed of Unicode `White_Space` (ASCII whitespace when not
 /// UTF-8): `which` 0 = both ends, 1 = start, 2 = end.
 pub fn trim(b: &[u8], which: i32) -> &[u8] {
+    // Between ASCII characters that are no space: nothing past them is
+    // read, however long the text.
+    let space = |c: u8| c == b' ' || (9..=13).contains(&c);
+    let mut a = b;
+    while which != 2
+        && let [c, rest @ ..] = a
+        && space(*c)
+    {
+        a = rest;
+    }
+    while which != 1
+        && let [rest @ .., c] = a
+        && space(*c)
+    {
+        a = rest;
+    }
+    let plain = |c: Option<&u8>| c.is_none_or(u8::is_ascii);
+    if (which == 2 || plain(a.first())) && (which == 1 || plain(a.last())) {
+        return a;
+    }
     let Ok(text) = core::str::from_utf8(b) else {
         let mut b = b;
         while which != 2 && b.first().is_some_and(u8::is_ascii_whitespace) {
