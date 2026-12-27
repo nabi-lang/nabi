@@ -734,7 +734,11 @@ pub(crate) fn configure(h: &mut Heap) {
     CLAIMS.configured.store(true, Ordering::Release);
 }
 
-/// With the lock held: commit one more (zeroed) block; its index.
+/// Blocks committed at once: 1 MiB.
+#[cfg(not(nabi_flat))]
+const COMMIT: usize = (1 << 20) / BLOCK_SIZE;
+
+/// With the lock held: one more (zeroed) block; its index.
 pub(crate) fn new_block() -> usize {
     let h = heap();
     if h.meta.is_null() {
@@ -750,20 +754,20 @@ pub(crate) fn new_block() -> usize {
             nabir_common::oom();
         }
         let b = h.nblocks;
-        // Commit in 64 KiB steps (a multiple of every page size): block
-        // `b`'s metadata pages, unless block `b - 1`'s commit covered them.
-        let step = 64 << 10;
-        let (start, end) = (b * size_of::<BlockMeta>(), (b + 1) * size_of::<BlockMeta>());
-        let from = if b == 0 {
-            0
-        } else {
-            start.next_multiple_of(step)
-        };
-        let to = end.next_multiple_of(step);
-        // SAFETY: block `b` and its metadata lie inside our reservations.
-        let ok = unsafe {
-            sys::commit((h.base + b * BLOCK_SIZE) as *mut u8, BLOCK_SIZE)
-                && (from >= to || sys::commit(h.meta.cast::<u8>().add(from), to - from))
+        // Commit [`COMMIT`] blocks at a time, a call for each being a
+        // cost of its own (their pages are taken when touched), and
+        // their metadata's pages not covered by the step before.
+        let ok = !b.is_multiple_of(COMMIT) || {
+            let n = COMMIT.min(h.reserved / BLOCK_SIZE - b);
+            let page = 64 << 10; // a multiple of every page size
+            let meta = |b: usize| (b * size_of::<BlockMeta>()).next_multiple_of(page);
+            let (from, to) = (meta(b), meta(b + n));
+            // SAFETY: the blocks and their metadata lie inside our
+            // reservations.
+            unsafe {
+                sys::commit((h.base + b * BLOCK_SIZE) as *mut u8, n * BLOCK_SIZE)
+                    && (from >= to || sys::commit(h.meta.cast::<u8>().add(from), to - from))
+            }
         };
         if !ok {
             nabir_common::oom();
