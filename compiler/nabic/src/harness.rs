@@ -112,6 +112,9 @@ pub fn build_harness(a: &Args, pkg: &Package, mode: Mode) -> (PathBuf, Vec<Case>
 pub struct Kept {
     fp: nabic_interface::Fingerprint,
     list: PathBuf,
+    /// A code generator component is asked each time: what it makes may
+    /// depend on more than its file.
+    always: bool,
 }
 
 impl Kept {
@@ -142,12 +145,13 @@ impl Kept {
                 ),
             )),
             list,
+            always: a.opts.external_backend(),
         }
     }
 
     /// The warnings, cases and source files of the harness, up to date.
     pub fn get(&self) -> Option<(String, Vec<Case>, Vec<PathBuf>)> {
-        let warnings = self.fp.fresh()?;
+        let warnings = self.fp.fresh().filter(|_| !self.always)?;
         let data = std::fs::read(&self.list).ok()?;
         let mut d = nabic_core::codec::Dec::new(&data);
         let mut cases = Vec::new();
