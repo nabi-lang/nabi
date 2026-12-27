@@ -113,6 +113,7 @@ pub(crate) struct Pause {
 
 impl Pause {
     /// With the world lock held.
+    #[optimize(size)]
     pub(crate) fn begin() -> Self {
         let (t0, c0) = (now_ns(), sys::thread_cpu_ns() as u64);
         let threads = world::stop();
@@ -140,6 +141,7 @@ impl Pause {
     }
 
     /// The pause of a `kind` collection ends.
+    #[optimize(size)]
     pub(crate) fn end(self, kind: Kind) {
         let marked = self.marked.unwrap_or_else(|| mark().marked);
         let h = heap();

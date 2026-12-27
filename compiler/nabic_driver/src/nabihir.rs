@@ -102,7 +102,7 @@ fn compiler_id() -> String {
     };
     let id = format!("{:016x}", nabic_core::hash::fast(&bytes));
     if let Some(m) = memo {
-        let tmp = m.with_extension(format!("tmp{}", std::process::id()));
+        let tmp = m.with_extension(format!("tmp{}", nabic_core::pid()));
         let _ = m.parent().map(std::fs::create_dir_all);
         if std::fs::write(&tmp, &id).is_ok() && std::fs::rename(&tmp, &m).is_err() {
             let _ = std::fs::remove_file(&tmp);

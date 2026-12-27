@@ -17,6 +17,9 @@ mod library {
     include!(concat!(env!("OUT_DIR"), "/library.rs"));
 }
 
+#[global_allocator]
+static ALLOC: nabic_core::alloc::Alloc = nabic_core::alloc::Alloc;
+
 /// Where the library sources go.
 const LIB: &str = "/nabi/lib";
 

@@ -445,17 +445,73 @@ pub fn int(w: &mut impl Text, spec: &FmtSpec, value: i64, signed: bool, bits: u3
         (false, (value as u64) & ((1u64 << bits) - 1))
     };
     let mut tmp = [0u8; 64];
-    let mut at = tmp.len();
-    let mut rest = mag;
-    loop {
-        at -= 1;
-        tmp[at] = b"0123456789abcdef"[(rest % base) as usize];
-        rest /= base;
-        if rest == 0 {
-            break;
+    let mut at = if base == 10 {
+        decimal(&mut tmp, mag)
+    } else {
+        let (shift, mut at, mut rest) = (base.trailing_zeros(), tmp.len(), mag);
+        loop {
+            at -= 1;
+            tmp[at] = b"0123456789abcdef"[(rest % base) as usize];
+            rest >>= shift;
+            if rest == 0 {
+                break at;
+            }
         }
+    };
+    // `{n}`: nothing to group or pad.
+    if matches!(spec.ty, 0 | b'd')
+        && spec.sign == 0
+        && spec.grouping == 0
+        && spec.width.is_none()
+        && spec.precision.is_none()
+    {
+        if neg {
+            at -= 1;
+            tmp[at] = b'-';
+        }
+        w.put(&tmp[at..]);
+        return;
     }
     digits(w, spec, neg, &tmp[at..]);
+}
+
+/// `00` to `99`.
+static PAIRS: [[u8; 2]; 100] = {
+    let mut t = [[0; 2]; 100];
+    let mut i = 0;
+    while i < 100 {
+        t[i] = [b'0' + (i / 10) as u8, b'0' + (i % 10) as u8];
+        i += 1;
+    }
+    t
+};
+
+/// The decimal digits of `n` at the end of `tmp`: where they start. Two
+/// at a time, and in 32 bits once `n` fits, where a 32-bit target
+/// divides without a call.
+fn decimal(tmp: &mut [u8; 64], n: u64) -> usize {
+    let mut at = tmp.len();
+    let mut pair = |d: u32| {
+        at -= 2;
+        tmp[at..at + 2].copy_from_slice(&PAIRS[d as usize]);
+    };
+    let mut wide = n;
+    while wide > u64::from(u32::MAX) {
+        pair((wide % 100) as u32);
+        wide /= 100;
+    }
+    let mut n = wide as u32;
+    while n >= 100 {
+        pair(n % 100);
+        n /= 100;
+    }
+    if n >= 10 {
+        pair(n);
+    } else {
+        at -= 1;
+        tmp[at] = b'0' + n as u8;
+    }
+    at
 }
 
 /// `nabi_fmt_integral` (`Formatter::pad_integral`): the sign, `prefix`
@@ -549,4 +605,64 @@ pub fn escape(w: &mut impl Text, src: &str, quote: u32) {
         }
     }
     w.put(&delim);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Text, int};
+    use crate::fmt::spec::parse;
+
+    impl Text for String {
+        fn len(&self) -> usize {
+            Self::len(self)
+        }
+        fn put(&mut self, b: &[u8]) {
+            self.push_str(core::str::from_utf8(b).unwrap());
+        }
+        fn bytes_mut(&mut self) -> &mut [u8] {
+            // SAFETY: the callers write ASCII.
+            unsafe { self.as_bytes_mut() }
+        }
+        fn truncate(&mut self, len: usize) {
+            Self::truncate(self, len);
+        }
+    }
+
+    fn show(spec: &str, v: i64, signed: bool) -> String {
+        let mut w = String::new();
+        int(&mut w, &parse(spec).unwrap(), v, signed, 64);
+        w
+    }
+
+    /// Every length of digits, at both of its ends, as `core` writes it.
+    #[test]
+    fn integers_of_every_length() {
+        let mut edges = vec![
+            0,
+            1,
+            9,
+            u64::from(u32::MAX),
+            1 << 32,
+            i64::MAX as u64,
+            1 << 63,
+            u64::MAX,
+        ];
+        let mut p = 10u64;
+        loop {
+            edges.extend([p - 1, p, p + 1]);
+            let Some(q) = p.checked_mul(10) else { break };
+            p = q;
+        }
+        for u in edges {
+            let i = u as i64;
+            assert_eq!(show("", i, false), format!("{u}"));
+            assert_eq!(show("d", i, true), format!("{i}"));
+            assert_eq!(show("+", i, true), format!("{i:+}"));
+            assert_eq!(show("024", i, true), format!("{i:024}"));
+            assert_eq!(show("x", i, false), format!("{u:x}"));
+            assert_eq!(show("#o", i, false), format!("{u:#o}"));
+            assert_eq!(show("b", i, false), format!("{u:b}"));
+        }
+        assert_eq!(show(",", -1_234_567, true), "-1,234,567");
+    }
 }

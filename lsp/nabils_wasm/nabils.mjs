@@ -335,6 +335,18 @@ class Fs {
         w.parent.entries.delete(w.name);
         return ok;
       },
+      path_rename(fd, ptr, len, newFd, newPtr, newLen) {
+        const from = fs.at(fd, ptr, len);
+        const to = fs.at(newFd, newPtr, newLen);
+        if (from.err || to.err) return from.err || to.err;
+        if (!from.node) return ERRNO.NOENT;
+        if (to.node === from.node) return ok;
+        // Files only: nothing here renames a directory.
+        if (from.node.kind === FILETYPE.DIR || to.node?.kind === FILETYPE.DIR) return ERRNO.ISDIR;
+        from.parent.entries.delete(from.name);
+        to.parent.entries.set(to.name, from.node);
+        return ok;
+      },
       path_remove_directory(fd, ptr, len) {
         const w = fs.at(fd, ptr, len);
         if (w.err) return w.err;

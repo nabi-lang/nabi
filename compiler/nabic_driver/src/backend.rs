@@ -983,7 +983,8 @@ fn link_program(
 
 /// Linker arguments of the profile: identical code folding (`-C icf`)
 /// and, in a `release` link without `-g`, only the symbols the loader
-/// needs. Wasm keeps its name section.
+/// needs. Wasm keeps its name section, but not the debug info of the C
+/// library and runtime it links, many times a small program's code.
 fn release_link_args(t: &TargetSpec, opts: &BuildOptions) -> Vec<&'static str> {
     let mut a = Vec::new();
     if opts.icf() {
@@ -993,7 +994,8 @@ fn release_link_args(t: &TargetSpec, opts: &BuildOptions) -> Vec<&'static str> {
         match t.object_format {
             ObjectFormat::MachO => a.extend(["-x", "-no_exported_symbols"]),
             ObjectFormat::Elf => a.push("--strip-all"),
-            _ => {}
+            ObjectFormat::Wasm => a.push("--strip-debug"),
+            ObjectFormat::Coff => {}
         }
     }
     a
@@ -1007,7 +1009,8 @@ fn cc_profile_args(t: &TargetSpec, opts: &BuildOptions) -> &'static [&'static st
         _ if !opts.release() => &[],
         ObjectFormat::MachO => &["-Wl,-x,-no_exported_symbols"],
         ObjectFormat::Elf => &["-s"],
-        _ => &[],
+        ObjectFormat::Wasm => &["-Wl,--strip-debug"],
+        ObjectFormat::Coff => &[],
     }
 }
 
@@ -1284,6 +1287,11 @@ fn c_compiler() -> Option<OsString> {
 pub fn cache_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
+        // The browser's language server has no executable; its host keeps
+        // a file system in memory (lsp/nabils_wasm).
+        if cfg!(target_family = "wasm") {
+            return Some(PathBuf::from("/nabi/cache")).filter(|d| writable(d));
+        }
         let exe = nabic_core::current_exe()?;
         let bin = exe.parent()?;
         let sysroot = bin.parent()?;
@@ -1306,7 +1314,7 @@ fn writable(dir: &Path) -> bool {
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let probe = dir.join(format!(".probe-{}", std::process::id()));
+    let probe = dir.join(format!(".probe-{}", nabic_core::pid()));
     let ok = std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(&probe);
     ok

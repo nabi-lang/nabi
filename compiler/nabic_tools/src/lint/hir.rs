@@ -100,13 +100,15 @@ pub(crate) fn must_use_msg<'m>(
 ) -> Option<&'m String> {
     let lib = nabic_core::in_toolchain;
     marks.get(name).or_else(|| {
+        // The names first: few match, and every type is asked about.
+        let of_lib = lib(name);
         marks
             .iter()
             .find(|(k, _)| {
-                if lib(k) {
-                    lib(name) && k.ends_with(&format!("::{name}"))
+                if of_lib {
+                    k.strip_suffix(name).is_some_and(|m| m.ends_with("::")) && lib(k)
                 } else {
-                    !lib(name) && leaf(k) == leaf(name)
+                    leaf(k) == leaf(name) && !lib(k)
                 }
             })
             .map(|(_, m)| m)

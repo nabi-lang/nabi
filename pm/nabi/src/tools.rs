@@ -142,6 +142,8 @@ fn cmd_lsp(mut a: Args, host: Option<Host>) {
             },
         )
     });
+    // Read on a thread of its own: the lock is not `Send`.
+    #[allow(clippy::bufreader_stdin)]
     let io = (
         std::io::BufReader::new(std::io::stdin()),
         std::io::stdout().lock(),

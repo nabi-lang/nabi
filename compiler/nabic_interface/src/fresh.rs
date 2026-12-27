@@ -10,7 +10,7 @@
 
 use crate::package::source_files;
 use nabic_core::file_stamp;
-use nabic_core::hash::{FNV_OFFSET, fnv_add};
+use nabic_core::hash::{FNV_OFFSET, fast, fast_add, fnv_add};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +28,7 @@ pub struct Fingerprint {
 }
 
 fn content_hash(p: &Path) -> std::io::Result<String> {
-    std::fs::read(p).map(|bytes| format!("{:016x}", fnv_add(FNV_OFFSET, &bytes)))
+    std::fs::read(p).map(|bytes| format!("{:016x}", fast(&bytes)))
 }
 
 impl Fingerprint {
@@ -81,9 +81,9 @@ impl Fingerprint {
         files.sort();
         files.dedup();
         for f in files {
-            h = fnv_add(h, f.display().to_string().as_bytes());
+            h = fast_add(h, f.as_os_str().as_encoded_bytes());
             match std::fs::read(&f) {
-                Ok(bytes) => h = fnv_add(h, &bytes),
+                Ok(bytes) => h = fast_add(h, &bytes),
                 Err(_) => cacheable = false,
             }
         }

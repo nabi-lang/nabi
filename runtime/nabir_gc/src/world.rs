@@ -451,6 +451,7 @@ pub fn register(root: *mut u8, worker_id: u64) -> *mut Mutator {
 ///
 /// # Safety
 /// `m` must come from [`register`] and not be attached or unregistered.
+#[optimize(size)]
 pub unsafe fn attach(m: *mut Mutator) {
     raw_lock();
     while STOP.load(Ordering::Relaxed) {
@@ -490,6 +491,7 @@ pub unsafe fn attach(m: *mut Mutator) {
 
 /// Register and attach the calling thread (the main thread, or a thread
 /// that calls `nabi_thread_init` itself). No-op if already registered.
+#[optimize(size)]
 pub fn attach_current() {
     raw_lock();
     let registered = !find_current().is_null();

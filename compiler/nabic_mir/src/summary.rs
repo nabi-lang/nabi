@@ -171,7 +171,12 @@ pub fn export<S: std::hash::BuildHasher>(
         .iter()
         .filter(|f| exported(f))
         // Its copies of other packages' code are not its interface.
-        .filter(|f| m.link.lib.as_deref().is_none_or(|l| Link::owns(l, f.path())))
+        .filter(|f| {
+            m.link
+                .lib
+                .as_deref()
+                .is_none_or(|l| Link::owns(l, f.path()))
+        })
         .filter_map(|f| {
             let mut s = Summary {
                 flags: f.facts.summary.flags & Summary::READONLY,

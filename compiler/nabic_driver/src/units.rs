@@ -241,7 +241,7 @@ fn open(dir: &Path, salt: &str) -> Result<(), NabiDiagnostic> {
 /// `path` holds `bytes`, or what it held: written beside it, then
 /// renamed over it.
 fn write(path: &Path, bytes: &[u8]) -> Result<(), NabiDiagnostic> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let tmp = path.with_extension(format!("tmp{}", nabic_core::pid()));
     let put = || std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
     // Another build may have emptied the directory meanwhile.
     put()

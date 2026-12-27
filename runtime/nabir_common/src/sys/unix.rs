@@ -34,6 +34,7 @@ pub fn errno() -> i32 {
 
 /// Write `parts` to `fd` back to back with `writev`, finishing short
 /// writes and retrying `EINTR`: 0 or `-errno`. At most 16 parts.
+#[optimize(size)]
 pub fn write_all(fd: i32, parts: &[&[u8]]) -> i32 {
     let mut iov = [libc::iovec {
         iov_base: core::ptr::null_mut(),

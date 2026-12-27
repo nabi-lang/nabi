@@ -57,7 +57,7 @@ pub(crate) struct Summary {
 }
 
 impl Summary {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.gives.is_empty()
             && self.edges.is_empty()
             && self.ties.is_empty()

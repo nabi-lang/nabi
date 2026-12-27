@@ -617,6 +617,7 @@ pub(crate) fn work(stop: fn() -> bool) -> bool {
 
 /// With the world lock held, while an evacuation runs: end it in a
 /// pause.
+#[optimize(size)]
 pub(crate) fn finish() {
     let pause = Pause::begin();
     // What the marker did not get to.
@@ -735,6 +736,7 @@ fn release_candidates() {
 /// a read through a stale address shows.
 static POISON: AtomicBool = AtomicBool::new(false);
 
+#[optimize(size)]
 fn release_index(i: usize) {
     // SAFETY: `i < cands_len`.
     let b = unsafe { *RUN.cands.load(Ordering::Relaxed).add(i) } as usize;

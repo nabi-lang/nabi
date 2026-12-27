@@ -1,5 +1,6 @@
 //! Definitions shared by the compiler and the `nabi` tool.
 
+pub mod alloc;
 pub mod cli;
 pub mod codec;
 pub mod completions;
@@ -376,6 +377,17 @@ fn unverbatim(s: &str) -> Option<String> {
         .then(|| rest.to_owned())
 }
 
+/// This process's id, for a file name of its own; 0 where there are no
+/// processes (`wasm32-wasip1`, where asking panics).
+#[must_use]
+pub fn pid() -> u32 {
+    if cfg!(target_family = "wasm") {
+        0
+    } else {
+        std::process::id()
+    }
+}
+
 /// The running executable, through symlinks ([`real_path`]).
 #[must_use]
 pub fn current_exe() -> Option<PathBuf> {
@@ -417,7 +429,11 @@ pub const TIERS: [&str; 3] = ["bare", "core", "std"];
 /// `path` (a module or item path) is in one of the [`TIERS`].
 #[must_use]
 pub fn in_toolchain(path: &str) -> bool {
-    TIERS.contains(&path.split("::").next().unwrap_or_default())
+    // Asked of every item of the library: no search for the `::`.
+    TIERS.iter().any(|t| {
+        path.strip_prefix(t)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    })
 }
 
 /// Reserved keywords; the lexer's list.

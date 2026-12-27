@@ -552,7 +552,7 @@ impl Link {
         self.ext(id)
             .local
             .as_deref()
-            .unwrap_or(&self.syms.get(id).name)
+            .unwrap_or_else(|| &self.syms.get(id).name)
     }
 
     fn kind_mismatch(&mut self, id: SymId, fi: u32, kind: u8) -> bool {

@@ -132,6 +132,7 @@ extern "C" fn flush_at_exit() {
 }
 
 /// `parts` to stdout through the buffer.
+#[optimize(size)]
 fn out(parts: &[&[u8]]) -> i32 {
     let g = OUT.lock();
     if !AT_EXIT.load(Ordering::Relaxed) {
