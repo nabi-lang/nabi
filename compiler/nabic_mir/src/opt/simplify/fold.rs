@@ -3,6 +3,19 @@
 #[allow(clippy::wildcard_imports)]
 use crate::opt::simplify::*;
 
+/// The bits no `char` has, a surrogate's (`lower::niche`).
+pub(crate) const NO_CHAR: u32 = 0xD800;
+
+/// The bits of constant `c` of type `char`.
+pub(crate) fn char_of(c: &ConstVal) -> Option<u32> {
+    match c {
+        ConstVal::Char(v) => Some(*v),
+        ConstVal::Int { value, .. } => u32::try_from(*value).ok(),
+        ConstVal::UInt { value, .. } => u32::try_from(*value).ok(),
+        _ => None,
+    }
+}
+
 /// Folding, identities, field forwarding.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn fold(cx: &Ctx<'_>, st: &State, tt: &MirTy, rv: &RValue) -> Option<RValue> {
@@ -122,7 +135,8 @@ pub(crate) fn fold(cx: &Ctx<'_>, st: &State, tt: &MirTy, rv: &RValue) -> Option<
             lhs,
             rhs,
         } => fold_bin(cx, st, tt, *op, *p, lhs, rhs)
-            .or_else(|| rotate(cx, st, tt, *op, *p, lhs, rhs)),
+            .or_else(|| rotate(cx, st, tt, *op, *p, lhs, rhs))
+            .or_else(|| unwrapped(cx, st, tt, *op, *p, lhs, rhs)),
         RValue::Cast {
             source: Operand::Const(c),
             from_ty: MirTy::Prim(a),
@@ -213,6 +227,74 @@ pub(crate) fn rotate(
         op_ty: MirTy::Prim(p),
         lhs: x,
         rhs: Operand::Const(int_const(a, p)),
+    })
+}
+
+/// What was wrapped to be asked again: `(b as int) == 1` is `b`, `!= 1`
+/// its opposite; the stored form of a `char` in a `char | none`
+/// (`lower::niche`: xor `NO_CHAR`, `none` all zero) stored back is the
+/// char, and is never `none`.
+fn unwrapped(
+    cx: &Ctx<'_>,
+    st: &State,
+    tt: &MirTy,
+    op: PrimOp,
+    p: PrimTy,
+    lhs: &Operand,
+    rhs: &Operand,
+) -> Option<RValue> {
+    let (Operand::Copy(y), Operand::Const(c)) = (lhs, rhs) else {
+        return None;
+    };
+    let def = || {
+        st.exprs
+            .iter()
+            .find(|(_, h, load)| h == y && !load)
+            .map(|(e, ..)| &**e)
+    };
+    let test = matches!(op, PrimOp::Eq | PrimOp::Ne) && *tt == MirTy::Prim(PrimTy::Bool);
+    if p == PrimTy::Char {
+        let RValue::BinOp {
+            op: PrimOp::BitXor,
+            op_ty: MirTy::Prim(PrimTy::Char),
+            lhs: x,
+            rhs: Operand::Const(k),
+        } = def()?
+        else {
+            return None;
+        };
+        if char_of(k)? != NO_CHAR {
+            return None;
+        }
+        return match (op, char_of(c)?) {
+            (PrimOp::BitXor, NO_CHAR) if cx.is(x, tt) => Some(RValue::Use(x.clone())),
+            (_, 0) if test => Some(konst(ConstVal::Bool(op == PrimOp::Ne))),
+            _ => None,
+        };
+    }
+    let v = int_val(c, p, cx.pw)?;
+    if !test || !(0..=1).contains(&v) {
+        return None;
+    }
+    let RValue::Cast {
+        source: b,
+        from_ty: MirTy::Prim(PrimTy::Bool),
+        ..
+    } = def()?
+    else {
+        return None;
+    };
+    if !cx.is(b, tt) {
+        return None;
+    }
+    Some(if (op == PrimOp::Eq) == (v == 1) {
+        RValue::Use(b.clone())
+    } else {
+        RValue::UnaryOp {
+            op: PrimOp::LogicalNot,
+            op_ty: MirTy::Prim(PrimTy::Bool),
+            operand: b.clone(),
+        }
     })
 }
 

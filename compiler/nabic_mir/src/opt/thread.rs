@@ -17,6 +17,7 @@
 //! A loop header is never copied (that would give its loop a second way
 //! in), nor a `strips` header; copies are bounded in size.
 
+use crate::opt::simplify::{NO_CHAR, char_of};
 use crate::{BasicBlock, MirFunction, MirTy, Operand, RValue, Statement, Terminator};
 use nabic_core::{HashMap, HashSet};
 use nabic_ir_common::{BlockId, ConstVal, LocalId, PrimOp, PrimTy};
@@ -34,6 +35,8 @@ const BUDGET: usize = 16;
 enum Val {
     C(ConstVal),
     Agg(Vec<Option<Self>>),
+    /// A `char` as a `char | none` stores it: some char.
+    Char,
 }
 
 /// Locals known along one way through the blocks.
@@ -78,7 +81,7 @@ impl Cx<'_> {
             )),
             RValue::FieldRead { target, index, .. } => match self.get(env, at, target)? {
                 Val::Agg(fs) => fs.get(*index as usize).cloned().flatten(),
-                Val::C(_) => None,
+                _ => None,
             },
             RValue::WithField {
                 source,
@@ -90,7 +93,39 @@ impl Cx<'_> {
                     *fs.get_mut(*index as usize)? = self.get(env, at, value);
                     Some(Val::Agg(fs))
                 }
-                Val::C(_) => None,
+                _ => None,
+            },
+            RValue::BinOp {
+                op,
+                op_ty,
+                lhs,
+                rhs,
+            } if *op_ty == MirTy::Prim(PrimTy::Char) => {
+                let Operand::Const(k) = rhs else {
+                    return None;
+                };
+                match (op, char_of(k)?) {
+                    // Of any char: no char has these bits.
+                    (PrimOp::BitXor, NO_CHAR) => Some(Val::Char),
+                    (PrimOp::Eq | PrimOp::Ne, 0) => {
+                        let some = match self.get(env, at, lhs)? {
+                            Val::Char => true,
+                            Val::C(ConstVal::None) => false,
+                            Val::C(c) if char_of(&c) == Some(0) => false,
+                            _ => return None,
+                        };
+                        Some(Val::C(ConstVal::Bool(some == (*op == PrimOp::Ne))))
+                    }
+                    _ => None,
+                }
+            }
+            RValue::Cast {
+                source,
+                from_ty: MirTy::Prim(PrimTy::Bool),
+                to_ty: MirTy::Prim(p),
+            } if p.is_int() => match self.get(env, at, source)? {
+                Val::C(ConstVal::Bool(b)) => Some(Val::C(crate::opt::int_const(i128::from(b), *p))),
+                _ => None,
             },
             RValue::BinOp {
                 op,

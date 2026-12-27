@@ -498,24 +498,23 @@ impl Debug for Chars {
 impl Chars {
     /// The char at `pos` whose first byte, `b`, is not ASCII.
     const fn next_wide(ref self, b: u32) -> char {
-        let n = 1usize;
-        let c = b;
-        if b >= 0xF0u32 {
-            n = 4usize;
-            c = b & 0x07u32;
-        } else if b >= 0xE0u32 {
-            n = 3usize;
-            c = b & 0x0Fu32;
-        } else if b >= 0xC0u32 {
-            n = 2usize;
-            c = b & 0x1Fu32;
+        let (s, at) = (self.s, self.pos);
+        // 0 past the end: text cut short is no way out of the bytes.
+        let tail = |i: usize| -> u32 { unsafe { nabi_str_byte(s, at.wrapping_add(i)) as u32 & 0x3Fu32 } };
+        if b < 0xE0u32 {
+            if b < 0xC0u32 {
+                self.pos = at + 1;
+                return unsafe { char::from_u32_unchecked(b) };
+            }
+            self.pos = at + 2;
+            return unsafe { char::from_u32_unchecked(((b & 0x1Fu32) << 6u32) | tail(1)) };
         }
-        for i in 1..n {
-            let cont = unsafe { nabi_str_byte(self.s, self.pos + i) } as u32;
-            c = (c << 6u32) | (cont & 0x3Fu32);
+        if b < 0xF0u32 {
+            self.pos = at + 3;
+            return unsafe { char::from_u32_unchecked(((b & 0x0Fu32) << 12u32) | (tail(1) << 6u32) | tail(2)) };
         }
-        self.pos += n;
-        unsafe { char::from_u32_unchecked(c) }
+        self.pos = at + 4;
+        unsafe { char::from_u32_unchecked(((b & 0x07u32) << 18u32) | (tail(1) << 12u32) | (tail(2) << 6u32) | tail(3)) }
     }
 }
 
@@ -524,10 +523,11 @@ impl Iterator for Chars {
     // ASCII here, small enough to inline into a loop.
     #[inline]
     const fn next(ref self) -> char | none {
-        if self.pos >= self.s.len() { return none; }
-        let b = unsafe { nabi_str_byte(self.s, self.pos) } as u32;
+        let pos = self.pos;
+        if pos >= self.s.len() { return none; }
+        let b = unsafe { nabi_str_bytes_buf(self.s)[pos] } as u32;
         if b < 0x80u32 {
-            self.pos += 1;
+            self.pos = pos + 1;
             return unsafe { char::from_u32_unchecked(b) };
         }
         self.next_wide(b)

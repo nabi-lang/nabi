@@ -15,7 +15,9 @@ use core::marker::{Memo, Transfer, buf_is_null, copy_buf};
 /// The dict's object. `keys` / `vals` have one more slot that stays
 /// zero: a hole's key and value are overwritten with it, so a removed
 /// entry keeps nothing alive. `meta` holds `cap` entry hashes (0: a
-/// hole), then `slots` index slots (0: empty, else entry + 1). An index
+/// hole), then `slots` index slots (0: empty, else entry + 1 in the low
+/// `ENTRY_BITS` and the hash's top bits above, so a lookup passes over
+/// another key's entry without reading it). An index
 /// slot of a removed entry stays, pointing at the hole: a tombstone,
 /// passed over because no lookup hash is 0. Index slots in use never
 /// exceed `cap`, at most 2/3 of `slots`, so probing always ends.
@@ -35,6 +37,10 @@ pub struct DictHead<K, V, S> {
 
 /// Entries a table holds without an index.
 const SMALL: usize = 16;
+
+/// Bits of an index slot that name its entry.
+const ENTRY_BITS: u64 = 40;
+const ENTRY: u64 = (1u64 << ENTRY_BITS) - 1;
 
 /// `find`'s answer for an absent key.
 const ABSENT: usize = usize::MAX;
@@ -81,7 +87,7 @@ const unsafe fn place(meta: GcBuf<u64>, cap: usize, slots: usize, h: u64, at: us
     while meta[cap + i] != 0u64 {
         i = (i + 1) & mask;
     }
-    meta[cap + i] = (at + 1) as u64;
+    meta[cap + i] = (h & !ENTRY) | (at + 1) as u64;
 }
 
 /// Index slots for `cap` entries: none up to `SMALL`, else a power of
@@ -302,9 +308,11 @@ impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
                 if e == 0u64 {
                     return ABSENT;
                 }
-                let at = (e - 1u64) as usize;
-                if meta[at] == h && keys[at] == k {
-                    return at;
+                if (e ^ h) >> ENTRY_BITS == 0u64 {
+                    let at = ((e & ENTRY) - 1u64) as usize;
+                    if meta[at] == h && keys[at] == k {
+                        return at;
+                    }
                 }
                 i = (i + 1) & mask;
             }

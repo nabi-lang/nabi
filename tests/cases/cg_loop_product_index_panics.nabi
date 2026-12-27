@@ -1,10 +1,10 @@
-// expect-exit: 101
-// expect-stdout:
-// expect-stderr: thread 'main' panicked at tests/cases/cg_loop_product_index_panics.nabi:10:59:
-// expect-stderr: index 24 out of bounds for length 24
-//
 // The row past the end panics where it is read, at its first element
 // out of bounds.
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/cg_loop_product_index_panics.nabi:10:59:
+// expect-stderr: index 24 out of bounds for length 24
+// expect-stdout:
+
 fn sum(xs: List<i64>, rows: usize, n: usize) -> i64 {
     let s = 0i64;
     for i in 0..rows { for j in 0..n { s = s.wrapping_add(xs[i * n + j]); } }
