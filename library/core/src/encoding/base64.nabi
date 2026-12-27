@@ -218,8 +218,8 @@ const fn sextets(url_safe: bool) -> [u8; 256] {
     t
 }
 
-static SEXTETS: [u8; 256] = sextets(false);
-static SEXTETS_URL_SAFE: [u8; 256] = sextets(true);
+const SEXTETS: [u8; 256] = sextets(false);
+const SEXTETS_URL_SAFE: [u8; 256] = sextets(true);
 
 const fn sextet(c: u8, url_safe: bool) -> i32 {
     if c >= 0x41u8 && c <= 0x5au8 { return (c - 0x41u8) as i32; }
