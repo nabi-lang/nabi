@@ -307,6 +307,11 @@ pub fn link_executable(
         // Not needed after: a second copy of every body is much memory.
         let own = (crate::codegen::optimizes(opts) && crate::incr::verify().is_none())
             .then(|| std::mem::take(&mut module.mir.functions));
+        // The link still asks which outside functions are called.
+        let outside = |f: &&nabic_mir::MirFunction| f.blocks.is_empty();
+        if let Some(fs) = &own {
+            module.mir.functions = fs.iter().filter(outside).cloned().collect();
+        }
         let (objects, c, _, _) = crate::units::objects(module, own, sources, opts, dir)?;
         counts = Some(c);
         objects

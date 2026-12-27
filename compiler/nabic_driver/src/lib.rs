@@ -18,7 +18,6 @@ mod entry;
 mod harness;
 mod header;
 mod incr;
-pub use incr::in_memory as incremental_in_memory;
 mod objc;
 mod package;
 mod parse;
@@ -29,6 +28,7 @@ mod windows;
 mod wit;
 
 pub use crate::harness::TestCase;
+pub use crate::incr::in_memory as incremental_in_memory;
 pub use crate::package::*;
 pub use crate::parse::operator_tokens;
 #[allow(clippy::wildcard_imports)]

@@ -88,7 +88,7 @@ impl Impl {
                     | nabic_ast::GenericParam::Const { name, .. } => name.clone(),
                 })
                 .collect();
-            let in_self = super::collect::impl_def_display(&self.self_ty)
+            let in_self = crate::lower::collect::impl_def_display(&self.self_ty)
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .filter(|w| params.contains(*w))
                 .map(str::to_owned)
