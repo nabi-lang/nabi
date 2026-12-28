@@ -33,9 +33,9 @@
 use crate::{
     BLOCK_SIZE, FLAG_LARGE, FLAG_SATB, FLAG_SCANNED, FLAG_UNLOGGED, Kind, LOG_FULL, LogChunk,
     MARKER_CPU_NS, MIN_HEAP, Pause, Phase, SWEEPING, WEAK_REF, begin_lazy, build_index,
-    clear_dead_weak, drain, for_each_logged, for_each_ref, free_listed, free_logs, header, heap,
-    lap, load_word, log_word, mark, mark_roots, parallel, prefix, push, push_chunks, retire_log,
-    retire_to, sweep_los, sweep_some, world,
+    clear_dead_weak, for_each_logged, for_each_ref, free_listed, free_logs, header, heap, lap,
+    load_word, log_word, mark, mark_roots, parallel, prefix, push, push_chunks, retire_log,
+    retire_to, sweep_beside, sweep_los, world,
 };
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -49,8 +49,6 @@ pub static MARKING: AtomicBool = AtomicBool::new(false);
 static SATB_FULL: AtomicPtr<LogChunk> = AtomicPtr::new(null_mut());
 /// A pause waits for the mark lock: the marker lets go.
 static FINISH: AtomicBool = AtomicBool::new(false);
-/// `NABIR_GC_STRESS` of the running mark: mark in parallel early.
-static STRESS: AtomicBool = AtomicBool::new(false);
 /// The marker has a mark to work on (under the mark lock).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The running mark (`Heap::cycles`), so the marker finishes only its own.
@@ -115,10 +113,10 @@ pub fn start() {
     h.marking = true;
     h.los_mark_head = h.los;
     h.mark_start_live = h.live_bytes;
+    h.to_mark = objects_in(h.live_bytes, h.last_marked);
     h.assisted = 0;
     h.cycles += 1;
     CYCLE.store(h.cycles, Ordering::Relaxed);
-    STRESS.store(h.stress != 0, Ordering::Relaxed);
     // Old LOS objects: the first store into each card snapshots that
     // card ([`snapshot_cards`]; then marks the card as always).
     // SAFETY: walks the LOS list.
@@ -135,6 +133,7 @@ pub fn start() {
         }
     }
     build_index();
+    debug_assert!(parallel::dry());
     let m = mark();
     (m.full, m.concurrent, m.evacuating, m.len) = (true, true, false, 0);
     (m.marked, m.marked_bytes) = (0, 0);
@@ -185,7 +184,7 @@ extern "C" fn marker() {
             // Between marks: the lazy sweep, a step at a time, letting a
             // pause in.
             if SWEEPING.load(Ordering::Acquire) && !FINISH.load(Ordering::Relaxed) {
-                sweep_some();
+                sweep_beside();
                 continue;
             }
             wait();
@@ -193,11 +192,11 @@ extern "C" fn marker() {
         let cycle = CYCLE.load(Ordering::Relaxed);
         let c0 = sys::thread_cpu_ns() as u64;
         let done = loop {
-            parallel::drain_concurrent(STRESS.load(Ordering::Relaxed), finishing);
+            parallel::drain_concurrent(finishing);
             if finishing() {
                 break false;
             }
-            if mark().len == 0 && !take_satb() {
+            if parallel::dry() && !take_satb() {
                 #[cfg(test)]
                 if HOLD.load(Ordering::Relaxed) {
                     unlock_mark();
@@ -244,6 +243,19 @@ pub fn wake_relocator() {
     broadcast();
 }
 
+/// Objects in `live` bytes, of the size of the `[objects, bytes]` seen.
+/// Not the last mark's count: a heap that tripled since has three times
+/// as many, and an assist that thinks the mark is about done lets its
+/// thread allocate megabytes.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn objects_in(live: usize, seen: [usize; 2]) -> usize {
+    (live as f64 * (seen[0] as f64 / seen[1].max(1) as f64)) as usize
+}
+
+/// Bytes one assist earns at least: it stops the markers for a moment, so
+/// not every 64 KiB when there is a lot left to mark.
+const ASSIST_MIN: usize = 256 << 10;
+
 /// Objects one mark assist marks.
 const ASSIST_OBJECTS: usize = 4096;
 
@@ -268,8 +280,8 @@ pub fn assist() -> bool {
         return false;
     }
     lock_mark();
-    drain(ASSIST_OBJECTS);
-    let left = mark().len > 0 || take_satb() || mark().len > 0;
+    parallel::drain_some(ASSIST_OBJECTS);
+    let left = !parallel::dry() || take_satb();
     // Read under the mark lock: the markers count on.
     let marked = mark().marked;
     unlock_mark();
@@ -281,13 +293,16 @@ pub fn assist() -> bool {
         return true;
     }
     // Each assist earns its share of the young budget: what is left to
-    // mark (as the last mark's count says) over the objects it marked,
-    // so the mark ends about when the budget does.
+    // mark (`to_mark`; the first mark knows nothing) over the objects it
+    // marked, so the mark ends about when the budget does.
     let h = heap();
-    let left = h.last_marked.saturating_sub(marked).max(ASSIST_OBJECTS);
+    let left = h.to_mark.saturating_sub(marked).max(ASSIST_OBJECTS);
     let young = h.next_gc.saturating_sub(h.old_bytes);
     let earned = (young / left).saturating_mul(ASSIST_OBJECTS);
-    h.assisted += earned.clamp(64 << 10, 16 << 20);
+    // Under stress every allocation of a long mark assists.
+    h.assisted = h
+        .assisted
+        .saturating_add(earned.clamp(ASSIST_MIN, 16 << 20));
     h.assists += 1;
     crate::CLAIMS.room.store(crate::room(h), Ordering::Relaxed);
     true
@@ -342,12 +357,14 @@ pub fn finish(forced: bool) {
     h.old_bytes = survived;
     h.live_bytes = survived + allocated;
     h.next_gc = survived.saturating_add(crate::young_room(h, survived));
-    h.last_marked = mark().marked;
+    h.last_marked = [mark().marked, survived];
     h.full_at = survived.saturating_mul(2).max(MIN_HEAP);
     // The `LIVE` lines are counted as the lazy sweep goes (`adopt_sweep`);
     // until then the marked bytes stand in for them.
     h.old_lines = survived / crate::LINE_SIZE;
     h.full_lines_at = usize::MAX;
+    // At most an eighth of what was there when it started had died.
+    h.building = survived >= h.mark_start_live - h.mark_start_live / 8;
     let keep = h
         .next_gc
         .saturating_sub(h.live_bytes)

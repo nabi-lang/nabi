@@ -392,11 +392,16 @@ fn free_run(b: usize, from: usize, lines: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// Sweep steps one claim makes at most while they free no block for it:
+/// about 0.5 ms.
+const CLAIM_SWEEPS: usize = 16;
+
 /// A block for this thread alone until the next pause: the next one of
 /// the free list, then of the recycled list (not for `medium` ranges,
-/// which want long runs), then one the lazy sweep frees up, else a new
-/// one. Collects first once the young budget is spent.
+/// which want long runs), then one the lazy sweep frees up soon, else a
+/// new one. Collects first once the young budget is spent.
 fn claim(medium: bool) -> usize {
+    let mut swept = 0;
     loop {
         let epoch = CLAIMS.epoch.load(Ordering::Acquire);
         if young_bytes() >= CLAIMS.room.load(Ordering::Relaxed) {
@@ -415,7 +420,14 @@ fn claim(medium: bool) -> usize {
         if let Some(b) = from_lists(medium) {
             return b;
         }
-        if sweep_some() {
+        // Where the heap is dense, one step after another frees nothing:
+        // grow it instead of sweeping it all in one allocation. Not on
+        // `nabi_flat`: a new block lies past those the sweep will visit
+        // only where they are handed out in order. There it may be one of
+        // the last chunk, and its objects, younger than the mark, would be
+        // swept as unmarked.
+        if (cfg!(nabi_flat) || swept < CLAIM_SWEEPS) && sweep_some() {
+            swept += 1;
             continue;
         }
         world::lock();
@@ -427,6 +439,7 @@ fn claim(medium: bool) -> usize {
             continue;
         }
         let b = new_block();
+        debug_assert!(!to_sweep(b));
         // SAFETY: a fresh block, ours: zero, not yet in a list.
         unsafe { (*heap().meta.add(b)).clean = true };
         // Young until the next pause. Not by index: `nabi_flat` takes
@@ -493,7 +506,14 @@ pub(crate) fn note_claimed(h: &mut Heap) {
     }
 }
 
-fn push_young(h: &mut Heap, b: u32) {
+/// Block `b` is young until a minor or full collection swept it. One a
+/// concurrent mark left young may be claimed again: it stays one entry.
+pub(crate) fn push_young(h: &mut Heap, b: u32) {
+    // SAFETY: a block of the heap the caller claimed, or the world is
+    // stopped.
+    if core::mem::replace(unsafe { &mut (*h.meta.add(b as usize)).young }, true) {
+        return;
+    }
     if h.young_len == h.young_cap {
         let cap = (h.young_cap * 2).max(1024);
         // SAFETY: realloc of our own list (or null).
@@ -507,6 +527,15 @@ fn push_young(h: &mut Heap, b: u32) {
     // SAFETY: `young_len < young_cap`.
     unsafe { h.young_blocks.add(h.young_len).write(b) };
     h.young_len += 1;
+}
+
+/// The young blocks were swept: none is young.
+fn clear_young(h: &mut Heap) {
+    for &b in young_blocks(h) {
+        // SAFETY: a block of the heap; the world is stopped.
+        unsafe { (*h.meta.add(b as usize)).young = false };
+    }
+    h.young_len = 0;
 }
 
 /// The young blocks of [`Heap::young_blocks`].
@@ -553,7 +582,7 @@ pub(crate) fn rebuild_claims(h: &mut Heap, how: Rebuild) {
             for b in 0..h.nblocks {
                 list_block(b);
             }
-            h.young_len = 0;
+            clear_young(h);
         }
         Rebuild::Young => {
             c.free.compact();
@@ -561,7 +590,7 @@ pub(crate) fn rebuild_claims(h: &mut Heap, how: Rebuild) {
             for &b in young_blocks(h) {
                 list_block(b as usize);
             }
-            h.young_len = 0;
+            clear_young(h);
         }
         Rebuild::Lazy => {
             c.free.compact();
@@ -810,6 +839,7 @@ pub(crate) fn init_meta(m: *mut BlockMeta, state: u8) {
         (&raw mut (*m).released).write(state != FREE);
         (&raw mut (*m).clean).write(false);
         (&raw mut (*m).listed).write(false);
+        (&raw mut (*m).young).write(false);
         (&raw mut (*m).swept).write(0);
     }
 }

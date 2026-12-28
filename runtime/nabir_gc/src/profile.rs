@@ -531,10 +531,14 @@ fn objects(out: &mut Out<'_, '_>) {
         (h.nblocks, h.base, h.meta)
     };
     for b in 0..blocks {
-        // SAFETY: `b < nblocks`.
-        let m = unsafe { &*meta.add(b) };
-        if m.used {
-            for_each_start(&m.lines, &m.starts, true, |off| {
+        // SAFETY: `b < nblocks`; a raw pointer, as `line` reads through an
+        // atomic, which a shared reference does not allow.
+        let (m, used, lines, starts) = unsafe {
+            let m = meta.add(b);
+            (m, (*m).used, &(*m).lines, &(*m).starts)
+        };
+        if used {
+            for_each_start(lines, starts, true, |off| {
                 if line(m, off / LINE_SIZE) == LIVE {
                     object((base + b * BLOCK_SIZE + off) as *mut u8, out);
                 }

@@ -9,6 +9,7 @@ Before this, evacuation ran only inside a stop-the-world full collection
 collection was a full STW one, whose pause grew with the live heap. Concurrent
 marking (and its parallel workers) took the mark out of the pause; this takes
 the copy and the reference fixing out of it too.
+What is left, minor collections, is in [gc-pauses.md](gc-pauses.md).
 
 ## The barrier
 

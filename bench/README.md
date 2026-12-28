@@ -113,7 +113,7 @@ and keeps per metric the median over the runs, in ms:
 
 | probe | what it measures |
 |---|---|
-| `pause/live-100`, `pause/live-1000` | short-lived churn beside 100 MB / 1 GB of live boxes (`live ptr`): steady minor p50 / p99 (after the heap first reached 90% of its live size), longest pause |
+| `pause/live-100`, `pause/live-1000` | short-lived churn beside 100 MB / 1 GB of live boxes (`live ptr`): steady minor p50 / p99 (after the heap first reached 90% of its live size), longest pause; the build-up counts for the longest only ([gc-pauses.md](../docs/gc-pauses.md)) |
 | `pause/cache-64` | a 64 MB ring of middle-lived boxes (`cache`): the stop-the-world full collections (`full_stw`; concurrent marks must not turn into them) |
 | `pause/frame` | a 60 fps loop at full speed, 200 MB of assets, 4 MB of garbage per frame (`frame`): frame time p99.9, longest pause |
 | `pause/frame-goal` | a paced 60 fps loop, 64 MB of assets, 512 KB of garbage per frame, paced by `gc::Frame` with a 1 ms budget (`frame ... paced frame 1`): the loop's pauses p99 and longest, the longest that hit a frame's work |

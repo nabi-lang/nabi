@@ -9,30 +9,78 @@ use crate::*;
 /// (full) stay unswept and become `TAKEN`: their objects are young.
 /// Bytes of the swept survivors.
 pub(crate) fn sweep_blocks(full: bool) -> usize {
-    let (mut live, mut young_lines) = (0, 0);
-    let mut one = |b: usize| {
-        let h = heap();
-        // SAFETY: `b < nblocks`; the world is stopped.
-        let (l, y) = sweep_block(
-            h.base + b * BLOCK_SIZE,
-            unsafe { &mut *h.meta.add(b) },
-            full,
-        );
-        live += l;
-        young_lines += y;
+    let h = heap();
+    let (at, n) = if full {
+        (ptr::null_mut(), h.nblocks)
+    } else {
+        let y = young_blocks(h);
+        (y.as_ptr().cast_mut(), y.len())
     };
-    if full {
-        for b in 0..heap().nblocks {
-            one(b);
+    let s = &SWEEP;
+    s.blocks.store(at, Ordering::Relaxed);
+    s.len.store(n, Ordering::Relaxed);
+    s.live.store(0, Ordering::Relaxed);
+    s.lines.store(0, Ordering::Relaxed);
+    let marked = mark().marked;
+    // A block costs about as much as sixteen survivors.
+    if n + marked / 16 < shared(SWEEP_SHARE_MIN, 1) {
+        for i in 0..n.div_ceil(SWEEP_STEP) {
+            sweep_index(i);
         }
     } else {
-        for &b in young_blocks(heap()) {
-            one(b as usize);
-        }
+        parallel::for_each_index(n.div_ceil(SWEEP_STEP), sweep_index);
     }
     // A full collection counts them all afterwards (`set_full_lines_at`).
-    heap().old_lines += young_lines;
-    live
+    heap().old_lines += s.lines.load(Ordering::Relaxed);
+    s.live.load(Ordering::Relaxed)
+}
+
+/// A pause's sweep, for the threads that share it.
+struct Sweep {
+    /// The blocks to sweep, each once (null: every block below `len`).
+    blocks: AtomicPtr<u32>,
+    len: AtomicUsize,
+    /// The survivors' bytes and the lines that turned `LIVE` so far.
+    live: AtomicUsize,
+    lines: AtomicUsize,
+}
+
+static SWEEP: Sweep = Sweep {
+    blocks: AtomicPtr::new(ptr::null_mut()),
+    len: AtomicUsize::new(0),
+    live: AtomicUsize::new(0),
+    lines: AtomicUsize::new(0),
+};
+
+/// Blocks from which a pause sweeps on the workers too.
+const SWEEP_SHARE_MIN: usize = 4096;
+
+/// Sweep the `step`th [`SWEEP_STEP`] blocks of [`SWEEP`]. An object lies in
+/// one block and the list names a block once, so nobody else touches
+/// their metadata or survivors.
+fn sweep_index(step: usize) {
+    let s = &SWEEP;
+    let at = s.blocks.load(Ordering::Relaxed);
+    let base = CLAIMS.base.load(Ordering::Relaxed);
+    let full = at.is_null();
+    let (mut live, mut lines) = (0, 0);
+    let end = ((step + 1) * SWEEP_STEP).min(s.len.load(Ordering::Relaxed));
+    for k in step * SWEEP_STEP..end {
+        // SAFETY: `k < len` entries of the young list, which does not
+        // change in a pause.
+        let b = if full {
+            k
+        } else {
+            unsafe { *at.add(k) as usize }
+        };
+        // SAFETY: a block of the heap, ours alone (above).
+        let m = unsafe { &mut *meta_of(b) };
+        let (bytes, young) = sweep_block(base + b * BLOCK_SIZE, m, full);
+        live += bytes;
+        lines += young;
+    }
+    s.live.fetch_add(live, Ordering::Relaxed);
+    s.lines.fetch_add(lines, Ordering::Relaxed);
 }
 
 /// Sweep the block at `block` (metadata `m`): its survivors' bytes and
@@ -169,6 +217,8 @@ static LAZY: Global<Lazy> = Global(UnsafeCell::new(Lazy {
 }));
 
 static SWEEP_LOCK: sys::Lock = sys::Lock::new();
+/// Threads in front of [`SWEEP_LOCK`].
+static SWEEP_WAITERS: AtomicUsize = AtomicUsize::new(0);
 /// Blocks wait for the lazy sweep.
 pub(crate) static SWEEPING: AtomicBool = AtomicBool::new(false);
 /// A finished lazy sweep's numbers, for the next collection to adopt
@@ -177,7 +227,7 @@ static SWEPT: AtomicBool = AtomicBool::new(false);
 static SWEPT_LINES: AtomicUsize = AtomicUsize::new(0);
 static SWEPT_FRAG: AtomicBool = AtomicBool::new(false);
 
-/// Blocks a lazy sweep step takes on: about 20-50 us.
+/// Blocks a sweep step takes on: about 20-50 us.
 const SWEEP_STEP: usize = 32;
 
 fn lazy() -> &'static mut Lazy {
@@ -214,19 +264,46 @@ pub(crate) fn begin_lazy(h: &mut Heap, keep: usize) {
     SWEEPING.store(true, Ordering::Release);
 }
 
+/// With the world lock held: the running lazy sweep has yet to visit
+/// block `b`. A mutator may take only blocks it listed, or was told to
+/// pass by, or that are not among its own.
+pub(crate) fn to_sweep(b: usize) -> bool {
+    if !SWEEPING.load(Ordering::Acquire) {
+        return false;
+    }
+    SWEEP_LOCK.lock();
+    let z = lazy();
+    let left = SWEEPING.load(Ordering::Relaxed) && (z.next..z.end).contains(&b);
+    SWEEP_LOCK.unlock();
+    left
+}
+
 /// One step of the lazy sweep, if one runs; whether it did anything (a
 /// claim then looks at the lists again).
 pub(crate) fn sweep_some() -> bool {
     if !SWEEPING.load(Ordering::Acquire) {
         return false;
     }
+    SWEEP_WAITERS.fetch_add(1, Ordering::Relaxed);
     SWEEP_LOCK.lock();
+    SWEEP_WAITERS.fetch_sub(1, Ordering::Relaxed);
     let did = SWEEPING.load(Ordering::Relaxed);
     if did {
         sweep_step(SWEEP_STEP);
     }
     SWEEP_LOCK.unlock();
     did
+}
+
+/// [`sweep_some`] on the marker thread. The lock is not fair: taken
+/// again right after each step it would keep a mutator that needs a block
+/// out until the whole heap is swept, so those waiting go first.
+pub(crate) fn sweep_beside() {
+    if SWEEP_WAITERS.load(Ordering::Relaxed) > 0 {
+        sys::yield_now();
+    } else {
+        sweep_some();
+    }
 }
 
 /// In a pause (the world stopped, the mark lock held): finish the lazy

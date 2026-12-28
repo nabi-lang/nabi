@@ -145,6 +145,15 @@ impl Pause {
     pub(crate) fn end(self, kind: Kind) {
         let marked = self.marked.unwrap_or_else(|| mark().marked);
         let h = heap();
+        h.region_room = 0;
+        let how = match kind {
+            Kind::Minor | Kind::Start => Rebuild::Young,
+            Kind::Full | Kind::EvacStart => Rebuild::Full,
+            Kind::EvacEnd => Rebuild::Relocated,
+            Kind::Finish => Rebuild::Lazy,
+        };
+        rebuild_claims(h, how);
+        // The lists' rebuild grows with the young blocks: part of the pause.
         let (dt, ttsp) = spans(self.t0, self.stopped, now_ns());
         if h.log {
             let us = |ns: u64| ns / 1000;
@@ -185,14 +194,6 @@ impl Pause {
             note_minor(h, self.young, dt - ttsp, h.minor_young_ns);
             h.minor_young_ns = 0;
         }
-        h.region_room = 0;
-        let how = match kind {
-            Kind::Minor | Kind::Start => Rebuild::Young,
-            Kind::Full | Kind::EvacStart => Rebuild::Full,
-            Kind::EvacEnd => Rebuild::Relocated,
-            Kind::Finish => Rebuild::Lazy,
-        };
-        rebuild_claims(h, how);
         // Only now: the marker's lazy sweep appends to the claim lists.
         concurrent::unlock_mark();
         world::resume();
@@ -234,9 +235,12 @@ pub(crate) fn mark_roots(pin: bool) {
 /// objects and (minor) the remembered set, sweep, maybe evacuate.
 pub(crate) fn mark_sweep(full: bool) {
     build_index();
+    debug_assert!(parallel::dry());
     let m = mark();
     (m.full, m.concurrent, m.evacuating, m.len) = (full, false, full, 0);
     (m.marked, m.marked_bytes) = (0, 0);
+    m.remembered = 0;
+    STRESS.store(heap().stress != 0, Ordering::Relaxed);
     mark_roots(true);
     // Nobody logs while the world is stopped (the barrier has no
     // safepoint): every thread's chunk joins the retired ones.
@@ -246,39 +250,27 @@ pub(crate) fn mark_sweep(full: bool) {
         heap().los_cards_all = false;
     } else {
         check_cards();
-        // A logged LOS object: its dirty cards only.
-        for_each_logged(log, |o| {
-            // SAFETY: logged objects are live.
-            if unsafe { (*header(o)).gc_flags.load(Ordering::Relaxed) } & FLAG_LARGE != 0 {
-                scan_cards(o);
-            } else {
-                scan_children(&mut Main, o);
-            }
-        });
+        // After a concurrent mark the walk below takes every card, logged
+        // or not: no object's cards are scanned from two places.
+        mark().cards_all = heap().los_cards_all;
+        scan_logs(log);
         scan_dirty_cards();
     }
     // What follows grows with the young objects.
-    let t = now_ns();
+    let (t, old) = (now_ns(), mark().remembered);
     parallel::drain_parallel();
     if full && crate::modules::late() {
         parallel::drain_parallel();
     }
     clear_dead_weak(full);
     lap(Phase::Mark);
-    if !full {
-        // The logged (old) objects all survive: unlogged again.
-        for_each_logged(log, |o| {
-            // SAFETY: logged objects are live.
-            unsafe {
-                (*header(o))
-                    .gc_flags
-                    .fetch_or(FLAG_UNLOGGED, Ordering::Relaxed)
-            };
-        });
-    }
+    // The markers read the chunks until the drain above ended.
     free_logs(log);
+    let swept = now_ns();
     let survived = sweep_blocks(full) + sweep_los(full, false);
-    heap().minor_young_ns = now_ns().saturating_sub(t);
+    let drained = swept.saturating_sub(t);
+    heap().minor_young_ns =
+        young_part(drained, mark().remembered - old) + now_ns().saturating_sub(swept);
     lap(Phase::Sweep);
     if mark().evacuating {
         if select_candidates() {
@@ -294,6 +286,9 @@ pub(crate) fn mark_sweep(full: bool) {
     let live = if full {
         survived
     } else {
+        let (m, young) = (mark(), h.live_bytes.saturating_sub(h.old_bytes));
+        let work = young_work(m.marked, m.marked_bytes);
+        h.survival.note(young, work, old_work(m.remembered));
         h.old_bytes + survived
     };
     h.live_bytes = live;
@@ -308,11 +303,80 @@ pub(crate) fn mark_sweep(full: bool) {
         h.evac_next = false;
     } else {
         h.minors += 1;
+        if core::mem::take(&mut h.building) {
+            grown_since_mark(h);
+        }
     }
     h.collections += 1;
     if full {
         release_free_blocks();
     }
+}
+
+/// The first minor collection after a concurrent mark that found next to
+/// no garbage: a heap that is being built, now with what it allocated
+/// during the mark. The next full collection is due at twice what the
+/// mark found, which may be reached already: it would mark again at once
+/// for nothing, and grow again until that mark is done. So first let it
+/// grow by half of what is old now. Not where the mark found garbage:
+/// there what is promoted replaces what died, and is garbage soon.
+fn grown_since_mark(h: &mut Heap) {
+    let next = |n: usize| n.saturating_add(n / 2);
+    h.full_at = h.full_at.max(next(h.old_bytes));
+    h.full_lines_at = h.full_lines_at.max(next(h.old_lines * LINE_SIZE));
+}
+
+/// The part of `ns` marking that went to young objects: meanwhile the
+/// markers read `old` bytes of the remembered set, which does not shrink
+/// with the young generation.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn young_part(ns: u64, old: usize) -> u64 {
+    let m = mark();
+    let young = young_work(m.marked, m.marked_bytes) as f64;
+    (ns as f64 * (young / (young + old_work(old) as f64).max(1.0))) as u64
+}
+
+/// Logged objects from which the markers share the remembered set.
+const LOGS_MIN: usize = 4096;
+
+/// Minor collection: queue the young referents of the remembered set
+/// `log`, a chunk per piece of work when it is long.
+fn scan_logs(log: *mut LogChunk) {
+    let (mut c, mut words) = (log, 0);
+    // SAFETY: retired chunks, linked until `free_logs`.
+    unsafe {
+        while !c.is_null() {
+            words += ((*c).end - c.add(1) as usize) / size_of::<usize>();
+            c = (*c).next;
+        }
+        c = log;
+        while !c.is_null() {
+            if words < shared(LOGS_MIN, 1) {
+                scan_log(&mut Main, c);
+            } else {
+                split(Item::new(ItemKind::Log, c.cast(), 0, 1));
+            }
+            c = (*c).next;
+        }
+    }
+}
+
+/// Queue the young referents of the objects logged in the chunk `c`. They
+/// are old and all survive, so they are unlogged again at once: nothing
+/// reads `UNLOGGED` before the world runs. A LOS object: its dirty cards
+/// only.
+pub(crate) fn scan_log(out: &mut impl Out, c: *mut LogChunk) {
+    for_each_in_chunk(c, |o| {
+        // SAFETY: logged objects are live.
+        let flags = unsafe { &(*header(o)).gc_flags };
+        if flags.load(Ordering::Relaxed) & FLAG_LARGE == 0 {
+            out.remembered(obj_size(o));
+            scan_children(out, o);
+        } else if !view().cards_all {
+            scan_cards(out, o);
+        }
+        flags.fetch_or(FLAG_UNLOGGED, Ordering::Relaxed);
+    });
 }
 
 /// Minor collection, after a concurrent mark: queue the referents in
@@ -330,7 +394,7 @@ pub(crate) fn scan_dirty_cards() {
     unsafe {
         let mut o = h.los;
         while !o.is_null() {
-            scan_cards(o);
+            scan_cards(&mut Main, o);
             o = (*prefix(o)).next;
         }
     }
@@ -362,21 +426,49 @@ fn check_cards() {
     }
 }
 
+/// Cards one marker looks through at a time.
+pub(crate) const CARD_STEP: usize = 64;
+/// Objects a marker queues from one object's cards before it leaves the
+/// rest of them to the others.
+const CARDS_QUEUED: usize = 16384;
+
 /// Queue the referents in the dirty cards of the LOS object `o`, if
-/// carded, and clean them.
-fn scan_cards(o: *mut u8) {
+/// carded, and clean them. Once they turn out to be many, the markers
+/// share what is left.
+fn scan_cards(out: &mut impl Out, o: *mut u8) {
     // SAFETY: a live LOS object; its prefix's card table covers it.
-    unsafe {
+    let n = unsafe {
         if (*header(o)).gc_flags.load(Ordering::Relaxed) & FLAG_CARDED == 0 {
             return;
         }
-        let p = prefix(o);
-        let n = (*p).size.div_ceil(CARD_SIZE);
-        let cards = (*p).cards;
-        let mut c = 0;
+        (*prefix(o)).size.div_ceil(CARD_SIZE)
+    };
+    let enough = out.queued() + shared(CARDS_QUEUED, 8);
+    let step = shared(CARD_STEP, 8);
+    let mut c = 0;
+    while c < n {
+        let end = (c + step).min(n);
+        scan_card_range(out, o, c, end);
+        c = end;
+        if c < n && out.queued() >= enough {
+            split(Item::new(ItemKind::Cards, o, c * CARD_SIZE, n * CARD_SIZE));
+            return;
+        }
+    }
+}
+
+/// [`scan_cards`] of the cards `c..n`, which this marker alone touches:
+/// an old LOS object is logged once between two minor collections, and
+/// pieces of its cards do not overlap. A word lies in one card, so an
+/// element across two pieces is not queued twice.
+pub(crate) fn scan_card_range(out: &mut impl Out, o: *mut u8, mut c: usize, n: usize) {
+    // SAFETY: a carded LOS object; its prefix's card table covers it.
+    unsafe {
+        let cards = (*prefix(o)).cards;
         while c < n {
             // Clean runs a word at a time.
-            if c % 8 == 0 && c + 8 <= n && cards.add(c).cast::<u64>().read_unaligned() == 0 {
+            if c.is_multiple_of(8) && c + 8 <= n && cards.add(c).cast::<u64>().read_unaligned() == 0
+            {
                 c += 8;
                 continue;
             }
@@ -384,14 +476,14 @@ fn scan_cards(o: *mut u8) {
                 c += 1;
                 continue;
             }
-            // A run of dirty cards at once: an element across two of
-            // them is visited once.
+            // A run of dirty cards at once.
             let from = c;
             while c < n && *cards.add(c) != 0 {
                 *cards.add(c) = 0;
                 c += 1;
             }
-            scan_range(&mut Main, o, from * CARD_SIZE, c * CARD_SIZE);
+            out.remembered((c - from) * CARD_SIZE);
+            scan_range(out, o, from * CARD_SIZE, c * CARD_SIZE);
         }
     }
 }

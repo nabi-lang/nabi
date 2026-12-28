@@ -28,11 +28,16 @@ fn make(i: i64) -> any Weigh { return Blob { a: i, b: i, c: i, d: 1 }; }
 fn churn(mb: i64) -> i64 {
     let steps = mb * 1048576 / 48;
     let ring: List<any Weigh> = [];
+    // The last 16 boxes: escape analysis would drop the allocation of the
+    // ones the ring does not keep.
+    let last: List<any Weigh> = [];
+    while last.len() < 16 { last.push(make(0)); }
     let total: i64 = 0;
     let i: i64 = 0;
     while i < steps {
         let x = make(i);
         total += x.w();
+        last[(i & 15) as usize] = x;
         if i & 15 == 0 {
             if ring.len() < 1024 { ring.push(x); } else { ring[((i >> 4) & 1023) as usize] = x; }
         }

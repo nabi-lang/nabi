@@ -15,6 +15,13 @@
 //! lost. A phase runs only under the mark lock, so phases never overlap
 //! and the workers' slots belong to one phase at a time.
 //!
+//! A marker that meets a large array, many dirty cards of one object or
+//! a long remembered set queues it as an [`Item`] instead of scanning it:
+//! the markers take it from the pool a piece at a time ([`split`]). Else one thread would read all of it, and queue every
+//! element, while the others wait; and a pause that wants the mark lock
+//! would wait for the end of the array. Items outlive a phase that ends
+//! early.
+//!
 //! A pause also hands the workers jobs over an index range
 //! ([`for_each_index`]: the reference fixing of an evacuation), each
 //! index taken once from a shared counter; so does a concurrent
@@ -37,6 +44,158 @@ const GRAB: usize = 1024;
 const SHARE: usize = 4096;
 /// Objects a concurrent marker marks between two looks at its stop test.
 const STEP: usize = 256;
+
+/// Bytes of an array from which the markers share it, and those one takes
+/// at a time.
+pub(crate) const SPLIT_MIN: usize = 128 << 10;
+const WORDS_STEP: usize = 32 << 10;
+
+/// `NABIR_GC_STRESS` of the last collection: everything is shared from a
+/// little on ([`shared`]).
+pub(crate) static STRESS: AtomicBool = AtomicBool::new(false);
+
+/// The threshold `n`, or `stress` under `NABIR_GC_STRESS`.
+pub(crate) fn shared(n: usize, stress: usize) -> usize {
+    if STRESS.load(Ordering::Relaxed) {
+        stress
+    } else {
+        n
+    }
+}
+
+/// Work of the running mark that is read a piece at a time.
+#[derive(Clone, Copy)]
+pub(crate) struct Item {
+    /// Which item a piece is of. Not `at`: an object may be logged twice
+    /// (its lazy sweep sets `UNLOGGED` again).
+    id: usize,
+    /// The object, or a log chunk.
+    at: *mut u8,
+    /// Its byte offsets no marker took yet (a chunk: `0..1`).
+    lo: usize,
+    hi: usize,
+    /// Pieces taken and not scanned to the end yet.
+    out: usize,
+    kind: ItemKind,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ItemKind {
+    /// Every reference word.
+    Words,
+    /// Those of the dirty cards of a LOS object ([`scan_card_range`]).
+    Cards,
+    /// The objects logged in a chunk ([`scan_log`]).
+    Log,
+}
+
+impl Item {
+    pub(crate) const fn new(kind: ItemKind, at: *mut u8, lo: usize, hi: usize) -> Self {
+        Self {
+            id: 0,
+            at,
+            lo,
+            hi,
+            out: 0,
+            kind,
+        }
+    }
+
+    /// Cut the next piece off the front.
+    fn cut(&mut self) -> Self {
+        let step = match self.kind {
+            ItemKind::Words => shared(WORDS_STEP, 512),
+            ItemKind::Cards => shared(CARD_STEP, 8) * CARD_SIZE,
+            ItemKind::Log => 1,
+        };
+        let piece = Self {
+            hi: self.hi.min(self.lo + step),
+            ..*self
+        };
+        self.lo = piece.hi;
+        self.out += 1;
+        piece
+    }
+
+    fn scan(self, w: &mut impl Out) {
+        let Self {
+            at, lo, hi, kind, ..
+        } = self;
+        match kind {
+            ItemKind::Words => scan_range(w, at, lo, hi),
+            ItemKind::Cards => {
+                scan_card_range(w, at, lo / CARD_SIZE, hi.div_ceil(CARD_SIZE));
+            }
+            #[allow(clippy::cast_ptr_alignment)] // a chunk's own address
+            ItemKind::Log => scan_log(w, at.cast()),
+        }
+    }
+}
+
+/// Queue `item` for every marker. The mark is not done before it was
+/// scanned ([`dry`]).
+pub(crate) fn split(item: Item) {
+    POOL_LOCK.lock();
+    let p = pool();
+    if p.items_len == p.items_cap {
+        let cap = (p.items_cap * 2).max(64);
+        // SAFETY: realloc of the pool's list (or null).
+        let at = unsafe { libc::realloc(p.items.cast(), cap * size_of::<Item>()) };
+        if at.is_null() {
+            nabir_common::oom();
+        }
+        (p.items, p.items_cap) = (at.cast(), cap);
+    }
+    // SAFETY: `items_len < items_cap`.
+    unsafe { p.items.add(p.items_len).write(Item { id: p.next, ..item }) };
+    p.next = p.next.wrapping_add(1);
+    p.items_len += 1;
+    p.open += 1;
+    POOL_COND.broadcast();
+    POOL_LOCK.unlock();
+}
+
+/// With the mark lock held, between phases: nothing is queued.
+pub(crate) fn dry() -> bool {
+    mark().len == 0 && !has_items()
+}
+
+fn has_items() -> bool {
+    POOL_LOCK.lock();
+    let n = pool().items_len;
+    POOL_LOCK.unlock();
+    n != 0
+}
+
+/// With the mark lock held, between phases: scan a piece of an item in
+/// this thread; its bytes, 0 if there is none.
+fn scan_piece() -> usize {
+    POOL_LOCK.lock();
+    let piece = pool().cut();
+    POOL_LOCK.unlock();
+    let Some(it) = piece else {
+        return 0;
+    };
+    it.scan(&mut Main);
+    POOL_LOCK.lock();
+    pool().scanned(it);
+    POOL_LOCK.unlock();
+    it.hi - it.lo
+}
+
+/// With the mark lock held, between phases: mark about `n` objects in
+/// this thread, or read [`WORDS_STEP`] bytes of arrays (more than a piece
+/// under `NABIR_GC_STRESS`: marks must end there too).
+pub(crate) fn drain_some(n: usize) {
+    let mut read = 0;
+    while mark().len < n && read < WORDS_STEP {
+        match scan_piece() {
+            0 => break,
+            bytes => read += bytes,
+        }
+    }
+    drain(n);
+}
 
 /// What ends a phase early: nothing in a pause; in a concurrent mark, a
 /// test that holds once a pause waits for the mark lock.
@@ -63,6 +222,7 @@ pub(crate) struct Worker {
     cap: usize,
     marked: usize,
     marked_bytes: usize,
+    remembered: usize,
     pinned: *mut usize,
     pinned_len: usize,
     pinned_cap: usize,
@@ -78,6 +238,7 @@ impl Worker {
         cap: 0,
         marked: 0,
         marked_bytes: 0,
+        remembered: 0,
         pinned: ptr::null_mut(),
         pinned_len: 0,
         pinned_cap: 0,
@@ -153,12 +314,21 @@ impl Out for Worker {
         self.marked += 1;
         self.marked_bytes += size;
     }
+
+    fn queued(&self) -> usize {
+        self.len
+    }
+
+    fn remembered(&mut self, n: usize) {
+        self.remembered += n;
+    }
 }
 
 /// The shared pool, guarded by [`POOL_LOCK`]: the owner's mark stack
-/// for the phase; how many markers joined it, and how many of those
-/// idle; the workers still inside it; whether it ended (a worker that
-/// wakes late stays out); its stop test; or, instead of a mark, the job
+/// for the phase; the [`Item`]s left to scan (kept between phases); how
+/// many markers joined it, and how many of those idle; the workers still
+/// inside it; whether it ended (a worker that wakes late stays out); its
+/// stop test; or, instead of a mark, the job
 /// of an [`for_each_index`] phase. The phase ends once every thread
 /// that joined idles with the pool empty (or stopped), so a worker the
 /// OS runs late delays nothing.
@@ -166,6 +336,13 @@ struct Pool {
     stack: *mut *mut u8,
     len: usize,
     cap: usize,
+    items: *mut Item,
+    items_len: usize,
+    items_cap: usize,
+    /// The items with bytes nobody took.
+    open: usize,
+    /// The next item's `id`.
+    next: usize,
     active: usize,
     idle: usize,
     inside: usize,
@@ -190,12 +367,88 @@ impl Pool {
         unsafe { *self.stack.add(self.len) = o };
         self.len += 1;
     }
+
+    /// Nothing is left to take.
+    const fn dry(&self) -> bool {
+        self.len == 0 && self.open == 0
+    }
+
+    const fn items(&mut self) -> &mut [Item] {
+        if self.items_len == 0 {
+            return &mut [];
+        }
+        // SAFETY: `items_len` written entries.
+        unsafe { core::slice::from_raw_parts_mut(self.items, self.items_len) }
+    }
+
+    /// The next piece of the last item that has one.
+    fn cut(&mut self) -> Option<Item> {
+        // Past it lie only items whose last pieces are being scanned.
+        let it = self.items().iter_mut().rev().find(|i| i.lo < i.hi)?;
+        let piece = it.cut();
+        if it.lo >= it.hi {
+            self.open -= 1;
+        }
+        Some(piece)
+    }
+
+    /// The piece `p` was scanned. After the last one of an array a
+    /// concurrent mark reads, the object is `SCANNED`: the others' reads
+    /// happened before, under this lock.
+    fn scanned(&mut self, p: Item) {
+        let Some(i) = self.items().iter().rposition(|i| i.id == p.id) else {
+            return;
+        };
+        let it = &mut self.items()[i];
+        it.out -= 1;
+        if it.out > 0 || it.lo < it.hi {
+            return;
+        }
+        if matches!(it.kind, ItemKind::Words) && view().concurrent {
+            // SAFETY: a marked object.
+            let flags = unsafe { &(*header(it.at)).gc_flags };
+            flags.fetch_or(FLAG_SCANNED, Ordering::Release);
+        }
+        self.items_len -= 1;
+        let last = self.items_len;
+        // SAFETY: entries `i` and `last` were written.
+        unsafe { *self.items.add(i) = *self.items.add(last) };
+    }
+}
+
+/// Tests, with the mark lock held between phases: the item over
+/// `0..size` of `o`, cut to pieces that end in another order, sets
+/// `SCANNED` after its last one; the pieces' offsets in order.
+#[cfg(test)]
+pub(crate) fn scan_in_pieces(o: *mut u8, size: usize) -> Vec<(usize, usize)> {
+    assert!(dry());
+    split(Item::new(ItemKind::Words, o, 0, size));
+    let mut pieces = vec![];
+    // SAFETY: a live object.
+    let scanned = || unsafe { (*header(o)).gc_flags.load(Ordering::Relaxed) } & FLAG_SCANNED != 0;
+    while let Some(p) = pool().cut() {
+        pieces.push(p);
+    }
+    let cut = pieces.iter().map(|p| (p.lo, p.hi)).collect();
+    // All taken, none done: the mark must not end here.
+    assert!(pool().dry() && !dry());
+    while let Some(p) = pieces.pop() {
+        assert!(!scanned());
+        pool().scanned(p);
+    }
+    assert!(scanned() && dry());
+    cut
 }
 
 static POOL: Global<Pool> = Global(UnsafeCell::new(Pool {
     stack: ptr::null_mut(),
     len: 0,
     cap: 0,
+    items: ptr::null_mut(),
+    items_len: 0,
+    items_cap: 0,
+    open: 0,
+    next: 0,
     active: 0,
     idle: 0,
     inside: 0,
@@ -317,6 +570,8 @@ extern "C" fn worker() {
 /// Mark until the pool is empty and every marker idles, or until the
 /// stop test holds: then what this marker holds goes back to the pool.
 fn work(w: &mut Worker, stop: Stop) {
+    // The piece scanned last, not reported yet.
+    let mut done = None;
     loop {
         let quit = match stop {
             None => {
@@ -335,21 +590,30 @@ fn work(w: &mut Worker, stop: Stop) {
         };
         POOL_LOCK.lock();
         let p = pool();
+        if let Some(it) = done.take() {
+            p.scanned(it);
+        }
         if quit {
             while let Some(o) = w.pop() {
                 p.push(o);
             }
         }
-        if p.len == 0 || quit {
+        if p.dry() || quit {
             p.idle += 1;
             IDLE.store(p.idle, Ordering::Relaxed);
             // The pool anew after each wait: others change it meanwhile.
             loop {
                 let p = pool();
-                if p.len > 0 && !stopped(stop) {
+                // A phase that ended early leaves its items: a late waker
+                // must not take one while a pause owns the mark.
+                if p.closed {
+                    POOL_LOCK.unlock();
+                    return;
+                }
+                if !p.dry() && !stopped(stop) {
                     break;
                 }
-                if p.closed || p.idle == p.active {
+                if p.idle == p.active {
                     p.closed = true;
                     POOL_COND.broadcast();
                     POOL_LOCK.unlock();
@@ -362,6 +626,16 @@ fn work(w: &mut Worker, stop: Stop) {
             IDLE.store(p.idle, Ordering::Relaxed);
         }
         let p = pool();
+        // Queued objects first: an item adds to them.
+        if p.len == 0 {
+            let piece = p.cut();
+            POOL_LOCK.unlock();
+            if let Some(it) = piece {
+                it.scan(w);
+                done = piece;
+            }
+            continue;
+        }
         let take = p.len.min(GRAB);
         for _ in 0..take {
             p.len -= 1;
@@ -457,37 +731,35 @@ pub(crate) fn for_each_index_until(from: usize, n: usize, f: fn(usize), stop: St
 /// In a stop-the-world pause with the mark lock held: [`drain`] the
 /// mark stack, with the workers once it holds enough to share.
 pub(crate) fn drain_parallel() {
-    run(heap().stress != 0, None);
+    run(None);
 }
 
 /// In a concurrent mark, on the marker thread with the mark lock held:
 /// [`drain`] the mark stack as [`drain_parallel`] does, until it is
 /// empty or `stop` holds. Whatever is still queued then is back on the
-/// mark stack. `stress`: share from a few objects on
-/// (`NABIR_GC_STRESS`).
-pub(crate) fn drain_concurrent(stress: bool, stop: fn() -> bool) {
-    run(stress, Some(stop));
+/// mark stack, or among the items.
+pub(crate) fn drain_concurrent(stop: fn() -> bool) {
+    run(Some(stop));
 }
 
 #[allow(clippy::many_single_char_names)]
-fn run(stress: bool, stop: Stop) {
-    let min = if stress {
-        PARALLEL_MIN_STRESS
-    } else {
-        PARALLEL_MIN
-    };
+fn run(stop: Stop) {
+    let min = shared(PARALLEL_MIN, PARALLEL_MIN_STRESS);
     loop {
-        if mark().len == 0 || stopped(stop) {
+        if dry() || stopped(stop) {
             return;
         }
-        if mark().len >= min {
+        if mark().len >= min || has_items() {
             break;
         }
         drain(256);
     }
     let n = workers();
     if n == 0 {
-        while mark().len > 0 && !stopped(stop) {
+        while !dry() && !stopped(stop) {
+            if mark().len == 0 {
+                scan_piece();
+            }
             drain(if stop.is_some() { STEP } else { usize::MAX });
         }
         return;
@@ -524,6 +796,7 @@ fn run(stress: bool, stop: Stop) {
         let w = slot(i);
         m.marked += w.marked;
         m.marked_bytes += w.marked_bytes;
+        m.remembered += w.remembered;
         for k in 0..w.pinned_len {
             // SAFETY: entries below `pinned_len`.
             let o = unsafe { *w.pinned.add(k) };
@@ -534,6 +807,7 @@ fn run(stress: bool, stop: Stop) {
             let at = unsafe { *w.weak.add(k) };
             append(&mut m.weak, &mut m.weak_len, &mut m.weak_cap, at);
         }
-        (w.marked, w.marked_bytes, w.pinned_len, w.weak_len) = (0, 0, 0, 0);
+        (w.marked, w.marked_bytes, w.remembered) = (0, 0, 0);
+        (w.pinned_len, w.weak_len) = (0, 0);
     }
 }

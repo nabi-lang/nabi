@@ -33,6 +33,10 @@ pub(crate) trait Out {
     fn pop(&mut self) -> Option<*mut u8>;
     /// `o` (of `size` bytes) was marked.
     fn marked(&mut self, size: usize);
+    /// Objects queued now.
+    fn queued(&self) -> usize;
+    /// `n` bytes of an old object were read for the remembered set.
+    fn remembered(&mut self, n: usize);
 }
 
 /// The collector's own stack and lists, in [`Mark`].
@@ -67,6 +71,14 @@ impl Out for Main {
         let m = mark();
         m.marked += 1;
         m.marked_bytes += size;
+    }
+
+    fn queued(&self) -> usize {
+        mark().len
+    }
+
+    fn remembered(&mut self, n: usize) {
+        mark().remembered += n;
     }
 }
 
@@ -309,8 +321,7 @@ pub(crate) fn drain_into(out: &mut impl Out, mut batch: usize) {
             continue;
         }
         out.marked(obj_size(o));
-        scan_children(out, o);
-        if concurrent {
+        if scan_children(out, o) && concurrent {
             // The first store into `o` from now on need not log what it
             // held (`write_barrier_slow`).
             flags.fetch_or(FLAG_SCANNED, Ordering::Release);
@@ -322,40 +333,50 @@ pub(crate) fn drain_into(out: &mut impl Out, mut batch: usize) {
     }
 }
 
-/// Queue the referents of `o`'s reference words.
+/// Queue the referents of `o`'s reference words. False: `o` is a large
+/// array, left to all the markers ([`crate::parallel::split`]).
 // The mark loop's hot path: a plain (non-array) table read inline, the
 // general `for_each_ref` otherwise.
 #[allow(clippy::cast_ptr_alignment)] // tables are 4-aligned, payloads 8
-pub(crate) fn scan_children(out: &mut impl Out, o: *mut u8) {
+pub(crate) fn scan_children(out: &mut impl Out, o: *mut u8) -> bool {
     crate::modules::seen(o);
     // SAFETY: `o` is a live GC object; its ScanTable describes it.
     unsafe {
         let type_id = (*header(o)).type_id;
         if type_id == SCAN_WORDS_TYPE_ID {
+            if split_words(o) {
+                return false;
+            }
             scan_range(out, o, 0, usize::MAX);
-            return;
+            return true;
         }
         let t = scan_table(type_id);
         if t.is_null() {
-            return;
+            return true;
         }
         // `version | n << 16`, one word in the target's byte order.
         let head = t.add(4).cast::<u32>().read_unaligned();
         let n = (head >> 16) as usize;
         if head as u16 & TABLE_ARRAY != 0 {
-            // A buffer of plain references (`List<str>`, a list of
-            // handles): one word per entry and element.
+            if n == 0 {
+                return true;
+            }
+            if split_words(o) {
+                return false;
+            }
+            // `scan_refs` of the whole buffer: most are small, so spare
+            // them its bounds.
             let entries = core::slice::from_raw_parts(t.add(8).cast::<[u32; 2]>(), n);
             if !entries
                 .iter()
                 .all(|&[_, kind]| matches!(kind & KIND_MASK, STRONG_REF | INTERIOR_REF))
             {
                 scan_range(out, o, 0, usize::MAX);
-                return;
+                return true;
             }
             let stride = t.cast::<u32>().read_unaligned() as usize;
-            if n == 0 || stride == 0 {
-                return;
+            if stride == 0 {
+                return true;
             }
             let end = o.add(obj_size(o));
             let mut e = o.add(HEADER_SIZE);
@@ -370,7 +391,7 @@ pub(crate) fn scan_children(out: &mut impl Out, o: *mut u8) {
                 }
                 e = e.add(stride);
             }
-            return;
+            return true;
         }
         for e in 0..n {
             let entry = t.add(8 + 8 * e).cast::<u32>();
@@ -407,12 +428,77 @@ pub(crate) fn scan_children(out: &mut impl Out, o: *mut u8) {
             push_to(out, w, !precise);
         }
     }
+    true
+}
+
+/// Leave the words of `o` to all the markers if it is large.
+fn split_words(o: *mut u8) -> bool {
+    let size = obj_size(o);
+    if size < shared(SPLIT_MIN, 1 << 10) {
+        return false;
+    }
+    split(Item::new(ItemKind::Words, o, 0, size));
+    true
 }
 
 /// Queue the referents of `o`'s reference words at byte offsets
 /// `lo..hi` (from the header).
 pub(crate) fn scan_range(out: &mut impl Out, o: *mut u8, lo: usize, hi: usize) {
-    for_each_ref(o, lo, hi, |off, kind| visit_word(out, o, off, kind));
+    if !scan_refs(out, o, lo, hi) {
+        for_each_ref(o, lo, hi, |off, kind| visit_word(out, o, off, kind));
+    }
+}
+
+/// [`scan_range`] of a buffer of plain references (`List<str>`, a list of
+/// handles), one word per entry and element; false (nothing done) for
+/// any other object.
+#[allow(clippy::cast_ptr_alignment)] // tables are 4-aligned, payloads 8
+fn scan_refs(out: &mut impl Out, o: *mut u8, lo: usize, hi: usize) -> bool {
+    // SAFETY: `o` is a live GC object; its ScanTable describes it.
+    unsafe {
+        let type_id = (*header(o)).type_id;
+        if type_id == SCAN_WORDS_TYPE_ID {
+            return false;
+        }
+        let t = scan_table(type_id);
+        if t.is_null() {
+            return false;
+        }
+        let head = t.add(4).cast::<u32>().read_unaligned();
+        let stride = t.cast::<u32>().read_unaligned() as usize;
+        if head as u16 & TABLE_ARRAY == 0 || stride == 0 {
+            return false;
+        }
+        let entries =
+            core::slice::from_raw_parts(t.add(8).cast::<[u32; 2]>(), (head >> 16) as usize);
+        if !entries
+            .iter()
+            .all(|&[_, kind]| matches!(kind & KIND_MASK, STRONG_REF | INTERIOR_REF))
+        {
+            return false;
+        }
+        let count = (obj_size(o) - HEADER_SIZE) / stride;
+        let first = lo.saturating_sub(HEADER_SIZE) / stride;
+        let last = hi.saturating_sub(HEADER_SIZE).div_ceil(stride).min(count);
+        for i in first..last {
+            let e = HEADER_SIZE + i * stride;
+            // An element across an end: the words inside only.
+            let whole = lo <= e && e + stride <= hi;
+            for &[eo, kind] in entries {
+                let off = e + eo as usize;
+                if !whole && !(lo..hi).contains(&off) {
+                    continue;
+                }
+                let word = load_word(o.add(off));
+                if kind & KIND_MASK == STRONG_REF {
+                    push_start(out, word);
+                } else {
+                    push_to(out, word, false);
+                }
+            }
+        }
+        true
+    }
 }
 
 /// `f(offset, kind)` for every word of the live object `o` at byte
@@ -475,7 +561,13 @@ pub(crate) fn for_each_ref(o: *mut u8, lo: usize, hi: usize, mut f: impl FnMut(u
         let first = lo.saturating_sub(HEADER_SIZE + size_of::<usize>()) / stride;
         let last = hi.saturating_sub(HEADER_SIZE).div_ceil(stride).min(count);
         for i in first..last {
-            visit_entries(o, t, entries, HEADER_SIZE + i * stride, &mut |off, p| {
+            let at = HEADER_SIZE + i * stride;
+            // An element across an end: the words inside only.
+            if lo <= at && at + stride <= hi {
+                visit_entries(o, t, entries, at, &mut f);
+                continue;
+            }
+            visit_entries(o, t, entries, at, &mut |off, p| {
                 if (lo..hi).contains(&off) {
                     f(off, p);
                 }
@@ -501,7 +593,9 @@ pub unsafe fn refs_all_null(obj: *mut u8) -> bool {
 }
 
 /// [`for_each_ref`] over the `entries` of table `t` at byte offset `at`.
-#[inline]
+// Once per element of an array: a call each costs about ten instructions.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 #[allow(clippy::cast_ptr_alignment)] // the tag is 4-aligned
 pub(crate) fn visit_entries(
     o: *mut u8,
