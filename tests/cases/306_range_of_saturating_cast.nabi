@@ -1,0 +1,10 @@
+// expect-exit: 0
+//
+// A bound that casts a negative float constant saturates, as anywhere.
+// expect-stdout:
+// 0
+// [0, 1]
+fn main() {
+    println((0..((-1.5) as u16)).count());
+    println((0u16..=((-33.0f64) as u16) + 1).collect::<List<u16>>());
+}
