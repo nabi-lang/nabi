@@ -444,16 +444,27 @@ package's src/ builds as a one-file program, its executable beside it
         about: "\
 Build the `#[test]` functions of the library, then of the executable, and
 run them. A filter keeps the tests whose name matches: a regex with
-^ $ . * + ?, or a substring.",
+^ $ . * + ?, or a substring.
+
+A test that takes parameters, as `fn sorted(xs: List<i64>)`, runs on many
+inputs made for their types. When one fails, a smaller input that fails
+the same way is looked for and printed, with the --seed that makes it
+again.",
         nabic_note: "nabic only builds the harness; `nabi test` runs it.",
         examples: &[
             ("{tool} test", "every test"),
             ("{tool} test parse", "the tests whose name contains parse"),
         ],
-        nabi_examples: &[(
-            "{tool} test --threads=1 --show-output",
-            "one at a time, with their output",
-        )],
+        nabi_examples: &[
+            (
+                "{tool} test --threads=1 --show-output",
+                "one at a time, with their output",
+            ),
+            (
+                "{tool} test --runs=10000",
+                "more inputs for the tests that take parameters",
+            ),
+        ],
         sections: &["build options"],
         ..CmdHelp::EMPTY
     },

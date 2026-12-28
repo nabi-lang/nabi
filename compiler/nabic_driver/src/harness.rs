@@ -1,11 +1,12 @@
 //! `nabic test` / `nabic bench` harness: the entry point is
 //! replaced by a generated `main` running the `#[test]` named by
 //! `argv[1]`; the runner spawns one process per test, so a panic (101) or
-//! escaping error (1) fails only that test. `bench_main` times rounds of
+//! escaping error (1) fails only that test. One that takes parameters is
+//! called with many inputs (`std::test`). `bench_main` times rounds of
 //! calls instead.
 
 use nabic_ast::{AttrArg, AttrBody, Attribute, Item, Literal, ThrowsKind};
-use nabic_diagnostic::{Code, NabiDiagnostic};
+use nabic_diagnostic::{Code, NabiDiagnostic, Span};
 use nabic_lexer::{Lexer, TokenKind};
 use nabic_parser::{ExtOps, parse_program_ext};
 use std::fmt::Write as _;
@@ -36,6 +37,8 @@ pub struct TestCase {
     /// `#[should_panic]`: passes only on a panic whose message holds the
     /// text (empty: any panic).
     pub panics: Option<String>,
+    /// It takes parameters, which `std::test` makes up.
+    pub inputs: bool,
 }
 
 fn text(l: &Literal) -> Option<String> {
@@ -97,12 +100,26 @@ pub fn install(
             }
             continue;
         }
-        // A bench takes one `Bench` handle; a test takes nothing.
+        // A bench takes one `Bench` handle; a test's parameters are made
+        // up, each a value of its type.
         let params_ok = if bench {
             f.params.len() == 1
         } else {
-            f.params.is_empty()
+            f.params.iter().all(|p| !p.by_ref && !p.variadic)
         };
+        let expects = find(&f.attrs, "should_panic").filter(|_| !bench && !f.params.is_empty());
+        if let Some(a) = expects {
+            diags.push(NabiDiagnostic::error(
+                Code::MISPLACED_ATTRIBUTE,
+                a.span,
+                format!(
+                    "`#[should_panic]` goes with a test of one input: `{}` takes parameters, so \
+                     write a test without them for an input that panics",
+                    f.name
+                ),
+            ));
+            continue;
+        }
         if bench
             && let Some(a) = find(&f.attrs, "should_panic").or_else(|| find(&f.attrs, "ignore"))
         {
@@ -119,7 +136,7 @@ pub fn install(
             let want = if bench {
                 "one `Bench` parameter and no generics"
             } else {
-                "no parameters or generics"
+                "no generics, and its parameters by value"
             };
             diags.push(NabiDiagnostic::error(
                 Code::INVALID_SIGNATURE,
@@ -137,21 +154,40 @@ pub fn install(
             name,
             ignore: find(&f.attrs, "ignore").map(ignore_reason),
             panics: find(&f.attrs, "should_panic").and_then(panic_expectation),
+            inputs: !bench && !f.params.is_empty(),
         };
-        tests.push((case, !matches!(f.throws, ThrowsKind::None)));
+        let params = f.params.iter().map(|p| (p.name.clone(), p.span)).collect();
+        tests.push((
+            case,
+            Call {
+                throws: !matches!(f.throws, ThrowsKind::None),
+                params,
+            },
+        ));
     }
     // The package's own entry point is replaced (top-level statements
     // were already dropped by the caller).
     items.retain(|(m, i)| !(m.is_empty() && matches!(i, Item::Fn(f) if f.name == "main")));
 
-    let names: Vec<(String, bool)> = tests.iter().map(|(c, t)| (c.name.clone(), *t)).collect();
-    let src = if bench {
-        bench_main(&names)
+    let calls: Vec<(String, Call)> = tests
+        .iter()
+        .map(|(c, call)| (c.name.clone(), call.clone()))
+        .collect();
+    let (src, spans) = if bench {
+        (bench_main(&calls), Vec::new())
     } else {
-        test_main(&names)
+        test_main(&calls)
     };
-    let (tokens, mut d) = Lexer::new(&src, "<test harness>").lex_all();
+    let (mut tokens, mut d) = Lexer::new(&src, "<test harness>").lex_all();
     diags.append(&mut d);
+    // An argument no value can be made for is an error at its parameter.
+    for (from, to, at) in spans {
+        for t in &mut tokens {
+            if t.span.start as usize >= from && t.span.end as usize <= to {
+                t.span = at;
+            }
+        }
+    }
     let (program, mut d) = parse_program_ext(&tokens, "<test harness>", ext);
     diags.append(&mut d);
     items.extend(program.items.into_iter().map(|i| (String::new(), i)));
@@ -167,21 +203,50 @@ pub(crate) fn path_src(path: &str) -> String {
         .join("::")
 }
 
-/// `main` running the test named by `argv[1]` once.
-fn test_main(tests: &[(String, bool)]) -> String {
-    let throws = tests.iter().any(|(_, t)| *t);
+/// How the harness calls a test or benchmark.
+#[derive(Clone, Default)]
+struct Call {
+    throws: bool,
+    /// Each parameter's name and where it is.
+    params: Vec<(String, Span)>,
+}
+
+/// Bytes of the generated source and the place they stand for.
+type Placed = Vec<(usize, usize, Span)>;
+
+/// `main` running the test named by `argv[1]`: once, or on each input
+/// `std::test::Gen` makes from the arguments after it.
+fn test_main(tests: &[(String, Call)]) -> (String, Placed) {
+    let mut spans = Vec::new();
+    let throws = tests.iter().any(|(_, t)| t.throws);
     let mut src = String::from("fn main() ");
     if throws {
         src.push_str("throws ");
     }
     src.push_str("{\n    let name = ::std::env::args()[1];\n");
-    for (name, throws) in tests {
-        let call = if *throws { "try " } else { "" };
+    for (name, call) in tests {
         let f = path_src(name);
-        let _ = writeln!(src, "    if name == \"{name}\" {{ {call}{f}(); return; }}");
+        let try_ = if call.throws { "try " } else { "" };
+        let _ = write!(src, "    if name == \"{name}\" {{ ");
+        if call.params.is_empty() {
+            let _ = writeln!(src, "{try_}{f}(); return; }}");
+            continue;
+        }
+        let _ = write!(
+            src,
+            "let g = ::std::test::Gen::start(::std::env::args()); while g.next() {{ {try_}{f}("
+        );
+        for (i, (param, span)) in call.params.iter().enumerate() {
+            let last = i + 1 == call.params.len();
+            let from = src.len();
+            let _ = write!(src, "g.arg(\"{param}\", {last})");
+            spans.push((from, src.len(), *span));
+            src.push_str(if last { "" } else { ", " });
+        }
+        src.push_str("); } return; }\n");
     }
     src.push_str("    panic(\"nabic test: unknown test name\");\n}\n");
-    src
+    (src, spans)
 }
 
 /// `nabic bench`'s `main`, `argv` = `name iters samples tty width` (`tty`
@@ -189,7 +254,7 @@ fn test_main(tests: &[(String, bool)]) -> String {
 /// and hands it to the named benchmark, which measures and reports itself
 /// (`core::bench`). Exit 3: it never called `b.iter` (the runner
 /// says so).
-fn bench_main(benches: &[(String, bool)]) -> String {
+fn bench_main(benches: &[(String, Call)]) -> String {
     let mut src = String::from(if benches.is_empty() {
         "fn main() {\n"
     } else {
@@ -204,8 +269,8 @@ fn bench_main(benches: &[(String, bool)]) -> String {
          \x20   let width: usize = try! argv[5].parse();\n\
          \x20   let b = core::bench::Bench::new(name, iters, samples, tty, width);\n",
     );
-    for (k, (name, throws)) in benches.iter().enumerate() {
-        let call = if *throws { "try! " } else { "" };
+    for (k, (name, call)) in benches.iter().enumerate() {
+        let call = if call.throws { "try! " } else { "" };
         let kw = if k == 0 { "if" } else { "else if" };
         let f = path_src(name);
         let _ = writeln!(src, "    {kw} name == \"{name}\" {{ {call}{f}(b); }}");

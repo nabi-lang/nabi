@@ -78,6 +78,60 @@ pub fn derive_inspect_help(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<String> {
     Some(format!("add `#[derive(Inspect)]` to `{base}`"))
 }
 
+/// The trait a `#[test]`'s parameters implement.
+pub const GENERATE: &str = "std::test::Generate";
+
+/// The function the test harness makes a parameter's value with.
+pub const TEST_ARG: &str = "std::test::Gen__arg";
+
+/// What to write for a test parameter whose type `ty` lacks `tr`
+/// (`Generate` or `Debug`).
+pub fn test_arg_help(ctx: &LowerCtx<'_>, ty: &HirTy, tr: &str) -> String {
+    /// `ty`, or the part of it that lacks `tr`: `P` of `List<P>`.
+    fn lacking(ctx: &LowerCtx<'_>, ty: &HirTy, tr: &str) -> HirTy {
+        let parts = match ty {
+            HirTy::Struct(id) => {
+                let d = ctx.struct_def(*id);
+                if !nabic_core::in_toolchain(&d.name) {
+                    return ty.clone();
+                }
+                d.generic_args
+            }
+            HirTy::Sum(ts) if ts.iter().any(HirTy::is_none) && ts.len() == 2 => ts.clone(),
+            HirTy::Tuple(ts) => ts.clone(),
+            HirTy::Array(t, _) => vec![(**t).clone()],
+            _ => return ty.clone(),
+        };
+        parts
+            .iter()
+            .find(|t| !t.is_none() && !ctx.has_trait(t, tr))
+            .map_or_else(|| ty.clone(), |t| lacking(ctx, t, tr))
+    }
+    let ty = lacking(ctx, ty, tr);
+    let name = type_name(ctx, &ty);
+    let base = name.split('<').next().unwrap_or(&name);
+    let own = match &ty {
+        HirTy::Struct(id) => !nabic_core::in_toolchain(&ctx.struct_def(*id).name),
+        HirTy::Enum(id) => !nabic_core::in_toolchain(&ctx.enum_def(*id).name),
+        _ => false,
+    };
+    if own && tr == GENERATE {
+        return format!(
+            "`nabi test` makes a value for each parameter: add `#[derive(Generate)]` to `{base}`, \
+             or write `impl Generate for {base}` with `use std::test::{{Gen, Generate}};`"
+        );
+    }
+    if own {
+        return format!(
+            "`nabi test` prints the values a test fails with: add `#[derive(Debug)]` to `{base}`"
+        );
+    }
+    format!(
+        "`nabi test` makes a value for each parameter, but cannot make a `{name}`: take what it \
+         is made from as parameters and make it in the test"
+    )
+}
+
 /// `inspect_help` for a type named by its key (`pkg::Point`).
 pub(crate) fn inspect_help_key(ctx: &LowerCtx<'_>, key: &str, method: &str) -> Option<String> {
     let ty = ctx
