@@ -17,12 +17,6 @@ leak:nabic_typeck::lower::collect::leak_library
 # target can evict the stage, so whether a test reads it is a race.
 leak:nabic_typeck::lower::collect::stage::LibraryStage>::dec
 
-# The compilers' allocator cuts small blocks from chunks that are never
-# given back, by design: a thread keeps its lists of them until it ends.
-# A test's thread ends before the leak check, so nothing reaches its
-# chunks any more.
-leak:nabic_core::alloc::cut
-
 # Test fixtures: descriptors, tables and roots a test registers with the
 # runtime live as long as the process; each test module makes them in
 # its `leak` and `leak_vec` helpers only.
