@@ -360,6 +360,7 @@ pub fn compile(
         opt: opts.opt_level != crate::OptLevel::O0,
         level: opts.opt_level,
         debug: opts.debug.then_some(&module.debug),
+        names: nabic_codegen::names::Names::of(module),
         track: opts.debug && opts.opt_level != crate::OptLevel::O0,
         local_statics: &local_statics,
         quiet: &quiet,
@@ -824,7 +825,7 @@ fn glue_code(
             ctx.obj.define_data(s, Sect::Const, &id, 4, true);
         }
     }
-    let mut roots = Vec::new();
+    let (mut roots, mut named) = (Vec::new(), Vec::new());
     for s in &module.statics {
         if !((!s.is_extern || defines(&s.name)) && !prebuilt_static(&s.name)) {
             continue;
@@ -832,6 +833,7 @@ fn glue_code(
         let sym = ctx.sym(&pkgs.static_sym(&s.name));
         for off in t.root_offsets(&s.ty) {
             roots.push((sym, true, off));
+            named.push(&s.name);
         }
     }
     let mut deps: Vec<SymId> = pkgs
@@ -859,12 +861,29 @@ fn glue_code(
         }
         (tables[0].0, arr, tables.len() as u32)
     });
+    // `--heap-profile`: each root word's address and its static's name.
+    let names = (ctx.names.is_some() && !roots.is_empty()).then(|| {
+        let pw = t.pointer_width / 8;
+        let arr = ctx.sym(&format!("{register_name}.names"));
+        let mut bytes = Vec::new();
+        for &(_, _, off) in &roots {
+            bytes.extend(ctx.obj.int_bytes(u64::from(off), pw as usize));
+            bytes.extend(vec![0u8; pw as usize]);
+        }
+        let at = ctx.obj.define_data(arr, Sect::DataConst, &bytes, pw, false);
+        for (i, (&(sym, ..), name)) in (0..).zip(roots.iter().zip(&named)) {
+            ctx.obj.abs64(Sect::DataConst, at + 2 * pw * i, sym);
+            let name = ctx.str_sym(name);
+            ctx.obj.abs64(Sect::DataConst, at + 2 * pw * i + pw, name);
+        }
+        (arr, roots.len() as u32)
+    });
     let func = wrap::generated(
         ctx,
         &register_name,
         register,
         nabic_diagnostic::Span::DUMMY,
-        |l| l.register_types(&tables, list, &roots, &deps),
+        |l| l.register_types(&tables, list, &roots, names, &deps),
     );
     funcs.push((func, pkgs.link.lib.is_some(), false));
 }

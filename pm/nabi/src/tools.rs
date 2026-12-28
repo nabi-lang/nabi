@@ -10,6 +10,7 @@ mod bindgen;
 mod doc;
 mod fix;
 mod fmt;
+mod heap;
 mod hot;
 mod inspect;
 mod repl;

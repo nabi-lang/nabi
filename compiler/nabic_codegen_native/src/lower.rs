@@ -104,6 +104,8 @@ pub struct Ctx<'a> {
     pub level: crate::OptLevel,
     /// `-g`: describe functions and their locals (`MirModule::debug`).
     pub debug: Option<&'a nabic_mir::DebugTypes>,
+    /// `--heap-profile`: GC types carry their names.
+    pub names: Option<nabic_codegen::names::Names<'a>>,
     /// `-g` above `-O0` (`Func::track`): what optimization left of the
     /// variables (`MirFunction::dbg`) is described too.
     pub track: bool,
@@ -136,7 +138,7 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     /// The index of `ty` objects' (`array`: buffers of them) GC type.
     fn gc_type(&mut self, ty: &MirTy, array: bool) -> usize {
-        let key = scan_table(ty, array, self.t);
+        let key = scan_table(ty, array, self.t, self.names);
         if let Some(i) = self.hot_gc_type(ty, array, &key) {
             return i;
         }

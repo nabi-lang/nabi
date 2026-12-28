@@ -178,6 +178,7 @@ pub fn compile(a: &Args, pkg: &Package, mode: Mode) -> (CompileResult, String, I
     session.set_test(mode == Mode::Test);
     session.set_bench(mode == Mode::Bench);
     session.set_coverage(a.coverage && mode == Mode::Test);
+    session.set_heap_names(a.opts.heap_names);
     // A build lints as `check` does.
     let lints = mode != Mode::Doc;
     let library_files = a.emit.contains(&EmitKind::Expanded) || a.emit.contains(&EmitKind::Ast);

@@ -12,8 +12,11 @@ pub mod cross;
 pub mod junit;
 pub mod test;
 
+mod inputs;
+
 use nabic_core::term::{self, Role, Stream};
 use nabic_diagnostic::Json;
+use std::hash::{BuildHasher as _, Hasher as _};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -73,6 +76,14 @@ pub const TEST_OPTIONS: &[(&str, &str)] = &[
     (
         "--timeout=SECS",
         "kill and fail a test running longer (default: NABI_TEST_TIMEOUT, else 600; 0: no limit)",
+    ),
+    (
+        "--runs=N",
+        "inputs made for each test that takes parameters (default 100)",
+    ),
+    (
+        "--seed=N",
+        "make the same inputs again: the number a failure names (default: a new one each time)",
     ),
     (
         "--doc",
@@ -159,6 +170,10 @@ pub struct RunOptions {
     /// `test --timeout=SECS`; `Some(0)`: no limit; `None`:
     /// `NABI_TEST_TIMEOUT`, else `DEFAULT_TIMEOUT`.
     pub timeout: Option<u64>,
+    /// `test --runs=N`; `None`: `inputs::RUNS`.
+    pub runs: Option<u64>,
+    /// `test --seed=N`; `None`: a new one (`seed`).
+    pub seed: Option<u64>,
     /// `test --cross-check=<backend>`: the code generator whose build is
     /// compared with the native one's.
     pub cross_check: Option<String>,
@@ -215,6 +230,21 @@ pub fn take_options(kind: &str, args: &[String]) -> Result<(RunOptions, Vec<Stri
                     format!(
                         "`--timeout` takes whole seconds (0: no limit), not `{v}`: `--timeout=120`"
                     )
+                })?);
+            }
+            ("test", "--runs") => {
+                let v = value()?;
+                o.runs = Some(
+                    v.parse()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| format!("`--runs` takes a positive number, not `{v}`"))?,
+                );
+            }
+            ("test", "--seed") => {
+                let v = value()?;
+                o.seed = Some(v.parse().map_err(|_| {
+                    format!("`--seed` takes the number a failed test named, not `{v}`")
                 })?);
             }
             ("test", "--cross-check") => {
@@ -342,6 +372,16 @@ pub fn test_timeout(o: &RunOptions) -> Option<Duration> {
     }
 }
 
+/// What the inputs of tests with parameters are made from: `--seed`, else
+/// a number short enough to type.
+#[must_use]
+pub fn seed(o: &RunOptions) -> u64 {
+    o.seed.unwrap_or_else(|| {
+        let random = std::hash::RandomState::new().build_hasher().finish();
+        random % 1_000_000_000
+    })
+}
+
 /// Run the cases in a harness manifest with options `o`; the exit code
 /// (0: all passed).
 ///
@@ -352,7 +392,8 @@ pub fn test_timeout(o: &RunOptions) -> Option<Duration> {
 /// `norunner <why>`), then an `exe <path>` per built executable (empty:
 /// none, all its cases settled) each followed by its `case <name>` lines.
 /// After a case come what it needs: `call <arg>` (what the executable is
-/// given instead of the name), `ignore <reason>`, `panic <text>` and
+/// given instead of the name), `inputs` (it takes parameters:
+/// `inputs.rs`), `ignore <reason>`, `panic <text>` and
 /// `outcome ok|failed|ignored <why>` (settled at build time), with a
 /// backslash written `\\` and a newline `\n`. A package with
 /// both roots lists the library first; a failing run ends the command. With `--format=json`, `out` gets the
@@ -383,6 +424,8 @@ pub fn run_manifest_to(
         exact: o.exact,
         skip: &skip,
         ignored: o.ignored,
+        runs: o.runs.unwrap_or(inputs::RUNS),
+        seed: seed(o),
         ..test::Options::default()
     };
     if o.list {
@@ -613,13 +656,14 @@ impl Manifest {
                         cases.push(test::Case::new(rest));
                     }
                 }
-                "call" | "ignore" | "panic" | "outcome" => {
+                "call" | "inputs" | "ignore" | "panic" | "outcome" => {
                     let Some(c) = m.harnesses.last_mut().and_then(|(_, cs)| cs.last_mut()) else {
                         continue;
                     };
                     let rest = unescape(rest);
                     match key {
                         "call" => c.call = Some(rest),
+                        "inputs" => c.inputs = true,
                         "ignore" => c.ignore = Some(rest),
                         "panic" => c.panics = Some(rest),
                         _ => {

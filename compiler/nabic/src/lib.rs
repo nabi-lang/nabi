@@ -141,6 +141,9 @@ pub struct Args {
     /// `test --coverage`: count the lines the tests run
     /// (`nabic_mir::cover`) and name each harness's map in the manifest.
     pub coverage: bool,
+    /// `run --heap-profile`: `NABIR_HEAP_PROFILE` for the program, and its
+    /// report at the end.
+    pub heap_profile: bool,
     /// An `-O` level or `--release` was given.
     pub opt_set: bool,
     /// `-C overflow-checks[=yes|no]`, which beats the manifest's profiles.

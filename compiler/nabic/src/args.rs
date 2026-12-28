@@ -381,6 +381,10 @@ pub fn parse_args(raw: Vec<String>, mut tail: Vec<OsString>) -> Args {
             "--doc" if a.cmd == "test" => a.doc_tests = Some(true),
             "--no-doc" if a.cmd == "test" => a.doc_tests = Some(false),
             "--coverage" if a.cmd == "test" => a.coverage = true,
+            "--heap-profile" if matches!(a.cmd.as_str(), "build" | "run") => {
+                a.opts.heap_names = true;
+                a.heap_profile = a.cmd == "run";
+            }
             "--dump" => a.dump = true,
             "--empty" => a.empty = true,
             "--connection-file" => {

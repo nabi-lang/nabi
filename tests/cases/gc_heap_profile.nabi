@@ -1,0 +1,58 @@
+// expect-exit: 0
+// expect-stdout:
+// NABIHEAP, ends E: true
+// two objects are 2 records more: true
+// as many as before once they are gone: true
+// 1000 kept: true
+
+// `gc::heap_profile`: the live objects, no more: an object that died is
+// not in it, one that lives is, and the program goes on after it.
+use bare::gc;
+use bare::gc::GcPtr;
+
+struct Link {
+    n: i64;
+    next: GcPtr<Link> | none;
+}
+
+fn chain(n: i64) -> Link {
+    let l = Link { n: 0, next: none };
+    for i in 1..=n { l = Link { n: i, next: GcPtr::new(l) }; }
+    l
+}
+
+fn len(l: Link) -> i64 {
+    let n = 0;
+    let at: Link | none = l;
+    while let x: Link = at {
+        n += 1;
+        at = match x.next {
+            p: GcPtr<Link> => p.get(),
+            none => none,
+        };
+    }
+    n
+}
+
+fn sizes() -> (usize, usize, usize) {
+    let before = gc::heap_profile().len();
+    let with = {
+        let two = chain(2);
+        let s = gc::heap_profile().len();
+        if two.n != 2 { println("lost"); }
+        s
+    };
+    (before, with, gc::heap_profile().len())
+}
+
+fn main() {
+    _ = sizes();
+    let keep = chain(1000);
+    let p = gc::heap_profile();
+    let head = str::from_utf8_lossy(p[0..8].to_list());
+    println(f"{head}, ends E: {p[p.len() - 1] == b'E'}");
+    let (before, with, after) = sizes();
+    println(f"two objects are 2 records more: {with > before + 20 && with < before + 200}");
+    println(f"as many as before once they are gone: {after < before + 20}");
+    println(f"1000 kept: {len(keep) == 1001 && p.len() > 1000 * 10}");
+}

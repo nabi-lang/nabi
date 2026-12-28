@@ -1,6 +1,7 @@
 //! MIR analyses for the backend: where code polls and links GC
 //! frames, GC object layout and scan tables, constant folding facts.
 
+use crate::names::Names;
 use nabic_core::{HashMap, HashSet};
 use nabic_ir_common::{Abi, ConstVal, FnRole, FunctionId, Linkage, PrimOp, PrimTy};
 use nabic_mir::gc_abi::{HEADER_SIZE, MIN_OBJECT_SIZE, SUM_DESC_SHIFT, SUM_PAYLOAD, TABLE_ARRAY};
@@ -302,8 +303,8 @@ pub fn gc_object_size(ty: &MirTy, target: &Target) -> (u32, u32) {
 /// `u32` words: header `{total_size u32, version u16 = 1, num_entries
 /// u16}`, `{field_offset u32, field_kind u32}` entries, then sum
 /// descriptors. An array table's size is the stride, offsets
-/// element-relative.
-pub fn scan_table(ty: &MirTy, array: bool, target: &Target) -> Vec<u32> {
+/// element-relative. With `names` the type's name follows ([`crate::names`]).
+pub fn scan_table(ty: &MirTy, array: bool, target: &Target, names: Option<Names<'_>>) -> Vec<u32> {
     let mut slots = Vec::new();
     let (total, version) = if array {
         target.gc_offsets(ty, 0, &mut slots);
@@ -315,6 +316,9 @@ pub fn scan_table(ty: &MirTy, array: bool, target: &Target) -> Vec<u32> {
     let mut words = vec![total, version | ((slots.len() as u32) << 16)];
     words.resize(2 + 2 * slots.len(), 0);
     encode_slots(&slots, 0, 2, &mut words);
+    if let Some(n) = names {
+        n.add(&mut words, ty, array);
+    }
     words
 }
 
@@ -425,7 +429,10 @@ mod tests {
     fn gc_objects_have_at_least_the_minimum_size() {
         let t = Target::builtin("x86_64-unknown-linux-gnu");
         assert_eq!(gc_object_size(&MirTy::Unit, &t), (MIN_OBJECT_SIZE, 8));
-        assert_eq!(scan_table(&MirTy::Unit, false, &t)[0], MIN_OBJECT_SIZE);
+        assert_eq!(
+            scan_table(&MirTy::Unit, false, &t, None)[0],
+            MIN_OBJECT_SIZE
+        );
         let i64_ = MirTy::Prim(PrimTy::I64);
         assert_eq!(gc_object_size(&i64_, &t), (24, 8));
     }

@@ -29,6 +29,7 @@ const DERIVABLE: &[(&str, &str)] = &[
     ("Ord", "core::cmp::Ord"),
     ("Hash", "core::cmp::Hash"),
     ("Error", "core::error::Error"),
+    ("Generate", "std::test::Generate"),
 ];
 
 const DISPLAY: &str = "core::fmt::Display";
@@ -197,6 +198,7 @@ const COMPILER_PATHS: &[&str] = &[
     "core::fmt::Formatter",
     "core::fmt::FmtError",
     "core::marker::default_of",
+    "std::test::Gen",
 ];
 
 /// Stamp the compiler's paths in derive output with their core module.
@@ -497,6 +499,10 @@ fn struct_body(tr: &str, s: &StructDef) -> String {
                 struct_value(s, &open, &|_| "core::marker::default_of()".to_owned())
             )
         }
+        "Generate" => format!(
+            "    fn generate(ref g: std::test::Gen) -> Self {{ return {}; }}\n",
+            struct_value(s, &fields, &|_| "g.any()".to_owned())
+        ),
         "Debug" => {
             let named = matches!(s.kind, StructKind::Named(_));
             let shown: Vec<(Option<&str>, String)> = fields
@@ -643,6 +649,36 @@ fn enum_body(tr: &str, e: &EnumDef) -> Option<String> {
                 }
             })
         ),
+        "Generate" => {
+            let last = e.variants.len().checked_sub(1)?;
+            let any = |n: usize| vec!["g.any()"; n].join(", ");
+            let arms: String = e
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let pat = if i == last {
+                        "_".to_owned()
+                    } else {
+                        i.to_string()
+                    };
+                    let path = format!("{}::{}", e.name, v.name);
+                    let value = match &v.kind {
+                        EnumVariantKind::Unit | EnumVariantKind::Value(_) => path,
+                        EnumVariantKind::Tuple(tys) => format!("{path}({})", any(tys.len())),
+                        EnumVariantKind::Named(fs) => {
+                            let fs: Vec<String> =
+                                fs.iter().map(|f| format!("{}: g.any()", f.name)).collect();
+                            format!("{path} {{ {} }}", fs.join(", "))
+                        }
+                    };
+                    format!("            {pat} => {value},\n")
+                })
+                .collect();
+            format!(
+                "    fn generate(ref g: std::test::Gen) -> Self {{\n        return match g.range(0u32..={last}u32) {{\n{arms}        }};\n    }}\n"
+            )
+        }
         "Debug" => debug_fn(&format!(
             "        match self {{\n{}        }}\n",
             arms(&|v, _, names| {

@@ -100,6 +100,7 @@ pub fn build_harness(a: &Args, pkg: &Package, mode: Mode) -> (PathBuf, Vec<Case>
             name: t.name.clone(),
             ignore: t.ignore.clone(),
             panics: t.panics.clone(),
+            inputs: t.inputs,
             ..Case::default()
         })
         .collect();
@@ -159,6 +160,7 @@ impl Kept {
             cases.push(Case {
                 name: Codec::dec(&mut d)?,
                 call: Codec::dec(&mut d)?,
+                inputs: Codec::dec(&mut d)?,
                 ignore: Codec::dec(&mut d)?,
                 panics: Codec::dec(&mut d)?,
                 outcome: match d.u()? {
@@ -198,6 +200,7 @@ impl Kept {
         for c in cases {
             c.name.enc(&mut e);
             c.call.enc(&mut e);
+            c.inputs.enc(&mut e);
             c.ignore.enc(&mut e);
             c.panics.enc(&mut e);
             match &c.outcome {
@@ -325,6 +328,9 @@ pub fn write_harness_manifest(
             let one_line = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n");
             if let Some(call) = &c.call {
                 let _ = writeln!(m, "call {call}");
+            }
+            if c.inputs {
+                m.push_str("inputs\n");
             }
             if let Some(why) = &c.ignore {
                 let _ = writeln!(m, "ignore {}", one_line(why));

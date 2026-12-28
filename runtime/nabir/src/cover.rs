@@ -5,8 +5,6 @@
 //! the variable nothing is written.
 
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-#[cfg(windows)]
-use nabir_common::{sys::fill_wide, win};
 
 static COUNTERS: AtomicPtr<u64> = AtomicPtr::new(core::ptr::null_mut());
 static LEN: AtomicUsize = AtomicUsize::new(0);
@@ -62,87 +60,11 @@ extern "C" fn dump() {
     }
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(target_os = "none"))]
 fn write(counters: *const u64, len: usize) {
-    // SAFETY: a NUL-terminated name.
-    let path = unsafe { libc::getenv(c"NABI_COVERAGE_FILE".as_ptr()) };
-    // SAFETY: `getenv`'s result is NUL-terminated when not null.
-    if path.is_null() || unsafe { *path } == 0 {
-        return;
-    }
-    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC;
-    // SAFETY: a C string path.
-    let fd = unsafe { libc::open(path, flags, 0o644 as libc::c_uint) };
-    if fd < 0 {
-        return;
-    }
-    let mut put = |mut b: &[u8]| {
-        while !b.is_empty() {
-            // SAFETY: `b` is readable for its length.
-            let r = unsafe { libc::write(fd, b.as_ptr().cast(), b.len()) };
-            if r <= 0 {
-                return false;
-            }
-            b = &b[r as usize..];
-        }
-        true
-    };
-    record(counters, len, &mut put);
-    // SAFETY: ours.
-    unsafe { libc::close(fd) };
-}
-
-#[cfg(windows)]
-fn write(counters: *const u64, len: usize) {
-    let name: [u16; 19] = {
-        let mut w = [0u16; 19];
-        for (d, s) in w.iter_mut().zip(b"NABI_COVERAGE_FILE\0") {
-            *d = u16::from(*s);
-        }
-        w
-    };
-    // SAFETY: `b` is writable for `n` units; `name` is NUL-terminated.
-    let Ok(mut path) =
-        fill_wide(|b, n| unsafe { win::GetEnvironmentVariableW(name.as_ptr(), b, n) })
-    else {
-        return;
-    };
-    if path.as_slice().is_empty() {
-        return;
-    }
-    // SAFETY: a NUL-terminated path; no security attributes or template.
-    let h = unsafe {
-        win::CreateFileW(
-            path.ptr(),
-            win::GENERIC_WRITE,
-            0,
-            core::ptr::null_mut(),
-            win::CREATE_ALWAYS,
-            win::FILE_ATTRIBUTE_NORMAL,
-            0,
-        )
-    };
-    if h == win::INVALID_HANDLE_VALUE {
-        return;
-    }
-    let mut put = |mut b: &[u8]| {
-        while !b.is_empty() {
-            let mut n: win::DWORD = 0;
-            let len = b.len().min(1 << 30) as win::DWORD;
-            // SAFETY: `b` is readable for `len` bytes; `n` is an out-value.
-            let ok = unsafe {
-                win::WriteFile(h, b.as_ptr().cast(), len, &raw mut n, core::ptr::null_mut())
-            };
-            if ok == 0 || n == 0 {
-                return false;
-            }
-            b = &b[n as usize..];
-        }
-        true
-    };
-    record(counters, len, &mut put);
-    // SAFETY: ours.
-    unsafe { win::CloseHandle(h) };
+    let _ = crate::file::save(c"NABI_COVERAGE_FILE", &mut |put| {
+        record(counters, len, put);
+    });
 }
 
 #[cfg(test)]

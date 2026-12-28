@@ -87,6 +87,9 @@ pub struct CompilerConfig {
     /// `nabic test --coverage`: count the package's own lines
     /// (`nabic_mir::cover`), `CompiledProject::coverage`.
     pub coverage: bool,
+    /// `--heap-profile`: GC types carry their names
+    /// (`MirModule::heap_names`).
+    pub heap_names: bool,
     /// Keep every parsed file's AST in `CompiledProject::sources`
     /// (`nabi lint` / `nabi doc`).
     pub keep_ast: bool,

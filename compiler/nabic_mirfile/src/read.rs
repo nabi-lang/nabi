@@ -131,6 +131,7 @@ pub fn read(file: &[u8]) -> Res<Unit> {
         load_barrier: flags & 4 != 0,
     };
     let float_reassoc = flags & 8 != 0;
+    let heap_names = flags & 16 != 0;
     let placeholder = r.str()?;
     let packages = r.pairs()?;
     let sha256 = r.pairs()?;
@@ -235,6 +236,11 @@ pub fn read(file: &[u8]) -> Res<Unit> {
         r.str()?;
         r.list(R::u32)
     })?;
+    let mut names = Vec::new();
+    while r.b()? {
+        names.push((r.ty()?, r.str()?));
+    }
+    let heap_names = heap_names.then_some(names);
 
     if let Some(s) = sections.get(&kind::DEBUG) {
         let mut r = R::new(s);
@@ -351,6 +357,7 @@ pub fn read(file: &[u8]) -> Res<Unit> {
         target,
         link,
         float_reassoc,
+        heap_names,
         ..MirModule::default()
     };
     Ok(Unit {

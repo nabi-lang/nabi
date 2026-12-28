@@ -1074,6 +1074,7 @@ pub(crate) fn check_call_bounds(
                 } else {
                     String::new()
                 };
+                let test_arg = fn_def.name == crate::lower::reflect::TEST_ARG;
                 ctx.emit_error(
                     Code::UNSATISFIED_BOUND,
                     format!(
@@ -1081,7 +1082,9 @@ pub(crate) fn check_call_bounds(
                         ctx.ty_name(concrete),
                         ctx.trait_name(&want),
                         // `task::spawn` lowered to its plain twin is `spawn`.
-                        ctx.display_path(if fn_def.name == "core::task::spawn_plain" {
+                        ctx.display_path(if test_arg {
+                            "#[test]"
+                        } else if fn_def.name == "core::task::spawn_plain" {
                             "core::task::spawn"
                         } else {
                             fn_def.name.as_str()
@@ -1090,6 +1093,9 @@ pub(crate) fn check_call_bounds(
                 );
                 if want.path == crate::lower::reflect::INSPECT {
                     ctx.help_last(crate::lower::reflect::derive_inspect_help(ctx, concrete));
+                } else if test_arg {
+                    let help = crate::lower::reflect::test_arg_help(ctx, concrete, &want.path);
+                    ctx.help_last(Some(help));
                 } else if !freeze && why.is_empty() {
                     ctx.help_last(crate::lower::bounds::implementors_help(ctx, &want));
                 }

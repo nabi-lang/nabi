@@ -1,0 +1,95 @@
+// needs: process fs
+// expect-exit: 0
+// expect-stdout:
+// 0 done
+// profile: NABIHEAP, whole true, nothing beside it true
+// sizes in order, down to a few objects: true
+// a child does not write it: true, unless told to: true
+// unwritable: 0 done, warned true
+
+// `NABIR_HEAP_PROFILE=<file>`: the program writes its heap there near its
+// largest, not at its end; a file that cannot be written is a warning.
+use std::env;
+use std::fs;
+use std::process::Command;
+
+fn child(n: i64) {
+    {
+        let keep: List<str> = [];
+        for i in 0..n { keep.push(f"item {i}"); }
+        if keep.len() as i64 != n { println("lost"); }
+    }
+    // Garbage after the peak: the file keeps the peak.
+    for i in 0..n * 4 { let _s = f"gone {i}"; }
+    println("done");
+}
+
+/// A parent that started a child larger than itself, with the variable
+/// its own or set again for the child (`also`).
+fn parent(also: str) throws (IoError) {
+    let c = Command::new((try env::current_exe()).to_str()).arg("20000");
+    if also != "" { c = c.env("NABIR_HEAP_PROFILE", also); }
+    _ = try c.output();
+    let keep: List<str> = [];
+    for i in 0..1000 { keep.push(f"item {i}"); }
+    println(keep.len());
+}
+
+/// Bytes of the profiles a `parent` and its child leave at `file` and
+/// `also`.
+fn sizes(file: str, also: str) throws (IoError) -> (usize, usize) {
+    _ = try Command::new((try env::current_exe()).to_str())
+        .args(["parent", also])
+        .env("NABIR_HEAP_PROFILE", file)
+        .output();
+    let n = if also != "" && fs::exists(also) { (try fs::read(also)).len() } else { 0 };
+    ((try fs::read(file)).len(), n)
+}
+
+fn run(file: str, n: i64) throws (IoError) -> (str, str) {
+    let out = try Command::new((try env::current_exe()).to_str())
+        .arg(f"{n}")
+        .env("NABIR_HEAP_PROFILE", file)
+        .output();
+    let code = out.status.code() ?? -1;
+    (f"{code} {str::from_utf8_lossy(out.stdout).trim()}", str::from_utf8_lossy(out.stderr))
+}
+
+fn main() throws (IoError) {
+    let args = env::args();
+    if args.len() > 1 {
+        if args[1] == "parent" {
+            try parent(args[2]);
+        } else {
+            child(try! i64::from_str(args[1]));
+        }
+        return;
+    }
+    let dir = try fs::TempDir::new("heap");
+    let file = f"{dir.path()}/app.heap";
+    println((try run(file, 20000)).0);
+    let p = try fs::read(file);
+    let whole = p[p.len() - 1] == b'E' && p.len() > 20000 * 10;
+    let names: List<str> = [];
+    try for e in fs::read_dir(dir.path()) { names.push(e.file_name().to_str()); }
+    println(f"profile: {str::from_utf8_lossy(p[0..8].to_list())}, whole {whole}, nothing beside it {names == ["app.heap"]}");
+    // Small heaps too: `n` strings are at least three quarters of `n`
+    // records of 5 bytes or more in the file.
+    let sizes_ok = true;
+    let last = p.len();
+    for n in [1000, 300, 100, 0] {
+        try fs::remove_file(file);
+        _ = try run(file, n);
+        let len = (try fs::read(file)).len();
+        sizes_ok = sizes_ok && len < last && len as i64 >= n * 15 / 4;
+        last = len;
+    }
+    println(f"sizes in order, down to a few objects: {sizes_ok}");
+    // The parent's largest heap may be the buffers it read the child's
+    // output into: few objects, but never the child's.
+    let (alone, _) = try sizes(file, "");
+    let (own, other) = try sizes(file, f"{dir.path()}/child.heap");
+    println(f"a child does not write it: {alone > 0 && alone < p.len() / 2}, unless told to: {own < p.len() / 2 && other > p.len() / 2}");
+    let (out, err) = try run(f"{dir.path()}/none/app.heap", 1000);
+    println(f"unwritable: {out}, warned {err.contains("cannot write the file NABIR_HEAP_PROFILE names")}");
+}

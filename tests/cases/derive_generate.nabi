@@ -1,0 +1,48 @@
+// expect-exit: 0
+// expect-stdout:
+// all implement it
+
+// `#[derive(Generate)]` on structs and enums, generic ones too, and the
+// types of `std::test` that implement `Generate`; a `Gen` is a `Rng`.
+use bare::gc::GcPtr;
+use std::random::Rng;
+use std::test::{Gen, Generate};
+
+#[derive(Generate)]
+struct Unit;
+
+#[derive(Generate)]
+struct Meters(f64);
+
+#[derive(Generate)]
+struct Pair<A, B> { a: A; b: List<B>; }
+
+#[derive(Generate)]
+enum Tree<T> {
+    Leaf,
+    One(T),
+    Two { left: GcPtr<Tree<T>>; right: GcPtr<Tree<T>>; },
+}
+
+struct Even { n: i64; }
+
+impl Generate for Even {
+    fn generate(ref g: Gen) -> Even {
+        let n = g.range(0..50) * 2;
+        Even { n: if g.bool() { n } else { g.choice([2, 4]) ?? 0 } }
+    }
+}
+
+fn has<T: Generate>() {}
+
+fn main() {
+    has::<Unit>();
+    has::<Meters>();
+    has::<Pair<u8, Even>>();
+    has::<Tree<str>>();
+    has::<(i8, u16, isize, f32)>();
+    has::<List<(bool, char, usize | none)>>();
+    has::<Dict<str, Set<i32>>>();
+    has::<[Even; 3]>();
+    println("all implement it");
+}

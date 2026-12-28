@@ -1,4 +1,4 @@
-//! `nabi inspect` (a prebuilt library) and `nabi demangle` (its symbols).
+//! `nabi inspect` (a prebuilt library, a heap profile) and `nabi demangle` (its symbols).
 
 use nabic::{Args, fail, usage_error};
 use nabic_core::cli;
@@ -10,9 +10,14 @@ use std::process;
 /// `inspect [--dump] <file>`.
 pub(crate) fn cmd_inspect(a: &Args) {
     let [file] = a.positional.as_slice() else {
-        usage_error("usage: nabi inspect [--dump] <file.nabihir | lib<name>.a>");
+        usage_error("usage: nabi inspect [--dump] <file.nabihir | lib<name>.a | heap profile>");
     };
     let path = Path::new(file);
+    if let Some(bytes) = heap_profile(path) {
+        let report = crate::tools::heap::report(&bytes);
+        print_quietly(&report.unwrap_or_else(|e| fail(&format!("{file}: {e}"))));
+        return;
+    }
     let out = if a.dump {
         let nabihir = nabic_interface::nabihir::companions(path).0;
         std::fs::read(&nabihir)
@@ -23,6 +28,24 @@ pub(crate) fn cmd_inspect(a: &Args) {
         nabic_interface::nabihir::inspect(path)
     };
     print!("{}", out.unwrap_or_else(|e| fail(&e)));
+}
+
+/// The bytes of `path` if it is a heap profile.
+fn heap_profile(path: &Path) -> Option<Vec<u8>> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut bytes = vec![0; crate::tools::heap::MAGIC.len()];
+    f.read_exact(&mut bytes).ok()?;
+    if bytes != crate::tools::heap::MAGIC {
+        return None;
+    }
+    f.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// `text` to stdout; a closed pipe (`| head`) ends it quietly.
+pub(crate) fn print_quietly(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
 /// `demangle [-v] [<symbol>...]`: each symbol's name on a line (`-v`: the

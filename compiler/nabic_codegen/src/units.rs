@@ -25,6 +25,7 @@
 
 use crate::analysis::{entered_functions, quiet_functions, reentrant_functions, scan_table};
 use crate::mangle::{self, Pkgs};
+use crate::names::Names;
 use nabic_core::hash::{fnv, hex, sha256};
 use nabic_core::{HashMap, HashSet};
 use nabic_ir_common::{FnRole, FunctionId, Linkage};
@@ -344,11 +345,12 @@ pub fn plan(module: &MirModule, opts: &PlanOptions<'_>) -> Plan {
     let entered = entered_functions(module);
 
     // GC types: every table the code allocates with, sorted.
+    let names = Names::of(module);
     let fn_tables: HashMap<FunctionId, Vec<Vec<u32>>> = module
         .functions
         .iter()
         .filter(|f| !f.blocks.is_empty())
-        .map(|f| (f.id, tables(f, &module.target)))
+        .map(|f| (f.id, tables(f, &module.target, names)))
         .collect();
     let gc_tables: Vec<Vec<u32>> = fn_tables
         .values()
@@ -489,18 +491,20 @@ fn each_ref<'a>(f: &'a MirFunction, out: &mut dyn FnMut(Ref<'a>)) {
 }
 
 /// The `ScanTable`s of `f`'s allocations (`HeapBox`, `HeapAlloc`,
-/// `BufAlloc`).
-pub fn tables(f: &MirFunction, t: &nabic_mir::Target) -> Vec<Vec<u32>> {
+/// `BufAlloc`; with `names`, those of plain data too).
+pub fn tables(f: &MirFunction, t: &nabic_mir::Target, names: Option<Names<'_>>) -> Vec<Vec<u32>> {
     let mut out = Vec::new();
     for s in f.blocks.iter().flat_map(|b| &b.stmts) {
         let Statement::Assign { rvalue, .. } = s else {
             continue;
         };
         match rvalue {
-            RValue::HeapBox { ty, .. } if !t.any_inline(ty) => out.push(scan_table(ty, false, t)),
-            RValue::HeapAlloc { ty } => out.push(scan_table(ty, false, t)),
-            RValue::BufAlloc { elem_ty, .. } if t.has_gc_ref(elem_ty) => {
-                out.push(scan_table(elem_ty, true, t));
+            RValue::HeapBox { ty, .. } if !t.any_inline(ty) => {
+                out.push(scan_table(ty, false, t, names));
+            }
+            RValue::HeapAlloc { ty } => out.push(scan_table(ty, false, t, names)),
+            RValue::BufAlloc { elem_ty, .. } if names.is_some() || t.has_gc_ref(elem_ty) => {
+                out.push(scan_table(elem_ty, true, t, names));
             }
             _ => {}
         }

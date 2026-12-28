@@ -874,8 +874,26 @@ pub fn for_each_root(mut f: impl FnMut(*mut u8)) {
 /// An exact one (`MAP_MOVE` of a stack map) comes with its address: it holds
 /// an object's start or null, and the collector may move the object
 /// and rewrite the word. Any other word pins what it points into.
-#[allow(clippy::cast_ptr_alignment)] // frames and slots are word-aligned
 pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
+    roots(|w, exact, _| f(w, exact));
+}
+
+/// Where [`roots`] found a word.
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    /// The spawn root of this thread (0: the calling one, else its
+    /// place in the registry from 1).
+    Thread(u32),
+    /// The shadow-stack frame of such a thread at this address.
+    Frame(u32, usize),
+    /// The static root word at this address, or a loaded module's (null).
+    Static(*const usize),
+}
+
+/// [`for_each_root_word`], each word with where it is.
+#[inline]
+#[allow(clippy::cast_ptr_alignment)] // frames and slots are word-aligned
+pub(crate) fn roots(mut f: impl FnMut(usize, Option<*mut usize>, Source)) {
     #[repr(C)]
     struct Frame {
         prev: *mut Self,
@@ -894,13 +912,21 @@ pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
     // word inside such a function's frame.
     unsafe {
         let mut m = *WORLD.threads.get();
+        let (own, mut others) = (tls::shadow_stack_top().cast_const(), 0);
         while !m.is_null() {
+            let thread = if (*m).stack_top == own {
+                0
+            } else {
+                others += 1;
+                others
+            };
             if !(*m).root.is_null() {
-                f((*m).root as usize, None);
+                f((*m).root as usize, None, Source::Thread(thread));
             }
             if !(*m).stack_top.is_null() {
                 let mut fr = (*(*m).stack_top).cast::<Frame>();
                 while !fr.is_null() {
+                    let from = Source::Frame(thread, fr.addr());
                     // Slots read as pointers: they keep their provenance
                     // (Miri), and a tag is only ever tested by its address.
                     let slots = fr.add(1).cast::<*mut usize>();
@@ -928,7 +954,7 @@ pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
                             let first = word(off as i16);
                             for k in 0..=usize::from(fl >> MAP_RUN_SHIFT) {
                                 let at = first.add(k);
-                                f(*at, (fl & MAP_MOVE != 0).then_some(at));
+                                f(*at, (fl & MAP_MOVE != 0).then_some(at), from);
                             }
                         }
                         fr = (*fr).prev;
@@ -946,7 +972,7 @@ pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
                                 (entry >> 1, word(*desc.add(at) as i16 >> 1))
                             };
                             for k in 0..usize::from(len) {
-                                f(*first.add(k), None);
+                                f(*first.add(k), None, from);
                             }
                             at += 1;
                         }
@@ -957,7 +983,7 @@ pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
                     while at < (*fr).count {
                         let entry = *slots.add(at);
                         if entry.addr() & 1 == 0 {
-                            f(*entry, None);
+                            f(*entry, None, from);
                             at += 1;
                             continue;
                         }
@@ -965,7 +991,7 @@ pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
                         let entry = entry.addr();
                         let first = *slots.add(at + 1);
                         for k in 0..entry >> 1 {
-                            f(*first.add(k), None);
+                            f(*first.add(k), None, from);
                         }
                         at += 2;
                     }
@@ -976,10 +1002,11 @@ pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
         }
         let g = &*GLOBAL_ROOTS.0.get();
         for i in 0..g.len {
-            f(*(*g.words.add(i)), None);
+            let at = *g.words.add(i);
+            f(*at, None, Source::Static(at));
         }
     }
-    crate::modules::for_each_root(&mut |w| f(w as usize, None));
+    crate::modules::for_each_root(&mut |w| f(w as usize, None, Source::Static(ptr::null())));
 }
 
 /// Addresses of words outside any stack that hold GC references

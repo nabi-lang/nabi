@@ -1,0 +1,12 @@
+// expect-error: cannot derive `Generate` for `Job`: `run` has type `fn() -> ()`, which does not implement `Generate`
+
+use std::test::Generate;
+
+#[derive(Generate)]
+struct Job { id: i64; run: fn(); }
+
+fn main() {
+    let j = Job { id: 1, run: || {} };
+    (j.run)();
+    println(f"{j.id}");
+}

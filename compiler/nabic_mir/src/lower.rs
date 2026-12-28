@@ -24,7 +24,7 @@ use nabic_ir_common::{
 };
 
 #[must_use]
-pub fn lower(module: &HirModule, target: &Target) -> MirModule {
+pub fn lower(module: &HirModule, target: &Target, heap_names: bool) -> MirModule {
     let mut with_reprs = target.clone();
     with_reprs.reprs = std::sync::Arc::new(
         module
@@ -245,6 +245,7 @@ pub fn lower(module: &HirModule, target: &Target) -> MirModule {
     crate::strip::strip(&mut functions);
     crate::names::stable_names(&mut functions, &nabic_hir::type_name);
     let debug = debug_types(module, &functions, &copies, target);
+    let heap_names = heap_names.then(|| type_names(module, &functions, &fnv, target));
     let mut m = MirModule {
         debug,
         functions,
@@ -270,6 +271,7 @@ pub fn lower(module: &HirModule, target: &Target) -> MirModule {
         type_descs,
         plugin: crate::plugin::Plugin::default(),
         float_reassoc: false,
+        heap_names,
     };
     let wrappers = fnv.wrappers.borrow();
     crate::plugin::finish(&mut m, module, &|id| wrappers.get(&id).copied());
@@ -326,6 +328,86 @@ fn debug_types(
             out.fields.insert(s.id.0, fields);
         }
     }
+    out
+}
+
+/// [`MirModule::heap_names`]: what the program's containers and `any` boxes
+/// hold, the closures' environments and the coroutines' frames.
+fn type_names(
+    module: &HirModule,
+    functions: &[MirFunction],
+    fnv: &FnValues,
+    target: &Target,
+) -> Vec<(MirTy, String)> {
+    let mut out: Vec<(MirTy, String)> = Vec::new();
+    let mut add = |ty: MirTy, name: &dyn Fn() -> String| {
+        if !matches!(ty, MirTy::Struct(..) | MirTy::Prim(_) | MirTy::Unit)
+            && !out.iter().any(|(t, _)| *t == ty)
+        {
+            out.push((ty, name()));
+        }
+    };
+    let held = module
+        .structs
+        .iter()
+        .flat_map(|s| s.generic_args.iter().chain(s.fields.iter().map(|f| &f.ty)))
+        .chain(module.any_tags.iter().map(|(t, _)| t))
+        .chain(
+            module
+                .functions
+                .iter()
+                .flat_map(|f| &f.locals)
+                .map(|l| &l.ty),
+        );
+    for t in held {
+        let t = match t {
+            HirTy::GcBuf(t) => &**t,
+            HirTy::Sum(_) | HirTy::Enum(_) | HirTy::Tuple(_) | HirTy::Fn(..) => t,
+            _ => continue,
+        };
+        add(lower_ty(t, module, target), &|| {
+            crate::ty::debug_name(t, module)
+        });
+    }
+    let name = |id: FunctionId| {
+        let f = functions.iter().find(|f| f.id == id);
+        // `Builder__spawn::{closure#0@4e545960}`: `Builder::spawn::{closure#0}`.
+        let name = f.map_or("", |f| f.path()).replace("__", "::");
+        match name.split_once('@') {
+            Some((head, tail)) => {
+                let tail = tail.trim_start_matches(|c: char| c.is_ascii_hexdigit());
+                format!("{head}{tail}")
+            }
+            None => name,
+        }
+    };
+    // Last, though a tuple of the program may look the same: `Names`
+    // takes these for an object of its own.
+    let mut own: Vec<(MirTy, String)> = Vec::new();
+    let mut add = |ty: &MirTy, name: String| {
+        if !own.iter().any(|(t, _)| t == ty) {
+            own.push((ty.clone(), name));
+        }
+    };
+    for (&id, env) in fnv.closures.borrow().iter() {
+        add(env, format!("captures of {}", name(id)));
+    }
+    for (&body, ctor) in fnv.coro_ctors.borrow().iter() {
+        let frames = functions
+            .iter()
+            .filter(|f| f.id == *ctor)
+            .flat_map(|f| f.blocks.iter().flat_map(|b| &b.stmts));
+        for s in frames {
+            if let Statement::Assign {
+                rvalue: RValue::HeapAlloc { ty },
+                ..
+            } = s
+            {
+                add(ty, format!("frame of {}", name(body)));
+            }
+        }
+    }
+    out.extend(own);
     out
 }
 
