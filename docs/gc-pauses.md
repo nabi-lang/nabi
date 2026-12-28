@@ -82,6 +82,22 @@ it more than doubled the collections of `pause/cache-64`.
 - A claim that finds no block after 16 steps of the lazy sweep takes a new
   one: where the heap is dense, one allocation used to sweep all of it.
 
+## When the next mark starts, and how fast allocation may outrun it
+
+A full collection is due once the old generation doubled since the last
+concurrent mark. What that mark found leaves out what was allocated while
+it ran, so a heap that doubled meanwhile was due again at once: a mark for
+nothing, during which it grew further. After a mark that found at most an
+eighth of the heap dead, the next one waits until the old generation grew by
+half once the objects allocated during the mark are in it
+(`grown_since_mark`). Where a mark finds garbage, what is promoted replaces
+what died, and nothing changes.
+
+A mark assist earns a share of the young budget by the objects left to
+mark. It expects as many as the heap holds at the start of the mark, of the
+size the last mark saw (`objects_in`), not as many as the last mark marked:
+in a heap that had tripled, each assist earned 16 MiB for 4096 objects.
+
 ## Results
 
 Apple silicon, 12 cores, `-O2`, median of 11 runs, base and new binaries in
@@ -92,42 +108,54 @@ rebuild of the claim lists counted in the pause.
 
 | probe | longest | minor p50 | minor p99 | wall | instructions | peak memory |
 |---|---|---|---|---|---|---|
-| `live-100` | 7.7 / 2.0 | 0.40 / 0.39 | 0.63 / 0.44 | 0.28 / 0.27 | +0.7% | 327 / 266 |
-| `live-1000` | 79.2 / 12.1 | 2.8 / 1.1 | 44.2 / 1.4 | 0.63 / 0.47 | +5% | 1720 / 1640 |
-| `live-1000`, 32 GB of churn | 78.3 / 12.8 | 2.8 / 1.3 | 46.2 / 1.8 | 2.70 / 2.34 | +2% | 1820 / 1740 |
-| `live-1000`, 16 GB of churn, 4 threads | 94.8 / 17.1 | 2.4 / 1.0 | 7.3 / 12.8 | 0.72 / 0.56 | -6% | 2710 / 1680 |
-| `cache-64` | 8.6 / 3.1 | 7.4 / 2.5 | 8.5 / 3.0 | 1.10 / 0.73 | -5% | 362 / 354 |
-| `frame` | 5.4 / 4.0 | 1.7 / 0.8 | 2.1 / 0.8 | 0.91 / 0.88 | -0.5% | 1000 / 999 |
-| `satb` | 40.9 / 14.4 | 38.2 / 14.1 | 38.2 / 14.1 | 1.02 / 0.84 | -5% | 1320 / 1320 |
-| `live tree 1000 1000 1` | 165 / 129 | - | - / 129 | 0.73 / 0.70 | +15% | 2840 / 2780 |
+| `live-100` | 7.2 / 2.0 | 0.38 / 0.38 | 0.58 / 0.42 | 0.27 / 0.26 | +0.4% | 315 / 266 |
+| `live-1000` | 75.0 / 11.7 | 2.3 / 1.0 | 47.0 / 5.1 | 0.62 / 0.42 | -16% | 1720 / 1780 |
+| `live-1000`, 32 GB of churn | 74.2 / 10.4 | 2.4 / 1.1 | 45.5 / 1.2 | 2.43 / 2.21 | +2% | 1820 / 1780 |
+| `live-1000`, 16 GB of churn, 4 threads | 89.9 / 17.0 | 2.3 / 1.0 | 6.5 / 13.7 | 0.70 / 0.59 | -6% | 2710 / 1720 |
+| `cache-64` | 8.2 / 2.8 | 7.1 / 2.3 | 7.8 / 2.7 | 1.03 / 0.70 | -4% | 360 / 354 |
+| `frame` | 8.0 / 4.6 | 1.7 / 0.8 | 2.0 / 0.9 | 0.93 / 0.90 | 0% | 1000 / 1000 |
+| `satb` | 36.1 / 13.9 | 35.2 / 13.8 | 35.2 / 13.8 | 0.92 / 0.81 | -5% | 1320 / 1240 |
+| `live tree 1000 1000 1` | 150 / 90 | - / 17 | - / 17 | 0.66 / 0.67 | +8% | 2840 / 2930 |
 
-A run has 7 to 60 steady minor collections, so its p99 is the longest of
-them: in `live-1000` the last one of the build-up when it falls after the
-heap first reached 90% of its size (another 11 runs gave 2.7 ms, and it was
-up to 5.8 ms on a busier machine). `live-1000` has one or two concurrent
-marks more, as marks start at other sizes of the heap: the extra
-instructions, on other cores.
+A run has 7 to 60 steady minor collections, so its p99 is about the longest
+of them: often one that belongs to the build-up, but falls after the heap
+first reached 90% of its size.
 
-`live-1000` by helper threads (`NABIR_GC_WORKERS`), base / new, median of 5:
+The tree probe starts two concurrent marks, as before, and ends during the
+second. That one started when the heap was built, and starts at 1.5 GB now:
+more of it is done, partly by the mutator, before the program ends. Those
+are the extra instructions.
 
-| helpers | longest | minor p99 | wall | peak memory |
-|---|---|---|---|---|
-| 0 | 76.2 / 77.5 | 47.1 / 9.3 | 0.61 / 0.61 | 1970 / 2560 |
-| 1 | 65.0 / 33.0 | 45.2 / 3.8 | 0.59 / 0.51 | 1720 / 2030 |
-| 3 | 65.4 / 14.2 | 47.5 / 2.3 | 0.58 / 0.46 | 1710 / 1640 |
+By helper threads (`NABIR_GC_WORKERS`; one less than the CPUs, at most 7),
+base / new:
 
-The programs of `bench/*.nabi` retire at most 1.3% more instructions than
-the base (`wbthreads` 1.2%, `gcretainsmall` 1.0%; median of 25) and peak at
-most 2% higher (`gcretainsmall` 15% lower).
+| probe | helpers | longest | minor p99 | wall | peak memory |
+|---|---|---|---|---|---|
+| `live-1000` | 0 | 75.5 / 67.1 | 44.5 / 67.1 | 0.61 / 0.56 | 1980 / 1780 |
+| | 1 | 66.5 / 31.0 | 42.9 / 12.6 | 0.58 / 0.48 | 1720 / 1780 |
+| | 3 | 68.3 / 14.1 | 49.3 / 6.3 | 0.60 / 0.43 | 1720 / 1770 |
+| `live-100` | 0 | 7.9 / 7.2 | 0.63 / 0.55 | 0.27 / 0.27 | 354 / 322 |
+| | 1 | 7.0 / 4.0 | 0.54 / 0.42 | 0.27 / 0.26 | 332 / 270 |
+| | 3 | 6.7 / 2.3 | 0.54 / 0.40 | 0.27 / 0.26 | 310 / 266 |
+| `live tree 1000 1000 1` | 0 | 153 / 112 | - / 21 | 0.67 / 0.74 | 2830 / 2930 |
+| | 1 | 151 / 97 | - / 18 | 0.67 / 0.70 | 2830 / 2930 |
+| | 3 | 156 / 93 | - / 18 | 0.69 / 0.70 | 2850 / 2930 |
+| `live-1000`, 4 threads | 0 | 115 / 121 | 14.9 / 11.1 | 0.83 / 0.80 | 3740 / 3130 |
+| | 1 | 103 / 64 | 9.7 / 6.0 | 0.77 / 0.69 | 3270 / 2440 |
+| | 3 | 110 / 34 | 7.4 / 10.9 | 0.75 / 0.67 | 2800 / 1850 |
+
+The programs of `bench/*.nabi` retire at most 1.8% more instructions than
+the base (`wbthreads`; `gcretainsmall` 1.0%), with 0, 1 and 7 helpers, and
+peak at most 2% higher. `gcfragment` varies by more than that from run to
+run (-6% to +3% over the three, median of 31).
 
 ## Limits
 
 - The minor collection after a concurrent mark takes everything allocated
   during it: twice the young budget, and what the mark assists granted
-  beyond it. A heap of small linked objects built at full speed during a
-  long mark (`live tree 1000 1000 1`) grew by 0.7 GB in one, and its pause
-  is 129 ms. With no or one helper the mark takes longer still, and so
-  does the heap grow: the peaks in the second table.
+  beyond it. It is the longest pause of every `live` probe above: 90 ms for
+  a heap of small linked objects built at full speed, and with no helper
+  about what it was.
 - Dirty cards of a large array are read whole, also when few of their
   elements are young: `pause/satb` dirties all of a 128 MB one between two
   collections, and most of its pause is that.
