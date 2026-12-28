@@ -245,9 +245,11 @@ pub fn apply_keywords(
                     | TokenKind::Mod
                     | TokenKind::Dot
                     | TokenKind::ColonColon
-                    | TokenKind::For
             )
         ) || matches!(next, Some(TokenKind::Colon))
+            // `for int in xs`, where `impl T for int` names the type.
+            || (matches!(prev, Some(TokenKind::For))
+                && (!ty || matches!(next, Some(TokenKind::Ident(w)) if w == "in")))
             || (!ty && matches!(next, Some(TokenKind::ColonColon)));
         if names {
             diags.push(

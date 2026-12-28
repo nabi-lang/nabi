@@ -1,0 +1,23 @@
+// expect-exit: 0
+//
+// A throwing future whose value must be closed can be handed to a task.
+// expect-stdout:
+// refused
+use core::future::TryAsyncFuture;
+use core::io::IoError;
+use std::net::TcpStream;
+
+struct Link { s: TcpStream; }
+
+async fn open(at: str) throws (IoError) -> Link { Link { s: try await TcpStream::connect_async(at) } }
+
+async fn kept<T>(f: TryAsyncFuture<T, IoError>) -> T | none {
+    try await f catch _ { none }
+}
+
+async fn main() {
+    match await task::select([kept(open("127.0.0.1:1"))]) {
+        (_, l: Link) => { _ = try? l.s.close(); println("open"); },
+        (_, none) => println("refused"),
+    }
+}

@@ -1,0 +1,17 @@
+// expect-exit: 0
+//
+// A type keyword names its type after `impl .. for`; a list literal may
+// hold a value only the run time can make.
+// expect-stdout:
+// int float
+// a
+trait Named { fn named(self) -> str; }
+impl Named for int { fn named(self) -> str { "int" } }
+impl Named for float { fn named(self) -> str { "float" } }
+
+fn main() {
+    let (a, b): (int, float) = (1, 1.5);
+    println(a.named(), b.named());
+    let xs: List<FrozenList<str>> = [["a"].freeze()];
+    println(xs[0][0]);
+}

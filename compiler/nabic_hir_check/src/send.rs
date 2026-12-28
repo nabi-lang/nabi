@@ -739,9 +739,24 @@ impl Flow<'_> {
                 .has_impl(ty, &nabic_hir::TraitRef::plain(self.send), 0)
     }
 
+    /// `may_hold` of a field: a `Mutex<List<str>>` keeps wakers, `fn`
+    /// values, of its own, but its `Send` impl answers for those; what it
+    /// may hold for the program is what its arguments may.
+    fn part_holds(&mut self, ty: &HirTy) -> bool {
+        if !self.may_hold(ty) {
+            return false;
+        }
+        let HirTy::Struct(id) = ty else { return true };
+        if !self.opted_in(ty) {
+            return true;
+        }
+        let args = self.ctx.struct_def(*id).generic_args;
+        args.iter().any(|a| self.may_hold(a))
+    }
+
     fn may_hold(&mut self, ty: &HirTy) -> bool {
         match ty {
-            HirTy::Prim(_) | HirTy::Unit | HirTy::Never => false,
+            HirTy::Prim(_) | HirTy::Unit | HirTy::None | HirTy::Never => false,
             HirTy::Tuple(ts) | HirTy::Sum(ts) => ts.iter().any(|t| self.may_hold(t)),
             HirTy::Array(e, _) | HirTy::GcBuf(e) => self.may_hold(e),
             HirTy::Throws { ok, err } => self.may_hold(ok) || self.may_hold(err),
@@ -752,7 +767,7 @@ impl Flow<'_> {
                 }
                 self.holds.insert(key, false); // a recursive type: its other parts decide
                 let def = self.ctx.struct_def(*id);
-                let h = def.fields.iter().any(|f| self.may_hold(&f.ty));
+                let h = def.fields.iter().any(|f| self.part_holds(&f.ty));
                 self.holds.insert(key, h);
                 h
             }
@@ -766,7 +781,7 @@ impl Flow<'_> {
                 let h = def
                     .variants
                     .iter()
-                    .any(|v| v.payload_ty.as_ref().is_some_and(|t| self.may_hold(t)));
+                    .any(|v| v.payload_ty.as_ref().is_some_and(|t| self.part_holds(t)));
                 self.holds.insert(key, h);
                 h
             }
@@ -776,7 +791,6 @@ impl Flow<'_> {
             | HirTy::Any
             | HirTy::Unknown
             | HirTy::Path(_)
-            | HirTy::None
             | HirTy::Const(..)
             | HirTy::OpenConst(_)
             | HirTy::NoThrow

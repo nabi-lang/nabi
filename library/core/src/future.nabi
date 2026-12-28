@@ -288,8 +288,8 @@ impl<T, E> Transfer for TryAsyncFuture<T, E> {
     #[track_caller]
     const fn transfer_copy(self, m: Memo) -> TryAsyncFuture<T, E> {
         let poll = |f: fn(Context) throws (E) -> Poll<T>, ctx: Context| -> bool {
-            let r = try f(ctx) catch _ { return true; };
-            r is Poll::Ready
+            // Not bound: a value that must be closed is never made here.
+            (try f(ctx) catch _ { return true; }) is Poll::Ready
         };
         TryAsyncFuture { resume: hand_frame(self.resume, m, poll) }
     }
