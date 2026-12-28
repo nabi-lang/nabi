@@ -163,7 +163,7 @@ too, for longer):
 | `jsonrpc` | bytes to the language server's `Content-Length` framing and JSON parser | a panic, a message that does not read back framed again |
 | `nabils` (ignored) | mutated sessions (a message a line) through `nabils::serve` | a panic, a hang |
 | `tls` (ignored) | the standard library's DER / PEM certificate and key parsers and its TLS handshake, both sides, through a driver program (`fuzz/tls.nabi`) built once | a panic, a signal, a hang |
-| `diff` (ignored) | random well-typed programs at `-O0` and `-O2` / `-Os` | different output |
+| `diff` (ignored) | random well-typed programs (`fuzz/program.rs`) at `-O0`, `-O2` and one of `-O1`, `-O3`, `-Os`, `-O2 -g` in turn; `NABI_FUZZ_OPTS` sets the levels, comma separated | different output or exit, a build that fails at one level, over one program in ten that does not check |
 
 A crash is minimized and recorded as `tests/crashes/<target>_<hash>.nabi` (`.hex` for byte targets) with its
 signature; a recorded signature is a known open bug, a new one fails the run. `known_crashes` replays the
