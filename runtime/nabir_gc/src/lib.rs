@@ -113,7 +113,7 @@ pub(crate) use crate::stats::{
 pub use crate::stats::{RECENT_PAUSES, STATS_WORDS, counter, last_pauses, stats};
 pub(crate) use crate::sweep::{
     SWEEPING, adopt_sweep, begin_lazy, finish_sweep, free_dead_los, release_free_blocks,
-    set_full_lines_at, sweep_beside, sweep_blocks, sweep_los, sweep_some,
+    set_full_lines_at, sweep_beside, sweep_blocks, sweep_los, sweep_some, to_sweep,
 };
 pub use nabir_common::gc_abi::{ANY_BOXED, SCAN_WORDS_TYPE_ID};
 
@@ -803,6 +803,7 @@ mod tests {
         survivors_bound_the_young_budget();
         a_heap_being_built_is_not_marked_again_at_once();
         assists_expect_as_many_objects_as_the_heap_has_now();
+        assists_never_wrap_the_budget_and_read_whole_arrays();
         array_pieces_end_scanned_once_all_are_read();
         blocks_claimed_during_and_after_a_mark_are_young_once();
         a_large_remembered_set_keeps_every_referent();
@@ -1478,6 +1479,45 @@ mod tests {
             48 << 20
         );
         assert_eq!(concurrent::objects_in(3 << 30, [0, 0]), 0);
+    }
+
+    /// Every stressed allocation of a mark assists: what they earn adds up
+    /// past 4 GiB, which must not wrap where `usize` is 32 bits wide. An
+    /// assist reads as much of an array however small its pieces are.
+    fn assists_never_wrap_the_budget_and_read_whole_arrays() {
+        let size = 60 << 10;
+        world::lock();
+        heap().stress = 1 << 40;
+        world::unlock();
+        let o = alloc(size, 8, SCAN_WORDS_TYPE_ID);
+        collect_young();
+        concurrent::HOLD.store(true, Ordering::Relaxed);
+        world::lock();
+        heap().concurrent = Concurrent::Always;
+        collect_locked(true, true);
+        concurrent::lock_mark();
+        // Whatever the marker left; then one array in many pieces.
+        parallel::drain_some(usize::MAX);
+        while !parallel::dry() {
+            parallel::drain_some(usize::MAX);
+        }
+        split(Item::new(ItemKind::Words, o, 0, size));
+        parallel::drain_some(4096);
+        parallel::drain_some(4096);
+        assert!(parallel::dry());
+        concurrent::unlock_mark();
+        heap().assisted = usize::MAX - 1;
+        assert!(concurrent::assist());
+        assert_eq!(heap().assisted, usize::MAX);
+        concurrent::HOLD.store(false, Ordering::Relaxed);
+        if heap().marking {
+            concurrent::finish(false);
+        }
+        finish_sweep(heap());
+        heap().concurrent = Concurrent::Auto;
+        heap().stress = 0;
+        world::unlock();
+        collect();
     }
 
     /// What a concurrent mark over a heap without garbage let in counts

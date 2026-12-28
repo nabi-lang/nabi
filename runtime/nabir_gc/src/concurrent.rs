@@ -299,7 +299,10 @@ pub fn assist() -> bool {
     let left = h.to_mark.saturating_sub(marked).max(ASSIST_OBJECTS);
     let young = h.next_gc.saturating_sub(h.old_bytes);
     let earned = (young / left).saturating_mul(ASSIST_OBJECTS);
-    h.assisted += earned.clamp(ASSIST_MIN, 16 << 20);
+    // Under stress every allocation of a long mark assists.
+    h.assisted = h
+        .assisted
+        .saturating_add(earned.clamp(ASSIST_MIN, 16 << 20));
     h.assists += 1;
     crate::CLAIMS.room.store(crate::room(h), Ordering::Relaxed);
     true

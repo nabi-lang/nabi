@@ -418,8 +418,12 @@ fn claim(medium: bool) -> usize {
             return b;
         }
         // Where the heap is dense, one step after another frees nothing:
-        // grow it instead of sweeping it all in one allocation.
-        if swept < CLAIM_SWEEPS && sweep_some() {
+        // grow it instead of sweeping it all in one allocation. Not on
+        // `nabi_flat`: a new block lies past those the sweep will visit
+        // only where they are handed out in order. There it may be one of
+        // the last chunk, and its objects, younger than the mark, would be
+        // swept as unmarked.
+        if (cfg!(nabi_flat) || swept < CLAIM_SWEEPS) && sweep_some() {
             swept += 1;
             continue;
         }
@@ -432,6 +436,7 @@ fn claim(medium: bool) -> usize {
             continue;
         }
         let b = new_block();
+        debug_assert!(!to_sweep(b));
         // SAFETY: a fresh block, ours: zero, not yet in a list.
         unsafe { (*heap().meta.add(b)).clean = true };
         // Young until the next pause. Not by index: `nabi_flat` takes

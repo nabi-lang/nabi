@@ -168,24 +168,31 @@ fn has_items() -> bool {
 }
 
 /// With the mark lock held, between phases: scan a piece of an item in
-/// this thread, if there is one.
-fn scan_piece() {
+/// this thread; its bytes, 0 if there is none.
+fn scan_piece() -> usize {
     POOL_LOCK.lock();
     let piece = pool().cut();
     POOL_LOCK.unlock();
-    if let Some(it) = piece {
-        it.scan(&mut Main);
-        POOL_LOCK.lock();
-        pool().scanned(it);
-        POOL_LOCK.unlock();
-    }
+    let Some(it) = piece else {
+        return 0;
+    };
+    it.scan(&mut Main);
+    POOL_LOCK.lock();
+    pool().scanned(it);
+    POOL_LOCK.unlock();
+    it.hi - it.lo
 }
 
 /// With the mark lock held, between phases: mark about `n` objects in
-/// this thread.
+/// this thread, or read [`WORDS_STEP`] bytes of arrays (more than a piece
+/// under `NABIR_GC_STRESS`: marks must end there too).
 pub(crate) fn drain_some(n: usize) {
-    if mark().len < n {
-        scan_piece();
+    let mut read = 0;
+    while mark().len < n && read < WORDS_STEP {
+        match scan_piece() {
+            0 => break,
+            bytes => read += bytes,
+        }
     }
     drain(n);
 }

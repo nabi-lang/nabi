@@ -264,6 +264,20 @@ pub(crate) fn begin_lazy(h: &mut Heap, keep: usize) {
     SWEEPING.store(true, Ordering::Release);
 }
 
+/// With the world lock held: the running lazy sweep has yet to visit
+/// block `b`. A mutator may take only blocks it listed, or was told to
+/// pass by, or that are not among its own.
+pub(crate) fn to_sweep(b: usize) -> bool {
+    if !SWEEPING.load(Ordering::Acquire) {
+        return false;
+    }
+    SWEEP_LOCK.lock();
+    let z = lazy();
+    let left = SWEEPING.load(Ordering::Relaxed) && (z.next..z.end).contains(&b);
+    SWEEP_LOCK.unlock();
+    left
+}
+
 /// One step of the lazy sweep, if one runs; whether it did anything (a
 /// claim then looks at the lists again).
 pub(crate) fn sweep_some() -> bool {
