@@ -366,6 +366,9 @@ struct Heap {
     concurrent: Concurrent,
     /// A concurrent mark runs: refills hand out `BLACK` lines.
     marking: bool,
+    /// The last one found next to no garbage and no minor collection ran
+    /// since ([`grown_since_mark`]).
+    building: bool,
     /// The LOS list head when the running concurrent mark started (the
     /// objects in front of it are younger than the mark).
     los_mark_head: *mut u8,
@@ -496,6 +499,7 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     evac_poison: false,
     concurrent: Concurrent::Auto,
     marking: false,
+    building: false,
     los_mark_head: ptr::null_mut(),
     mark_start_live: 0,
     stw_next: false,
@@ -794,6 +798,7 @@ mod tests {
         pause_ring_keeps_the_last();
         minor_cost_fits_floor_and_slope();
         survivors_bound_the_young_budget();
+        a_heap_being_built_is_not_marked_again_at_once();
         array_pieces_end_scanned_once_all_are_read();
         blocks_claimed_during_and_after_a_mark_are_young_once();
         a_large_remembered_set_keeps_every_referent();
@@ -1459,6 +1464,79 @@ mod tests {
             s.note(64 << 20, 0, 0);
         }
         assert!(room(&s) >= 512 << 20);
+    }
+
+    /// What a concurrent mark over a heap without garbage let in counts
+    /// before the next full collection is due; after a mark that found
+    /// garbage only what it found does.
+    fn a_heap_being_built_is_not_marked_again_at_once() {
+        static R: [u32; 4] = [8, 1 | TABLE_ARRAY as u32 | (1 << 16), 0, STRONG_REF];
+        let (refs, leaf) = (USER_TYPE_BASE + 14, USER_TYPE_BASE + 1);
+        register_type(refs, R.as_ptr().cast());
+        const N: usize = 1500;
+        const SIZE: usize = 4096;
+        collect();
+        let keep = alloc(16 + 8 * 2 * N, 8, refs);
+        // SAFETY: the frame is unlinked before it dies.
+        unsafe {
+            let mut root = keep as usize;
+            let mut frame: (Frame, *mut usize) = (
+                Frame {
+                    prev: ptr::null_mut(),
+                    count: 1,
+                },
+                &raw mut root,
+            );
+            let stack = nabir_common::tls::shadow_stack_top();
+            *stack = (&raw mut frame).cast();
+            // A mark meanwhile `slots` are filled, then a minor collection:
+            // what the mark found, what is old now, when a full one is due.
+            let cycle = |slots: core::ops::Range<usize>| {
+                concurrent::HOLD.store(true, Ordering::Relaxed);
+                world::lock();
+                heap().concurrent = Concurrent::Always;
+                collect_locked(true, true);
+                world::unlock();
+                concurrent::lock_mark();
+                for i in slots {
+                    let o = alloc(SIZE, 8, leaf);
+                    store_ref(keep, 16 + 8 * i, o as usize);
+                }
+                concurrent::unlock_mark();
+                concurrent::HOLD.store(false, Ordering::Relaxed);
+                world::lock();
+                if heap().marking {
+                    concurrent::finish(false);
+                }
+                heap().concurrent = Concurrent::Auto;
+                let found = heap().old_bytes;
+                world::unlock();
+                collect_young();
+                world::lock();
+                let (old, due) = (heap().old_bytes, heap().full_at);
+                world::unlock();
+                (found, old, due)
+            };
+            for i in 0..N {
+                let o = alloc(SIZE, 8, leaf);
+                store_ref(keep, 16 + 8 * i, o as usize);
+            }
+            collect();
+            let (found, old, due) = cycle(N..2 * N);
+            assert!(old >= found + N * SIZE);
+            assert_eq!(due, (old + old / 2).max(2 * found));
+            assert!(due > 2 * found);
+            // Half of it dies, as much comes again.
+            for i in 0..N {
+                store_ref(keep, 16 + 8 * i, 0);
+            }
+            let (found, old, due) = cycle(0..N);
+            assert!(old >= found + N * SIZE);
+            assert_eq!(due, 2 * found);
+            *frame.1 = 0;
+            *stack = ptr::null_mut();
+        }
+        collect();
     }
 
     /// The pieces of an array cover it once, and a concurrent mark sets

@@ -346,6 +346,8 @@ pub fn finish(forced: bool) {
     // until then the marked bytes stand in for them.
     h.old_lines = survived / crate::LINE_SIZE;
     h.full_lines_at = usize::MAX;
+    // At most an eighth of what was there when it started had died.
+    h.building = survived >= h.mark_start_live - h.mark_start_live / 8;
     let keep = h
         .next_gc
         .saturating_sub(h.live_bytes)

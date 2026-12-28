@@ -303,11 +303,27 @@ pub(crate) fn mark_sweep(full: bool) {
         h.evac_next = false;
     } else {
         h.minors += 1;
+        if core::mem::take(&mut h.building) {
+            grown_since_mark(h);
+        }
     }
     h.collections += 1;
     if full {
         release_free_blocks();
     }
+}
+
+/// The first minor collection after a concurrent mark that found next to
+/// no garbage: a heap that is being built, now with what it allocated
+/// during the mark. The next full collection is due at twice what the
+/// mark found, which may be reached already: it would mark again at once
+/// for nothing, and grow again until that mark is done. So first let it
+/// grow by half of what is old now. Not where the mark found garbage:
+/// there what is promoted replaces what died, and is garbage soon.
+fn grown_since_mark(h: &mut Heap) {
+    let next = |n: usize| n.saturating_add(n / 2);
+    h.full_at = h.full_at.max(next(h.old_bytes));
+    h.full_lines_at = h.full_lines_at.max(next(h.old_lines * LINE_SIZE));
 }
 
 /// The part of `ns` marking that went to young objects: meanwhile the
