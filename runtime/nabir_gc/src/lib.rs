@@ -1490,7 +1490,18 @@ mod tests {
         heap().stress = 1 << 40;
         world::unlock();
         let o = alloc(size, 8, SCAN_WORDS_TYPE_ID);
-        collect_young();
+        // Rooted: the mark starts with a minor collection.
+        let mut root = o as usize;
+        let mut frame: (Frame, *mut usize) = (
+            Frame {
+                prev: ptr::null_mut(),
+                count: 1,
+            },
+            &raw mut root,
+        );
+        let stack = nabir_common::tls::shadow_stack_top();
+        // SAFETY: the frame is unlinked before it dies.
+        unsafe { *stack = (&raw mut frame).cast() };
         concurrent::HOLD.store(true, Ordering::Relaxed);
         world::lock();
         heap().concurrent = Concurrent::Always;
@@ -1516,6 +1527,8 @@ mod tests {
         finish_sweep(heap());
         heap().concurrent = Concurrent::Auto;
         heap().stress = 0;
+        // SAFETY: as above.
+        unsafe { *stack = ptr::null_mut() };
         world::unlock();
         collect();
     }
