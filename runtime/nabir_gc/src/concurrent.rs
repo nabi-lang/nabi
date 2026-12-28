@@ -134,6 +134,7 @@ pub fn start() {
     build_index();
     debug_assert!(parallel::dry());
     let m = mark();
+    h.to_mark = objects_in(h.live_bytes, h.last_marked);
     (m.full, m.concurrent, m.evacuating, m.len) = (true, true, false, 0);
     (m.marked, m.marked_bytes) = (0, 0);
     mark_roots(false);
@@ -242,6 +243,19 @@ pub fn wake_relocator() {
     broadcast();
 }
 
+/// Objects in `live` bytes, of the size of the `[objects, bytes]` seen.
+/// Not the last mark's count: a heap that tripled since has three times
+/// as many, and an assist that thinks the mark is about done lets its
+/// thread allocate megabytes.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn objects_in(live: usize, seen: [usize; 2]) -> usize {
+    (live as f64 * (seen[0] as f64 / seen[1].max(1) as f64)) as usize
+}
+
+/// Bytes one assist earns at least: it stops the markers for a moment, so
+/// not every 64 KiB when there is a lot left to mark.
+const ASSIST_MIN: usize = 256 << 10;
+
 /// Objects one mark assist marks.
 const ASSIST_OBJECTS: usize = 4096;
 
@@ -279,13 +293,13 @@ pub fn assist() -> bool {
         return true;
     }
     // Each assist earns its share of the young budget: what is left to
-    // mark (as the last mark's count says) over the objects it marked,
-    // so the mark ends about when the budget does.
+    // mark (`to_mark`; the first mark knows nothing) over the objects it
+    // marked, so the mark ends about when the budget does.
     let h = heap();
-    let left = h.last_marked.saturating_sub(marked).max(ASSIST_OBJECTS);
+    let left = h.to_mark.saturating_sub(marked).max(ASSIST_OBJECTS);
     let young = h.next_gc.saturating_sub(h.old_bytes);
     let earned = (young / left).saturating_mul(ASSIST_OBJECTS);
-    h.assisted += earned.clamp(64 << 10, 16 << 20);
+    h.assisted += earned.clamp(ASSIST_MIN, 16 << 20);
     h.assists += 1;
     crate::CLAIMS.room.store(crate::room(h), Ordering::Relaxed);
     true
@@ -340,7 +354,7 @@ pub fn finish(forced: bool) {
     h.old_bytes = survived;
     h.live_bytes = survived + allocated;
     h.next_gc = survived.saturating_add(crate::young_room(h, survived));
-    h.last_marked = mark().marked;
+    h.last_marked = [mark().marked, survived];
     h.full_at = survived.saturating_mul(2).max(MIN_HEAP);
     // The `LIVE` lines are counted as the lazy sweep goes (`adopt_sweep`);
     // until then the marked bytes stand in for them.

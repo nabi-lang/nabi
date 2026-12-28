@@ -438,9 +438,11 @@ struct Heap {
     /// [`set_heap_limit`] (0: none), and the collections it caused.
     heap_limit: usize,
     limit_collections: u64,
-    /// Objects the last concurrent mark marked (the next one's mark
-    /// assists pace themselves by it).
-    last_marked: usize,
+    /// Objects the last concurrent mark marked, and their bytes.
+    last_marked: [usize; 2],
+    /// Objects the running one is expected to mark ([`objects_in`]): its
+    /// mark assists pace themselves by it.
+    to_mark: usize,
 }
 
 /// `NABIR_GC_CONCURRENT`: `auto` marks concurrently once the old heap
@@ -531,7 +533,8 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     grown_bytes: 0,
     heap_limit: 0,
     limit_collections: 0,
-    last_marked: 0,
+    last_marked: [0; 2],
+    to_mark: 0,
 }));
 
 fn heap() -> &'static mut Heap {
@@ -799,6 +802,7 @@ mod tests {
         minor_cost_fits_floor_and_slope();
         survivors_bound_the_young_budget();
         a_heap_being_built_is_not_marked_again_at_once();
+        assists_expect_as_many_objects_as_the_heap_has_now();
         array_pieces_end_scanned_once_all_are_read();
         blocks_claimed_during_and_after_a_mark_are_young_once();
         a_large_remembered_set_keeps_every_referent();
@@ -1464,6 +1468,16 @@ mod tests {
             s.note(64 << 20, 0, 0);
         }
         assert!(room(&s) >= 512 << 20);
+    }
+
+    /// The objects to mark follow the heap's size, not the last mark's
+    /// count; before the first mark there is nothing to go by.
+    fn assists_expect_as_many_objects_as_the_heap_has_now() {
+        assert_eq!(
+            concurrent::objects_in(3 << 30, [1 << 20, 64 << 20]),
+            48 << 20
+        );
+        assert_eq!(concurrent::objects_in(3 << 30, [0, 0]), 0);
     }
 
     /// What a concurrent mark over a heap without garbage let in counts
