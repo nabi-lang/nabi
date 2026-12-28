@@ -3,7 +3,7 @@
 // expect-stdout:
 // 0 done
 // profile: NABIHEAP, whole true, nothing beside it true
-// larger than the smaller heap's: true
+// sizes in order, down to a few objects: true
 // a child does not write it: true, unless told to: true
 // unwritable: 0 done, warned true
 
@@ -73,8 +73,18 @@ fn main() throws (IoError) {
     let names: List<str> = [];
     try for e in fs::read_dir(dir.path()) { names.push(e.file_name().to_str()); }
     println(f"profile: {str::from_utf8_lossy(p[0..8].to_list())}, whole {whole}, nothing beside it {names == ["app.heap"]}");
-    _ = try run(file, 1000);
-    println(f"larger than the smaller heap's: {p.len() > (try fs::read(file)).len()}");
+    // Small heaps too: `n` strings are at least three quarters of `n`
+    // records of 5 bytes or more in the file.
+    let sizes_ok = true;
+    let last = p.len();
+    for n in [1000, 300, 100, 0] {
+        try fs::remove_file(file);
+        _ = try run(file, n);
+        let len = (try fs::read(file)).len();
+        sizes_ok = sizes_ok && len < last && len as i64 >= n * 15 / 4;
+        last = len;
+    }
+    println(f"sizes in order, down to a few objects: {sizes_ok}");
     let (alone, _) = try sizes(file, "");
     let (own, other) = try sizes(file, f"{dir.path()}/child.heap");
     println(f"a child does not write it: {alone > 1000 && alone < p.len() / 2}, unless told to: {own < p.len() / 2 && other > p.len() / 2}");

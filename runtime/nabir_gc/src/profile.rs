@@ -44,8 +44,11 @@ const ROOT_THREAD: u64 = 3;
 
 /// Bytes allocated between two samples, at least.
 const SAMPLE: u64 = 16 << 10;
-/// Bytes allocated between two looks at the live heap, at least.
-const STEP: u64 = 64 << 10;
+/// Bytes allocated between two looks at the live heap, at least: a
+/// quarter of all allocated so far, within these. A small heap comes and
+/// goes in less than the upper one; the lower one all the time would be a
+/// collection per few objects.
+const STEP: (u64, u64) = (1 << 10, 64 << 10);
 /// Return addresses a sample keeps.
 pub const DEPTH: usize = 32;
 /// Calls a profile names; a recursion deeper than this hides its callers.
@@ -266,7 +269,8 @@ pub(crate) fn drop_dead(full: bool) {
 pub(crate) fn look() {
     let s = state();
     let now = allocated();
-    if now.wrapping_sub(s.looked) < s.step.max(STEP) || heap().no_collect > 0 {
+    let least = (s.looked / 4).clamp(STEP.0, STEP.1);
+    if now.wrapping_sub(s.looked) < s.step.max(least) || heap().no_collect > 0 {
         return;
     }
     s.looked = now;
@@ -280,21 +284,27 @@ pub(crate) fn look() {
 fn save_larger() {
     let live = heap().live_bytes;
     let s = state();
-    if live < s.best + s.best / 5 || live == 0 {
-        return;
+    if live >= s.best + s.best / 5 && live != 0 {
+        s.best = live;
+        save();
     }
-    s.best = live;
-    if let Some(host) = s.host {
+}
+
+/// In a full pause: write the file.
+#[optimize(size)]
+fn save() {
+    if let Some(host) = state().host {
         (host.save)(&mut |put| write(Some(host), put));
     }
 }
 
-/// At exit: a program too small for a [`look`] still writes a profile.
+/// At exit: a program that never had anything alive at a [`look`] still
+/// writes a profile, of what is left.
 pub fn finish() {
     world::lock_at_exit();
     if state().best == 0 {
         configure(heap());
-        paused(save_larger);
+        paused(save);
     }
     world::unlock();
 }
