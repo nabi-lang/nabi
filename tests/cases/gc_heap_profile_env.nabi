@@ -85,9 +85,11 @@ fn main() throws (IoError) {
         last = len;
     }
     println(f"sizes in order, down to a few objects: {sizes_ok}");
+    // The parent's largest heap may be the buffers it read the child's
+    // output into: few objects, but never the child's.
     let (alone, _) = try sizes(file, "");
     let (own, other) = try sizes(file, f"{dir.path()}/child.heap");
-    println(f"a child does not write it: {alone > 1000 && alone < p.len() / 2}, unless told to: {own < p.len() / 2 && other > p.len() / 2}");
+    println(f"a child does not write it: {alone > 0 && alone < p.len() / 2}, unless told to: {own < p.len() / 2 && other > p.len() / 2}");
     let (out, err) = try run(f"{dir.path()}/none/app.heap", 1000);
     println(f"unwritable: {out}, warned {err.contains("cannot write the file NABIR_HEAP_PROFILE names")}");
 }
