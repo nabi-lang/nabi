@@ -23,9 +23,9 @@
 //! `UNLOGGED` on an old object; the slow path ([`write_barrier_slow`])
 //! records it. An old LOS object is `CARDED` too: the barrier logs it on
 //! the first store and dirties a 512-byte card, and a minor collection
-//! scans only the dirty cards of the logged ones. A
-//! minor collection runs once the young budget ([`young_budget`]) is
-//! handed out, a full one when old bytes exceed `max(4 MiB, 2 x live)`; past
+//! scans only the dirty cards of the logged ones. A minor collection
+//! runs once the young budget ([`young_budget`]) is handed out, a full one when old bytes exceed
+//! `max(4 MiB, 2 x live)`; past
 //! [`CONCURRENT_MIN`] it marks concurrently (no evacuation then), its
 //! blocks swept after its last pause while mutators run. Marks of both
 //! kinds run on worker threads too ([`parallel`]).
@@ -102,6 +102,7 @@ pub use crate::handles::*;
 pub use crate::index::*;
 pub(crate) use crate::los::LosOld;
 pub use crate::mark::*;
+pub(crate) use crate::parallel::{Item, ItemKind, SPLIT_MIN, STRESS, shared, split};
 pub use crate::pins::*;
 pub use crate::relocate::{ACTIVE as EVACUATING, load_ref, lvb, note_module};
 pub(crate) use crate::stats::pause_max_since;
@@ -259,6 +260,8 @@ struct BlockMeta {
     clean: bool,
     /// In a claim list, not claimed yet.
     listed: bool,
+    /// In [`Heap::young_blocks`].
+    young: bool,
     /// The lazy sweep of this concurrent mark (`Heap::cycles`) passes
     /// it by: it was free and listed when the mark finished.
     swept: u64,
@@ -408,7 +411,7 @@ struct Heap {
     /// last pause (new ones as they are claimed, listed ones at the next
     /// pause) and, after a concurrent mark,
     /// those it handed out `BLACK` lines in. A minor collection sweeps
-    /// only these (repeats allowed).
+    /// only these, each once (`BlockMeta::young`), on several threads.
     young_blocks: *mut u32,
     young_len: usize,
     young_cap: usize,
@@ -533,6 +536,7 @@ fn heap() -> &'static mut Heap {
 /// marker thread's while a concurrent mark runs. Guarded by
 /// `concurrent::MARK_LOCK`. Marking never calls [`heap`]: mutators
 /// may hold it meanwhile.
+#[allow(clippy::struct_excessive_bools)] // independent states
 struct Mark {
     /// Mark stack (grown with `realloc`), `len` entries.
     stack: *mut *mut u8,
@@ -553,6 +557,9 @@ struct Mark {
     /// A concurrent mark: lines may turn `BLACK` meanwhile, scanned
     /// objects get `SCANNED`.
     concurrent: bool,
+    /// A minor collection that walks every LOS object's dirty cards
+    /// ([`scan_dirty_cards`]), the logged ones' too.
+    cards_all: bool,
     /// This (full) collection may evacuate: the mark records `pinned`.
     evacuating: bool,
     /// Block objects a root or an ambiguous word reaches (repeats
@@ -573,6 +580,8 @@ struct Mark {
     /// bytes (a concurrent mark's survivors, before the lazy sweep).
     marked: usize,
     marked_bytes: usize,
+    /// Bytes read in old objects for the remembered set (minor).
+    remembered: usize,
 }
 
 /// CPU time of concurrent marking: the marker thread's and the
@@ -592,6 +601,7 @@ static MARK: Global<Mark> = Global(UnsafeCell::new(Mark {
     los_count: 0,
     full: false,
     concurrent: false,
+    cards_all: false,
     evacuating: false,
     pinned: ptr::null_mut(),
     pinned_len: 0,
@@ -604,6 +614,7 @@ static MARK: Global<Mark> = Global(UnsafeCell::new(Mark {
     weak_cap: 0,
     marked: 0,
     marked_bytes: 0,
+    remembered: 0,
 }));
 
 fn mark() -> &'static mut Mark {
@@ -778,6 +789,9 @@ mod tests {
         allocation_counts_are_exact();
         pause_ring_keeps_the_last();
         minor_cost_fits_floor_and_slope();
+        array_pieces_end_scanned_once_all_are_read();
+        blocks_claimed_during_and_after_a_mark_are_young_once();
+        a_large_remembered_set_keeps_every_referent();
         frames_hold_the_minor_back_until_their_end();
         frame_ends_reclaim_old_large_garbage();
         parallel_mark_keeps_every_object();
@@ -1419,6 +1433,137 @@ mod tests {
         }
         assert!(c.predict(4 << 20).abs_diff(700_000) < 1000);
         assert!(c.predict(8 << 20).abs_diff(1_100_000) < 1000);
+    }
+
+    /// The pieces of an array cover it once, and a concurrent mark sets
+    /// `SCANNED` (the first store logs nothing any more) only after the
+    /// last of them, in whatever order they end.
+    fn array_pieces_end_scanned_once_all_are_read() {
+        let size = 300 << 10;
+        let o = alloc(size, 8, SCAN_WORDS_TYPE_ID);
+        world::lock();
+        concurrent::lock_mark();
+        let was = core::mem::replace(&mut mark().concurrent, true);
+        let pieces = parallel::scan_in_pieces(o, size);
+        mark().concurrent = was;
+        concurrent::unlock_mark();
+        world::unlock();
+        assert!(pieces.len() > 1);
+        assert_eq!((pieces[0].0, pieces[pieces.len() - 1].1), (0, size));
+        assert!(pieces.windows(2).all(|w| w[0].1 == w[1].0));
+        collect();
+    }
+
+    /// A block that a concurrent mark left young and a thread claims
+    /// again after the lazy sweep is in the young list once: two threads
+    /// of a pause must not sweep it both.
+    fn blocks_claimed_during_and_after_a_mark_are_young_once() {
+        let leaf = USER_TYPE_BASE + 1;
+        collect();
+        concurrent::HOLD.store(true, Ordering::Relaxed);
+        world::lock();
+        heap().concurrent = Concurrent::Always;
+        collect_locked(true, true);
+        world::unlock();
+        concurrent::lock_mark();
+        for i in 0..(4 * BLOCK_SIZE / 64) {
+            set(alloc(64, 8, leaf), 16, i);
+        }
+        concurrent::unlock_mark();
+        concurrent::HOLD.store(false, Ordering::Relaxed);
+        world::lock();
+        if heap().marking {
+            concurrent::finish(false);
+        }
+        // As a pause does: no lazy sweep runs beside it.
+        finish_sweep(heap());
+        heap().concurrent = Concurrent::Auto;
+        let left = young_blocks(heap()).to_vec();
+        assert_ne!(left.len(), 0);
+        for &b in &left {
+            push_young(heap(), b);
+        }
+        assert_eq!(young_blocks(heap()), left);
+        world::unlock();
+        collect_young();
+        world::lock();
+        for &b in &left {
+            // SAFETY: a block of the heap.
+            assert!(!unsafe { (*meta_of(b as usize)).young });
+        }
+        world::unlock();
+        collect();
+    }
+
+    /// Young objects stored all over a large old array and into many
+    /// small old objects survive minor collections that share the dirty
+    /// cards, the log and the sweep among the markers, and every logged
+    /// object is unlogged again.
+    fn a_large_remembered_set_keeps_every_referent() {
+        static R: [u32; 4] = [8, 1 | TABLE_ARRAY as u32 | (1 << 16), 0, STRONG_REF];
+        let (refs, leaf) = (USER_TYPE_BASE + 14, USER_TYPE_BASE + 1);
+        register_type(refs, R.as_ptr().cast());
+        let n = if cfg!(miri) { 5000 } else { 60_000 };
+        collect();
+        heap().stress = 1 << 40;
+        let base = live_bytes();
+        let big = alloc(16 + 8 * n, 8, refs);
+        // SAFETY: the frame is unlinked before it dies.
+        unsafe {
+            let mut root = big as usize;
+            let mut frame: (Frame, *mut usize) = (
+                Frame {
+                    prev: ptr::null_mut(),
+                    count: 1,
+                },
+                &raw mut root,
+            );
+            let stack = nabir_common::tls::shadow_stack_top();
+            *stack = (&raw mut frame).cast();
+            // Every other slot an old holder of one reference.
+            for i in (0..n).step_by(2) {
+                store_ref(big, 16 + 8 * i, alloc(24, 8, refs) as usize);
+            }
+            collect();
+            let holder = |i: usize| word(big, 16 + 8 * i) as *mut u8;
+            for round in 0..3usize {
+                for i in 0..n {
+                    let o = alloc(24, 8, leaf);
+                    set(o, 16, i ^ round);
+                    if i % 2 == 0 {
+                        store_ref(holder(i), 16, o as usize);
+                    } else if i / 1000 % 2 == 0 {
+                        store_ref(big, 16 + 8 * i, o as usize);
+                    }
+                }
+                collect_young();
+                for i in 0..n {
+                    let o = if i % 2 == 0 {
+                        let h = holder(i);
+                        let f = (*header(h)).gc_flags.load(Ordering::Relaxed);
+                        assert_ne!(f & FLAG_UNLOGGED, 0);
+                        word(h, 16)
+                    } else {
+                        word(big, 16 + 8 * i)
+                    };
+                    if o != 0 {
+                        assert_eq!(word(o as *mut u8, 16), i ^ round);
+                    }
+                }
+                let cards =
+                    core::slice::from_raw_parts((*prefix(big)).cards, (16 + 8 * n) / CARD_SIZE);
+                assert!(cards.iter().all(|&c| c == 0));
+            }
+            collect();
+            let odd = (0..n).filter(|i| i % 2 == 1 && i / 1000 % 2 == 0).count();
+            let evens = n.div_ceil(2);
+            assert_eq!(live_bytes(), base + 16 + 8 * n + 24 * (2 * evens + odd));
+            *frame.1 = 0;
+            collect();
+            assert_eq!(live_bytes(), base);
+            *stack = ptr::null_mut();
+        }
+        heap().stress = 0;
     }
 
     /// An open frame moves the allocation trigger by half the young

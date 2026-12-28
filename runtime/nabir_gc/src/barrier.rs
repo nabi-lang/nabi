@@ -81,17 +81,23 @@ pub(crate) fn log_word(slots: [*mut usize; 2], stack: &AtomicPtr<LogChunk>, word
 
 /// `f` on every word logged in the chunk list `log`.
 pub(crate) fn for_each_logged(mut log: *mut LogChunk, mut f: impl FnMut(*mut u8)) {
+    while !log.is_null() {
+        for_each_in_chunk(log, &mut f);
+        // SAFETY: a retired chunk.
+        log = unsafe { (*log).next };
+    }
+}
+
+/// `f` on every word logged in the chunk `log`.
+pub(crate) fn for_each_in_chunk(log: *mut LogChunk, mut f: impl FnMut(*mut u8)) {
     // SAFETY: retired chunks hold words up to their `end`.
     unsafe {
-        while !log.is_null() {
-            // Read as words and cast: `log_word` stores integers, and a
-            // pointer load of one has no provenance.
-            let mut e = log.add(1).cast::<usize>();
-            while (e as usize) < (*log).end {
-                f(*e as *mut u8);
-                e = e.add(1);
-            }
-            log = (*log).next;
+        // Read as words and cast: `log_word` stores integers, and a
+        // pointer load of one has no provenance.
+        let mut e = log.add(1).cast::<usize>();
+        while (e as usize) < (*log).end {
+            f(*e as *mut u8);
+            e = e.add(1);
         }
     }
 }

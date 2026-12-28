@@ -33,8 +33,8 @@
 use crate::{
     BLOCK_SIZE, FLAG_LARGE, FLAG_SATB, FLAG_SCANNED, FLAG_UNLOGGED, Kind, LOG_FULL, LogChunk,
     MARKER_CPU_NS, MIN_HEAP, Pause, Phase, SWEEPING, WEAK_REF, begin_lazy, build_index,
-    clear_dead_weak, drain, for_each_logged, for_each_ref, free_listed, free_logs, header, heap,
-    lap, load_word, log_word, mark, mark_roots, parallel, prefix, push, push_chunks, retire_log,
+    clear_dead_weak, for_each_logged, for_each_ref, free_listed, free_logs, header, heap, lap,
+    load_word, log_word, mark, mark_roots, parallel, prefix, push, push_chunks, retire_log,
     retire_to, sweep_los, sweep_some, world,
 };
 use core::ptr::null_mut;
@@ -49,8 +49,6 @@ pub static MARKING: AtomicBool = AtomicBool::new(false);
 static SATB_FULL: AtomicPtr<LogChunk> = AtomicPtr::new(null_mut());
 /// A pause waits for the mark lock: the marker lets go.
 static FINISH: AtomicBool = AtomicBool::new(false);
-/// `NABIR_GC_STRESS` of the running mark: mark in parallel early.
-static STRESS: AtomicBool = AtomicBool::new(false);
 /// The marker has a mark to work on (under the mark lock).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The running mark (`Heap::cycles`), so the marker finishes only its own.
@@ -118,7 +116,6 @@ pub fn start() {
     h.assisted = 0;
     h.cycles += 1;
     CYCLE.store(h.cycles, Ordering::Relaxed);
-    STRESS.store(h.stress != 0, Ordering::Relaxed);
     // Old LOS objects: the first store into each card snapshots that
     // card ([`snapshot_cards`]; then marks the card as always).
     // SAFETY: walks the LOS list.
@@ -135,6 +132,7 @@ pub fn start() {
         }
     }
     build_index();
+    debug_assert!(parallel::dry());
     let m = mark();
     (m.full, m.concurrent, m.evacuating, m.len) = (true, true, false, 0);
     (m.marked, m.marked_bytes) = (0, 0);
@@ -193,11 +191,11 @@ extern "C" fn marker() {
         let cycle = CYCLE.load(Ordering::Relaxed);
         let c0 = sys::thread_cpu_ns() as u64;
         let done = loop {
-            parallel::drain_concurrent(STRESS.load(Ordering::Relaxed), finishing);
+            parallel::drain_concurrent(finishing);
             if finishing() {
                 break false;
             }
-            if mark().len == 0 && !take_satb() {
+            if parallel::dry() && !take_satb() {
                 #[cfg(test)]
                 if HOLD.load(Ordering::Relaxed) {
                     unlock_mark();
@@ -268,8 +266,8 @@ pub fn assist() -> bool {
         return false;
     }
     lock_mark();
-    drain(ASSIST_OBJECTS);
-    let left = mark().len > 0 || take_satb() || mark().len > 0;
+    parallel::drain_some(ASSIST_OBJECTS);
+    let left = !parallel::dry() || take_satb();
     // Read under the mark lock: the markers count on.
     let marked = mark().marked;
     unlock_mark();

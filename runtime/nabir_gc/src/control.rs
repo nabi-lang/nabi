@@ -431,6 +431,17 @@ pub(crate) fn limit_cap(h: &Heap) -> usize {
 /// Young bytes as many as old ones stop here: a minor collection sweeps
 /// every block handed out since the last one.
 const YOUNG_OLD_MAX: usize = 512 << 20;
+/// Marking and sweeping survivors, in units of about one lookup each: an
+/// object, and more for a large one.
+pub(crate) const fn young_work(objects: usize, bytes: usize) -> usize {
+    objects + bytes / 64
+}
+
+/// Reading `bytes` of old objects for the remembered set: a unit per
+/// `any`.
+pub(crate) const fn old_work(bytes: usize) -> usize {
+    bytes / 16
+}
 
 /// The young part of the next budget over `live` old bytes: as many
 /// young bytes as old ones (within the young budget and

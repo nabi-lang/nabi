@@ -1,0 +1,49 @@
+// expect-exit: 0
+// gc-stress: 2000
+// run-env: NABIR_GC_YOUNG=4194304
+// expect-stdout:
+// kept 60000 ok
+
+// Lists large enough (over 128 KiB) for the markers to share their
+// elements, their dirty cards and the log of the small lists they hold:
+// every young value stored all over an old list, or into one of many old
+// lists, survives the minor collections and the concurrent marks that
+// follow.
+struct Pair { a: str; n: i64; }
+
+fn name(r: i64, i: i64) -> str { return f"{r}/{i}"; }
+
+fn main() -> i32 {
+    let n: i64 = 60000;
+    let strs: List<str> = [];
+    let pairs: List<Pair> = [];
+    let lists: List<List<str>> = [];
+    for i in 0..n {
+        strs.push(name(0, i));
+        pairs.push(Pair { a: name(0, i), n: i });
+        if i % 8 == 0 { lists.push([name(0, i)]); }
+    }
+    let bad: i64 = 0;
+    for r in 1..6 {
+        for i in 0..n {
+            let k = ((i * 7919) % n) as usize;
+            if i % 2 == 0 { strs[k] = name(r, k as i64); }
+            if i % 3 == 0 { pairs[k].a = name(r, k as i64); }
+            if i % 8 == 0 { lists[(i / 8) as usize][0] = name(r, i); }
+        }
+        for i in 0..n {
+            let k = ((i * 7919) % n) as usize;
+            let want = if i % 2 == 0 { r } else { 0 };
+            if strs[k] != name(want, k as i64) { bad += 1; }
+            let want = if i % 3 == 0 { r } else { 0 };
+            if pairs[k].a != name(want, k as i64) || pairs[k].n != k as i64 { bad += 1; }
+            if i % 8 == 0 && lists[(i / 8) as usize][0] != name(r, i) { bad += 1; }
+        }
+    }
+    if bad != 0 {
+        println(f"bad {bad}");
+        return 1;
+    }
+    println(f"kept {strs.len()} ok");
+    return 0;
+}
