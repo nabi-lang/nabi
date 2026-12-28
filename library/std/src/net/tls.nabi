@@ -1311,17 +1311,25 @@ async fn client_over_async(io: Stream, server_name: str, cfg: ClientConfig) thro
         failed = e;
     };
     let s = Shared::new(c);
-    if failed is none {
-        try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
-            failed = e;
-            0
-        };
-    }
-    if let e: TlsError = failed {
-        try await s.flush_async(true) catch _ {};
-        await linger_close_async(s.conn().io());
-        throw e;
-    }
+    // A task cancelled here has no `Client` to close: its socket goes too.
+    let open = true;
+    let _ = {
+        if failed is none {
+            try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
+                failed = e;
+                0
+            };
+        }
+        if let e: TlsError = failed {
+            try await s.flush_async(true) catch _ {};
+            await linger_close_async(s.conn().io());
+            open = false;
+            throw e;
+        }
+        open = false;
+    } finally {
+        if open { try s.conn().io().close() catch _ {}; }
+    };
     Client { s }
 }
 
@@ -1351,14 +1359,21 @@ async fn server_over_async(io: Stream, cfg: ServerConfig) throws (TlsError) -> S
     c.server_start(cfg);
     let s = Shared::new(c);
     let failed: TlsError | none = none;
-    try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
-        failed = e;
-        0
+    let open = true;
+    let _ = {
+        try await s.pump_async(OP_HANDSHAKE, no_buf(), nothing()) catch e {
+            failed = e;
+            0
+        };
+        if let e: TlsError = failed {
+            await linger_close_async(s.conn().io());
+            open = false;
+            throw e;
+        }
+        open = false;
+    } finally {
+        if open { try s.conn().io().close() catch _ {}; }
     };
-    if let e: TlsError = failed {
-        await linger_close_async(s.conn().io());
-        throw e;
-    }
     Server { s }
 }
 

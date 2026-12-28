@@ -607,7 +607,16 @@ fn fold_call(ctx: &LowerCtx<'_>, h: &mut HirExpr, at: Span) {
                 *h = c;
             }
         }
-        Err(Stop::Fail(op, why)) => report(ctx, at, "literal", op, &why, &NO_TRACE),
+        // An argument that fails by itself is not a constant: the handler
+        // runs where it does.
+        Err(Stop::Fail(op, why)) => {
+            let HirExprKind::Call { args, .. } = &h.kind else {
+                return;
+            };
+            if args.iter().all(|a| eval_in(ctx, a).is_ok()) {
+                report(ctx, at, "literal", op, &why, &NO_TRACE);
+            }
+        }
         // Run-time arguments, or too long to run now: the call stays.
         Err(_) => {}
     }

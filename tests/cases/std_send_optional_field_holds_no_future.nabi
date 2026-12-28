@@ -1,0 +1,28 @@
+// expect-exit: 0
+//
+// A request record with an optional `Mutex` field, set on the way through
+// a chain of handlers: none of it can hold a future, so nothing says one
+// reaches the blocking threads the file system uses.
+// expect-stdout:
+// ok
+use core::future::{AsyncFuture, TryAsyncFuture}; use core::io::IoError; use std::fs::Dir;
+struct Ctx { names: List<str>; s: Mutex<List<str>> | none; }
+type Handler = fn(Ctx) -> AsyncFuture<str> + Send + Sync;
+type Mid = fn(Ctx, Next) -> AsyncFuture<str> + Send + Sync;
+struct App { hs: FrozenList<Handler>; ms: FrozenList<Mid>; }
+struct Next { app: App; i: usize; }
+impl Next { fn run(self, c: Ctx) -> AsyncFuture<str> { step(self, c) } }
+async fn step(n: Next, c: Ctx) -> str {
+    if n.i < n.app.ms.len() { let m = n.app.ms[n.i]; return await m(c, Next { app: n.app, i: n.i + 1 }); }
+    let h = n.app.hs[0]; await h(c)
+}
+fn wrap(h: fn(Ctx) -> TryAsyncFuture<str, IoError> + Send + Sync) -> Handler { async |c: Ctx| { try await h(c) catch _ { "failed" } } }
+async fn show(c: Ctx) throws (IoError) -> str { let d = try await Dir::root().open_dir_async("/"); try d.close(); c.names[0] }
+struct Jar { k: str; }
+impl Jar { async fn around(self, c: Ctx, n: Next) -> str { c.s = Mutex::new(["x"]); await n.run(c) } }
+fn jar() -> Mid { let j = Jar { k: "" }; async |c: Ctx, n: Next| { await j.around(c, n) } }
+async fn main() {
+    let hs: List<Handler> = List::new(); hs.push(wrap(show));
+    let ms: List<Mid> = List::new(); ms.push(jar());
+    println(await task::spawn(step(Next { app: App { hs: hs.freeze(), ms: ms.freeze() }, i: 0 }, Ctx { names: ["ok"], s: none })));
+}
