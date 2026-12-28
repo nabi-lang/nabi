@@ -109,7 +109,14 @@ case $(uname -s) in
 esac
 out=${CARGO_TARGET_DIR:-target}/lib/nabi/targets
 # A Windows CARGO_TARGET_DIR (C:\...), for tar too.
-case $(uname -s) in MINGW* | MSYS* | CYGWIN*) out=$(cygpath -u "$out") ;; esac
+# Windows' curl fails when a certificate's revocation server is down;
+# `fetch` checks every file against its hash.
+revoke=
+case $(uname -s) in MINGW* | MSYS* | CYGWIN*)
+  out=$(cygpath -u "$out")
+  revoke=--ssl-revoke-best-effort
+  ;;
+esac
 host=$(rustc -vV | sed -n 's/^host: //p')
 sysroot=$(rustc --print sysroot)
 rustup component add llvm-tools > /dev/null
@@ -128,9 +135,9 @@ fetch() {
   file=$cache/$1
   if [ ! -f "$file" ]; then
     mkdir -p "$(dirname "$file")"
-    if ! curl -fsSL --retry 3 -o "$file.part" "$mirror/$3" 2> /dev/null ||
+    if ! curl -fsSL ${revoke:+"$revoke"} --retry 3 -o "$file.part" "$mirror/$3" 2> /dev/null ||
       [ "$(sha256 "$file.part")" != "$3" ]; then
-      curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o "$file.part" "$2"
+      curl -fsSL ${revoke:+"$revoke"} --retry 3 --retry-all-errors --retry-delay 5 -o "$file.part" "$2"
     fi
     mv "$file.part" "$file"
   fi
