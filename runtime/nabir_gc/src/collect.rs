@@ -145,6 +145,15 @@ impl Pause {
     pub(crate) fn end(self, kind: Kind) {
         let marked = self.marked.unwrap_or_else(|| mark().marked);
         let h = heap();
+        h.region_room = 0;
+        let how = match kind {
+            Kind::Minor | Kind::Start => Rebuild::Young,
+            Kind::Full | Kind::EvacStart => Rebuild::Full,
+            Kind::EvacEnd => Rebuild::Relocated,
+            Kind::Finish => Rebuild::Lazy,
+        };
+        rebuild_claims(h, how);
+        // The lists' rebuild grows with the young blocks: part of the pause.
         let (dt, ttsp) = spans(self.t0, self.stopped, now_ns());
         if h.log {
             let us = |ns: u64| ns / 1000;
@@ -185,14 +194,6 @@ impl Pause {
             note_minor(h, self.young, dt - ttsp, h.minor_young_ns);
             h.minor_young_ns = 0;
         }
-        h.region_room = 0;
-        let how = match kind {
-            Kind::Minor | Kind::Start => Rebuild::Young,
-            Kind::Full | Kind::EvacStart => Rebuild::Full,
-            Kind::EvacEnd => Rebuild::Relocated,
-            Kind::Finish => Rebuild::Lazy,
-        };
-        rebuild_claims(h, how);
         // Only now: the marker's lazy sweep appends to the claim lists.
         concurrent::unlock_mark();
         world::resume();
