@@ -456,16 +456,20 @@ pub(crate) fn heap_dump() {
     let h = heap();
     let (mut objects, mut used) = (0usize, 0usize);
     for b in 0..h.nblocks {
-        // SAFETY: `b < nblocks`.
-        let m = unsafe { &*h.meta.add(b) };
-        if !m.used {
+        // SAFETY: `b < nblocks`; a raw pointer, as `line` reads through an
+        // atomic, which a shared reference does not allow.
+        let (m, in_use, lines, starts) = unsafe {
+            let m = h.meta.add(b);
+            (m, (*m).used, &(*m).lines, &(*m).starts)
+        };
+        if !in_use {
             continue;
         }
         used += 1;
         let block = h.base + b * BLOCK_SIZE;
         // Survivors by their start bits; what was handed out since, by
         // parsing (a header being written may read as 0: skipped).
-        for_each_start(&m.lines, &m.starts, true, |off| {
+        for_each_start(lines, starts, true, |off| {
             if line(m, off / LINE_SIZE) == LIVE {
                 let o = (block + off) as *mut u8;
                 // SAFETY: a survivor's header.
