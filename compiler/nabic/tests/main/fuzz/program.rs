@@ -22,12 +22,14 @@ enum Ty {
     U32,
     U64,
     Usize,
+    I128,
+    U128,
     F32,
     F64,
     Bool,
 }
 
-const INTS: [Ty; 9] = [
+const INTS: [Ty; 11] = [
     Ty::I8,
     Ty::I16,
     Ty::I32,
@@ -37,6 +39,8 @@ const INTS: [Ty; 9] = [
     Ty::U32,
     Ty::U64,
     Ty::Usize,
+    Ty::I128,
+    Ty::U128,
 ];
 
 impl Ty {
@@ -51,6 +55,8 @@ impl Ty {
             Self::U32 => "u32",
             Self::U64 => "u64",
             Self::Usize => "usize",
+            Self::I128 => "i128",
+            Self::U128 => "u128",
             Self::F32 => "f32",
             Self::F64 => "f64",
             Self::Bool => "bool",
@@ -64,12 +70,16 @@ impl Ty {
             Self::I16 | Self::U16 => 16,
             Self::I32 | Self::U32 | Self::Usize | Self::F32 => 32,
             Self::I64 | Self::U64 | Self::F64 => 64,
+            Self::I128 | Self::U128 => 128,
             Self::Bool => 1,
         }
     }
 
     const fn signed(self) -> bool {
-        matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
+        matches!(
+            self,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::I128
+        )
     }
 
     const fn float(self) -> bool {
@@ -195,7 +205,7 @@ impl Gen<'_> {
             3 => self.rng.range(-300, 300),
             // A bound of the type, or next to one.
             4 => {
-                let top = 1i64.wrapping_shl(t.bits() - 1);
+                let top = 1i64.wrapping_shl(t.bits().min(64) - 1);
                 top.wrapping_add(self.rng.range(-1, 1))
             }
             5 => self.rng.range(i64::from(i32::MIN), i64::from(i32::MAX)),
@@ -209,6 +219,7 @@ impl Gen<'_> {
             Ty::U16 => (v as u16).to_string(),
             Ty::U32 | Ty::Usize => (v as u32).to_string(),
             Ty::U64 => (v as u64).to_string(),
+            Ty::U128 => (v as u128).to_string(),
             _ => v.to_string(),
         };
         if v.starts_with('-') {
@@ -360,6 +371,13 @@ impl Gen<'_> {
                     .pick(&["min", "max", "saturating_add", "saturating_sub"]);
                 format!("{}.{op}({})", self.expr(t), self.expr(t))
             }
+            // No literal pattern takes a 128-bit integer.
+            _ if t.bits() == 128 => format!(
+                "(match {} {{ x if x == 1{n} => {}, _ => {} }})",
+                self.expr(t),
+                self.expr(t),
+                self.expr(t)
+            ),
             _ => {
                 let v = self.expr(t);
                 let a = self.rng.range(0, 3);
@@ -442,7 +460,11 @@ impl Gen<'_> {
 
     /// The fixed functions of the prelude, enums and trait objects.
     fn library(&mut self, t: Ty) -> String {
-        match self.rng.below(7) {
+        match self.rng.below(8) {
+            7 if t == Ty::I64 => {
+                let (c, k) = (self.cond(), self.expr(t));
+                format!("either({c}, {k}).mix({})", self.expr(t))
+            }
             0 => format!("opaque({})", self.expr(t)),
             1 => format!("pick({}, {}, {})", self.cond(), self.expr(t), self.expr(t)),
             2 if !self.evars.is_empty() => {
@@ -1089,6 +1111,11 @@ fn pick<T>(c: bool, x: T, y: T) -> T { if c { x } else { y } }
 fn maybe(c: bool, x: i64) -> i64 | none { if c { x } else { none } }
 fn fails(x: i64) throws -> i64 { if x & 3i64 == 0i64 { throw \"four\"; } x.wrapping_mul(3i64) }
 fn dynamic(m: any Mix, k: i64) -> i64 { m.mix(k) }
+struct Left { v: i64; }
+struct Right { v: i64; w: u8; }
+impl Mix for Left { fn mix(self, k: i64) -> i64 { self.v.wrapping_sub(k) } }
+impl Mix for Right { fn mix(self, k: i64) -> i64 { self.v ^ k.wrapping_add(self.w as i64) } }
+fn either(c: bool, v: i64) -> Left | Right { if c { Left { v: v } } else { Right { v: v, w: 7 } } }
 
 ";
 
