@@ -20,6 +20,8 @@ pub struct Case {
     pub name: String,
     /// What the executable is given to run it; `None`: the name.
     pub call: Option<String>,
+    /// It takes parameters: run on many inputs (`crate::inputs`).
+    pub inputs: bool,
     /// `#[ignore]`: run only with `--ignored` / `--include-ignored`; the
     /// reason, maybe empty.
     pub ignore: Option<String>,
@@ -78,6 +80,9 @@ pub struct Options<'a> {
     pub runner: &'a [String],
     /// `--coverage`: the directory each test writes its counters into.
     pub coverage: Option<&'a Path>,
+    /// `--runs` and `--seed`, for tests that take parameters.
+    pub runs: u64,
+    pub seed: u64,
 }
 
 impl Options<'_> {
@@ -303,7 +308,12 @@ fn run_one<'a>(exe: &Path, case: &'a Case, opts: &Options<'_>) -> Ran<'a> {
     if let Some(end) = settled(case, opts) {
         return done(end, Vec::new());
     }
-    let (end, output, _) = run_case(command_for(exe, case, opts), exe, case, opts, false);
+    let c = command_for(exe, case, opts);
+    let (end, output, _) = run_case(c, exe, case, opts, false);
+    if case.inputs {
+        let (end, output) = crate::inputs::settle(exe, case, opts, end, &output);
+        return done(end, output);
+    }
     done(end, output)
 }
 
@@ -323,8 +333,17 @@ pub(crate) fn settled(case: &Case, opts: &Options<'_>) -> Option<End> {
     })
 }
 
-/// The command running `case` from `exe`.
+/// The command running `case` from `exe`: with parameters, on every input.
 pub(crate) fn command_for(exe: &Path, case: &Case, opts: &Options<'_>) -> Command {
+    let mut c = command_on(exe, case, opts);
+    if case.inputs {
+        c.args(crate::inputs::all(opts));
+    }
+    c
+}
+
+/// [`command_for`], what the executable is given after the name left out.
+pub(crate) fn command_on(exe: &Path, case: &Case, opts: &Options<'_>) -> Command {
     let mut c = command(opts.runner, exe);
     c.arg(case.call.as_deref().unwrap_or(&case.name));
     nabic_core::strip_handoffs(&mut c);

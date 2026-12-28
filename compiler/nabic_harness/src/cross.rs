@@ -99,6 +99,8 @@ pub fn run(native: &str, other: &str, backend: &str, o: &RunOptions, out: &mut d
         threads: test_threads(o),
         show_output: o.show_output,
         timeout: test_timeout(o),
+        runs: o.runs.unwrap_or(crate::inputs::RUNS),
+        seed: crate::seed(o),
         ..test::Options::default()
     };
     let opts = [
@@ -279,6 +281,11 @@ fn run_one(exe: &Path, case: &Case, opts: &test::Options<'_>) -> Run {
     let mut c = test::command_for(exe, case, opts);
     c.env_remove("NABI_BACKTRACE");
     let (end, stdout, stderr) = test::run_case(c, exe, case, opts, true);
+    let stdout = if case.inputs {
+        crate::inputs::plain(&stdout, end != End::Passed, opts)
+    } else {
+        stdout
+    };
     let path = exe.display().to_string();
     let end = match end {
         End::Failed(why) => End::Failed(why.replace(&path, "<exe>")),

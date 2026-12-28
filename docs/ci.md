@@ -163,7 +163,7 @@ too, for longer):
 | `jsonrpc` | bytes to the language server's `Content-Length` framing and JSON parser | a panic, a message that does not read back framed again |
 | `nabils` (ignored) | mutated sessions (a message a line) through `nabils::serve` | a panic, a hang |
 | `tls` (ignored) | the standard library's DER / PEM certificate and key parsers and its TLS handshake, both sides, through a driver program (`fuzz/tls.nabi`) built once | a panic, a signal, a hang |
-| `diff` (ignored) | random well-typed programs at `-O0` and `-O2` / `-Os` | different output |
+| `diff` (ignored) | random well-typed programs (`fuzz/program.rs`) at `-O0`, `-O2` and one of `-O1`, `-O3`, `-Os`, `-O2 -g` in turn; `NABI_FUZZ_OPTS` sets the levels, comma separated | different output or exit, a build that fails at one level, over one program in ten that does not check |
 
 A crash is minimized and recorded as `tests/crashes/<target>_<hash>.nabi` (`.hex` for byte targets) with its
 signature; a recorded signature is a known open bug, a new one fails the run. `known_crashes` replays the
@@ -326,7 +326,8 @@ windows-arm64, and at `-O2` under GC stress (`NABIR_GC_STRESS=50 NABIR_GC_EVAC=a
 linux-arm64. It is not part of the CI gate: it runs nightly (cron 23:00 UTC, with
 `NABI_NIGHTLY` on), by hand (`filter` selects cases) and on a pull request that changes the component, the LIR
 it reads (`nabic_codegen_native/src/foreign.rs`), the LLVM pin or its build, the unit split
-(`nabic_driver/src/units.rs`) or the cross-check. A first job
+(`nabic_driver/src/units.rs`) or the cross-check. The first `-O2` shard of each host then builds random programs
+(`fuzz/program.rs`, ten minutes) natively at `-O0` and `-O2` and with LLVM at both, and compares them. A first job
 per host restores or builds that host's LLVM, so the shards find it in the cache. Locally:
 `NABI_TEST_CROSS=llvm cargo test -p nabic --test main integration::` (or `NABI_TEST_MIX=llvm`) with
 `nabic-codegen-llvm` built beside `nabic` (`NABI_LLVM_PREFIX`, or `target/llvm/<version>`).

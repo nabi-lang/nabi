@@ -331,6 +331,46 @@ fn package_sees_only_its_dependencies() {
     );
 }
 
+/// A package only another dependency needs, built after one that stores
+/// into `any`: it takes none of that one's seeds.
+#[test]
+fn any_seeds_skip_an_indirect_dependency() {
+    let root = scratch("dep-indirect-seeds");
+    let lib = |name: &str, deps: &str, text: &str| {
+        write(
+            &root.join(name).join("nabi.nabion"),
+            &format!("Package {{ name: \"{name}\", deps: {{ {deps} }} }}\n"),
+        );
+        write(&root.join(name).join("src/lib.nabi"), text);
+    };
+    lib(
+        "alpha",
+        "",
+        "pub trait Pre { fn apply(self, x: i32) -> i32; }\n\
+         pub struct Twice {}\n\
+         impl Pre for Twice { fn apply(self, x: i32) -> i32 { x * 2 } }\n\
+         pub fn run(x: i32) -> i32 { let p: any Pre = Twice {}; p.apply(x) }\n",
+    );
+    lib("inner", "", "pub fn one() -> i32 { 1 }\n");
+    lib(
+        "outer",
+        "\"inner\": Dep::path(\"../inner\")",
+        "pub fn two() -> i32 { inner::one() + 1 }\n",
+    );
+    let app = root.join("app");
+    write(
+        &app.join("nabi.nabion"),
+        "Package { name: \"app\", deps: { \"alpha\": Dep::path(\"../alpha\"), \"outer\": \
+         Dep::path(\"../outer\") } }\n",
+    );
+    write(
+        &app.join("src/main.nabi"),
+        "println(alpha::run(4), outer::two());\n",
+    );
+    let out = nabi(&root.join("home"), &app, &["-q", "run"]);
+    assert_eq!(ok(&out), "8 2\n");
+}
+
 /// `any` across scoped packages: each prebuilt package's seeds name its
 /// own items from `pkg::` and a dependency's by the name it gives it
 /// (`any al::Pre` too), and a package built after one it does not depend

@@ -848,6 +848,102 @@ fn bench_level_keeps_debug_info() {
     assert!(debug_info(&["-O0"]), "`bench -O0` has no debug info");
 }
 
+/// A `#[test]` fn with parameters runs on many inputs; a failure shows the
+/// smallest input found, and its seed makes the same again.
+#[test]
+fn test_parameters_shrink_and_repeat() {
+    let env = setup();
+    let dir = scratch("test-inputs");
+    let lib = new_package(&dir, "plib", true);
+    let mut src = fs::read_to_string(lib.join("src/lib.nabi")).unwrap();
+    src.push_str(
+        "\nuse std::test::{Gen, Generate};\n\
+         \n#[derive(Debug, Generate)]\nstruct P { x: i64; name: str; }\n\
+         \n#[derive(Debug, Generate)]\nenum Shape { Dot, Box { w: u8; h: u8; }, Tag(str) }\n\
+         \n#[derive(Debug)]\nstruct Even { n: i64; }\n\
+         \nimpl Generate for Even { fn generate(ref g: Gen) -> Even { Even { n: g.range(0..500) * 2 } } }\n\
+         \n#[test]\nfn holds(a: i32, b: bool, c: char, xs: List<str>, o: u8 | none, t: (f64, i8), e: Even) {\n    \
+             assert(e.n % 2 == 0 && e.n < 1000);\n    \
+             assert_eq(f\"{a} {b} {c} {xs:?} {o:?} {t:?}\", f\"{a} {b} {c} {xs:?} {o:?} {t:?}\");\n}\n\
+         \n#[test]\nfn number(n: i64) { assert(n < 1000); }\n\
+         \n#[test]\nfn list(xs: List<i64>) { assert(xs.len() < 3); }\n\
+         \n#[test]\nfn point(ps: List<P>) { for p in ps { assert(p.x > -7 || p.name == \"\"); } }\n\
+         \n#[test]\nfn shape(s: Shape) { match s { Shape::Box { w, h } => assert(w < 200 || h == 0), _ => {} } }\n\
+         \n#[test]\nfn deep(n: u16) { _ = down(n as i64); }\n\
+         \nfn down(n: i64) -> i64 { if n > 300 { down(n + 1) + 1 } else { n } }\n\
+         \n#[test]\nfn thrown(s: str) throws (ParseError) { if s != \"\" { _ = try i64::from_str(\"no\"); } }\n",
+    );
+    put(lib.join("src/lib.nabi"), src).unwrap();
+    let args = ["--runs=400", "--seed=11"];
+    let (code, out, err) = harness(&env, &lib, "test", &args);
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "test holds ... ok",
+        "    n = 1000\nrun it again: nabi test number --seed=11\n",
+        "    xs = [0, 0, 0]\n",
+        "    ps = [P { x: -7, name: \"a\" }]\n",
+        "    s = Box { w: 200, h: 1 }\n",
+        "    n = 301\n",
+        "    s = \"a\"\n",
+        " of 400 failed; the smallest found that fails the same way:\n",
+        "2 passed; 6 failed",
+    ] {
+        assert!(out.contains(want), "{want:?}\n{out}\n{err}");
+    }
+    // The runner's own lines are not the test's.
+    assert!(!out.contains("#nabitest"), "{out}");
+    let (_, again, _) = harness(&env, &lib, "test", &args);
+    let failures = |s: &str| {
+        let from = s.find("failures:").unwrap();
+        s[from..s.find("test result").unwrap()].to_owned()
+    };
+    assert_eq!(failures(&out), failures(&again));
+    let bad = nabic_harness::take_options("test", &["--runs=0".to_owned()]);
+    assert!(
+        bad.unwrap_err()
+            .contains("`--runs` takes a positive number")
+    );
+}
+
+/// What a `#[test]` fn's parameters must be, said at the parameter.
+#[test]
+fn test_parameter_errors() {
+    let env = setup();
+    let dir = scratch("test-inputs-err");
+    let app = new_package(&dir, "papp", false);
+    let build = |src: &str| {
+        put(
+            app.join("src/main.nabi"),
+            format!("{src}\nfn main() {{}}\n"),
+        )
+        .unwrap();
+        let (code, _, err) = harness(&env, &app, "test", &[]);
+        assert_ne!(code, 0, "{err}");
+        err
+    };
+    let err = build(
+        "struct P { x: i64; }\n#[test]\nfn a(n: i64, ps: List<P>) { assert(ps.len() as i64 < n); }\n\
+         #[test]\nfn b(f: fn(i64) -> i64) { assert(f(1) == 1); }",
+    );
+    for want in [
+        "main.nabi:3:14",
+        "add `#[derive(Generate)]` to `P`, or write `impl Generate for P`",
+        "add `#[derive(Debug)]` to `P`",
+        "cannot make a `fn(i64) -> i64`",
+    ] {
+        assert!(err.contains(want), "{want}\n{err}");
+    }
+    let err = build(
+        "#[test]\nfn e(ref n: i64) { n = 1; }\n\
+         #[test]\n#[should_panic]\nfn f(n: i64) { assert(n == 1); }",
+    );
+    assert!(err.contains("its parameters by value"), "{err}");
+    assert!(
+        err.contains("write a test without them for an input that panics"),
+        "{err}"
+    );
+}
+
 /// `#[should_panic]`, `#[ignore]`, `--exact`, `--skip`, `--ignored` and the
 /// per-test timeout.
 #[test]

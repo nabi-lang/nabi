@@ -11,6 +11,9 @@ leak:nabir::plugin::rebuild_dispatch
 # the barriers read it without the lock.
 leak:nabir_gc::index::register_type
 leak:nabir_gc::modules::set_table
+# Chunks the compiler's allocator cuts small blocks from and never gives
+# back: a thread's lists end with it, the process soon after.
+leak:nabic_core::alloc::cut
 # The library's items, kept for every compile that shares its stage.
 leak:nabic_typeck::lower::collect::leak_library
 # The same items, read back from the disk store: a compile for another

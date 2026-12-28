@@ -207,7 +207,7 @@ pub fn any_variants(module: &HirModule, target: &Target) -> Vec<(u32, String, De
 }
 
 /// A short name of `ty` for `-g` (`List`, `i64 | f64`, `GcBuf<u8>`).
-fn debug_name(ty: &HirTy, module: &HirModule) -> String {
+pub fn debug_name(ty: &HirTy, module: &HirModule) -> String {
     let short = |n: &str, args: &[HirTy]| {
         let n = n.rsplit("::").next().unwrap_or(n);
         let base = nabic_core::local::leaf(n.split("__").next().unwrap_or(n)).into_owned();

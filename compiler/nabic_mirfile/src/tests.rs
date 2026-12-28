@@ -160,6 +160,8 @@ fn module() -> (MirModule, SourceMap) {
     let mut sources = SourceMap::new();
     sources.add("src/main.nabi".to_owned(), "text".to_owned());
     sources.set_remap(vec![("src".into(), "/x".to_owned())]);
+    let pair = MirTy::Tuple(vec![MirTy::GcRef, MirTy::Unit]);
+    m.heap_names = Some(vec![(pair, "captures of f".to_owned())]);
     (m, sources)
 }
 
@@ -220,6 +222,7 @@ fn a_unit_reads_back() {
     );
     assert_eq!(u.module.target, m.target);
     assert_eq!(u.module.struct_keys, m.struct_keys);
+    assert_eq!(u.module.heap_names, m.heap_names);
     assert_eq!(u.sources.path(1), Some("src/main.nabi"));
     assert_eq!(u.sources.remap_rules(), sources.remap_rules());
     // And writes the same bytes again.

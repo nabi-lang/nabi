@@ -23,6 +23,13 @@ pub(crate) fn lower_cast(
         ctx.rollback(&mark);
         return crate::lower::half::cast(ctx, operand, &from_ty, &to_ty, ty, span);
     }
+    // `int as i128` and back go through `int`'s conversions.
+    let wide = |t| crate::lower::wide::wide_of(ctx, t).is_some();
+    let big = |t| crate::lower::bignum::big_of(ctx, t).is_some();
+    if (wide(&from_ty) || wide(&to_ty)) && !big(&from_ty) && !big(&to_ty) {
+        ctx.rollback(&mark);
+        return crate::lower::wide::cast(ctx, operand, &from_ty, &to_ty, ty, span);
+    }
     if crate::lower::bignum::big_of(ctx, &from_ty).is_some()
         || crate::lower::bignum::big_of(ctx, &to_ty).is_some()
     {
@@ -48,13 +55,6 @@ pub(crate) fn lower_cast(
         || (castable(&from_ty) && castable(&to_ty)))
     {
         let to_name = ctx.ty_name(&to_ty);
-        if let Some(h) = crate::lower::wide_int_help(&to_name) {
-            return ctx.error_expr(
-                Code::INVALID_CAST,
-                span,
-                format!("cannot cast to `{to_name}`: {h}"),
-            );
-        }
         if let (HirTy::Enum(_), HirTy::Prim(p)) = (&from_ty, &to_ty)
             && p.is_int()
         {
@@ -461,6 +461,7 @@ pub(crate) fn operand_help(
         _ => {
             crate::lower::bignum::big_of(ctx, t).is_some()
                 || crate::lower::half::half_of(ctx, t).is_some()
+                || crate::lower::wide::wide_of(ctx, t).is_some()
         }
     };
     let is_str = |t: &HirTy| *t == HirTy::Prim(PrimTy::Str);
@@ -600,6 +601,11 @@ pub(crate) fn widen(ctx: &LowerCtx<'_>, a: &HirTy, b: &HirTy) -> Widen {
             (0, bits, p.is_signed_int())
         }
         _ if crate::lower::half::half_of(ctx, t).is_some() => (2, 16, true),
+        _ if crate::lower::wide::wide_of(ctx, t).is_some() => (
+            0,
+            128,
+            crate::lower::wide::wide_of(ctx, t) == Some(crate::lower::wide::Wide::I128),
+        ),
         _ => match crate::lower::bignum::big_of(ctx, t) {
             Some(Big::Float) => (3, 0, true),
             _ => (1, 0, true),
@@ -1168,6 +1174,7 @@ pub(crate) fn lower_prefix(
         && let ExprKind::Literal(lit @ (AstLit::Int(_) | AstLit::Float(_))) = &operand.kind
     {
         return crate::lower::half::literal(ctx, lit, true, span)
+            .or_else(|| crate::lower::wide::literal(ctx, lit, true, span))
             .or_else(|| crate::lower::bignum::literal(ctx, lit, true, span))
             .unwrap_or_else(|| lower_literal(ctx, lit, true, span));
     }

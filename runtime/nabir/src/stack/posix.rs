@@ -101,6 +101,40 @@ fn stack_bounds() -> Option<(usize, usize)> {
     }
 }
 
+/// The end of the calling thread's stack, where it began.
+#[cfg(all(target_arch = "x86_64", not(target_vendor = "apple")))]
+pub fn top() -> Option<usize> {
+    /// The thread asked last (its state slot's address) and its answer:
+    /// Linux reads `/proc/self/maps` for the main thread's.
+    static LAST: [core::sync::atomic::AtomicUsize; 2] =
+        [const { core::sync::atomic::AtomicUsize::new(0) }; 2];
+    let me = tls::mutator_state().as_ptr() as usize;
+    if LAST[0].load(Ordering::Acquire) == me {
+        return Some(LAST[1].load(Ordering::Relaxed));
+    }
+    // SAFETY: as in `stack_bounds`.
+    let end = unsafe {
+        let mut attr: libc::pthread_attr_t = core::mem::zeroed();
+        #[cfg(target_os = "freebsd")]
+        let ok = libc::pthread_attr_init(&raw mut attr) == 0
+            && libc::pthread_attr_get_np(libc::pthread_self(), &raw mut attr) == 0;
+        #[cfg(not(target_os = "freebsd"))]
+        let ok = libc::pthread_getattr_np(libc::pthread_self(), &raw mut attr) == 0;
+        if !ok {
+            return None;
+        }
+        let (mut addr, mut size) = (ptr::null_mut(), 0usize);
+        let ok = libc::pthread_attr_getstack(&raw const attr, &raw mut addr, &raw mut size) == 0;
+        libc::pthread_attr_destroy(&raw mut attr);
+        ok.then_some(addr as usize + size)?
+    };
+    // Only the world lock's holder asks.
+    LAST[0].store(0, Ordering::Release);
+    LAST[1].store(end, Ordering::Relaxed);
+    LAST[0].store(me, Ordering::Release);
+    Some(end)
+}
+
 /// Set up the calling thread: its guard range and alternate signal
 /// stack, and (once per process) the signal handlers.
 pub fn thread_start() {

@@ -185,6 +185,10 @@ pub(crate) fn scopes(config: &CompilerConfig) -> Option<Vec<(String, nabic_typec
     };
     let mut listed: Vec<String> = Vec::new();
     for (dependent, name) in &config.extern_deps {
+        // Named, if by a package not built yet: a dependency, not the
+        // package's own library.
+        let m = mounted_of(name);
+        listed.extend(m.clone());
         let at = if dependent == "pkg" {
             String::new()
         } else if let Some(m) = mounted_of(dependent) {
@@ -192,7 +196,7 @@ pub(crate) fn scopes(config: &CompilerConfig) -> Option<Vec<(String, nabic_typec
         } else {
             continue;
         };
-        let Some(m) = mounted_of(name) else {
+        let Some(m) = m else {
             continue;
         };
         // A tier's name stays the library in every package but the one
@@ -200,7 +204,6 @@ pub(crate) fn scopes(config: &CompilerConfig) -> Option<Vec<(String, nabic_typec
         if !at.is_empty() && nabic_core::TIERS.contains(&name.as_str()) {
             continue;
         }
-        listed.push(m.clone());
         push(&mut out, &at, name, m);
     }
     let root = (out.iter())

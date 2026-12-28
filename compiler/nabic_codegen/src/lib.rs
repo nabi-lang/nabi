@@ -5,6 +5,7 @@
 pub mod abi;
 pub mod analysis;
 pub mod mangle;
+pub mod names;
 pub mod repl;
 pub mod units;
 

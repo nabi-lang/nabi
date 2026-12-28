@@ -95,6 +95,11 @@ impl Session {
         self.config.bench = on;
     }
 
+    /// `--heap-profile`: name the GC types for heap profiles.
+    pub const fn set_heap_names(&mut self, on: bool) {
+        self.config.heap_names = on;
+    }
+
     /// `nabic test --coverage`: count the package's own lines.
     pub const fn set_coverage(&mut self, on: bool) {
         self.config.coverage = on;

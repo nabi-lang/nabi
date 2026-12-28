@@ -725,7 +725,9 @@ first uses it; --packages picks which. Bare `nabi` is `nabi repl`.",
     CmdHelp {
         name: "run",
         summary: "build, then run the program",
-        usage: &["run [path] [--watch | --hot] [--bin <name>] [options] [-- args]"],
+        usage: &[
+            "run [path] [--watch | --hot | --heap-profile] [--bin <name>] [options] [-- args]",
+        ],
         about: "\
 Build the executable, then run it. Arguments after `--` go to the program,
 and the exit code is the program's.
@@ -741,7 +743,12 @@ nabi.lock or the toolchain restarts the program. Press `r` to restart
 and `q` to quit; the program's standard input is empty. With --release
 the hot build is optimized, but under the hot-reload rules (functions of
 local packages are never inlined): it is not the binary `nabi build
---release` makes.",
+--release` makes.
+
+With --heap-profile, the end of the program is followed by a report, on
+standard error: which types the memory held when there was most of it,
+what kept them alive and which lines allocated them. The profile stays
+beside the executable as <name>.heap; `nabi inspect` prints it again.",
         examples: &[
             ("{tool} run", "run the package here"),
             ("{tool} run hello.nabi", "run one file"),
@@ -755,6 +762,10 @@ local packages are never inlined): it is not the binary `nabi build
                 "{tool} run --hot -p game",
                 "hot reload of workspace member game",
             ),
+            (
+                "{tool} run --heap-profile",
+                "say what the program's memory held",
+            ),
         ],
         flags: &[
             (
@@ -764,6 +775,10 @@ local packages are never inlined): it is not the binary `nabi build
             (
                 "--hot",
                 "hot reload: apply each change to the running program",
+            ),
+            (
+                "--heap-profile",
+                "at the end, report what used the most memory and why it lived",
             ),
             ("--bin <name>", "the executable (the package's own)"),
         ],
@@ -1132,18 +1147,24 @@ crash output.",
     },
     CmdHelp {
         name: "inspect",
-        summary: "describe a prebuilt library",
+        summary: "describe a prebuilt library or a heap profile",
         usage: &["inspect [--dump] <file>"],
         about: "\
 Print a prebuilt library's package, exports, generic items and archive
 members; with --dump, its whole NABIHIR as text. <file> is <name>.nabihir
-or the lib<name>.a beside it.",
+or the lib<name>.a beside it.
+
+<file> may also be a heap profile, which `nabi run --heap-profile`, a
+program started with NABIR_HEAP_PROFILE=<file> and
+bare::gc::heap_profile() make: print which types use the memory, what
+keeps them alive and, except for the last, which lines allocated them.",
         examples: &[
             ("{tool} inspect target/debug/libgeom.a", ""),
             (
                 "{tool} inspect --dump target/debug/libgeom.a",
                 "the whole NABIHIR",
             ),
+            ("{tool} inspect app.heap", "a heap profile's report"),
         ],
         flags: &[("--dump", "the whole NABIHIR as text")],
         ..CmdHelp::EMPTY

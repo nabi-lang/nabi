@@ -200,6 +200,9 @@ pub(crate) fn visit_word(out: &mut impl Out, o: *mut u8, off: usize, kind: u32) 
 /// young objects only). One it does not look at (allocated during a
 /// concurrent mark) stays.
 pub(crate) fn clear_dead_weak(full: bool) {
+    if crate::profile::on() {
+        crate::profile::drop_dead(full);
+    }
     let m = mark();
     if m.weak_len == 0 {
         return;

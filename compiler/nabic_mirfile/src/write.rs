@@ -64,7 +64,8 @@ pub fn write(i: &Input<'_>) -> Result<Vec<u8>, String> {
     w.u(u64::from(i.options.overflow_checks)
         | u64::from(i.options.debug) << 1
         | u64::from(i.options.load_barrier) << 2
-        | u64::from(m.float_reassoc) << 3);
+        | u64::from(m.float_reassoc) << 3
+        | u64::from(m.heap_names.is_some()) << 4);
     w.str(&core.placeholder);
     let l = &m.link;
     w.pairs(&l.packages);
@@ -254,6 +255,12 @@ pub fn write(i: &Input<'_>) -> Result<Vec<u8>, String> {
             w.u(u64::from(word));
         }
     }
+    for (t, name) in m.heap_names.iter().flatten() {
+        w.b(true);
+        w.ty(t);
+        w.str(name);
+    }
+    w.b(false);
     sections.push((kind::GC_TYPES, w.take()));
 
     if w.debug {

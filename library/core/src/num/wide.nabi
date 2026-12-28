@@ -1,0 +1,911 @@
+//! core::num::wide: `i128` and `u128`, the 128-bit integers, two 64-bit
+//! words each. `#[keyword]` routes the type names here; a literal in such
+//! a slot, or with the suffix, is its words, and `as` converts to and
+//! from every number primitive.
+//!
+//! They follow the narrower integers: `+ - * / %` and the shifts panic
+//! where the result does not fit, and the `checked_`, `wrapping_`,
+//! `saturating_` and `overflowing_` forms say what to do instead.
+
+use core::convert::overflow;
+use core::num::bigint::{Int, digit_of};
+
+/// The 128-bit unsigned integer. Write it `u128`.
+#[lang("u128_type")]
+#[keyword("u128")]
+pub struct U128 {
+    hi: u64;
+    lo: u64;
+}
+
+/// The 128-bit signed integer, in two's complement. Write it `i128`.
+#[lang("i128_type")]
+#[keyword("i128")]
+pub struct I128 {
+    hi: u64;
+    lo: u64;
+}
+
+/// 2^64.
+const TWO64: f64 = 18446744073709551616.0;
+
+/// `a * b`, all 128 bits.
+const fn mul_wide(a: u64, b: u64) -> U128 {
+    let m = 0xffff_ffffu64;
+    let (ah, al) = (a >> 32, a & m);
+    let (bh, bl) = (b >> 32, b & m);
+    let ll = al * bl;
+    // At most (2^32 - 1)^2 + 2 (2^32 - 1): no overflow in either sum.
+    let mid = ah * bl + (ll >> 32);
+    let low = al * bh + (mid & m);
+    U128 { hi: ah * bh + (mid >> 32) + (low >> 32), lo: low << 32 | ll & m }
+}
+
+/// `(hi:lo / d, hi:lo % d)` for `hi < d` (Knuth D on two 32-bit digits).
+const fn div_words(hi: u64, lo: u64, d: u64) -> (u64, u64) {
+    let b = 1u64 << 32;
+    let s = d.leading_zeros() as u64;
+    let v = d << s;
+    let (vh, vl) = (v >> 32, v & (b - 1));
+    let un = if s == 0 { hi } else { hi << s | lo >> (64 - s) };
+    let ul = lo << s;
+    let (u1, u0) = (ul >> 32, ul & (b - 1));
+    let q1 = un / vh;
+    let r = un - q1 * vh;
+    while q1 >= b || q1 * vl > (r << 32 | u1) {
+        q1 -= 1;
+        r += vh;
+        if r >= b { break; }
+    }
+    // Modulo 2^64, as in the book: the high parts cancel.
+    let un1 = (un << 32 | u1).wrapping_sub(q1.wrapping_mul(v));
+    let q0 = un1 / vh;
+    r = un1 - q0 * vh;
+    while q0 >= b || q0 * vl > (r << 32 | u0) {
+        q0 -= 1;
+        r += vh;
+        if r >= b { break; }
+    }
+    let rest = (un1 << 32 | u0).wrapping_sub(q0.wrapping_mul(v));
+    (q1 << 32 | q0, rest >> s)
+}
+
+/// `(a / b, a % b)` for `b != 0`.
+const fn div_rem(a: U128, b: U128) -> (U128, U128) {
+    if a.hi == 0 && b.hi == 0 {
+        return (U128 { hi: 0, lo: a.lo / b.lo }, U128 { hi: 0, lo: a.lo % b.lo });
+    }
+    if b.hi == 0 {
+        let (q, r) = div_words(a.hi % b.lo, a.lo, b.lo);
+        return (U128 { hi: a.hi / b.lo, lo: q }, U128 { hi: 0, lo: r });
+    }
+    if a.below(b) { return (U128 { hi: 0, lo: 0 }, a); }
+    // From the top word of `b`, at most one too large after the `- 1`
+    // (Hacker's Delight, 9-5).
+    let s = b.hi.leading_zeros();
+    let half = a.right(1);
+    let (q, _) = div_words(half.hi, half.lo, b.left(s).hi);
+    q = U128 { hi: 0, lo: q }.left(s).right(63).lo;
+    if q != 0 { q -= 1; }
+    let r = a.minus(mul_wide(q, b.lo).plus(U128 { hi: q.wrapping_mul(b.hi), lo: 0 }));
+    if !r.below(b) {
+        q += 1;
+        r = r.minus(b);
+    }
+    (U128 { hi: 0, lo: q }, r)
+}
+
+// The word arithmetic: modulo 2^128, shifts by less than 128.
+impl U128 {
+    const fn below(self, b: U128) -> bool { self.hi < b.hi || self.hi == b.hi && self.lo < b.lo }
+
+    const fn plus(self, b: U128) -> U128 {
+        let lo = self.lo.wrapping_add(b.lo);
+        let carry = if lo < b.lo { 1u64 } else { 0u64 };
+        U128 { hi: self.hi.wrapping_add(b.hi).wrapping_add(carry), lo: lo }
+    }
+
+    const fn minus(self, b: U128) -> U128 {
+        let borrow = if self.lo < b.lo { 1u64 } else { 0u64 };
+        U128 { hi: self.hi.wrapping_sub(b.hi).wrapping_sub(borrow), lo: self.lo.wrapping_sub(b.lo) }
+    }
+
+    const fn times(self, b: U128) -> U128 {
+        let p = mul_wide(self.lo, b.lo);
+        let cross = self.hi.wrapping_mul(b.lo).wrapping_add(self.lo.wrapping_mul(b.hi));
+        U128 { hi: p.hi.wrapping_add(cross), lo: p.lo }
+    }
+
+    const fn left(self, n: u32) -> U128 {
+        let k = n as u64;
+        if n == 0 { return self; }
+        if n >= 64 { return U128 { hi: self.lo << (k - 64), lo: 0 }; }
+        U128 { hi: self.hi << k | self.lo >> (64 - k), lo: self.lo << k }
+    }
+
+    const fn right(self, n: u32) -> U128 {
+        let k = n as u64;
+        if n == 0 { return self; }
+        if n >= 64 { return U128 { hi: 0, lo: self.hi >> (k - 64) }; }
+        U128 { hi: self.hi >> k, lo: self.lo >> k | self.hi << (64 - k) }
+    }
+
+    /// Its value rounded once: the top 64 bits, the lowest of them set if
+    /// any bit below is, hold more than a float's digits and their rest.
+    const fn round_words(self) -> (u64, u32) {
+        let s = self.leading_zeros();
+        let m = self.left(s);
+        (if m.lo == 0 { m.hi } else { m.hi | 1 }, 64 - s)
+    }
+}
+
+impl U128 {
+    /// The smallest value, 0.
+    pub const MIN: U128 = U128 { hi: 0, lo: 0 };
+    /// The largest value, 2^128 - 1.
+    pub const MAX: U128 = U128 { hi: u64::MAX, lo: u64::MAX };
+
+    /// The words as the same bits signed: past `i128::MAX`, negative.
+    #[must_use]
+    pub const fn cast_signed(self) -> I128 { I128 { hi: self.hi, lo: self.lo } }
+
+    /// Itself: what `i128` and `u128` share is written once.
+    const fn cast_unsigned(self) -> U128 { self }
+    const fn of_bits(x: U128) -> U128 { x }
+    const fn negative(self) -> bool { false }
+
+    /// `self + rhs` modulo 2^128, and whether it overflowed.
+    #[must_use]
+    pub const fn overflowing_add(self, rhs: U128) -> (U128, bool) {
+        let r = self.plus(rhs);
+        (r, r.below(rhs))
+    }
+
+    /// `self - rhs` modulo 2^128, and whether it overflowed.
+    #[must_use]
+    pub const fn overflowing_sub(self, rhs: U128) -> (U128, bool) { (self.minus(rhs), self.below(rhs)) }
+
+    /// `self * rhs` modulo 2^128, and whether it overflowed.
+    #[must_use]
+    pub const fn overflowing_mul(self, rhs: U128) -> (U128, bool) {
+        let r = self.times(rhs);
+        if self.hi == 0 && rhs.hi == 0 { return (r, false); }
+        let over = self.hi != 0 && rhs.hi != 0 || {
+            let c = if self.hi != 0 { mul_wide(self.hi, rhs.lo) } else { mul_wide(rhs.hi, self.lo) };
+            c.hi != 0 || r.hi < c.lo
+        };
+        (r, over)
+    }
+
+    /// The remainder with the sign of the divisor: `%`.
+    const fn floored(self, rhs: U128) -> (U128, U128) { div_rem(self, rhs) }
+
+    /// Truncating division; `rhs` is not zero.
+    const fn divided(self, rhs: U128) -> (U128, U128) { div_rem(self, rhs) }
+
+    /// Shifted right, zeros in.
+    const fn shifted(self, n: u32) -> U128 { self.right(n) }
+
+    /// `true` for a power of two.
+    #[must_use]
+    pub const fn is_power_of_two(self) -> bool { self.count_ones() == 1 }
+
+    /// The integer square root, rounded down.
+    #[must_use]
+    pub const fn isqrt(self) -> U128 {
+        if self.is_zero() { return self; }
+        // Newton from above: the first step up is the answer.
+        let x = U128 { hi: 0, lo: 1 }.left((129 - self.leading_zeros()) / 2);
+        loop {
+            let (q, _) = div_rem(self, x);
+            let y = x.plus(q).right(1);
+            if !y.below(x) { return x; }
+            x = y;
+        }
+    }
+
+    /// The nearest `f64` (ties to even).
+    #[must_use]
+    pub const fn to_f64(self) -> f64 {
+        if self.hi == 0 { return self.lo as f64; }
+        let (m, e) = self.round_words();
+        (m as f64) * ((1u64 << (e as u64 & 63)) as f64) * (if e == 64 { TWO64 } else { 1.0 })
+    }
+
+    /// The nearest `f32` (ties to even; infinite past `f32::MAX`).
+    #[must_use]
+    pub const fn to_f32(self) -> f32 {
+        if self.hi == 0 { return self.lo as f32; }
+        let (m, e) = self.round_words();
+        (m as f32) * ((1u64 << (e as u64 & 63)) as f32) * (if e == 64 { TWO64 as f32 } else { 1.0 })
+    }
+
+    /// `x` without its fraction: 0 for NaN and below 0, `MAX` past it.
+    #[must_use]
+    pub const fn from_f64(x: f64) -> U128 {
+        if !(x >= 1.0) { return U128::MIN; }
+        if x >= TWO64 * TWO64 { return U128::MAX; }
+        // Exact: a power of two divides, and the rest has fewer digits.
+        let hi = (x / TWO64) as u64;
+        U128 { hi: hi, lo: (x - (hi as f64) * TWO64) as u64 }
+    }
+}
+
+impl I128 {
+    /// The smallest value, -2^127.
+    pub const MIN: I128 = I128 { hi: 0x8000_0000_0000_0000, lo: 0 };
+    /// The largest value, 2^127 - 1.
+    pub const MAX: I128 = I128 { hi: 0x7fff_ffff_ffff_ffff, lo: u64::MAX };
+
+    /// The words as the same bits unsigned: a negative value as
+    /// 2^128 more.
+    #[must_use]
+    pub const fn cast_unsigned(self) -> U128 { U128 { hi: self.hi, lo: self.lo } }
+
+    const fn of_bits(x: U128) -> I128 { I128 { hi: x.hi, lo: x.lo } }
+    const fn negative(self) -> bool { self.hi >> 63 == 1 }
+
+    /// `self + rhs` modulo 2^128, and whether it overflowed.
+    #[must_use]
+    pub const fn overflowing_add(self, rhs: I128) -> (I128, bool) {
+        let r = I128::of_bits(self.cast_unsigned().plus(rhs.cast_unsigned()));
+        (r, ((self.hi ^ r.hi) & (rhs.hi ^ r.hi)) >> 63 == 1)
+    }
+
+    /// `self - rhs` modulo 2^128, and whether it overflowed.
+    #[must_use]
+    pub const fn overflowing_sub(self, rhs: I128) -> (I128, bool) {
+        let r = I128::of_bits(self.cast_unsigned().minus(rhs.cast_unsigned()));
+        (r, ((self.hi ^ rhs.hi) & (self.hi ^ r.hi)) >> 63 == 1)
+    }
+
+    /// `self * rhs` modulo 2^128, and whether it overflowed.
+    #[must_use]
+    pub const fn overflowing_mul(self, rhs: I128) -> (I128, bool) {
+        let neg = self.negative() != rhs.negative();
+        let (m, over) = self.unsigned_abs().overflowing_mul(rhs.unsigned_abs());
+        let r = I128::of_bits(if neg { U128::MIN.minus(m) } else { m });
+        // The magnitude fits if its sign is right (0 has no other).
+        (r, over || m.hi >> 63 == 1 && !(neg && m == I128::MIN.cast_unsigned()))
+    }
+
+    /// The magnitude; `MIN`'s, 2^127, fits too.
+    #[must_use]
+    pub const fn unsigned_abs(self) -> U128 {
+        let x = self.cast_unsigned();
+        if self.negative() { U128::MIN.minus(x) } else { x }
+    }
+
+    /// The absolute value. Panics for `MIN`.
+    #[track_caller]
+    #[must_use]
+    pub const fn abs(self) -> I128 { if self.negative() { -self } else { self } }
+
+    /// The absolute value, or `none` for `MIN`.
+    #[must_use]
+    pub const fn checked_abs(self) -> I128 | none { if self.negative() { self.checked_neg() } else { self } }
+
+    /// `-1`, `0` or `1`.
+    #[must_use]
+    pub const fn signum(self) -> I128 {
+        if self.negative() { return I128::MIN.shifted(127); }
+        I128 { hi: 0, lo: if self.is_zero() { 0 } else { 1 } }
+    }
+
+    /// `true` below 0.
+    #[must_use]
+    pub const fn is_negative(self) -> bool { self.negative() }
+
+    /// `true` above 0.
+    #[must_use]
+    pub const fn is_positive(self) -> bool { !self.negative() && !self.is_zero() }
+
+    /// Truncating division, the remainder with the dividend's sign;
+    /// `rhs` is not zero.
+    const fn divided(self, rhs: I128) -> (I128, I128) {
+        let (q, r) = div_rem(self.unsigned_abs(), rhs.unsigned_abs());
+        let sign = |neg: bool, x: U128| I128::of_bits(if neg { U128::MIN.minus(x) } else { x });
+        (sign(self.negative() != rhs.negative(), q), sign(self.negative(), r))
+    }
+
+    /// Division rounded down, the remainder with the divisor's sign;
+    /// `rhs` is not zero.
+    const fn floored(self, rhs: I128) -> (I128, I128) {
+        let (q, r) = self.divided(rhs);
+        if r.is_zero() || r.negative() == rhs.negative() { return (q, r); }
+        (q.wrapping_sub(I128 { hi: 0, lo: 1 }), r.wrapping_add(rhs))
+    }
+
+    /// Shifted right, copies of the sign in.
+    const fn shifted(self, n: u32) -> I128 {
+        let x = self.cast_unsigned().right(n);
+        if !self.negative() || n == 0 { return I128::of_bits(x); }
+        let ones = U128::MAX.left(128 - n);
+        I128 { hi: x.hi | ones.hi, lo: x.lo | ones.lo }
+    }
+
+    /// The nearest `f64` (ties to even).
+    #[must_use]
+    pub const fn to_f64(self) -> f64 {
+        let m = self.unsigned_abs().to_f64();
+        if self.negative() { -m } else { m }
+    }
+
+    /// The nearest `f32` (ties to even).
+    #[must_use]
+    pub const fn to_f32(self) -> f32 {
+        let m = self.unsigned_abs().to_f32();
+        if self.negative() { -m } else { m }
+    }
+
+    /// `x` without its fraction: 0 for NaN, `MIN` or `MAX` past them.
+    #[must_use]
+    pub const fn from_f64(x: f64) -> I128 {
+        let top = TWO64 * TWO64 / 2.0;
+        if x >= top { return I128::MAX; }
+        if x <= -top { return I128::MIN; }
+        let m = U128::from_f64(if x < 0.0 { -x } else { x });
+        I128::of_bits(if x < 0.0 { U128::MIN.minus(m) } else { m })
+    }
+}
+
+// What both have, in the terms above.
+#[impl_macro(wide_ints)] @macro {
+    (@rep[sep = ","] { @t: ty }) => {
+        @for @t {
+            impl @t {
+                /// The width: 128.
+                pub const BITS: u32 = 128;
+
+                /// The value of the words `hi` and `lo`.
+                #[must_use]
+                pub const fn from_words(hi: u64, lo: u64) -> @t { @t { hi: hi, lo: lo } }
+
+                /// The words, the high one first.
+                #[must_use]
+                pub const fn to_words(self) -> (u64, u64) { (self.hi, self.lo) }
+
+                /// The low 64 bits.
+                pub(pkg) const fn low(self) -> u64 { self.lo }
+
+                /// `n` with its sign repeated above.
+                pub(pkg) const fn from_i64(n: i64) -> @t { @t { hi: (n >> 63) as u64, lo: n as u64 } }
+
+                /// `n` with zeros above.
+                pub(pkg) const fn from_u64(n: u64) -> @t { @t { hi: 0, lo: n } }
+
+                /// The value a sum or a loop steps by.
+                const fn unit() -> @t { @t { hi: 0, lo: 1 } }
+
+                /// `true` for 0.
+                #[must_use]
+                pub const fn is_zero(self) -> bool { self.hi | self.lo == 0 }
+
+                /// The number of one bits.
+                #[must_use]
+                pub const fn count_ones(self) -> u32 { self.hi.count_ones() + self.lo.count_ones() }
+
+                /// The number of zero bits.
+                #[must_use]
+                pub const fn count_zeros(self) -> u32 { 128 - self.count_ones() }
+
+                /// The number of zero bits above the highest one bit.
+                #[must_use]
+                pub const fn leading_zeros(self) -> u32 {
+                    if self.hi == 0 { 64 + self.lo.leading_zeros() } else { self.hi.leading_zeros() }
+                }
+
+                /// The number of zero bits below the lowest one bit.
+                #[must_use]
+                pub const fn trailing_zeros(self) -> u32 {
+                    if self.lo == 0 { 64 + self.hi.trailing_zeros() } else { self.lo.trailing_zeros() }
+                }
+
+                /// Rotate the bits left by `n` (mod 128).
+                #[must_use]
+                pub const fn rotate_left(self, n: u32) -> @t {
+                    let x = self.cast_unsigned();
+                    let k = n % 128;
+                    if k == 0 { return self; }
+                    let (a, b) = (x.left(k), x.right(128 - k));
+                    @t { hi: a.hi | b.hi, lo: a.lo | b.lo }
+                }
+
+                /// Rotate the bits right by `n` (mod 128).
+                #[must_use]
+                pub const fn rotate_right(self, n: u32) -> @t { self.rotate_left(128 - n % 128) }
+
+                /// The bytes, lowest first.
+                #[must_use]
+                pub fn to_le_bytes(self) -> [u8; 16] {
+                    let (lo, hi) = (self.lo, self.hi);
+                    array::from_fn::<u8, 16>(|i| if i < 8 { (lo >> (i * 8) as u64) as u8 } else { (hi >> (i * 8 - 64) as u64) as u8 })
+                }
+
+                /// The bytes, highest first.
+                #[must_use]
+                pub fn to_be_bytes(self) -> [u8; 16] {
+                    let b = self.to_le_bytes();
+                    array::from_fn::<u8, 16>(|i| b[15 - i])
+                }
+
+                /// The value of `bytes`, lowest first.
+                #[must_use]
+                pub const fn from_le_bytes(bytes: [u8; 16]) -> @t {
+                    let (hi, lo) = (0u64, 0u64);
+                    let i = 8usize;
+                    while i > 0 {
+                        i -= 1;
+                        lo = lo << 8 | bytes[i] as u64;
+                        hi = hi << 8 | bytes[i + 8] as u64;
+                    }
+                    @t { hi: hi, lo: lo }
+                }
+
+                /// The value of `bytes`, highest first.
+                #[must_use]
+                pub const fn from_be_bytes(bytes: [u8; 16]) -> @t {
+                    let (hi, lo) = (0u64, 0u64);
+                    let i = 0usize;
+                    while i < 8 {
+                        hi = hi << 8 | bytes[i] as u64;
+                        lo = lo << 8 | bytes[i + 8] as u64;
+                        i += 1;
+                    }
+                    @t { hi: hi, lo: lo }
+                }
+
+                /// `self + rhs`, or `none` on overflow.
+                #[must_use]
+                pub const fn checked_add(self, rhs: @t) -> @t | none {
+                    let (r, over) = self.overflowing_add(rhs);
+                    if over { none } else { r }
+                }
+
+                /// `self - rhs`, or `none` on overflow.
+                #[must_use]
+                pub const fn checked_sub(self, rhs: @t) -> @t | none {
+                    let (r, over) = self.overflowing_sub(rhs);
+                    if over { none } else { r }
+                }
+
+                /// `self * rhs`, or `none` on overflow.
+                #[must_use]
+                pub const fn checked_mul(self, rhs: @t) -> @t | none {
+                    let (r, over) = self.overflowing_mul(rhs);
+                    if over { none } else { r }
+                }
+
+                /// `true` when `self / rhs` does not fit: `MIN / -1`.
+                const fn div_overflows(self, rhs: @t) -> bool {
+                    rhs.negative() && rhs.hi & rhs.lo == u64::MAX && self == @t::MIN
+                }
+
+                /// `self / rhs`, or `none` if `rhs` is 0 or on overflow.
+                #[must_use]
+                pub const fn checked_div(self, rhs: @t) -> @t | none {
+                    if rhs.is_zero() || self.div_overflows(rhs) { return none; }
+                    let (q, _) = self.divided(rhs);
+                    q
+                }
+
+                /// `self % rhs`, or `none` if `rhs` is 0 or on overflow.
+                #[must_use]
+                pub const fn checked_rem(self, rhs: @t) -> @t | none {
+                    if rhs.is_zero() || self.div_overflows(rhs) { return none; }
+                    let (_, r) = self.divided(rhs);
+                    r
+                }
+
+                /// `-self`, or `none` on overflow.
+                #[must_use]
+                pub const fn checked_neg(self) -> @t | none { @t { hi: 0, lo: 0 }.checked_sub(self) }
+
+                /// `self << n`, or `none` if `n` is 128 or more.
+                #[must_use]
+                pub const fn checked_shl(self, n: u32) -> @t | none { if n < 128 { self.wrapping_shl(n) } else { none } }
+
+                /// `self >> n`, or `none` if `n` is 128 or more.
+                #[must_use]
+                pub const fn checked_shr(self, n: u32) -> @t | none { if n < 128 { self.wrapping_shr(n) } else { none } }
+
+                /// `self + rhs` modulo 2^128.
+                #[must_use]
+                pub const fn wrapping_add(self, rhs: @t) -> @t { @t::of_bits(self.cast_unsigned().plus(rhs.cast_unsigned())) }
+
+                /// `self - rhs` modulo 2^128.
+                #[must_use]
+                pub const fn wrapping_sub(self, rhs: @t) -> @t { @t::of_bits(self.cast_unsigned().minus(rhs.cast_unsigned())) }
+
+                /// `self * rhs` modulo 2^128.
+                #[must_use]
+                pub const fn wrapping_mul(self, rhs: @t) -> @t { @t::of_bits(self.cast_unsigned().times(rhs.cast_unsigned())) }
+
+                /// `-self` modulo 2^128.
+                #[must_use]
+                pub const fn wrapping_neg(self) -> @t { @t { hi: 0, lo: 0 }.wrapping_sub(self) }
+
+                /// `self << (n mod 128)`.
+                #[must_use]
+                pub const fn wrapping_shl(self, n: u32) -> @t { @t::of_bits(self.cast_unsigned().left(n % 128)) }
+
+                /// `self >> (n mod 128)`.
+                #[must_use]
+                pub const fn wrapping_shr(self, n: u32) -> @t { self.shifted(n % 128) }
+
+                /// `self + rhs`, or the bound it passed.
+                #[must_use]
+                pub const fn saturating_add(self, rhs: @t) -> @t {
+                    self.checked_add(rhs) ?? (if rhs.negative() { @t::MIN } else { @t::MAX })
+                }
+
+                /// `self - rhs`, or the bound it passed.
+                #[must_use]
+                pub const fn saturating_sub(self, rhs: @t) -> @t {
+                    self.checked_sub(rhs) ?? (if rhs.negative() { @t::MAX } else { @t::MIN })
+                }
+
+                /// `self * rhs`, or the bound it passed.
+                #[must_use]
+                pub const fn saturating_mul(self, rhs: @t) -> @t {
+                    self.checked_mul(rhs) ?? (if self.negative() != rhs.negative() { @t::MIN } else { @t::MAX })
+                }
+
+                /// `self^exp`, or `none` on overflow.
+                #[must_use]
+                pub const fn checked_pow(self, exp: u32) -> @t | none {
+                    let acc = @t::unit();
+                    let base = self;
+                    let e = exp;
+                    loop {
+                        if e & 1 == 1 { acc = acc.checked_mul(base)?; }
+                        e = e >> 1;
+                        if e == 0 { return acc; }
+                        base = base.checked_mul(base)?;
+                    }
+                }
+
+                /// `self^exp` modulo 2^128.
+                #[must_use]
+                pub const fn wrapping_pow(self, exp: u32) -> @t {
+                    let acc = @t::unit();
+                    let base = self;
+                    let e = exp;
+                    while e != 0 {
+                        if e & 1 == 1 { acc = acc.wrapping_mul(base); }
+                        base = base.wrapping_mul(base);
+                        e = e >> 1;
+                    }
+                    acc
+                }
+
+                /// `self^exp`. Panics on overflow.
+                #[track_caller]
+                #[must_use]
+                pub const fn pow(self, exp: u32) -> @t {
+                    self.checked_pow(exp) ?? panic("attempt to multiply with overflow")
+                }
+
+                /// The distance between the two.
+                #[must_use]
+                pub const fn abs_diff(self, rhs: @t) -> U128 {
+                    let (a, b) = (self.cast_unsigned(), rhs.cast_unsigned());
+                    if self < rhs { b.minus(a) } else { a.minus(b) }
+                }
+
+                /// The quotient whose remainder is never negative.
+                /// Panics if `rhs` is 0 or on overflow.
+                #[track_caller]
+                #[must_use]
+                pub const fn div_euclid(self, rhs: @t) -> @t {
+                    let q = self / rhs;
+                    if !(self % rhs).negative() { return q; }
+                    if rhs.negative() { q + @t::unit() } else { q - @t::unit() }
+                }
+
+                /// The remainder that is never negative. Panics if `rhs`
+                /// is 0 or on overflow.
+                #[track_caller]
+                #[must_use]
+                pub const fn rem_euclid(self, rhs: @t) -> @t {
+                    let r = self % rhs;
+                    if !r.negative() { return r; }
+                    if rhs.negative() { r.wrapping_sub(rhs) } else { r.wrapping_add(rhs) }
+                }
+
+                /// `s` in base `radix`: an optional sign, then digits of
+                /// either case. Panics when `radix` is outside 2..=36.
+                #[track_caller]
+                pub const fn parse_radix(s: str, radix: u32) throws (ParseError) -> @t {
+                    if radix < 2 || radix > 36 { panic("parse_radix: the radix is out of 2..=36"); }
+                    let n = s.len();
+                    if n == 0 { throw ParseError::new(s, 0, "empty string"); }
+                    let neg = s.byte(0) == b'-';
+                    let i = if neg || s.byte(0) == b'+' { 1usize } else { 0usize };
+                    if i == n { throw ParseError::new(s, pkg::str::bad_digit_at(s, radix), "invalid digit"); }
+                    let base = U128 { hi: 0, lo: radix as u64 };
+                    let m = U128::MIN;
+                    while i < n {
+                        let c = s.byte(i);
+                        let known = c >= b'0' && c <= b'9' || (c | 32) >= b'a' && (c | 32) <= b'z';
+                        if !known || digit_of(c) >= radix {
+                            throw ParseError::new(s, pkg::str::bad_digit_at(s, radix), "invalid digit");
+                        }
+                        let d = U128 { hi: 0, lo: digit_of(c) as u64 };
+                        let (p, over) = m.overflowing_mul(base);
+                        let (q, more) = p.overflowing_add(d);
+                        if over || more { throw ParseError::new(s, 0, "number out of range"); }
+                        m = q;
+                        i += 1;
+                    }
+                    let r = @t::of_bits(if neg { U128::MIN.minus(m) } else { m });
+                    if !m.is_zero() && r.negative() != neg { throw ParseError::new(s, 0, "number out of range"); }
+                    r
+                }
+
+                /// The digits in base `radix`, lowercase, after a `-` if
+                /// negative. Panics when `radix` is outside 2..=36.
+                #[track_caller]
+                #[must_use]
+                pub fn to_str_radix(self, radix: u32) -> str { self.to_int().to_str_radix(radix) }
+
+                /// The value as an `int`.
+                pub(pkg) const fn to_int(self) -> Int {
+                    let m = if self.negative() { U128::MIN.minus(self.cast_unsigned()) } else { self.cast_unsigned() };
+                    Int::from_words(self.negative(), m.hi, m.lo)
+                }
+            }
+
+            impl Copy for @t {}
+            impl Clone for @t { const fn clone(self) -> @t { self } }
+            impl PartialEq for @t { const fn eq(self, other: @t) -> bool { self.lo == other.lo && self.hi == other.hi } }
+            impl Eq for @t {}
+            impl Default for @t { const fn default() -> @t { @t { hi: 0, lo: 0 } } }
+            impl Zero for @t { const fn zero() -> @t { @t { hi: 0, lo: 0 } } }
+            impl One for @t { const fn one() -> @t { @t::unit() } }
+            impl Num for @t {}
+            impl Hash for @t {
+                const fn hash<H: Hasher>(self, ref h: H) {
+                    h.write_u64(self.lo);
+                    h.write_u64(self.hi);
+                }
+            }
+
+            impl Add for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn add(self, rhs: @t) -> @t { self.checked_add(rhs) ?? panic("attempt to add with overflow") }
+            }
+            impl Sub for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn sub(self, rhs: @t) -> @t { self.checked_sub(rhs) ?? panic("attempt to subtract with overflow") }
+            }
+            impl Mul for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn mul(self, rhs: @t) -> @t { self.checked_mul(rhs) ?? panic("attempt to multiply with overflow") }
+            }
+            impl Div for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn div(self, rhs: @t) -> @t {
+                    if rhs.is_zero() { panic("attempt to divide by zero"); }
+                    self.checked_div(rhs) ?? panic("attempt to divide with overflow")
+                }
+            }
+            impl Rem for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn rem(self, rhs: @t) -> @t {
+                    if rhs.is_zero() { panic("attempt to calculate the remainder with a divisor of zero"); }
+                    self.checked_rem(rhs) ?? panic("attempt to calculate the remainder with overflow")
+                }
+            }
+            impl Modulo for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn modulo(self, rhs: @t) -> @t {
+                    if rhs.is_zero() { panic("attempt to calculate the remainder with a divisor of zero"); }
+                    let (_, r) = self.floored(rhs);
+                    r
+                }
+            }
+            impl BitAnd for @t {
+                type Output = @t;
+                const fn bitand(self, rhs: @t) -> @t { @t { hi: self.hi & rhs.hi, lo: self.lo & rhs.lo } }
+            }
+            impl BitOr for @t {
+                type Output = @t;
+                const fn bitor(self, rhs: @t) -> @t { @t { hi: self.hi | rhs.hi, lo: self.lo | rhs.lo } }
+            }
+            impl BitXor for @t {
+                type Output = @t;
+                const fn bitxor(self, rhs: @t) -> @t { @t { hi: self.hi ^ rhs.hi, lo: self.lo ^ rhs.lo } }
+            }
+            impl BitNot for @t {
+                type Output = @t;
+                const fn bitnot(self) -> @t { @t { hi: ~self.hi, lo: ~self.lo } }
+            }
+            impl Not for @t {
+                type Output = @t;
+                const fn not(self) -> @t { ~self }
+            }
+            impl Shl for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn shl(self, rhs: @t) -> @t {
+                    if rhs.hi != 0 || rhs.lo > 127 { panic("attempt to shift left with overflow"); }
+                    self.wrapping_shl(rhs.lo as u32)
+                }
+            }
+            impl Shr for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn shr(self, rhs: @t) -> @t {
+                    if rhs.hi != 0 || rhs.lo > 127 { panic("attempt to shift right with overflow"); }
+                    self.shifted(rhs.lo as u32)
+                }
+            }
+            impl Pow<u32> for @t {
+                type Output = @t;
+                #[track_caller]
+                const fn pow(self, rhs: u32) -> @t { self.pow(rhs) }
+            }
+
+            impl AddAssign for @t { #[track_caller] const fn add_assign(ref self, rhs: @t) { self = self + rhs; } }
+            impl SubAssign for @t { #[track_caller] const fn sub_assign(ref self, rhs: @t) { self = self - rhs; } }
+            impl MulAssign for @t { #[track_caller] const fn mul_assign(ref self, rhs: @t) { self = self * rhs; } }
+            impl DivAssign for @t { #[track_caller] const fn div_assign(ref self, rhs: @t) { self = self / rhs; } }
+            impl RemAssign for @t { #[track_caller] const fn rem_assign(ref self, rhs: @t) { self = self % rhs; } }
+            impl ModuloAssign for @t { #[track_caller] const fn modulo_assign(ref self, rhs: @t) { self = self %% rhs; } }
+            impl BitAndAssign for @t { const fn bitand_assign(ref self, rhs: @t) { self = self & rhs; } }
+            impl BitOrAssign for @t { const fn bitor_assign(ref self, rhs: @t) { self = self | rhs; } }
+            impl BitXorAssign for @t { const fn bitxor_assign(ref self, rhs: @t) { self = self ^ rhs; } }
+            impl ShlAssign for @t { #[track_caller] const fn shl_assign(ref self, rhs: @t) { self = self << rhs; } }
+            impl ShrAssign for @t { #[track_caller] const fn shr_assign(ref self, rhs: @t) { self = self >> rhs; } }
+            impl PowAssign<u32> for @t { #[track_caller] const fn pow_assign(ref self, rhs: u32) { self = self.pow(rhs); } }
+
+            impl Step for @t {
+                const fn forward_checked(self, count: usize) -> @t | none { self.checked_add(@t::from_u64(count as u64)) }
+                const fn backward_checked(self, count: usize) -> @t | none { self.checked_sub(@t::from_u64(count as u64)) }
+                const fn steps_between(start: @t, end: @t) -> usize | none {
+                    if end < start { return none; }
+                    let n = end.abs_diff(start);
+                    if n.hi != 0 || n.lo > usize::MAX as u64 { return none; }
+                    n.lo as usize
+                }
+            }
+
+            /// As the narrower integers: `b o x X` show the bits.
+            impl Display for @t {
+                fn fmt(self, ref f: Formatter) throws (FmtError) {
+                    let t = f.ty();
+                    let r = if t == 'b' { 2u32 } else if t == 'o' { 8u32 } else if t == 'x' || t == 'X' { 16u32 } else { 10u32 };
+                    let neg = r == 10 && self.negative();
+                    let m = if neg { U128::MIN.minus(self.cast_unsigned()) } else { self.cast_unsigned() };
+                    f.t = unsafe { nabi_fmt_digits(f.t, f.flags, f.counts, if neg { 1u32 } else { 0u32 }, m.to_int().to_str_radix(r)) };
+                }
+            }
+            impl Debug for @t { fn fmt(self, ref f: Formatter) throws (FmtError) { try Display::fmt(self, ref f) } }
+
+            impl FromStr for @t {
+                type Err = ParseError;
+                const fn from_str(s: str) throws (ParseError) -> @t { try @t::parse_radix(s, 10) }
+            }
+            impl TryFrom<str> for @t {
+                type Error = ParseError;
+                const fn try_from(value: str) throws (ParseError) -> @t { try @t::parse_radix(value, 10) }
+            }
+
+            impl From<u8> for @t { const fn from(value: u8) -> @t { @t::from_u64(value as u64) } }
+            impl From<u16> for @t { const fn from(value: u16) -> @t { @t::from_u64(value as u64) } }
+            impl From<u32> for @t { const fn from(value: u32) -> @t { @t::from_u64(value as u64) } }
+            impl From<u64> for @t { const fn from(value: u64) -> @t { @t::from_u64(value) } }
+            impl From<usize> for @t { const fn from(value: usize) -> @t { @t::from_u64(value as u64) } }
+            impl From<@t> for Int { const fn from(value: @t) -> Int { value.to_int() } }
+            impl TryFrom<Int> for @t {
+                type Error = OverflowError;
+                const fn try_from(value: Int) throws (OverflowError) -> @t {
+                    let r = @t::wrapping_from(value);
+                    if r.to_int() != value { throw overflow(if @t::MIN.is_zero() { "u128" } else { "i128" }); }
+                    r
+                }
+            }
+            impl WrappingFrom<Int> for @t {
+                const fn wrapping_from(value: Int) -> @t {
+                    let (neg, hi, lo) = value.words();
+                    let x = U128 { hi: hi, lo: lo };
+                    @t::of_bits(if neg { U128::MIN.minus(x) } else { x })
+                }
+            }
+        }
+    }
+}
+
+wide_ints!(U128, I128);
+
+impl Neg for I128 {
+    type Output = I128;
+    #[track_caller]
+    const fn neg(self) -> I128 { self.checked_neg() ?? panic("attempt to negate with overflow") }
+}
+
+impl PartialOrd for U128 {
+    const fn lt(self, other: U128) -> bool { self.below(other) }
+    const fn gt(self, other: U128) -> bool { other.below(self) }
+    const fn le(self, other: U128) -> bool { !other.below(self) }
+    const fn ge(self, other: U128) -> bool { !self.below(other) }
+}
+
+impl Ord for U128 {
+    const fn cmp(self, other: U128) -> Ordering {
+        if self.below(other) { return Ordering::Less; }
+        if self == other { Ordering::Equal } else { Ordering::Greater }
+    }
+}
+
+// The order of the bits with the sign's turned over.
+impl PartialOrd for I128 {
+    const fn lt(self, other: I128) -> bool { self.biased().below(other.biased()) }
+    const fn gt(self, other: I128) -> bool { other.biased().below(self.biased()) }
+    const fn le(self, other: I128) -> bool { !other.biased().below(self.biased()) }
+    const fn ge(self, other: I128) -> bool { !self.biased().below(other.biased()) }
+}
+
+impl I128 {
+    const fn biased(self) -> U128 { U128 { hi: self.hi ^ I128::MIN.hi, lo: self.lo } }
+}
+
+impl Ord for I128 {
+    const fn cmp(self, other: I128) -> Ordering { self.biased().cmp(other.biased()) }
+}
+
+// Into a narrower integer: the low bits, if they are the value.
+#[impl_macro(wide_narrow)] @macro {
+    (@rep[sep = ","] { @t: ty }) => {
+        @for @t {
+            impl TryFrom<I128> for @t {
+                type Error = OverflowError;
+                const fn try_from(value: I128) throws (OverflowError) -> @t {
+                    let r = value.lo as @t;
+                    if r as I128 != value { throw overflow("@t"); }
+                    r
+                }
+            }
+            impl TryFrom<U128> for @t {
+                type Error = OverflowError;
+                const fn try_from(value: U128) throws (OverflowError) -> @t {
+                    let r = value.lo as @t;
+                    if r as I128 != value.cast_signed() || value.hi != 0 { throw overflow("@t"); }
+                    r
+                }
+            }
+        }
+    }
+}
+
+wide_narrow!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+
+impl TryFrom<I128> for U128 {
+    type Error = OverflowError;
+    const fn try_from(value: I128) throws (OverflowError) -> U128 {
+        if value.negative() { throw overflow("u128"); }
+        value.cast_unsigned()
+    }
+}
+
+impl TryFrom<U128> for I128 {
+    type Error = OverflowError;
+    const fn try_from(value: U128) throws (OverflowError) -> I128 {
+        let r = value.cast_signed();
+        if r.negative() { throw overflow("i128"); }
+        r
+    }
+}
+
+impl From<i8> for I128 { const fn from(value: i8) -> I128 { I128::from_i64(value as i64) } }
+impl From<i16> for I128 { const fn from(value: i16) -> I128 { I128::from_i64(value as i64) } }
+impl From<i32> for I128 { const fn from(value: i32) -> I128 { I128::from_i64(value as i64) } }
+impl From<i64> for I128 { const fn from(value: i64) -> I128 { I128::from_i64(value) } }
+impl From<isize> for I128 { const fn from(value: isize) -> I128 { I128::from_i64(value as i64) } }

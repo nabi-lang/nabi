@@ -1234,49 +1234,50 @@ impl Parser<'_> {
 
 impl Parser<'_> {
     /// `Path<...>` in an expression: a balanced `>` followed by `{` or `(`.
-    /// Stops at tokens no generic list holds, so comparisons fail fast.
+    /// Stops at tokens no generic list holds, so comparisons fail fast; a
+    /// `>` inside brackets the list opened is an operator (`a < (b >> (c))`).
     pub(crate) fn peek_struct_or_call_after_generics(&self) -> bool {
         // Caller has already confirmed `peek() == Lt`.
-        let mut depth: i32 = 0;
-        let mut i = self.pos;
-        let max = i.saturating_add(64).min(self.tokens.len());
-        while i < max {
-            let kind = match self.tokens.get(i) {
-                Some(t) => &t.kind,
-                None => return false,
-            };
-            match kind {
-                TokenKind::Lt => depth += 1,
-                TokenKind::Shl => depth += 2,
-                TokenKind::Gt => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let next = self.tokens.get(i + 1).map(|t| &t.kind);
-                        return matches!(next, Some(TokenKind::LBrace | TokenKind::LParen));
-                    }
+        let mut open: Vec<char> = Vec::new();
+        for (i, t) in self.tokens.iter().enumerate().skip(self.pos).take(64) {
+            let closed = match &t.kind {
+                TokenKind::Lt => {
+                    open.push('<');
+                    true
                 }
-                TokenKind::Shr => {
-                    depth -= 2;
-                    if depth <= 0 {
-                        let next = self.tokens.get(i + 1).map(|t| &t.kind);
-                        return matches!(next, Some(TokenKind::LBrace | TokenKind::LParen));
-                    }
+                TokenKind::Shl => {
+                    open.extend(['<', '<']);
+                    true
                 }
+                TokenKind::LParen => {
+                    open.push('(');
+                    true
+                }
+                TokenKind::LBracket => {
+                    open.push('[');
+                    true
+                }
+                TokenKind::Gt => open.pop() == Some('<'),
+                TokenKind::Shr => open.pop() == Some('<') && open.pop() == Some('<'),
+                TokenKind::RParen => open.pop() == Some('('),
+                TokenKind::RBracket => open.pop() == Some('['),
                 // Tokens that may appear inside a generic-arg type list.
                 TokenKind::Ident(_)
                 | TokenKind::Comma
                 | TokenKind::ColonColon
                 | TokenKind::Amp
                 | TokenKind::Star
-                | TokenKind::LBracket
-                | TokenKind::RBracket
-                | TokenKind::LParen
-                | TokenKind::RParen
                 | TokenKind::Semi
-                | TokenKind::IntLit(_) => {}
-                _ => return false,
+                | TokenKind::IntLit(_) => true,
+                _ => false,
+            };
+            if !closed {
+                return false;
             }
-            i += 1;
+            if open.is_empty() {
+                let next = self.tokens.get(i + 1).map(|t| &t.kind);
+                return matches!(next, Some(TokenKind::LBrace | TokenKind::LParen));
+            }
         }
         false
     }

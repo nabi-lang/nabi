@@ -62,6 +62,10 @@ pub struct MirModule {
     /// `-C float-reassoc`: a loop's float sum may add in another order
     /// (lanes summed apart, then together), set by the driver.
     pub float_reassoc: bool,
+    /// `--heap-profile`: GC types carry their names, and those of the
+    /// types whose `MirTy` has none (a sum, a tuple, a closure's
+    /// environment, a coroutine frame; the last two last).
+    pub heap_names: Option<Vec<(MirTy, String)>>,
 }
 
 /// Whether `-g` describes the local named `name`: not one lowering made

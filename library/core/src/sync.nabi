@@ -376,6 +376,9 @@ impl<T> Mutex<T> {
         none
     }
 
+    /// What `lock_async` parks tasks on.
+    pub(pkg) fn parking_key(self) -> usize { key(self.state) }
+
     /// `noted`: the guard's lock note goes too, right before the lock
     /// (no safepoint between: a thread that holds a lock unnoted, or a
     /// note of a lock it no longer holds, never stops there).

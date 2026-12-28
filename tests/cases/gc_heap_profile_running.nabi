@@ -1,0 +1,19 @@
+// only-os: linux macos windows freebsd wasi
+// run-env: NABIR_HEAP_PROFILE=gc_heap_profile_running.heap
+// expect-exit: 0
+// expect-stdout:
+// 300 kept, NABIHEAP, whole true, most of them in it true
+
+// `NABIR_HEAP_PROFILE` where a program starts no other: the file is there
+// while it runs, for a heap of a few KiB on a 32-bit target too.
+use std::fs;
+
+fn main() throws (IoError) {
+    let file = "gc_heap_profile_running.heap";
+    let keep: List<str> = [];
+    for i in 0..300 { keep.push(f"item {i}"); }
+    let p = try fs::read(file);
+    try fs::remove_file(file);
+    let head = str::from_utf8_lossy(p[0..8].to_list());
+    println(f"{keep.len()} kept, {head}, whole {p[p.len() - 1] == b'E'}, most of them in it {p.len() > 300 * 5}");
+}

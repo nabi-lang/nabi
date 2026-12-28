@@ -91,6 +91,9 @@ pub struct BuildOptions {
     /// `-C gc-load-barrier`: every heap reference load goes through the
     /// loaded-value barrier, so the collector may evacuate concurrently.
     pub load_barrier: bool,
+    /// `--heap-profile`: the types' names in the program (in the module
+    /// given, `MirModule::heap_names`; here for what options key).
+    pub heap_names: bool,
     /// `-L <dir>`: native library search directories, before the C
     /// driver's `LIBRARY_PATH`.
     pub lib_dirs: Vec<PathBuf>,
@@ -166,6 +169,7 @@ impl Default for BuildOptions {
             repl: None,
             overflow_checks: true,
             load_barrier: false,
+            heap_names: false,
             lib_dirs: Vec::new(),
             libs: Vec::new(),
             frameworks: Vec::new(),

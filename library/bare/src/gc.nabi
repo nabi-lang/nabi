@@ -31,6 +31,8 @@ extern "nabi" {
     fn nabi_gc_thread_allocated() -> u64;
     fn nabi_gc_counter(which: u32) -> u64;
     fn nabi_gc_last_pauses(out: GcBuf<u64>, max: usize) -> usize;
+    fn nabi_gc_heap_profile(len: GcBuf<usize>) -> usize;
+    fn nabi_gc_heap_profile_free(at: usize);
     fn nabi_gc_lower_pause_goal(ns: u64);
     fn nabi_gc_frame_mark(out: GcBuf<u64>, from: u64, watcher: u64, open: u32) -> u64;
     fn nabi_gc_frame_close(token: u64);
@@ -299,6 +301,39 @@ pub fn last_pauses() -> List<Pause> {
         let at = |j: usize| unsafe { buf_get(w, i * 5 + j) };
         out.push(Pause { number: at(0), kind: kind_of(at(1)), start_ns: at(2), ns: at(3), ttsp_ns: at(4) });
     }
+    out
+}
+
+/// The heap as it is now, for `nabi inspect`: every live object's type
+/// and size, and what refers to it. Write it to a file:
+///
+/// ```nabi
+/// use std::fs;
+///
+/// fn save() throws (IoError) {
+///     try fs::write("app.heap", bare::gc::heap_profile());
+/// }
+/// ```
+///
+/// `nabi inspect app.heap` then says which types use the memory and what
+/// keeps them alive. It stops every thread for a full collection and a
+/// walk over the heap, so call it when a pause does not matter. The types
+/// have names in a program built with `nabi build --heap-profile`. Where
+/// the objects were allocated is recorded only in a program started
+/// with `NABIR_HEAP_PROFILE=<file>` or by `nabi run --heap-profile`,
+/// which also write the profile themselves. The file is one process's:
+/// a child started with `std::process` does not get the variable unless
+/// `Command::env` sets it.
+pub fn heap_profile() -> List<u8> {
+    let len: GcBuf<usize> = unsafe { buf_new(1) };
+    let at = unsafe { nabi_gc_heap_profile(len) };
+    let n = unsafe { buf_get(len, 0) };
+    let from = ConstPtr::<u8>::dangling().with_addr(at);
+    let out: List<u8> = List::with_capacity(n);
+    for i in 0..n {
+        out.push(unsafe { from.add(i).read() });
+    }
+    unsafe { nabi_gc_heap_profile_free(at) };
     out
 }
 

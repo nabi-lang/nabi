@@ -132,8 +132,7 @@ pub(crate) fn check_unresolved_types(
                 .iter()
                 .copied()
                 .filter(|n| module.type_visibility.get(*n) == Some(&Visibility::Pub));
-            let help = crate::lower::wide_int_help(&t)
-                .or_else(|| tier_type_help(&t, &named))
+            let help = tier_type_help(&t, &named)
                 .or_else(|| resolve::own_library_import(&t, public))
                 .or_else(|| {
                     crate::lower::join_help(

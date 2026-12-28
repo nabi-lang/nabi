@@ -1,0 +1,33 @@
+// needs: threads
+// expect-exit: 0
+// expect-stdout:
+// 16 threads done
+
+// Once a task has parked, unlocking a mutex others wait for looks for
+// tasks parked on it, under the executor's own lock. When threads
+// contend that lock too, its unlock must not look again: each look was a
+// level of recursion, until the stack ran out.
+use std::thread;
+
+fn main() {
+    let s = sync::Semaphore::new(0);
+    task::block_on(async {
+        let t = task::spawn(async { using _p = await s.acquire_async() {} 0 });
+        while task::registrations() == 0 { await task::yield_now(); }
+        s.add_permits(1);
+        _ = await t;
+    });
+    let ms: List<Mutex<i64>> = [];
+    for _ in 0..4 { ms.push(Mutex::new(0)); }
+    let hs: List<thread::JoinHandle<()>> = [];
+    for i in 0..16 {
+        let m = ms[i % 4];
+        hs.push(try! thread::Builder::new().stack_size(64 << 10).spawn(|| {
+            for _ in 0..100000 { using g = m.lock() { g.set(g.get() + 1); } }
+        }));
+    }
+    for h in hs { try! h.join(); }
+    let sum = 0;
+    for m in ms { using g = m.lock() { sum += g.get(); } }
+    println(f"{sum / 100000} threads done");
+}

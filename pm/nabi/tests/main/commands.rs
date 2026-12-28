@@ -1041,6 +1041,27 @@ fn test_cross_check() {
         assert!(s.contains(want), "lacks {want:?}:\n{s}");
     }
     assert!(!s.contains("stderr differs"), "{s}");
+    // Both builds get the same inputs for a test's parameters.
+    let main = dir.join("src/main.nabi");
+    let before = fs::read_to_string(&main).unwrap();
+    write(
+        &main,
+        &format!(
+            "{before}#[test]\nfn small(n: i64) {{ assert(n < 100); }}\n\
+             #[test]\nfn same(xs: List<f64>) {{ println(f\"{{xs:?}}\"); }}\n"
+        ),
+    );
+    let out = nabi(&home, &dir, &["-q", "test", "--cross-check=roundtrip"]);
+    let s = text(&out.stdout);
+    for want in [
+        "test same ... ok",
+        "test small ... FAILED",
+        "0 diverged",
+        "of --seed=",
+    ] {
+        assert!(s.contains(want), "lacks {want:?}:\n{s}");
+    }
+    write(&main, &before);
     // The perturbed objects were keyed apart: none is reused.
     ok(&nabi(
         &home,

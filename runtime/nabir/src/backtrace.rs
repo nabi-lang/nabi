@@ -19,6 +19,7 @@
 use crate::str::{NabiStr, build};
 use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use nabir_common::header::HEADER_SIZE;
+use nabir_gc::profile::{self, Call};
 
 /// The function table's address less this word's own, written by the
 /// linker; 1: no table (the link was not nabi's).
@@ -86,8 +87,8 @@ impl Table {
         }
     }
 
-    /// The function holding `pc`, and the source line there.
-    fn place(&self, pc: usize) -> Option<Place> {
+    /// The function holding `pc`: its entry and `pc`'s offset in it.
+    fn find(&self, pc: usize) -> Option<(usize, u64)> {
         let rel = pc.wrapping_sub(self.base) as isize;
         let (mut lo, mut hi) = (0, self.n);
         while lo < hi {
@@ -103,9 +104,21 @@ impl Table {
         if off < 0 || off as usize >= self.field(i, 1) as usize {
             return None;
         }
+        Some((i, off as u64))
+    }
+
+    /// The start of the function holding `pc`.
+    #[cfg(all(target_arch = "x86_64", unix, not(target_vendor = "apple")))]
+    fn start(&self, pc: usize) -> Option<usize> {
+        self.find(pc).map(|(_, off)| pc - off as usize)
+    }
+
+    /// The function holding `pc`, and the source line there.
+    fn place(&self, pc: usize) -> Option<Place> {
+        let (i, off) = self.find(pc)?;
         Some(Place {
             name: self.bytes(self.field(i, 2), self.field(i, 3)),
-            at: self.line(self.field(i, 4), off as u64),
+            at: self.line(self.field(i, 4), off),
         })
     }
 
@@ -325,6 +338,213 @@ impl Iterator for Walk<'_> {
         (self.fp, self.sp, self.pc) = (prev, sp, ret);
         Some((pc, place))
     }
+}
+
+/// The calls in progress on this thread for a heap profile, innermost
+/// first; how many (0 where the runtime's own frames cannot be walked).
+pub(crate) fn calls(out: &mut [Call]) -> usize {
+    let (Some(table), true) = (Table::get(), cfg!(nabi_frames) && !cfg!(test)) else {
+        return 0;
+    };
+    let Some((mut fp, mut sp, mut pc)) = from_runtime(&table) else {
+        return 0;
+    };
+    let win = cfg!(all(windows, target_arch = "x86_64"));
+    let mut n = 0;
+    while n < out.len() && table.place(pc.wrapping_sub(1)).is_some() {
+        if fp == 0 {
+            // Its caller is unknown.
+            out[n] = Call { pc, top: 0 };
+            return n + 1;
+        }
+        let (prev, ret, up) = caller(fp, sp, pc);
+        out[n] = Call {
+            pc,
+            top: if win { up } else { fp },
+        };
+        n += 1;
+        if (!win && prev <= fp) || prev.wrapping_sub(fp) as isize > MAX_FRAME as isize || ret == 0 {
+            break;
+        }
+        (fp, sp, pc) = (prev, up, ret);
+    }
+    n
+}
+
+/// What the table says of return address `pc`, for a heap profile.
+pub(crate) fn place(pc: usize) -> profile::Place {
+    let p = Table::get().and_then(|t| t.place(pc.wrapping_sub(1)));
+    p.map_or_default(|p| {
+        let (path, line) = p.at.unwrap_or((b"", 0));
+        profile::Place {
+            name: p.name,
+            path,
+            line,
+        }
+    })
+}
+
+/// Frame pointer, stack pointer and return address of the innermost
+/// compiled function that called into the runtime. Rust keeps frame
+/// pointers on these targets.
+#[cfg(any(
+    all(target_vendor = "apple", nabi_frames),
+    all(target_arch = "aarch64", nabi_frames)
+))]
+#[inline(never)]
+fn from_runtime(table: &Table) -> Option<(usize, usize, usize)> {
+    let mut fp: usize;
+    // SAFETY: reads a register.
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        core::arch::asm!("mov {}, x29", out(reg) fp, options(nomem, nostack));
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack));
+    }
+    for _ in 0..64 {
+        // SAFETY: a frame record of this thread's chain.
+        let (prev, ret) = unsafe { (read(fp), read(fp + size_of::<usize>())) };
+        if table.place(ret.wrapping_sub(1)).is_some() {
+            return Some((prev, 0, ret));
+        }
+        if prev <= fp || prev - fp > MAX_FRAME || prev % size_of::<usize>() != 0 {
+            return None;
+        }
+        fp = prev;
+    }
+    None
+}
+
+/// As above, through the runtime's unwind codes.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[inline(never)]
+fn from_runtime(table: &Table) -> Option<(usize, usize, usize)> {
+    let (mut fp, mut sp, mut pc): (usize, usize, usize);
+    // SAFETY: reads registers.
+    unsafe {
+        core::arch::asm!(
+            "mov {}, rbp",
+            "mov {}, rsp",
+            "lea {}, [rip]",
+            out(reg) fp,
+            out(reg) sp,
+            out(reg) pc,
+            options(nomem, nostack)
+        );
+    }
+    for _ in 0..64 {
+        (fp, pc, sp) = caller(fp, sp, pc);
+        if pc == 0 {
+            return None;
+        }
+        if table.place(pc.wrapping_sub(1)).is_some() {
+            return Some((fp, sp, pc));
+        }
+    }
+    None
+}
+
+/// As above, where Rust keeps no frame pointers: up the stack, the
+/// first word that is a return address of compiled code and fits. A
+/// function's stack pointer stays put after its prologue, so its frame
+/// pointer is the size of its frame above the word, and there a call of
+/// it returns.
+#[cfg(all(
+    nabi_frames,
+    target_arch = "x86_64",
+    not(windows),
+    not(target_vendor = "apple")
+))]
+#[inline(never)]
+fn from_runtime(table: &Table) -> Option<(usize, usize, usize)> {
+    const W: usize = size_of::<usize>();
+    let sp: usize;
+    // SAFETY: reads a register.
+    unsafe {
+        core::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack));
+    }
+    let top = crate::stack::top()? - 2 * W;
+    // A function called by the runtime: no call in the table to check.
+    let mut lone = None;
+    for at in (sp..top.min(sp + (32 << 10))).step_by(W) {
+        // SAFETY: a word of this thread's stack.
+        let pc = unsafe { read(at) };
+        let Some(start) = table.start(pc.wrapping_sub(1)) else {
+            continue;
+        };
+        // The runtime was called, not compiled code.
+        if target(pc).is_some_and(|t| table.start(t).is_some()) {
+            continue;
+        }
+        let Some(fp) = frame_size(start).map(|n| at + W + n).filter(|&fp| fp < top) else {
+            continue;
+        };
+        // SAFETY: inside this thread's stack.
+        let (prev, ret) = unsafe { (read(fp), read(fp + W)) };
+        if table.start(ret.wrapping_sub(1)).is_none() {
+            lone = lone.or(Some((fp, 0, pc)));
+        } else if prev > fp && target(ret).is_none_or(|t| t == start) {
+            return Some((fp, 0, pc));
+        }
+    }
+    lone
+}
+
+/// Where the call before return address `pc` goes, if it says.
+#[cfg(all(target_arch = "x86_64", unix, not(target_vendor = "apple")))]
+fn target(pc: usize) -> Option<usize> {
+    // SAFETY: `pc` is a return address in compiled code, a call before it.
+    unsafe {
+        let at = (pc - 5) as *const u8;
+        (at.read() == 0xe8)
+            .then(|| pc.wrapping_add_signed(at.add(1).cast::<i32>().read_unaligned() as isize))
+    }
+}
+
+/// How far below its frame pointer the stack pointer of the function at
+/// `start` is, by its prologue. `None`: the function is not a nabic one,
+/// or its frame is over 8 pages.
+#[cfg(all(target_arch = "x86_64", unix, not(target_vendor = "apple")))]
+fn frame_size(start: usize) -> Option<usize> {
+    // SAFETY: the code of a function; each pattern but the last ends
+    // before it does.
+    let code = |i: usize| unsafe { ((start + i) as *const u8).read() };
+    // push rbp; mov rbp, rsp
+    if [code(0), code(1), code(2), code(3)] != [0x55, 0x48, 0x89, 0xe5] {
+        return None;
+    }
+    let (mut i, mut n) = (4, 0);
+    loop {
+        match code(i) {
+            // push rbx; push r12 .. r15
+            0x53 => (i, n) = (i + 1, n + 8),
+            0x41 if (0x54..0x58).contains(&code(i + 1)) => (i, n) = (i + 2, n + 8),
+            // mov r11d, pages
+            0x41 if code(i + 1) == 0xbb => return None,
+            0x48 => match (code(i + 1), code(i + 2)) {
+                // sub rsp, imm32
+                (0x81, 0xec) => {
+                    let b = [code(i + 3), code(i + 4), code(i + 5), code(i + 6)];
+                    (i, n) = (i + 7, n + u32::from_le_bytes(b) as usize);
+                }
+                // sub rsp, imm8
+                (0x83, 0xec) => (i, n) = (i + 4, n + usize::from(code(i + 3))),
+                // or qword ptr [rsp], 0
+                (0x83, 0x0c) => i += 5,
+                _ => return Some(n),
+            },
+            _ => return Some(n),
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(target_vendor = "apple", nabi_frames),
+    all(target_arch = "aarch64", nabi_frames),
+    all(target_arch = "x86_64", nabi_frames)
+)))]
+const fn from_runtime(_: &Table) -> Option<(usize, usize, usize)> {
+    None
 }
 
 /// What `NABI_BACKTRACE` asks for: 0 none, 1 short, 2 full.

@@ -143,6 +143,10 @@ impl BitXorAssign for bool {
 
 // int: a new value each time
 
+impl PowAssign<u32> for Int {
+    fn pow_assign(ref self, rhs: u32) { self = self.pow(rhs); }
+}
+
 impl AddAssign for Int {
     const fn add_assign(ref self, rhs: Int) { self = self + rhs; }
 }

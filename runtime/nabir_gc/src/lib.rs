@@ -69,13 +69,15 @@
 //! `NABIR_GC_WORKERS=N` (parallel markers),
 //! `NABIR_GC_CONCURRENT=always|off`, `NABIR_GC_CONCURRENT_EVAC=off`,
 //! `NABIR_GC_STATS=1`, `NABIR_GC_LOG=1`
-//! ([`Pause`]), `NABIR_HEAP_DUMP=on_oom` ([`heap_dump`]). Other values warn
+//! ([`Pause`]), `NABIR_HEAP_DUMP=on_oom` ([`heap_dump`]),
+//! `NABIR_HEAP_PROFILE=<file>` ([`profile`]). Other values warn
 //! ([`nabir_common::env_knob`]).
 
 #![cfg_attr(not(test), no_std)]
 
 pub mod migrate;
 pub mod modules;
+pub mod profile;
 pub mod world;
 
 mod barrier;
@@ -809,6 +811,7 @@ mod tests {
         a_large_remembered_set_keeps_every_referent();
         frames_hold_the_minor_back_until_their_end();
         frame_ends_reclaim_old_large_garbage();
+        crate::profile::tests::a_profile_lists_the_live_heap();
         parallel_mark_keeps_every_object();
         mutators_keep_graphs_through_parallel_concurrent_marks();
         mutators_keep_graphs_through_concurrent_evacuation();
