@@ -82,6 +82,10 @@ it more than doubled the collections of `pause/cache-64`.
 - A claim that finds no block after 16 steps of the lazy sweep takes a new
   one: where the heap is dense, one allocation used to sweep all of it.
 
+A new block must never be one the running sweep has yet to visit: its
+objects are younger than the mark, unmarked, and would be freed. Where the
+block heap is one reservation, new blocks lie past the sweep's end.
+
 ## When the next mark starts, and how fast allocation may outrun it
 
 A full collection is due once the old generation doubled since the last
@@ -148,6 +152,20 @@ The programs of `bench/*.nabi` retire at most 1.8% more instructions than
 the base (`wbthreads`; `gcretainsmall` 1.0%), with 0, 1 and 7 helpers, and
 peak at most 2% higher. `gcfragment` varies by more than that from run to
 run (-6% to +3% over the three, median of 31).
+
+## 32-bit targets
+
+The thresholds, the pieces and the young budgets are the same as on 64-bit
+targets. i686 and armv7 differ in nothing here. wasm32 does:
+
+- It takes blocks from `malloc` a chunk at a time, and those of the last
+  chunk not handed out yet lie among the blocks a lazy sweep visits. So a
+  claim there sweeps until it finds a block or the sweep is done, as
+  before: one allocation after a concurrent mark may sweep the whole heap.
+- It has no helper threads. A pause does all of its marking and sweeping on
+  one thread: the rows with 0 helpers above, not the first table.
+- Only `wasm32-wasip1-threads` marks concurrently. The others stop the
+  world for a full collection.
 
 ## Limits
 
