@@ -75,6 +75,59 @@ fn lone_file_runs_as_itself() {
     assert!(!dir.join(exe_name("hi")).exists() && !dir.join("target").exists());
 }
 
+/// `--heap-profile`: the report on stderr after the program's own output
+/// and exit code, by type, owner, path and line; `inspect` prints it again.
+#[test]
+fn heap_profile_reports_what_held_the_memory() {
+    let env = setup();
+    let dir = scratch("run-heap");
+    let src = "struct User { name: str; }\n\
+               static USERS: Mutex<List<User>> = Mutex::new([]);\n\
+               fn load(i: i64) -> User { User { name: f\"user {i}\" } }\n\
+               fn main() -> i32 {\n\
+               \x20   for i in 0..20000 {\n\
+               \x20       using g = USERS.lock() { g.get().push(load(i)); }\n\
+               \x20   }\n\
+               \x20   println(\"done\");\n\
+               \x20   4\n\
+               }\n";
+    let app = app(&dir, src);
+    for release in [false, true] {
+        let mut args = vec!["run", "--heap-profile"];
+        args.extend(release.then_some("--release"));
+        let out = nabi_in(Some(&env), &app, &args);
+        assert_exit(&out, 4);
+        assert_eq!(text(&out.stdout), "done\n");
+        let err = text(&out.stderr);
+        for want in [
+            "near its largest",
+            "  [User]\n",
+            "  static USERS\n",
+            "static USERS -> [List<User>] -> List<User> -> [User] .name -> str",
+        ] {
+            assert!(err.contains(want), "{want:?}: {err}");
+        }
+        // The targets whose stack the runtime walks.
+        if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            // `load` is inlined in a release build.
+            let line = if release {
+                "main.nabi:6"
+            } else {
+                "main.nabi:3"
+            };
+            assert!(err.contains(line), "{err}");
+        }
+        let profile = if release { "release" } else { "debug" };
+        let file = format!("target/{profile}/app.heap");
+        let again = nabi_in(None, &app, &["inspect", &file]);
+        assert_exit(&again, 0);
+        assert!(err.contains(text(&again.stdout).as_ref() as &str), "{err}");
+    }
+    let out = nabi_in(None, &app, &["run", "--heap-profile", "--watch"]);
+    assert_exit(&out, 1);
+    assert!(text(&out.stderr).contains("drop `--watch`"));
+}
+
 // A program's arguments after `--` reach it as given, any bytes.
 #[cfg(unix)]
 #[test]

@@ -46,6 +46,9 @@ fn miss(tlab: [*mut usize; 2], size8: usize, type_id: u32) -> *mut u8 {
         world::lock();
         before_alloc(size8.max(LINE_SIZE));
         world::unlock();
+        if profile::due() {
+            return alloc_large(size8, HEADER_ALIGN, type_id, 0);
+        }
     }
     // An object over a line that misses the TLAB gets the medium range,
     // so the TLAB's tail stays usable.
@@ -643,6 +646,10 @@ pub(crate) fn assist_cap(h: &Heap) -> usize {
 pub(crate) fn before_alloc(want: usize) {
     let h = heap();
     configure(h);
+    if profile::on() {
+        profile::look();
+    }
+    let h = heap();
     h.allocs += 1;
     h.since_full = h.since_full.saturating_add(want);
     let stressed = h.stress != 0 && h.allocs.is_multiple_of(h.stress);
@@ -710,6 +717,7 @@ pub(crate) fn configure(h: &mut Heap) {
     h.evac_always = evac.is_some();
     h.evac_poison = evac == Some("poison");
     relocate::configure();
+    profile::read_env();
     h.concurrent = match env_choice(c"NABIR_GC_CONCURRENT", "auto|always|off") {
         Some("always") => Concurrent::Always,
         Some("off") => Concurrent::Off,
@@ -730,7 +738,9 @@ pub(crate) fn configure(h: &mut Heap) {
         h.next_gc = h.live_bytes + young_room(h, 0);
     }
     CLAIMS.room.store(room(h), Ordering::Relaxed);
-    CLAIMS.stress.store(h.stress != 0, Ordering::Relaxed);
+    CLAIMS
+        .stress
+        .store(h.stress != 0 || profile::on(), Ordering::Relaxed);
     CLAIMS.configured.store(true, Ordering::Release);
 }
 
@@ -965,6 +975,9 @@ pub(crate) fn alloc_large(size: usize, align: usize, type_id: u32, flags: u32) -
         CLAIMS.room.store(room(h), Ordering::Relaxed);
         obj
     };
+    if profile::on() {
+        profile::note(obj);
+    }
     world::unlock();
     obj
 }

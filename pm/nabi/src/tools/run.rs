@@ -8,7 +8,7 @@ use nabic::{
     Args, build_fresh, create_dir, discover_arg, exe_file, fail, fingerprint, link_exe,
     mount_library, out_dir, prebuild, run_command, runner, script_exe, shown,
 };
-use nabic_core::term;
+use nabic_core::{cli, term};
 use std::path::Path;
 
 /// `nabi run [path] [--watch | --hot] [--bin <name>] [options] [-- args]`.
@@ -16,6 +16,13 @@ pub(crate) fn cmd(g: &Global, pre: &[String], post: &[String]) -> Result<i32, St
     let f = front(post)?;
     if f.hot && f.watch {
         return Err("`--hot` already watches files; drop `--watch`".to_owned());
+    }
+    let own = f.rest.iter().take_while(|a| *a != "--");
+    if (f.hot || f.watch) && own.into_iter().any(|a| a == "--heap-profile") {
+        return Err(format!(
+            "`--heap-profile` reports when the program ends; drop `{}`",
+            if f.hot { "--hot" } else { "--watch" }
+        ));
     }
     let path = path_of(&f.rest);
     if let Some(bin) = &f.bin {
@@ -121,6 +128,14 @@ pub(crate) fn cmd_run(mut a: Args) {
     if pkg.lib {
         fail(&not_runnable(&pkg.dir));
     }
+    if a.heap_profile && matches!(a.spec().os.as_str(), "unknown" | "none") {
+        fail(&format!(
+            "a {} program has no files to write a heap profile to: call \
+             `bare::gc::heap_profile()` in it, build it with `--heap-profile`, and give the \
+             bytes to `nabi inspect` in a file",
+            a.spec().name
+        ));
+    }
     prebuild(&mut a, Some(&pkg)).unwrap_or_else(|e| fail(&e));
     mount_library(&mut a, &pkg);
     // Before building: a missing runner says what to install.
@@ -152,9 +167,37 @@ pub(crate) fn cmd_run(mut a: Args) {
     let mut c = run_command(&runner, &exe);
     c.args(&a.run_args);
     nabic_core::strip_handoffs(&mut c);
+    let heap = a.heap_profile.then(|| {
+        let heap = std::path::absolute(&exe).unwrap_or_else(|_| exe.clone());
+        let heap = heap.with_extension("heap");
+        let _ = std::fs::remove_file(&heap);
+        c.env("NABIR_HEAP_PROFILE", &heap);
+        heap
+    });
     let status = crate::child::status(&mut c)
         .unwrap_or_else(|e| fail(&format!("cannot run {}: {e}", exe.display())));
+    if let Some(heap) = heap {
+        report_heap(&heap);
+    }
     crate::child::exit(status);
+}
+
+/// `--heap-profile`: what the program wrote to `heap`, on stderr beside
+/// the program's own output.
+fn report_heap(heap: &Path) {
+    match std::fs::read(heap) {
+        Ok(bytes) => {
+            let text = crate::tools::heap::report(&bytes).unwrap_or_else(|e| fail(&e));
+            eprint!(
+                "\n{text}\nprofile: {} (`nabi inspect` prints it again)\n",
+                shown(heap)
+            );
+        }
+        Err(_) => eprintln!(
+            "{}: the program wrote no heap profile: it allocated nothing, or was killed",
+            cli::invoked_as()
+        ),
+    }
 }
 
 #[cfg(test)]

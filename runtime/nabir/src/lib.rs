@@ -25,9 +25,12 @@ mod cover;
 mod crypto;
 mod deque;
 mod errno;
+#[cfg(not(target_os = "none"))]
+mod file;
 mod fmt;
 #[cfg(test)]
 mod fuzz;
+mod heap;
 mod hot;
 mod lane;
 mod math;

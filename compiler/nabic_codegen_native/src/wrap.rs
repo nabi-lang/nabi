@@ -503,6 +503,7 @@ impl FnLower<'_, '_> {
         tables: &[(u32, SymId)],
         list: Option<(u32, SymId, u32)>,
         roots: &[(SymId, bool, u32)],
+        names: Option<(SymId, u32)>,
         deps: &[SymId],
     ) -> Func {
         let w = MirTy::Prim(PrimTy::Usize);
@@ -575,6 +576,17 @@ impl FnLower<'_, '_> {
             }
             let pv = self.val_of(p, &w);
             self.call_sym(add, std::slice::from_ref(&w), &MirTy::Unit, &[pv], None);
+        }
+        if let Some((arr, n)) = names {
+            let f = self.c.sym("nabi_gc_name_roots");
+            let p = self.word_tmp();
+            self.push(Inst::Sym {
+                dst: p,
+                sym: arr,
+                got: false,
+            });
+            let args = [self.val_of(p, &w), Self::imm(i64::from(n), self.word())];
+            self.call_sym(f, &[w.clone(), w.clone()], &MirTy::Unit, &args, None);
         }
         for &d in deps {
             self.call_sym(d, &[], &MirTy::Unit, &[], None);

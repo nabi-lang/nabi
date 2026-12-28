@@ -1,0 +1,53 @@
+// needs: process fs
+// expect-exit: 0
+// expect-stdout:
+// 0 done
+// profile: NABIHEAP, whole true, nothing beside it true
+// larger than the smaller heap's: true
+// unwritable: 0 done, warned true
+
+// `NABIR_HEAP_PROFILE=<file>`: the program writes its heap there near its
+// largest, not at its end; a file that cannot be written is a warning.
+use std::env;
+use std::fs;
+use std::process::Command;
+
+fn child(n: i64) {
+    {
+        let keep: List<str> = [];
+        for i in 0..n { keep.push(f"item {i}"); }
+        if keep.len() as i64 != n { println("lost"); }
+    }
+    // Garbage after the peak: the file keeps the peak.
+    for i in 0..n * 4 { let _s = f"gone {i}"; }
+    println("done");
+}
+
+fn run(file: str, n: i64) throws (IoError) -> (str, str) {
+    let out = try Command::new((try env::current_exe()).to_str())
+        .arg(f"{n}")
+        .env("NABIR_HEAP_PROFILE", file)
+        .output();
+    let code = out.status.code() ?? -1;
+    (f"{code} {str::from_utf8_lossy(out.stdout).trim()}", str::from_utf8_lossy(out.stderr))
+}
+
+fn main() throws (IoError) {
+    let args = env::args();
+    if args.len() > 1 {
+        child(try! i64::from_str(args[1]));
+        return;
+    }
+    let dir = try fs::TempDir::new("heap");
+    let file = f"{dir.path()}/app.heap";
+    println((try run(file, 20000)).0);
+    let p = try fs::read(file);
+    let whole = p[p.len() - 1] == b'E' && p.len() > 20000 * 10;
+    let names: List<str> = [];
+    try for e in fs::read_dir(dir.path()) { names.push(e.file_name().to_str()); }
+    println(f"profile: {str::from_utf8_lossy(p[0..8].to_list())}, whole {whole}, nothing beside it {names == ["app.heap"]}");
+    _ = try run(file, 1000);
+    println(f"larger than the smaller heap's: {p.len() > (try fs::read(file)).len()}");
+    let (out, err) = try run(f"{dir.path()}/none/app.heap", 1000);
+    println(f"unwritable: {out}, warned {err.contains("cannot write the file NABIR_HEAP_PROFILE names")}");
+}

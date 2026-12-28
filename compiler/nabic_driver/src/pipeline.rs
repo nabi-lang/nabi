@@ -753,7 +753,8 @@ pub(crate) fn compile_unit_in(
     // An analysis has no use for the MIR: that of an empty module.
     let empty = config.hir_only.then(HirModule::default);
     let mut mir = nabic_diagnostic::time("mir", || {
-        nabic_mir::lower(empty.as_ref().unwrap_or(&hir), &config.target)
+        let hir = empty.as_ref().unwrap_or(&hir);
+        nabic_mir::lower(hir, &config.target, config.heap_names)
     });
     let full = package_hashes(&root_dir, &roots, files, &lib_hashes);
     (mir.link.packages, mir.link.sha256) = split_hashes(full);
@@ -904,7 +905,7 @@ fn plugin_facts(mir: &mut nabic_mir::MirModule, config: &CompilerConfig, path: &
 /// stores).
 pub fn relower(m: &mut CompiledModule) {
     let link = std::mem::take(&mut m.mir.link);
-    m.mir = nabic_mir::lower(&m.hir, &m.mir.target);
+    m.mir = nabic_mir::lower(&m.hir, &m.mir.target, m.mir.heap_names.is_some());
     m.mir.link = link;
 }
 

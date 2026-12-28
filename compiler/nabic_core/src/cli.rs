@@ -196,6 +196,11 @@ build options:
   -g                           debug info in a release build too (a debug
                                build always has it; macOS: a .dSYM next to
                                the executable)
+  --heap-profile               the types' names in the executable, for the
+                               heap profiles of a program started with
+                               NABIR_HEAP_PROFILE=<file> or made by
+                               bare::gc::heap_profile (nabi inspect prints
+                               them); the code is otherwise the same
   --remap-path-prefix <from>=<to>
                                write paths under <from> as under <to> in
                                panic locations, debug info and .nabihir
@@ -263,7 +268,7 @@ environment:
                     of the program's environment)
 
 Programs read NABIR_WORKERS, NABIR_THREAD_PER_CORE, NABIR_DYNAMIC_WORKERS,
-NABIR_GC_* and NABIR_HEAP_DUMP.
+NABIR_GC_*, NABIR_HEAP_DUMP and NABIR_HEAP_PROFILE.
 ";
 
 /// One command's help. `{tool}` in `usage`, `about` and `examples`

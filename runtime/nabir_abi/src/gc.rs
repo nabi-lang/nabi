@@ -63,6 +63,11 @@ pub const SUM_DESC_SHIFT: u32 = 8;
 /// `ScanTable` version bit: the table is one element of `total_size`
 /// bytes repeated over the payload (a buffer).
 pub const TABLE_ARRAY: u32 = 0x8000;
+/// `ScanTable` version bit (`--heap-profile`): the type's name follows the table, its
+/// length in bytes (`u32`) first, for heap profiles.
+///
+/// The text is the name, then `\n<offset> <field>` per reference word.
+pub const TABLE_NAMED: u32 = 0x4000;
 /// `any` tag bit: the payload word is a box reference, not the value.
 pub const ANY_BOXED: u32 = 1 << 31;
 

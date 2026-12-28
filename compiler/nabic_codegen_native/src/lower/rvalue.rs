@@ -366,11 +366,13 @@ impl FnLower<'_, '_> {
             RValue::BufAlloc { elem_ty, len } => {
                 let w = self.word();
                 let (n, nk) = self.scalar(len, &MirTy::Prim(PrimTy::Usize));
-                let tid = if t.has_gc_ref(elem_ty) || self.c.hot_holds(elem_ty) {
-                    self.gc_tid(elem_ty, true)
-                } else {
-                    V::I(i64::from(PLAIN_TYPE_ID))
-                };
+                let tid =
+                    if t.has_gc_ref(elem_ty) || self.c.hot_holds(elem_ty) || self.c.names.is_some()
+                    {
+                        self.gc_tid(elem_ty, true)
+                    } else {
+                        V::I(i64::from(PLAIN_TYPE_ID))
+                    };
                 let (size, align) = t.size_align(elem_ty);
                 let align = align.max(8);
                 let umax = u64::MAX >> (64 - pw);
