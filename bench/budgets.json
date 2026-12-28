@@ -9,15 +9,15 @@
   "cpu": {"2": 1.6, "4": 3.0, "8": 5.0}
  },
  "pauses": {
-  "pause/live-100": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 9, "minor_p99": 1}, "count": {"full_stw": 1}},
-  "pause/live-1000": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 90, "minor_p99": 48}, "count": {"full_stw": 1}},
-  "pause/cache-64": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 9, "minor_p99": 8}, "count": {"full_stw": 1}},
-  "pause/frame": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 7, "frame_p999": 8}},
+  "pause/live-100": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 2, "minor_p99": 0.5}, "count": {"full_stw": 1}},
+  "pause/live-1000": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 12, "minor_p99": 5}, "count": {"full_stw": 1}},
+  "pause/cache-64": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 3, "minor_p99": 3}, "count": {"full_stw": 1}},
+  "pause/frame": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 4.5, "frame_p999": 5.5}},
   "pause/frame-goal": {"date": "2026-12-14", "host": "Darwin-arm64", "tolerance": 100, "ms": {"loop_p99": 0.9, "loop_max": 1, "work_max": 1, "frame_p999": 2.3}},
-  "pause/ttsp-count": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 2, "ttsp_max": 1}},
-  "pause/ttsp-find": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 2, "ttsp_max": 1}},
-  "pause/ttsp-grow": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 11, "ttsp_max": 1}},
-  "pause/ttsp-hand": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 4, "ttsp_max": 1}},
-  "pause/satb": {"date": "2026-11-16", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 66, "first_store_max": 1}}
+  "pause/ttsp-count": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 0.5, "ttsp_max": 1}},
+  "pause/ttsp-find": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 0.5, "ttsp_max": 1}},
+  "pause/ttsp-grow": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 3, "ttsp_max": 1}},
+  "pause/ttsp-hand": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 1, "ttsp_max": 1}},
+  "pause/satb": {"date": "2026-12-28", "host": "Darwin-arm64", "tolerance": 100, "ms": {"max": 15, "first_store_max": 1}}
  }
 }
