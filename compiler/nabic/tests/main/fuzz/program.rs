@@ -2,6 +2,12 @@
 //! differential fuzzer: every loop ends, every index is in range or a
 //! defined panic, and the work a program does is bounded.
 
+// Names as short as those they write, and f-strings in the text.
+#![allow(
+    clippy::many_single_char_names,
+    clippy::literal_string_with_formatting_args
+)]
+
 use crate::common::Rng;
 use std::fmt::Write as _;
 
@@ -155,7 +161,7 @@ impl Gen<'_> {
         self.closures.truncate(m.4);
     }
 
-    fn intty(&mut self) -> Ty {
+    const fn intty(&mut self) -> Ty {
         // The common counters more often.
         if self.rng.chance(50) {
             *self.rng.pick(&[Ty::I32, Ty::I64, Ty::Usize])
@@ -164,7 +170,7 @@ impl Gen<'_> {
         }
     }
 
-    fn ty(&mut self) -> Ty {
+    const fn ty(&mut self) -> Ty {
         match self.rng.below(10) {
             0 => Ty::F64,
             1 => Ty::F32,
@@ -260,7 +266,7 @@ impl Gen<'_> {
         }
     }
 
-    fn affords(&self, cost: u64) -> bool {
+    const fn affords(&self, cost: u64) -> bool {
         self.cost + self.times.saturating_mul(cost) < WORK
     }
 
@@ -1023,7 +1029,7 @@ impl Gen<'_> {
                 shown.join(" ")
             );
         }
-        for _ in 0..1 + self.rng.below(2) {
+        for _ in 0..=self.rng.below(2) {
             let (p, q) = (self.rng.range(0, 14), self.rng.range(0, 14));
             let call = format!("{name}(xs0, {p}{n}, {q}{n})");
             let _ = if returns {
@@ -1035,7 +1041,7 @@ impl Gen<'_> {
     }
 
     fn types(&mut self, out: &mut String) {
-        for k in 0..1 + self.rng.below(2) {
+        for k in 0..=self.rng.below(2) {
             let fields: Vec<Ty> = (0..=self.rng.below(5)).map(|_| self.ty()).collect();
             let decl: Vec<String> = fields
                 .iter()
