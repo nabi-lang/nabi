@@ -881,10 +881,11 @@ pub fn for_each_root_word(mut f: impl FnMut(usize, Option<*mut usize>)) {
 /// Where [`roots`] found a word.
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
-    /// A thread's spawn root.
-    Thread,
-    /// The shadow-stack frame at this address.
-    Frame(usize),
+    /// The spawn root of this thread (0: the calling one, else its
+    /// place in the registry from 1).
+    Thread(u32),
+    /// The shadow-stack frame of such a thread at this address.
+    Frame(u32, usize),
     /// The static root word at this address, or a loaded module's (null).
     Static(*const usize),
 }
@@ -911,14 +912,21 @@ pub(crate) fn roots(mut f: impl FnMut(usize, Option<*mut usize>, Source)) {
     // word inside such a function's frame.
     unsafe {
         let mut m = *WORLD.threads.get();
+        let (own, mut others) = (tls::shadow_stack_top().cast_const(), 0);
         while !m.is_null() {
+            let thread = if (*m).stack_top == own {
+                0
+            } else {
+                others += 1;
+                others
+            };
             if !(*m).root.is_null() {
-                f((*m).root as usize, None, Source::Thread);
+                f((*m).root as usize, None, Source::Thread(thread));
             }
             if !(*m).stack_top.is_null() {
                 let mut fr = (*(*m).stack_top).cast::<Frame>();
                 while !fr.is_null() {
-                    let from = Source::Frame(fr.addr());
+                    let from = Source::Frame(thread, fr.addr());
                     // Slots read as pointers: they keep their provenance
                     // (Miri), and a tag is only ever tested by its address.
                     let slots = fr.add(1).cast::<*mut usize>();

@@ -4,6 +4,7 @@
 // 0 done
 // profile: NABIHEAP, whole true, nothing beside it true
 // larger than the smaller heap's: true
+// a child does not write it: true, unless told to: true
 // unwritable: 0 done, warned true
 
 // `NABIR_HEAP_PROFILE=<file>`: the program writes its heap there near its
@@ -23,6 +24,28 @@ fn child(n: i64) {
     println("done");
 }
 
+/// A parent that started a child larger than itself, with the variable
+/// its own or set again for the child (`also`).
+fn parent(also: str) throws (IoError) {
+    let c = Command::new((try env::current_exe()).to_str()).arg("20000");
+    if also != "" { c = c.env("NABIR_HEAP_PROFILE", also); }
+    _ = try c.output();
+    let keep: List<str> = [];
+    for i in 0..1000 { keep.push(f"item {i}"); }
+    println(keep.len());
+}
+
+/// Bytes of the profiles a `parent` and its child leave at `file` and
+/// `also`.
+fn sizes(file: str, also: str) throws (IoError) -> (usize, usize) {
+    _ = try Command::new((try env::current_exe()).to_str())
+        .args(["parent", also])
+        .env("NABIR_HEAP_PROFILE", file)
+        .output();
+    let n = if also != "" && fs::exists(also) { (try fs::read(also)).len() } else { 0 };
+    ((try fs::read(file)).len(), n)
+}
+
 fn run(file: str, n: i64) throws (IoError) -> (str, str) {
     let out = try Command::new((try env::current_exe()).to_str())
         .arg(f"{n}")
@@ -35,7 +58,11 @@ fn run(file: str, n: i64) throws (IoError) -> (str, str) {
 fn main() throws (IoError) {
     let args = env::args();
     if args.len() > 1 {
-        child(try! i64::from_str(args[1]));
+        if args[1] == "parent" {
+            try parent(args[2]);
+        } else {
+            child(try! i64::from_str(args[1]));
+        }
         return;
     }
     let dir = try fs::TempDir::new("heap");
@@ -48,6 +75,9 @@ fn main() throws (IoError) {
     println(f"profile: {str::from_utf8_lossy(p[0..8].to_list())}, whole {whole}, nothing beside it {names == ["app.heap"]}");
     _ = try run(file, 1000);
     println(f"larger than the smaller heap's: {p.len() > (try fs::read(file)).len()}");
+    let (alone, _) = try sizes(file, "");
+    let (own, other) = try sizes(file, f"{dir.path()}/child.heap");
+    println(f"a child does not write it: {alone > 1000 && alone < p.len() / 2}, unless told to: {own < p.len() / 2 && other > p.len() / 2}");
     let (out, err) = try run(f"{dir.path()}/none/app.heap", 1000);
     println(f"unwritable: {out}, warned {err.contains("cannot write the file NABIR_HEAP_PROFILE names")}");
 }

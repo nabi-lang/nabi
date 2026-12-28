@@ -128,6 +128,67 @@ fn heap_profile_reports_what_held_the_memory() {
     assert!(text(&out.stderr).contains("drop `--watch`"));
 }
 
+/// Memory is the program's functions' and statics', though the profile is
+/// taken inside the library's calls that grow it.
+#[test]
+fn heap_profile_credits_the_program() {
+    const RECORD: &str = "struct Rec { name: str; }\nstatic A: Mutex<List<Rec>> = Mutex::new([]);\n\
+                          static B: Mutex<List<Rec>> = Mutex::new([]);\n\
+                          fn load(i: i64) -> Rec { Rec { name: f\"record {i}\" } }\n";
+    const MAIN: &str = "  100.0%  local variables of main\n";
+    const PATH: &str = "local variables of main -> List<Rec> -> [Rec] .name -> str\n";
+    let env = setup();
+    let cases = [
+        (
+            "fn main() {\n\
+             \x20   let h: List<Rec> = [];\n\
+             \x20   for i in 0..20000 { h.push(load(i)); }\n\
+             \x20   println(f\"{h.len()} {h[3].name}\");\n}\n",
+            [MAIN, PATH],
+        ),
+        (
+            "#[inline(never)]\n\
+             fn fill(h: List<Rec>, n: i64) { for i in 0..n { h.push(load(i)); } }\n\
+             fn main() {\n\
+             \x20   let h: List<Rec> = [];\n\
+             \x20   fill(h, 20000);\n\
+             \x20   println(f\"{h.len()} {h[3].name}\");\n}\n",
+            [MAIN, PATH],
+        ),
+        (
+            "fn main() {\n\
+             \x20   for i in 0..20000 {\n\
+             \x20       let r = load(i);\n\
+             \x20       using a = A.lock() { a.get().push(r); }\n\
+             \x20       using b = B.lock() { b.get().push(r); }\n\
+             \x20   }\n\
+             \x20   println(\"done\");\n}\n",
+            ["  held by more than one of them\n", "  static B\n"],
+        ),
+    ];
+    for (i, (main, wants)) in cases.iter().enumerate() {
+        let app = app(
+            &scratch(&format!("run-heap-own{i}")),
+            &format!("{RECORD}{main}"),
+        );
+        for release in [false, true] {
+            let mut args = vec!["run", "--heap-profile"];
+            args.extend(release.then_some("--release"));
+            let out = nabi_in(Some(&env), &app, &args);
+            assert_exit(&out, 0);
+            let err = text(&out.stderr);
+            // Functions have names where the runtime walks the stack.
+            if i == 2 || cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+                for want in wants {
+                    assert!(err.contains(want), "{i} {want:?}: {err}");
+                }
+            }
+            assert!(!err.contains("variables of core::"), "{err}");
+            assert_eq!(err.contains("more than one"), i == 2, "{err}");
+        }
+    }
+}
+
 // A program's arguments after `--` reach it as given, any bytes.
 #[cfg(unix)]
 #[test]

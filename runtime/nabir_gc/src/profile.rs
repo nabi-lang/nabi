@@ -14,7 +14,10 @@
 //! - `H` sampled (0 | 1), milliseconds since the collector started
 //! - `T` type id, element size (0: not a buffer), text (`TABLE_NAMED`): a
 //!   type of `--heap-profile` code
-//! - `R` kind ([`ROOT_LOCAL`] ..), object, name
+//! - `C` function: a call in progress on the thread that wrote this,
+//!   innermost first
+//! - `R` kind ([`ROOT_LOCAL`] ..), object, thread (0: that one), number of
+//!   the call it is a local of (from 1; 0: unknown), name
 //! - `O` object, type id, size, n, then n times offset, object
 //! - `A` object, bytes it stands for, n, then n return addresses
 //! - `F` return address, function, path, line
@@ -30,7 +33,7 @@ use world::Source;
 /// The first bytes; the last one is the version.
 pub const MAGIC: &[u8; 9] = b"NABIHEAP\x01";
 
-/// A local variable; the name is its function's, if known.
+/// A local variable.
 const ROOT_LOCAL: u64 = 0;
 /// A static; the name is its path, if known.
 const ROOT_STATIC: u64 = 1;
@@ -45,6 +48,11 @@ const SAMPLE: u64 = 16 << 10;
 const STEP: u64 = 64 << 10;
 /// Return addresses a sample keeps.
 pub const DEPTH: usize = 32;
+/// Calls a profile names; a recursion deeper than this hides its callers.
+const CALLS: usize = 1024;
+
+/// The calls [`roots`] looks at, too many for a stack (world lock).
+static STACK: Global<[Call; CALLS]> = Global(UnsafeCell::new([Call { pc: 0, top: 0 }; CALLS]));
 
 /// One compiled function in progress.
 #[derive(Clone, Copy)]
@@ -474,31 +482,34 @@ fn static_name(at: usize) -> &'static [u8] {
 
 #[optimize(size)]
 fn roots(host: Option<&Host>, out: &mut Out<'_, '_>) {
-    let mut calls = [Call { pc: 0, top: 0 }; DEPTH];
-    let n = host.map_or(0, |h| (h.calls)(&mut calls));
+    // SAFETY: with the world lock held, and nobody keeps it.
+    let calls = unsafe { &mut *STACK.0.get() };
+    let n = host.map_or(0, |h| (h.calls)(calls));
     let calls = &calls[..n];
+    for c in calls {
+        out.rec(b'C', &[]);
+        out.text(host.map_or(b"", |h| (h.place)(c.pc).name));
+    }
     world::roots(|word, _, from| {
         let Some(o) = referent(word, true) else {
             return;
         };
-        let (kind, name) = match from {
-            // This thread's frames only: each below its function's top
-            // and above the callee's.
-            Source::Frame(at) => {
+        let (kind, thread, call, name) = match from {
+            // Each frame is below its function's top and above the callee's.
+            Source::Frame(0, at) => {
                 let i = calls.iter().position(|c| at < c.top);
-                let near = i.filter(|&i| i > 0 || calls[0].top - at < 1 << 20);
-                let name = near.and_then(|i| host.map(|h| (h.place)(calls[i].pc).name));
-                (ROOT_LOCAL, name.unwrap_or(b""))
+                (ROOT_LOCAL, 0, i.map_or(0, |i| i as u64 + 1), &b""[..])
             }
-            Source::Static(at) => (ROOT_STATIC, static_name(at as usize)),
-            Source::Thread => (ROOT_THREAD, &b""[..]),
+            Source::Frame(t, _) => (ROOT_LOCAL, u64::from(t), 0, &b""[..]),
+            Source::Static(at) => (ROOT_STATIC, 0, 0, static_name(at as usize)),
+            Source::Thread(t) => (ROOT_THREAD, u64::from(t), 0, &b""[..]),
         };
-        out.rec(b'R', &[kind, o]);
+        out.rec(b'R', &[kind, o, thread, call]);
         out.text(name);
     });
     // SAFETY: the world is stopped: nobody is inside `pin` / `unpin`.
     for o in unsafe { &*PINS.table.get() }.objects() {
-        out.rec(b'R', &[ROOT_PIN, o as u64]);
+        out.rec(b'R', &[ROOT_PIN, o as u64, 0, 0]);
         out.text(b"");
     }
 }
@@ -671,7 +682,7 @@ pub(crate) mod tests {
         assert!(out.starts_with(MAGIC) && out.ends_with(b"E"));
         assert!(has(b'O', &[a as usize, ty as usize, 32, 1, 16, b]));
         assert!(has(b'O', &[b, USER_TYPE_BASE as usize + 1, 24, 0]));
-        assert!(has(b'R', &[ROOT_PIN as usize, a as usize]));
+        assert!(has(b'R', &[ROOT_PIN as usize, a as usize, 0, 0]));
         assert!(!has(b'O', &[dead]));
         assert!(out.windows(5).any(|w| w == b"\x04Pair"));
         // SAFETY: pinned above.

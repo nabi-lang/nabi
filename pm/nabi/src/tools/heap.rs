@@ -24,8 +24,10 @@ struct Profile {
     sampled: bool,
     ms: u64,
     types: HashMap<u32, Type>,
-    /// Kind and name, and the address it holds.
-    roots: Vec<(u64, String, u64)>,
+    /// The functions in progress on the thread that wrote it, innermost
+    /// first.
+    stack: Vec<String>,
+    roots: Vec<Root>,
     /// Sorted by address.
     objects: Vec<Object>,
     /// `(offset, address)`, each object's at `Object::refs`.
@@ -33,6 +35,17 @@ struct Profile {
     /// Object, bytes and return addresses.
     samples: Vec<(u64, u64, Vec<u64>)>,
     calls: HashMap<u64, Call>,
+}
+
+/// A word outside the heap that holds an object.
+struct Root {
+    kind: u64,
+    at: u64,
+    /// 0: the thread that wrote the profile.
+    thread: u64,
+    /// Its call in `Profile::stack`, from 1; 0: unknown.
+    call: usize,
+    name: String,
 }
 
 struct Type {
@@ -125,10 +138,14 @@ impl Reader<'_> {
                         },
                     );
                 }
-                b'R' => {
-                    let (kind, at) = (self.num()?, self.num()?);
-                    p.roots.push((kind, self.text()?, at));
-                }
+                b'C' => p.stack.push(self.text()?),
+                b'R' => p.roots.push(Root {
+                    kind: self.num()?,
+                    at: self.num()?,
+                    thread: self.num()?,
+                    call: usize::try_from(self.num()?).ok()?,
+                    name: self.text()?,
+                }),
                 b'O' => {
                     let (at, ty, size) = (self.num()?, self.num()?, self.num()?);
                     let from = p.refs.len();
@@ -188,27 +205,84 @@ pub(crate) fn report(bytes: &[u8]) -> Result<String, String> {
     Ok(Graph::new(&p).report())
 }
 
-/// Who holds a root: the statics, a function's locals, ...
-type Owner<'a> = (u64, &'a str);
+/// The kinds of root; 3 is what a thread started with.
+const LOCAL: u64 = 0;
+const STATIC: u64 = 1;
+const PIN: u64 = 2;
 
-fn owner_text((kind, name): Owner<'_>) -> String {
-    match (kind, name) {
-        (0, "") => "local variables".to_owned(),
-        (0, f) => format!("local variables of {f}"),
-        (1, "") => "a static".to_owned(),
-        (1, s) => format!("static {s}"),
-        (2, _) => "pinned (gc::pin)".to_owned(),
-        _ => "a thread's closure".to_owned(),
+/// Who holds roots, in the order memory is credited: what one of an
+/// earlier `turn` reaches is not a later one's.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Owner<'a> {
+    turn: Turn,
+    /// Owners of one thread share nothing: one call passed it to the next.
+    thread: u64,
+    kind: u64,
+    /// A function's, before those unknown.
+    unknown: bool,
+    /// The calls inside it: the outermost comes first.
+    inside: std::cmp::Reverse<usize>,
+    name: &'a str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    /// The program's statics and pins: they stay when functions return.
+    Lasting,
+    /// Functions' variables and what threads started with.
+    Running,
+    /// The library's own.
+    Library,
+}
+
+impl<'a> Owner<'a> {
+    /// The owner of `r`. What a library function holds is its nearest
+    /// caller's outside the library.
+    fn of(r: &'a Root, p: &'a Profile) -> Self {
+        let library = nabic_core::in_toolchain;
+        let own = |c: &usize| !library(&p.stack[c - 1]);
+        let call = match r.call {
+            0 => 0,
+            c => (c..=p.stack.len()).find(own).unwrap_or(c),
+        };
+        let name = match call {
+            0 => &r.name,
+            c => p.stack.get(c - 1).map_or("", String::as_str),
+        };
+        let turn = match r.kind {
+            _ if library(name) => Turn::Library,
+            STATIC | PIN => Turn::Lasting,
+            _ => Turn::Running,
+        };
+        Self {
+            turn,
+            thread: r.thread,
+            kind: r.kind,
+            unknown: name.is_empty(),
+            inside: std::cmp::Reverse(call),
+            name,
+        }
+    }
+
+    /// The same owner, wherever a recursion has it.
+    fn same(&self, o: &Self) -> bool {
+        (self.turn, self.thread, self.kind, self.name) == (o.turn, o.thread, o.kind, o.name)
+    }
+
+    fn text(&self) -> String {
+        match (self.kind, self.name) {
+            (LOCAL, "") if self.thread == 0 => "local variables".to_owned(),
+            (LOCAL, "") => "local variables of another thread".to_owned(),
+            (LOCAL, f) => format!("local variables of {f}"),
+            (STATIC, "") => "a static".to_owned(),
+            (STATIC, s) => format!("static {s}"),
+            (PIN, _) => "pinned (gc::pin)".to_owned(),
+            _ => "a thread's closure".to_owned(),
+        }
     }
 }
 
-/// Whether what `o` holds stays when functions return and threads end.
-const fn lasting(o: Owner<'_>) -> bool {
-    matches!(o.0, 1 | 2)
-}
-
-/// The profile as a graph: node 0 stands for the program, then the
-/// owners, then the objects.
+/// The profile as a graph: the owners, then the objects.
 struct Graph<'a> {
     p: &'a Profile,
     owners: Vec<Owner<'a>>,
@@ -220,17 +294,27 @@ struct Graph<'a> {
 impl<'a> Graph<'a> {
     fn new(p: &'a Profile) -> Self {
         let find = |at: u64| p.objects.binary_search_by_key(&at, |o| o.at).ok();
-        let mut owners: Vec<Owner<'_>> = p.roots.iter().map(|(k, n, _)| (*k, n.as_str())).collect();
-        owners.sort_unstable();
-        owners.dedup();
-        let first = 1 + owners.len();
-        let mut next = vec![Vec::new(); first + p.objects.len()];
-        for (k, n, at) in &p.roots {
-            let i = owners.iter().position(|&o| o == (*k, n.as_str()));
-            if let (Some(i), Some(o)) = (i, find(*at)) {
-                next[1 + i].push((0, first + o));
-            }
+        let mut owners: Vec<Owner<'_>> = Vec::new();
+        let mut held = Vec::new();
+        for r in &p.roots {
+            let o = Owner::of(r, p);
+            let i = owners.iter().position(|x| x.same(&o));
+            let i = i.unwrap_or_else(|| {
+                owners.push(o);
+                owners.len() - 1
+            });
+            owners[i].inside = owners[i].inside.min(o.inside);
+            held.extend(find(r.at).map(|to| (i, to)));
         }
+        let mut order: Vec<usize> = (0..owners.len()).collect();
+        order.sort_unstable_by_key(|&i| owners[i]);
+        let first = owners.len();
+        let mut next = vec![Vec::new(); first + p.objects.len()];
+        for (i, to) in held {
+            let at = order.iter().position(|&o| o == i).unwrap_or_default();
+            next[at].push((0, first + to));
+        }
+        let owners = order.into_iter().map(|i| owners[i]).collect();
         for (i, o) in p.objects.iter().enumerate() {
             next[first + i] = p.refs[o.refs.clone()]
                 .iter()
@@ -246,7 +330,7 @@ impl<'a> Graph<'a> {
     }
 
     const fn first(&self) -> usize {
-        1 + self.owners.len()
+        self.owners.len()
     }
 
     /// The object at node `n` (past the owners).
@@ -299,8 +383,9 @@ impl<'a> Graph<'a> {
             count(n as u64)
         );
         self.by_type(&mut s);
-        self.by_owner(&mut s);
-        self.paths(&mut s);
+        let held = self.held();
+        self.by_owner(&held, &mut s);
+        self.paths(&held, &mut s);
         self.sites(&mut s);
         if self.p.types.is_empty() {
             s.push_str(
@@ -350,27 +435,17 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// What each owner alone keeps alive. What a static reaches is the
-    /// statics', though a function may be at work on it.
-    fn by_owner(&self, s: &mut String) {
-        let mut taken = vec![false; self.next.len()];
-        let mut kept = vec![0; self.first()];
-        for last in [true, false] {
-            let from: Vec<usize> = (1..self.first())
-                .filter(|&i| lasting(self.owners[i - 1]) == last)
-                .collect();
-            let bytes = self.retained(&from, &mut taken);
-            for i in from {
-                kept[i] = bytes[i];
+    /// What each owner alone keeps alive.
+    fn by_owner(&self, held: &Held, s: &mut String) {
+        let (mut kept, mut shared) = (HashMap::<String, u64>::default(), 0);
+        for (o, h) in self.p.objects.iter().zip(&held.objects) {
+            match h.by {
+                _ if h.shared => shared += o.size,
+                Some(i) => *kept.entry(self.owners[i].text()).or_default() += o.size,
+                None => {}
             }
         }
-        let mut rows: Vec<(u64, String)> = self
-            .owners
-            .iter()
-            .zip(&kept[1..])
-            .map(|(&o, &b)| (b, owner_text(o)))
-            .filter(|r| r.0 > 0)
-            .collect();
+        let mut rows: Vec<(u64, String)> = kept.into_iter().map(|(n, b)| (b, n)).collect();
         rows.sort_by_key(|(b, n)| (std::cmp::Reverse(*b), n.clone()));
         s.push_str("\nwhat keeps it alive (freed if this let go)\n       bytes      %  owner\n");
         for (b, name) in rows.iter().take(ROWS) {
@@ -386,7 +461,6 @@ impl<'a> Graph<'a> {
                 rest.len()
             );
         }
-        let shared = self.total - rows.iter().map(|r| r.0).sum::<u64>().min(self.total);
         if shared > 0 {
             let _ = writeln!(
                 s,
@@ -397,123 +471,143 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// Bytes each node alone keeps alive among what the owners `from`
-    /// reach past the `taken` nodes, which it adds to: the sums over the
-    /// subtrees of the dominator tree (Cooper, Harvey and Kennedy).
-    fn retained(&self, from: &[usize], taken: &mut [bool]) -> Vec<u64> {
-        const NONE: usize = usize::MAX;
-        let n = self.next.len();
-        let (mut post, mut order) = (vec![NONE; n], Vec::new());
-        let root: Vec<(u32, usize)> = from.iter().map(|&i| (0, i)).collect();
-        let next = |i: usize| if i == 0 { &root } else { &self.next[i] };
-        let mut stack = vec![(0, 0)];
-        while let Some(top) = stack.last_mut() {
-            if let Some(&(_, to)) = next(top.0).get(top.1) {
-                top.1 += 1;
-                if !taken[to] {
-                    taken[to] = true;
-                    stack.push((to, 0));
-                }
-                continue;
-            }
-            post[top.0] = order.len();
-            order.push(top.0);
-            stack.pop();
-        }
-        let mut before = vec![Vec::new(); n];
-        for &i in &order {
-            for &(_, to) in next(i).iter().filter(|t| post[t.1] != NONE) {
-                before[to].push(i);
-            }
-        }
-        let mut idom = vec![NONE; n];
-        idom[0] = 0;
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &i in order.iter().rev().skip(1) {
-                let mut new = NONE;
-                for &b in before[i].iter().filter(|&&b| idom[b] != NONE) {
-                    if new == NONE {
-                        new = b;
-                        continue;
-                    }
-                    let mut a = b;
-                    while a != new {
-                        while post[a] < post[new] {
-                            a = idom[a];
+    /// Who each object is credited to, and the shortest path from there.
+    fn held(&self) -> Held {
+        let mut paths = Paths::default();
+        let mut objects = vec![Hold::default(); self.p.objects.len()];
+        let mut queue = Queue::new();
+        // By object: the last round to reach it, and to reach it from an
+        // object.
+        let mut seen = vec![(0, 0); objects.len()];
+        let mut round = 0;
+        for turn in [Turn::Lasting, Turn::Running, Turn::Library] {
+            let all: Vec<usize> = (0..self.first())
+                .filter(|&i| self.owners[i].turn == turn)
+                .collect();
+            // Functions one after another, the outermost first; statics
+            // together, each object from the nearest.
+            let step = if turn == Turn::Running { 1 } else { all.len() };
+            self.share(&all, &mut objects);
+            for from in all.chunks(step.max(1)) {
+                round += 1;
+                self.inner(from, &objects, &mut seen, round);
+                // First from what nothing else of theirs refers to: a list,
+                // not its buffer, which a call growing it has too.
+                for outer in [true, false] {
+                    for &i in from {
+                        let start = paths.add(None, 0, i as u64);
+                        for &(_, to) in &self.next[i] {
+                            if outer && seen[to - self.first()].1 == round {
+                                continue;
+                            }
+                            self.hold(to, i, start, "", &mut paths, &mut objects, &mut queue);
                         }
-                        while post[new] < post[a] {
-                            new = idom[new];
+                    }
+                    while let Some((i, by, path)) = queue.pop_front() {
+                        for &(off, to) in &self.next[i] {
+                            let field = self.field(self.object(i).ty, off);
+                            self.hold(to, by, path, field, &mut paths, &mut objects, &mut queue);
                         }
                     }
                 }
-                if idom[i] != new {
-                    idom[i] = new;
-                    changed = true;
-                }
             }
         }
-        let mut kept = vec![0; n];
-        // Children come before their dominator in postorder.
-        for &i in &order {
-            if i >= self.first() {
-                kept[i] += self.object(i).size;
-            }
-            if i != 0 {
-                kept[idom[i]] += kept[i];
-            }
-        }
-        kept
+        Held { paths, objects }
     }
 
-    /// The shortest path to the objects of the largest types, through a
-    /// static if one reaches them.
-    fn paths(&self, s: &mut String) {
-        let mut paths = Paths::default();
-        let n = self.next.len();
-        let mut path = vec![usize::MAX; n];
-        let mut queue = std::collections::VecDeque::new();
-        for last in [true, false] {
-            for i in (1..self.first()).filter(|&i| lasting(self.owners[i - 1]) == last) {
-                path[i] = paths.add(None, 0, i as u64);
-                queue.push_back(i);
-            }
-            while let Some(i) = queue.pop_front() {
-                for &(off, to) in &self.next[i] {
-                    if path[to] != usize::MAX {
-                        continue;
-                    }
-                    let from = if i < self.first() {
-                        ""
-                    } else {
-                        self.field(self.object(i).ty, off)
-                    };
-                    let field = paths.field(from);
-                    let ty = u64::from(self.object(to).ty);
-                    path[to] = paths.step(path[i], field, ty);
-                    queue.push_back(to);
+    /// Object `to` is `by`'s, one step on from `path`, unless it is held.
+    #[allow(clippy::too_many_arguments)] // the state of one walk
+    fn hold(
+        &self,
+        to: usize,
+        by: usize,
+        path: usize,
+        field: &str,
+        paths: &mut Paths,
+        objects: &mut [Hold],
+        queue: &mut Queue,
+    ) {
+        let h = &mut objects[to - self.first()];
+        if h.by.is_none() {
+            let field = paths.field(field);
+            let path = paths.step(path, field, u64::from(self.object(to).ty));
+            (h.by, h.path) = (Some(by), path);
+            queue.push_back((to, by, path));
+        }
+    }
+
+    /// Mark in `seen` what the owners `from` reach past the held `objects`.
+    fn inner(&self, from: &[usize], objects: &[Hold], seen: &mut [(u32, u32)], round: u32) {
+        let mut stack = from.to_vec();
+        while let Some(i) = stack.pop() {
+            for &(_, to) in &self.next[i] {
+                let k = to - self.first();
+                if objects[k].by.is_some() {
+                    continue;
+                }
+                if i >= self.first() && i != to {
+                    seen[k].1 = round;
+                }
+                if seen[k].0 != round {
+                    seen[k].0 = round;
+                    stack.push(to);
                 }
             }
         }
+    }
+
+    /// Set `shared` of the objects no earlier turn took that more than
+    /// one of the owners `from` reaches; one thread's count as one.
+    fn share(&self, from: &[usize], objects: &mut [Hold]) {
+        const MANY: usize = usize::MAX;
+        // By object: the group that reaches it, `MANY` when two do.
+        let mut group = vec![None; objects.len()];
+        let mut stack = Vec::new();
+        for &i in from {
+            // The first of its thread's.
+            let o = &self.owners[i];
+            let g = if o.turn == Turn::Running {
+                from.iter()
+                    .copied()
+                    .find(|&j| self.owners[j].thread == o.thread)
+            } else {
+                None
+            };
+            let g = g.unwrap_or(i);
+            stack.push((i, g));
+            while let Some((i, g)) = stack.pop() {
+                for &(_, to) in &self.next[i] {
+                    let k = to - self.first();
+                    let new = match group[k] {
+                        _ if objects[k].by.is_some() => continue,
+                        None => g,
+                        Some(old) if old == g || old == MANY => continue,
+                        Some(_) => MANY,
+                    };
+                    group[k] = Some(new);
+                    objects[k].shared = new == MANY;
+                    stack.push((to, new));
+                }
+            }
+        }
+    }
+
+    /// The paths to the objects of the largest types.
+    fn paths(&self, held: &Held, s: &mut String) {
+        let paths = &held.paths;
         s.push_str("\nhow the largest types are reached\n");
         let mut again = false;
         for (bytes, _, ty) in self.types().into_iter().take(PATHS) {
             let mut by: HashMap<usize, u64> = HashMap::default();
-            for (i, o) in self
-                .p
-                .objects
-                .iter()
-                .enumerate()
-                .filter(|(_, o)| o.ty == ty)
-            {
-                *by.entry(path[self.first() + i]).or_default() += o.size;
+            let of = self.p.objects.iter().zip(&held.objects);
+            for (o, h) in of.filter(|(o, h)| o.ty == ty && h.by.is_some()) {
+                *by.entry(h.path).or_default() += o.size;
             }
-            let mut by: Vec<_> = by.into_iter().filter(|b| b.0 != usize::MAX).collect();
+            let mut by: Vec<_> = by.into_iter().collect();
             by.sort_unstable_by_key(|&(p, b)| (std::cmp::Reverse(b), p));
             let _ = writeln!(s, "  {}, {}", self.type_name(ty), size(bytes));
             for &(p, b) in by.iter().take(3) {
-                let _ = writeln!(s, "  {:>10}  {}", size(b), self.path_text(&paths, p));
+                let _ = writeln!(s, "  {:>10}  {}", size(b), self.path_text(paths, p));
                 again |= paths.nodes[p].again;
             }
         }
@@ -533,7 +627,7 @@ impl<'a> Graph<'a> {
         for (k, &i) in steps.iter().rev().enumerate() {
             let n = &paths.nodes[i];
             if k == 0 {
-                s = owner_text(self.owners[n.what as usize - 1]);
+                s = self.owners[n.what as usize].text();
                 continue;
             }
             let field = &paths.fields[n.field];
@@ -617,6 +711,26 @@ impl<'a> Graph<'a> {
             (b as f64 * 100.0 / self.total.max(1) as f64).min(100.0)
         )
     }
+}
+
+/// Nodes to go on from: each with its owner and its path.
+type Queue = std::collections::VecDeque<(usize, usize, usize)>;
+
+/// What [`Graph::held`] finds.
+struct Held {
+    paths: Paths,
+    /// As `Profile::objects`.
+    objects: Vec<Hold>,
+}
+
+#[derive(Clone, Default)]
+struct Hold {
+    /// Its owner; `None`: nobody known.
+    by: Option<usize>,
+    /// Independent owners hold it too.
+    shared: bool,
+    /// In `Held::paths`.
+    path: usize,
 }
 
 /// Paths from the owners, one per sequence of fields and types; a type
@@ -744,10 +858,11 @@ mod tests {
         rec(&mut b, b'H', &[1, 1500], None);
         rec(&mut b, b'T', &[70, 0], Some("Node\n24 next\n32 name"));
         rec(&mut b, b'T', &[71, 16], Some("[Node]\n8 node"));
-        rec(&mut b, b'R', &[1, 0x1000], Some("app::HEAD"));
-        rec(&mut b, b'R', &[1, 0x1000 + 32 * 9], Some("app::TAIL"));
-        rec(&mut b, b'R', &[0, 0x1000], Some("app::walk"));
-        rec(&mut b, b'R', &[0, 0x9000], Some("app::walk"));
+        rec(&mut b, b'C', &[], Some("app::walk"));
+        rec(&mut b, b'R', &[1, 0x1000, 0, 0], Some("app::HEAD"));
+        rec(&mut b, b'R', &[1, 0x1000 + 32 * 9, 0, 0], Some("app::TAIL"));
+        rec(&mut b, b'R', &[0, 0x1000, 0, 1], Some(""));
+        rec(&mut b, b'R', &[0, 0x9000, 0, 1], Some(""));
         for i in 0..10u64 {
             let at = 0x1000 + 32 * i;
             if i < 9 {
@@ -801,6 +916,76 @@ mod tests {
             assert!(r.contains(want), "{want:?} in\n{r}");
         }
         assert!(!r.contains("97.7"), "a dead sample: {r}");
+    }
+
+    /// The report on objects 1 to `n`, a KiB each and none in another,
+    /// that `roots` (kind, object, thread, call, name) hold while `stack`
+    /// is in progress.
+    fn owners(stack: &[&str], n: u64, roots: &[(u64, u64, u64, u64, &str)]) -> String {
+        let mut b = [MAGIC, &[VERSION]].concat();
+        for f in stack {
+            rec(&mut b, b'C', &[], Some(f));
+        }
+        for &(kind, at, thread, call, name) in roots {
+            rec(&mut b, b'R', &[kind, at, thread, call], Some(name));
+        }
+        for at in 1..=n {
+            rec(&mut b, b'O', &[at, 1, 1024, 0], None);
+        }
+        b.push(b'E');
+        let r = report(&b).unwrap();
+        let from = r.find("  owner\n").unwrap() + 8;
+        r[from..].split("\n\n").next().unwrap().to_owned()
+    }
+
+    const GROW: &str = "core::collections::list::List::push_grown";
+
+    /// The library's frames count as the caller's, and what a function was
+    /// passed as the caller's that has it too.
+    #[test]
+    fn the_outermost_function_of_the_program_owns() {
+        let stack = [GROW, "std::fs::read", "app::fill", "main"];
+        let r = owners(
+            &stack,
+            3,
+            &[(0, 1, 0, 1, ""), (0, 2, 0, 3, ""), (0, 2, 0, 4, "")],
+        );
+        assert_eq!(
+            r,
+            "     1.0 KiB  33.3%  local variables of app::fill\n     \
+             1.0 KiB  33.3%  local variables of main"
+        );
+        // A recursion is one owner, as far out as it goes.
+        let stack = [GROW, "app::rec", "app::mid", "app::rec", "main"];
+        let r = owners(
+            &stack,
+            1,
+            &[(0, 1, 0, 3, ""), (0, 1, 0, 1, ""), (0, 1, 0, 4, "")],
+        );
+        assert_eq!(r, "     1.0 KiB  100.0%  local variables of app::rec");
+        // No caller of the program's: the library's own name.
+        let r = owners(&[GROW], 1, &[(0, 1, 0, 1, "")]);
+        assert_eq!(
+            r,
+            format!("     1.0 KiB  100.0%  local variables of {GROW}")
+        );
+    }
+
+    /// Two statics or two threads share; the library's statics do not
+    /// share with the program.
+    #[test]
+    fn independent_owners_share() {
+        let many = "     1.0 KiB  100.0%  held by more than one of them";
+        assert_eq!(
+            owners(&[], 1, &[(1, 1, 0, 0, "A"), (1, 1, 0, 0, "B")]),
+            many
+        );
+        let two = [(0, 1, 0, 1, ""), (0, 1, 2, 0, "")];
+        assert_eq!(owners(&["main"], 1, &two), many);
+        let r = owners(&[], 1, &[(1, 1, 0, 0, "core::task::Q"), (3, 1, 1, 0, "")]);
+        assert_eq!(r, "     1.0 KiB  100.0%  a thread's closure");
+        let r = owners(&["main"], 1, &[(1, 1, 0, 0, "A"), (0, 1, 0, 1, "")]);
+        assert_eq!(r, "     1.0 KiB  100.0%  static A");
     }
 
     #[test]

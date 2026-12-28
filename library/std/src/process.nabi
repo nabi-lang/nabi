@@ -145,6 +145,9 @@ pub enum Signal {
     BadSyscall,
 }
 
+/// Where this process writes its heap profile (`bare::gc::heap_profile`).
+const HEAP_PROFILE: str = "NABIR_HEAP_PROFILE";
+
 const LINUX: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
 /// Every `Signal`, for the number-to-signal lookup.
@@ -680,7 +683,9 @@ impl Command {
         self
     }
 
-    /// Set `key` to `value` in the child's environment.
+    /// Set `key` to `value` in the child's environment. The rest is this
+    /// process's, but for `NABIR_HEAP_PROFILE`: it names the file of one
+    /// process, so a child has it only when it is set here.
     pub const fn env(self, key: str, value: str) -> Command {
         self.envs = self.envs.clone();
         self.envs.insert(key, value);
@@ -851,8 +856,9 @@ impl Command {
     }
 
     /// The program and arguments, and the environment (`envc` -1:
-    /// inherited), as NUL-terminated pieces.
-    unsafe fn blobs(self) -> (StrBuf, StrBuf, isize) {
+    /// inherited), as NUL-terminated pieces. `child`: not for this process
+    /// to go on as.
+    unsafe fn blobs(self, child: bool) -> (StrBuf, StrBuf, isize) {
         let argv = StrBuf::new();
         argv.push_str(self.program.as_str());
         argv.push_byte(0u8);
@@ -862,11 +868,13 @@ impl Command {
         }
         let envs = StrBuf::new();
         let envc: isize = -1;
-        if self.env_clear || self.envs.len() > 0 {
+        // A child would write its heap over this process's profile.
+        let ours = child && env::var_os(HEAP_PROFILE) != none;
+        if self.env_clear || self.envs.len() > 0 || ours {
             envc = 0;
             if !self.env_clear {
                 for (k, v) in env::vars() {
-                    if !self.envs.contains_key(k) {
+                    if !self.envs.contains_key(k) && !(ours && k == HEAP_PROFILE) {
                         envs.push_str(f"{k}={v}");
                         envs.push_byte(0u8);
                         envc += 1;
@@ -893,7 +901,7 @@ impl Command {
 
     fn start(self) throws (IoError) -> Child {
         unsafe {
-            let (argv, envs, envc) = self.blobs();
+            let (argv, envs, envc) = self.blobs(true);
             let ext = self.launch();
             let fds: GcBuf<i32> = buf_new(3);
             let pid = try self.spawn_raw(argv, envs, envc, ext, fds) catch e {
@@ -971,7 +979,7 @@ impl Command {
         }
         // Buffered output would be lost with this process.
         try io::stdout().flush() catch _ {};
-        let (argv, envs, envc) = unsafe { self.blobs() };
+        let (argv, envs, envc) = unsafe { self.blobs(false) };
         let r = unsafe {
             nabi_os_exec(
                 argv.to_str(), self.args.len() + 1, envs.to_str(), envc,
