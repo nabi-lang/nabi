@@ -389,11 +389,16 @@ fn free_run(b: usize, from: usize, lines: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// Sweep steps one claim makes at most while they free no block for it:
+/// about 0.5 ms.
+const CLAIM_SWEEPS: usize = 16;
+
 /// A block for this thread alone until the next pause: the next one of
 /// the free list, then of the recycled list (not for `medium` ranges,
-/// which want long runs), then one the lazy sweep frees up, else a new
-/// one. Collects first once the young budget is spent.
+/// which want long runs), then one the lazy sweep frees up soon, else a
+/// new one. Collects first once the young budget is spent.
 fn claim(medium: bool) -> usize {
+    let mut swept = 0;
     loop {
         let epoch = CLAIMS.epoch.load(Ordering::Acquire);
         if young_bytes() >= CLAIMS.room.load(Ordering::Relaxed) {
@@ -412,7 +417,10 @@ fn claim(medium: bool) -> usize {
         if let Some(b) = from_lists(medium) {
             return b;
         }
-        if sweep_some() {
+        // Where the heap is dense, one step after another frees nothing:
+        // grow it instead of sweeping it all in one allocation.
+        if swept < CLAIM_SWEEPS && sweep_some() {
+            swept += 1;
             continue;
         }
         world::lock();

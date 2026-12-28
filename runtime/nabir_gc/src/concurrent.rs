@@ -35,7 +35,7 @@ use crate::{
     MARKER_CPU_NS, MIN_HEAP, Pause, Phase, SWEEPING, WEAK_REF, begin_lazy, build_index,
     clear_dead_weak, for_each_logged, for_each_ref, free_listed, free_logs, header, heap, lap,
     load_word, log_word, mark, mark_roots, parallel, prefix, push, push_chunks, retire_log,
-    retire_to, sweep_los, sweep_some, world,
+    retire_to, sweep_beside, sweep_los, world,
 };
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -183,7 +183,7 @@ extern "C" fn marker() {
             // Between marks: the lazy sweep, a step at a time, letting a
             // pause in.
             if SWEEPING.load(Ordering::Acquire) && !FINISH.load(Ordering::Relaxed) {
-                sweep_some();
+                sweep_beside();
                 continue;
             }
             wait();

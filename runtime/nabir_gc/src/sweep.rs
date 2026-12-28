@@ -217,6 +217,8 @@ static LAZY: Global<Lazy> = Global(UnsafeCell::new(Lazy {
 }));
 
 static SWEEP_LOCK: sys::Lock = sys::Lock::new();
+/// Threads in front of [`SWEEP_LOCK`].
+static SWEEP_WAITERS: AtomicUsize = AtomicUsize::new(0);
 /// Blocks wait for the lazy sweep.
 pub(crate) static SWEEPING: AtomicBool = AtomicBool::new(false);
 /// A finished lazy sweep's numbers, for the next collection to adopt
@@ -268,13 +270,26 @@ pub(crate) fn sweep_some() -> bool {
     if !SWEEPING.load(Ordering::Acquire) {
         return false;
     }
+    SWEEP_WAITERS.fetch_add(1, Ordering::Relaxed);
     SWEEP_LOCK.lock();
+    SWEEP_WAITERS.fetch_sub(1, Ordering::Relaxed);
     let did = SWEEPING.load(Ordering::Relaxed);
     if did {
         sweep_step(SWEEP_STEP);
     }
     SWEEP_LOCK.unlock();
     did
+}
+
+/// [`sweep_some`] on the marker thread. The lock is not fair: taken
+/// again right after each step it would keep a mutator that needs a block
+/// out until the whole heap is swept, so those waiting go first.
+pub(crate) fn sweep_beside() {
+    if SWEEP_WAITERS.load(Ordering::Relaxed) > 0 {
+        sys::yield_now();
+    } else {
+        sweep_some();
+    }
 }
 
 /// In a pause (the world stopped, the mark lock held): finish the lazy

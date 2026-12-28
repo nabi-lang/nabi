@@ -112,7 +112,7 @@ pub(crate) use crate::stats::{
 pub use crate::stats::{RECENT_PAUSES, STATS_WORDS, counter, last_pauses, stats};
 pub(crate) use crate::sweep::{
     SWEEPING, adopt_sweep, begin_lazy, finish_sweep, free_dead_los, release_free_blocks,
-    set_full_lines_at, sweep_blocks, sweep_los, sweep_some,
+    set_full_lines_at, sweep_beside, sweep_blocks, sweep_los, sweep_some,
 };
 pub use nabir_common::gc_abi::{ANY_BOXED, SCAN_WORDS_TYPE_ID};
 
