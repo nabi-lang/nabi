@@ -113,6 +113,7 @@ pub fn start() {
     h.marking = true;
     h.los_mark_head = h.los;
     h.mark_start_live = h.live_bytes;
+    h.to_mark = objects_in(h.live_bytes, h.last_marked);
     h.assisted = 0;
     h.cycles += 1;
     CYCLE.store(h.cycles, Ordering::Relaxed);
@@ -134,7 +135,6 @@ pub fn start() {
     build_index();
     debug_assert!(parallel::dry());
     let m = mark();
-    h.to_mark = objects_in(h.live_bytes, h.last_marked);
     (m.full, m.concurrent, m.evacuating, m.len) = (true, true, false, 0);
     (m.marked, m.marked_bytes) = (0, 0);
     mark_roots(false);
