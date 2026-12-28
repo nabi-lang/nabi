@@ -286,6 +286,9 @@ pub(crate) fn mark_sweep(full: bool) {
     let live = if full {
         survived
     } else {
+        let (m, young) = (mark(), h.live_bytes.saturating_sub(h.old_bytes));
+        let work = young_work(m.marked, m.marked_bytes);
+        h.survival.note(young, work, old_work(m.remembered));
         h.old_bytes + survived
     };
     h.live_bytes = live;

@@ -431,6 +431,13 @@ pub(crate) fn limit_cap(h: &Heap) -> usize {
 /// Young bytes as many as old ones stop here: a minor collection sweeps
 /// every block handed out since the last one.
 const YOUNG_OLD_MAX: usize = 512 << 20;
+/// Without a pause goal: the work ([`young_work`]) a minor collection may
+/// find in its young objects, about 5 ms for eight markers. While most of
+/// them die that allows the most there may be. While most survive (a
+/// heap being built), more of them make the pause longer but save
+/// nothing: each survivor is marked once either way.
+const YOUNG_WORK: usize = 4 << 20;
+
 /// Marking and sweeping survivors, in units of about one lookup each: an
 /// object, and more for a large one.
 pub(crate) const fn young_work(objects: usize, bytes: usize) -> usize {
@@ -443,9 +450,51 @@ pub(crate) const fn old_work(bytes: usize) -> usize {
     bytes / 16
 }
 
+/// What the last minor collections found, counted, not timed: a busy
+/// machine must not get more of them, and a program collects alike each
+/// time it runs.
+#[derive(Clone, Copy)]
+pub(crate) struct Survival {
+    /// Work per young byte, and in the remembered set: up at once, down
+    /// by half the way each collection.
+    rate: f64,
+    old: f64,
+}
+
+impl Survival {
+    pub(crate) const NEW: Self = Self {
+        rate: 0.0,
+        old: 0.0,
+    };
+
+    /// A minor collection of `young` bytes did `work` for them and `old`
+    /// for the remembered set.
+    pub(crate) fn note(&mut self, young: usize, work: usize, old: usize) {
+        let old = old as f64;
+        self.old = old.max(f64::midpoint(self.old, old));
+        if young >= RATE_MIN {
+            let rate = work as f64 / young as f64;
+            self.rate = rate.max(f64::midpoint(self.rate, rate));
+        }
+    }
+
+    /// The young bytes with about `work` in them; or with as much as the
+    /// remembered set when that has more. Fewer young bytes do not shorten
+    /// that part, they pay it more often: at most half of the time goes
+    /// there.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(crate) fn room(&self, work: usize) -> usize {
+        if self.rate <= 0.0 {
+            return usize::MAX;
+        }
+        (self.old.max(work as f64) / self.rate) as usize
+    }
+}
+
 /// The young part of the next budget over `live` old bytes: as many
 /// young bytes as old ones (within the young budget and
-/// [`YOUNG_OLD_MAX`]), or with a pause goal what the last minor
+/// [`YOUNG_OLD_MAX`], and past the young budget only as far as few of
+/// them survive, [`YOUNG_WORK`]), or with a pause goal what the last minor
 /// collections say fits in it (the least until they say).
 pub(crate) fn young_room(h: &Heap, live: usize) -> usize {
     let yb = young_budget(h);
@@ -457,5 +506,7 @@ pub(crate) fn young_room(h: &Heap, live: usize) -> usize {
     if h.young != 0 {
         return yb;
     }
-    live.max(yb).min(YOUNG_OLD_MAX.max(yb))
+    live.min(YOUNG_OLD_MAX)
+        .min(h.survival.room(YOUNG_WORK))
+        .max(yb)
 }

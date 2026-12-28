@@ -24,7 +24,8 @@
 //! records it. An old LOS object is `CARDED` too: the barrier logs it on
 //! the first store and dirties a 512-byte card, and a minor collection
 //! scans only the dirty cards of the logged ones. A minor collection
-//! runs once the young budget ([`young_budget`]) is handed out, a full one when old bytes exceed
+//! runs once the young bytes of [`young_room`] are handed out (fewer
+//! while most of them survive), a full one when old bytes exceed
 //! `max(4 MiB, 2 x live)`; past
 //! [`CONCURRENT_MIN`] it marks concurrently (no evacuation then), its
 //! blocks swept after its last pause while mutators run. Marks of both
@@ -144,7 +145,7 @@ const MIN_HEAP: usize = 4 << 20;
 /// Young budget (bytes handed out between collections): this much per
 /// thread that allocated in the last cycle, within
 /// [`YOUNG_MIN`]..=[`YOUNG_MAX`]; a heap of more old bytes gets as many
-/// young ones, up to 512 MiB ([`young_room`]). `NABIR_GC_YOUNG` sets it.
+/// young ones, up to 512 MiB, unless most survive ([`young_room`]). `NABIR_GC_YOUNG` sets it.
 #[cfg(not(target_os = "none"))]
 const YOUNG_PER_THREAD: usize = 8 << 20;
 #[cfg(not(target_os = "none"))]
@@ -421,6 +422,8 @@ struct Heap {
     pause_goal_ns: u64,
     minor: MinorCost,
     minor_young_ns: u64,
+    /// What lately survived, for the next young budget.
+    survival: Survival,
     /// Open frames ([`frame_mark`]): the minor collection a frame's
     /// allocation would start waits until half the young budget more.
     frames: usize,
@@ -517,6 +520,7 @@ static HEAP: Global<Heap> = Global(UnsafeCell::new(Heap {
     pause_goal_ns: 0,
     minor: MinorCost::NEW,
     minor_young_ns: 0,
+    survival: Survival::NEW,
     frames: 0,
     no_collect: 0,
     region_room: 0,
@@ -789,6 +793,7 @@ mod tests {
         allocation_counts_are_exact();
         pause_ring_keeps_the_last();
         minor_cost_fits_floor_and_slope();
+        survivors_bound_the_young_budget();
         array_pieces_end_scanned_once_all_are_read();
         blocks_claimed_during_and_after_a_mark_are_young_once();
         a_large_remembered_set_keeps_every_referent();
@@ -1433,6 +1438,27 @@ mod tests {
         }
         assert!(c.predict(4 << 20).abs_diff(700_000) < 1000);
         assert!(c.predict(8 << 20).abs_diff(1_100_000) < 1000);
+    }
+
+    /// Few survivors allow any young budget; many bound it at once, and
+    /// a remembered set that outweighs them raises the bound.
+    fn survivors_bound_the_young_budget() {
+        let mut s = Survival::NEW;
+        let room = |s: &Survival| s.room(1 << 20);
+        assert_eq!(room(&s), usize::MAX);
+        s.note(256 << 20, 1 << 10, 0);
+        assert!(room(&s) >= 512 << 20);
+        s.note(256 << 20, 4 << 20, 0);
+        assert_eq!(room(&s), 64 << 20);
+        s.note(64 << 20, 1 << 20, 2 << 20);
+        assert_eq!(room(&s), 128 << 20);
+        // Too few young bytes to say anything about the rate.
+        s.note(1 << 10, 1 << 20, 2 << 20);
+        assert_eq!(room(&s), 128 << 20);
+        for _ in 0..8 {
+            s.note(64 << 20, 0, 0);
+        }
+        assert!(room(&s) >= 512 << 20);
     }
 
     /// The pieces of an array cover it once, and a concurrent mark sets
