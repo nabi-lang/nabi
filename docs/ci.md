@@ -326,7 +326,8 @@ windows-arm64, and at `-O2` under GC stress (`NABIR_GC_STRESS=50 NABIR_GC_EVAC=a
 linux-arm64. It is not part of the CI gate: it runs nightly (cron 23:00 UTC, with
 `NABI_NIGHTLY` on), by hand (`filter` selects cases) and on a pull request that changes the component, the LIR
 it reads (`nabic_codegen_native/src/foreign.rs`), the LLVM pin or its build, the unit split
-(`nabic_driver/src/units.rs`) or the cross-check. A first job
+(`nabic_driver/src/units.rs`) or the cross-check. The first `-O2` shard of each host then builds random programs
+(`fuzz/program.rs`, ten minutes) natively at `-O0` and `-O2` and with LLVM at both, and compares them. A first job
 per host restores or builds that host's LLVM, so the shards find it in the cache. Locally:
 `NABI_TEST_CROSS=llvm cargo test -p nabic --test main integration::` (or `NABI_TEST_MIX=llvm`) with
 `nabic-codegen-llvm` built beside `nabic` (`NABI_LLVM_PREFIX`, or `target/llvm/<version>`).
