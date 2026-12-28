@@ -138,9 +138,12 @@ pub fn registrations() -> usize {
 }
 
 /// Wake every task parked on `key` (cheap when no task ever parked).
+/// Not on the table's own lock, where none ever is: its unlock comes here
+/// when others waited, and taking it again would leave as many frames on
+/// the stack as threads keep it contended.
 pub(pkg) fn unpark(key: usize) {
     let p = PARKING;
-    if !p.used.load() {
+    if !p.used.load() || key == p.lock.parking_key() {
         return;
     }
     let woken: List<Waker> | none = none;
