@@ -572,6 +572,14 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     )));
                     p
                 }
+                None if crate::lower::wide::wide_of(ctx, scrut_ty).is_some() => {
+                    let p = mismatch(ctx, "this literal pattern".to_owned());
+                    let text = ctx.src(pat.span).unwrap_or("1").to_owned();
+                    ctx.help_last(Some(format!(
+                        "a 128-bit integer matches no literal; compare in a guard: `x if x == {text} =>`"
+                    )));
+                    p
+                }
                 None => mismatch(ctx, "this literal pattern".to_owned()),
             }
         }

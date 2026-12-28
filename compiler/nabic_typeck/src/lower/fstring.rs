@@ -69,7 +69,7 @@ enum Kind {
         /// An open literal's: always converted, its type may change.
         open: bool,
     },
-    /// `int` / `float`.
+    /// `int` / `float`, `i128` / `u128`.
     Big,
     Str,
     Char,
@@ -97,7 +97,11 @@ fn kind_of(ctx: &LowerCtx<'_>, ty: &HirTy) -> Kind {
         HirTy::Prim(PrimTy::F64) => Kind::Float { f32: false, open },
         HirTy::Prim(PrimTy::Str) => Kind::Str,
         HirTy::Prim(PrimTy::Char) => Kind::Char,
-        _ if crate::lower::bignum::big_of(ctx, ty).is_some() => Kind::Big,
+        _ if crate::lower::bignum::big_of(ctx, ty).is_some()
+            || crate::lower::wide::wide_of(ctx, ty).is_some() =>
+        {
+            Kind::Big
+        }
         _ => Kind::Other,
     }
 }
@@ -1002,6 +1006,7 @@ fn static_hole(ctx: &LowerCtx<'_>, value: Expr, ty: &HirTy, text: &str) -> Optio
     let (int, float) = match (held, crate::lower::bignum::big_of(ctx, held)) {
         (HirTy::Prim(p), _) => (p.is_int(), p.is_float()),
         (_, Some(b)) => (b == Big::Int, b == Big::Float),
+        _ if crate::lower::wide::wide_of(ctx, held).is_some() => (true, false),
         _ => (false, false),
     };
     // A value's own `Display` gets the type letter, sign and grouping
