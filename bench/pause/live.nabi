@@ -32,10 +32,19 @@ fn tree(d: i64) -> any Tree {
 
 fn make(i: i64) -> any Weigh { return Blob { a: i, b: i, c: i, d: 1 }; }
 
+// The last 16 churned boxes: escape analysis would drop the allocation
+// of the ones the live heap does not keep.
+fn window() -> List<any Weigh> {
+    let w: List<any Weigh> = [];
+    while w.len() < 16 { w.push(make(0)); }
+    return w;
+}
+
 // 48 B per churned box.
 fn work(kind: str, live_mb: i64, churn_mb: i64) -> i64 {
     let total: i64 = 0;
     let steps = churn_mb * 1048576 / 48;
+    let last = window();
     if kind == "ptr" {
         let n = live_mb * 1048576 / 64;
         let keep: List<any Weigh> = [];
@@ -45,6 +54,7 @@ fn work(kind: str, live_mb: i64, churn_mb: i64) -> i64 {
         while i < steps {
             let x = make(i);
             total += x.w();
+            last[(i & 15) as usize] = x;
             if i & 1023 == 0 { keep[((i >> 10) % n) as usize] = x; }
             i += 1;
         }
@@ -58,6 +68,7 @@ fn work(kind: str, live_mb: i64, churn_mb: i64) -> i64 {
         while i < steps {
             let x = make(i);
             total += x.w();
+            last[(i & 15) as usize] = x;
             if i & 1048575 == 0 { keep[((i >> 20) % n) as usize] = tree(15); }
             i += 1;
         }
@@ -77,6 +88,7 @@ fn work(kind: str, live_mb: i64, churn_mb: i64) -> i64 {
         while i < steps {
             let x = make(i);
             total += x.w();
+            last[(i & 15) as usize] = x;
             if i & 1023 == 0 { keep[((i >> 10) % n) as usize][(i & 1023) as usize] = 1.0; }
             i += 1;
         }
