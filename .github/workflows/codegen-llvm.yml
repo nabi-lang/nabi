@@ -9,6 +9,8 @@ name: CI / codegen-llvm corpus
 # so calls, unwinding and GC roots cross between the two. Both in each
 # job, at -O0 and -O2 on the gate hosts, and at -O2 under GC stress on
 # Linux.
+# One shard of each host also compares random programs
+# (compiler/nabic/tests/main/fuzz/program.rs) between the two.
 # Not part of the CI gate: it runs nightly, by hand, and on a pull request
 # that changes the component, the LIR it reads
 # (compiler/nabic_codegen_native/src/foreign.rs), the LLVM it links or the
@@ -27,6 +29,7 @@ on:
       - compiler/nabic/tests/main/common.rs
       - compiler/nabic_harness/src/cross.rs
       - compiler/nabic_driver/src/units.rs
+      - compiler/nabic/tests/main/fuzz/program.rs
   schedule:
     - cron: "0 23 * * *" # 08:00 KST, after nightly.yml
   workflow_dispatch:
@@ -146,3 +149,18 @@ jobs:
         env:
           NABI_TEST_MIX: llvm
         run: cargo test -p nabic --test main "integration::end_to_end_cases"
+      # New programs each run (fuzz/program.rs), one shard of each host.
+      - name: Compare random programs of the two code generators
+        if: ${{ !cancelled() && matrix.shard == 1 && matrix.opt == '-O2' && !matrix.gc && !inputs.filter }}
+        env:
+          NABI_FUZZ_SEED: ${{ github.run_number }}
+          NABI_FUZZ_SECS: 600
+          NABI_FUZZ_OPTS: -O2, -O0 -C codegen-backend=llvm, -O2 -C codegen-backend=llvm
+        run: cargo test -p nabic --test main "fuzz::opt_differential" -- --ignored --nocapture
+      - name: Upload the fuzz crashes
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes-${{ matrix.host.name }}-${{ matrix.opt }}-${{ matrix.shard }}${{ matrix.gc && '-gc' || '' }}
+          path: tests/crashes/
+          if-no-files-found: ignore

@@ -64,6 +64,18 @@ impl IntMag {
     /// The low 64 bits.
     pub(pkg) const fn low64(self) -> u64 { (self.limb(1) << 32u64) | self.limb(0) }
 
+    /// The value of two 64-bit words.
+    pub(pkg) const fn from_words(hi: u64, lo: u64) -> IntMag {
+        unsafe {
+            let d: GcBuf<u32> = buf_new(4);
+            d[0] = lo as u32;
+            d[1] = (lo >> 32u64) as u32;
+            d[2] = hi as u32;
+            d[3] = (hi >> 32u64) as u32;
+            IntMag::trim(d, 4)
+        }
+    }
+
     /// Number of significant bits (0 for zero).
     pub(pkg) const fn bits(self) -> u64 {
         unsafe {

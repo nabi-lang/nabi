@@ -1,0 +1,35 @@
+// expect-exit: 0
+//
+// A TLS handshake whose task is cancelled closes its socket: the peer
+// reads to the end instead of waiting.
+// expect-stdout:
+// client timed out: true
+// peer saw the end: true
+use std::net::{SocketAddr, TcpStream, tcp_listen, tls};
+
+async fn shake(at: SocketAddr) -> i32 {
+    let s = try! await TcpStream::connect_async(at);
+    let c = try await tls::Client::with_config_async(s, "x", tls::ClientConfig { root_certs: [] }) catch _ { return 1; };
+    _ = try? c.close();
+    0
+}
+
+async fn drain(s: TcpStream) -> bool {
+    let buf: List<u8> = [0u8; 4096].to_list();
+    loop {
+        let n = try await s.read_async(buf) catch _ { return true; };
+        if n == 0 { return true; }
+    }
+}
+
+async fn main() {
+    let l = try! tcp_listen("127.0.0.1:0");
+    let at = try! l.local_addr();
+    let done = try? await task::within(Duration::ms(200), shake(at));
+    println(f"client timed out: {done is none}");
+    let (s, _) = try! l.accept();
+    let end = try? await task::within(Duration::secs(20), drain(s));
+    println(f"peer saw the end: {end ?? false}");
+    _ = try? s.close();
+    try! l.close();
+}

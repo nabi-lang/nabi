@@ -10,6 +10,7 @@ pub mod bigfloat;
 pub mod bigint;
 pub mod half;
 pub mod niche;
+pub mod wide;
 
 mod assign;
 mod close;

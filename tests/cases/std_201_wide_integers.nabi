@@ -1,0 +1,65 @@
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/std_201_wide_integers.nabi:63:16:
+// expect-stderr: attempt to add with overflow
+//
+// `i128` and `u128`: literals, constants, casts, text, ranges, and the
+// same overflow panic as the narrower integers.
+// expect-stdout:
+// 0 340282366920938463463374607431768211455
+// -170141183460469231731687303715884105728 170141183460469231731687303715884105727
+// 5 -5 255 340282366920938463463374607431768211455 6
+// 3 7 12 1208925819614629174706176
+// ff -1 0xffffffffffffffffffffffffffffffff |   +12| 00042 [1, 2]
+// 255 -1 18446744073709551616 340282366920938500000000000000000000000 -2.5 97 1 -3
+// -1 340282366920938463463374607431768211455 0 9 -9
+// cannot parse "": empty string
+// cannot parse "12x": invalid digit
+// cannot parse "-": invalid digit
+// cannot parse "340282366920938463463374607431768211456": number out of range
+// cannot parse "-1": number out of range
+// 200 none true
+// 55 [3, 2, 1, 0] 10 one
+// 1000000000000000000000000000000 1606938044258990275541962092341162602522202993782792835301376
+// 1024
+use core::num::{Num, Zero};
+
+const BIG: u128 = 1 << 80;
+const NEG: i128 = -(3 * 4);
+static LIMIT: i128 = 7;
+enum Level { Low = 3, High = 9 }
+
+fn double(x: i128) -> i128 { x * 2 }
+fn maybe(x: i128 | none) -> i128 { x ?? -1 }
+fn total<T: Num>(xs: List<T>) -> T { let s = T::zero(); for x in xs { s += x; } s }
+
+fn main() {
+    println(u128::MIN, u128::MAX);
+    println(i128::MIN, i128::MAX);
+    println(5i128, -5i128, 0xFFu128, 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffffu128, maybe(6));
+    println(Level::Low as i128, LIMIT, -NEG, BIG);
+    println(f"{255u128:x} {-1i128} {-1i128:#x} |{12i128:+6}| {42u128:05} {[1i128, 2]:?}");
+    println(300u128 as u8 as i32 + 211, u128::MAX as i64, 2.0f64 ** 64 as i128, u128::MAX as f64, -5i128 as f64 / 2.0, 'a' as u128, true as i128, -3.9f64 as i128);
+    println(-1i128, -1i128 as u128, f64::NAN as i128, 9u8.into::<u128>(), double(-9) / 2);
+    for s in ["", "12x", "-", "340282366920938463463374607431768211456"] {
+        _ = try s.parse::<u128>() catch e { println(e); 0 };
+    }
+    _ = try "-1".parse::<u128>() catch e { println(e); 0 };
+    let small = try? 200i128.try_into::<u8>();
+    let lost = try? 300i128.try_into::<u8>();
+    println(small, lost, (try? (-1i128).try_into::<u128>()) is none);
+
+    let s = 0i128;
+    for i in 1i128..=10 { s += i; }
+    let d: Dict<u128, str> = Dict::new();
+    d[1 << 100] = "one";
+    println(s, (0u128..4).rev().collect::<List<u128>>(), total::<i128>([1, 2, 3, 4]), d[1 << 100]);
+
+    let n: int = 10;
+    println(n ** 30, (2 as int) ** 200);
+    n = 2;
+    n **= 10;
+    println(n);
+    let top = i128::MAX;
+    let past = top + LIMIT;
+    println(past);
+}

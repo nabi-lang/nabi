@@ -269,7 +269,7 @@ mod tests {
             [Edit::Write("core::time::X")]
         );
         assert_eq!(
-            edits("Nabi has no `i128`; use `int` for integers of any size, or `i64`"),
+            edits("Nabi has no `long`; use `int` for integers of any size, or `i64`"),
             [] as [Edit<'_>; 0]
         );
         assert_eq!(

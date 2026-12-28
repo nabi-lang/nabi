@@ -1,0 +1,42 @@
+// expect-error: 33:5: `a` is an `A | B | C`, and `C` has no method `both`
+// expect-error: 34:5: `a` is an `A | B | C`, and only an `A` has the method `one`
+// expect-error: 35:5: `bump` cannot be called on `A | B | C` as a whole: `bump` of `A` takes `ref self`
+// expect-error: 36:5: `takes` cannot be called on `A | B | C` as a whole: `takes` takes different arguments in `A` and `C`
+// expect-error: 37:5: `gives` gives `i64` in `A` and `str` in `C`: one call needs one type
+// expect-error: help: `match` on the value and call it in each arm
+// expect-error: 39:5: `m` is an `A | none`, and only an `A` has the method `one`
+// expect-error: help: check which case it holds first: `if let a: A = m { a.one() }`
+//
+// A method called on a sum: which term lacks it, or how they differ.
+struct A { n: i64; }
+struct B { n: i64; }
+struct C { n: i64; }
+impl A {
+    fn both(self) -> i64 { self.n }
+    fn one(self) -> i64 { self.n }
+    fn bump(ref self) { self.n += 1; }
+    fn takes(self, x: i64) -> i64 { self.n + x }
+    fn gives(self) -> i64 { self.n }
+}
+impl B {
+    fn both(self) -> i64 { self.n }
+    fn bump(ref self) { self.n += 1; }
+    fn takes(self, x: i64) -> i64 { self.n + x }
+    fn gives(self) -> i64 { self.n }
+}
+impl C {
+    fn bump(ref self) { self.n += 1; }
+    fn takes(self, x: str) -> i64 { self.n + x.len() as i64 }
+    fn gives(self) -> str { "c" }
+}
+fn all(a: A | B | C, m: A | none) {
+    a.both();
+    a.one();
+    a.bump();
+    a.takes(1);
+    a.gives();
+    let _k = 0;
+    m.one();
+}
+
+fn main() { all(A { n: 1 }, none); all(B { n: 1 }, none); all(C { n: 1 }, none); }

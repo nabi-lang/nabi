@@ -449,6 +449,232 @@ pub(crate) fn place_text(ctx: &LowerCtx<'_>, e: &HirExpr) -> Option<String> {
     }
 }
 
+/// What the terms of a sum share when each has `method`: the signature
+/// the arguments are read with (`None`: they take none), or why they
+/// cannot be called as one.
+enum Shared {
+    Call(Option<Box<FnSig>>),
+    Differ(String),
+}
+
+/// `method` in every term of `cases`, taken as one if the terms agree on
+/// its parameter types and result and none takes `ref self` (the term is
+/// a copy in its arm: the write would be lost).
+fn shared_method(
+    ctx: &LowerCtx<'_>,
+    cases: &[HirTy],
+    method: &str,
+    no_args: bool,
+) -> Option<Shared> {
+    let mut picks = Vec::new();
+    for c in cases {
+        match pick_method_in(ctx, c, method, None, TraitScope::Strict) {
+            Ok(Some(p)) => picks.push((c, p)),
+            _ => return None,
+        }
+    }
+    let mut first: Option<(FnSig, String)> = None;
+    for (c, p) in picks {
+        let case = ctx.ty_name(c);
+        let (by_ref, sig) = match p {
+            MethodPick::Concrete(id) => {
+                let sig = ctx.sig_by_id(id);
+                (sig.param_refs.first() == Some(&true), Some(sig))
+            }
+            MethodPick::Generic(gm) => (gm.def.params.first().is_some_and(|p| p.by_ref), None),
+        };
+        if by_ref {
+            return Some(Shared::Differ(format!(
+                "`{method}` of `{case}` takes `ref self`"
+            )));
+        }
+        let Some(sig) = sig else {
+            if no_args {
+                continue;
+            }
+            return Some(Shared::Differ(format!("`{method}` of `{case}` is generic")));
+        };
+        if sig.variadic {
+            return Some(Shared::Differ(format!(
+                "`{method}` of `{case}` takes any number of arguments"
+            )));
+        }
+        let Some((f, of)) = &first else {
+            first = Some((sig, case));
+            continue;
+        };
+        let rest = |s: &FnSig| {
+            (
+                s.param_tys[1..].to_vec(),
+                s.param_refs.iter().skip(1).any(|r| *r),
+            )
+        };
+        if rest(f) != rest(&sig) {
+            return Some(Shared::Differ(format!(
+                "`{method}` takes different arguments in `{of}` and `{case}`"
+            )));
+        }
+    }
+    Some(Shared::Call(first.map(|(s, _)| Box::new(s))))
+}
+
+/// `v.m(args)` on a sum whose every term has `m`: a `match` that calls
+/// the term's own. The arguments are evaluated once, before it.
+fn shared_call(
+    ctx: &mut LowerCtx<'_>,
+    recv: HirExpr,
+    method: &str,
+    sig: Option<&FnSig>,
+    args: &[CallArg],
+    span: nabic_diagnostic::Span,
+) -> HirExpr {
+    let HirTy::Sum(cases) = recv.ty.clone() else {
+        unreachable!("a sum receiver")
+    };
+    let sum_ty = recv.ty.clone();
+    let whole = ctx.declare(None, sum_ty.clone());
+    let mut stmts = vec![HirStmt::Let {
+        local: whole,
+        init: recv,
+    }];
+    ctx.push_scope();
+    let mut next = 1;
+    let mut bound = Vec::new();
+    for a in args {
+        // A `ref` argument is a place: each arm names it.
+        let (name, e) = match a {
+            CallArg::Positional(e) => (None, e),
+            CallArg::Named { name, value } => (Some(name), value),
+            CallArg::Ref(_) | CallArg::Spread(_) => {
+                next += 1;
+                bound.push(a.clone());
+                continue;
+            }
+        };
+        let at = match name {
+            Some(n) => sig.and_then(|s| s.param_names.iter().position(|p| p == n)),
+            None => Some(next),
+        };
+        next += 1;
+        let want = at.and_then(|i| sig?.param_tys.get(i).cloned());
+        // A wrong name or one too many: the call reports it.
+        let Some(want) = want else {
+            bound.push(a.clone());
+            continue;
+        };
+        let v = lower_expected(ctx, e, want.clone());
+        let v = coerce(ctx, &want, v, &|| format!("the argument of `{method}`"));
+        let hidden = format!("#arg{}", ctx.locals.len());
+        let l = ctx.declare(Some(hidden.clone()), want);
+        stmts.push(HirStmt::Let { local: l, init: v });
+        let e = crate::lower::throws::path_expr(&hidden, e.span);
+        bound.push(match name {
+            Some(n) => CallArg::Named {
+                name: n.clone(),
+                value: e,
+            },
+            None => CallArg::Positional(e),
+        });
+    }
+    let errors = ctx.env.sink.diagnostics.borrow().len();
+    let mut arms = Vec::new();
+    let mut result: Option<(HirTy, String)> = None;
+    for (i, case) in cases.iter().enumerate() {
+        ctx.push_scope();
+        let b = ctx.declare(None, case.clone());
+        let body = method_call_on(ctx, hir_local(b, case, span), method, &bound, span);
+        ctx.pop_scope();
+        // One term's report is enough.
+        if ctx.env.sink.diagnostics.borrow().len() > errors || body.ty == HirTy::Unknown {
+            ctx.pop_scope();
+            return poison(span);
+        }
+        let name = ctx.ty_name(case);
+        match &result {
+            None => result = Some((body.ty.clone(), name)),
+            Some((ty, of)) if *ty != body.ty => {
+                let e = ctx.error_expr(
+                    Code::NO_METHOD,
+                    span,
+                    format!(
+                        "`{method}` gives `{}` in `{of}` and `{}` in `{name}`: one call needs one \
+                         type",
+                        ctx.ty_name(ty),
+                        ctx.ty_name(&body.ty)
+                    ),
+                );
+                ctx.help_last(Some(
+                    "`match` on the value and call it in each arm".to_owned(),
+                ));
+                ctx.pop_scope();
+                return e;
+            }
+            Some(_) => {}
+        }
+        arms.push(HirMatchArm {
+            pat: HirPattern::SumVariant {
+                sum_ty: sum_ty.clone(),
+                variant_index: u32::try_from(i).expect("variant overflow"),
+                binder: Some(b),
+                payload_ty: Some(case.clone()),
+            },
+            guard: None,
+            body,
+        });
+    }
+    ctx.pop_scope();
+    let ty = result.map_or(HirTy::Unit, |r| r.0);
+    let call = HirExpr {
+        kind: HirExprKind::Match {
+            scrutinee: Box::new(hir_local(whole, &sum_ty, span)),
+            arms,
+        },
+        ty,
+        span,
+    };
+    with_lets(stmts, call)
+}
+
+/// `method` on a sum value without an `impl` of its own: the call on the
+/// term if every one has it alike; else, if any has it, the error that
+/// says what is in the way and shows the `if let` or `match` to write.
+/// Hands `recv` back when no term has it.
+// Err hands the receiver back, as `reflect::method_call` does.
+#[allow(clippy::result_large_err)]
+pub(crate) fn sum_method(
+    ctx: &mut LowerCtx<'_>,
+    recv: HirExpr,
+    method: &str,
+    args: &[CallArg],
+    span: nabic_diagnostic::Span,
+) -> Result<HirExpr, HirExpr> {
+    let HirTy::Sum(cases) = recv.ty.clone() else {
+        return Err(recv);
+    };
+    match shared_method(ctx, &cases, method, args.is_empty()) {
+        Some(Shared::Call(sig)) => {
+            return Ok(shared_call(ctx, recv, method, sig.as_deref(), args, span));
+        }
+        Some(Shared::Differ(why)) => {
+            discard_args(ctx, args);
+            let e = ctx.error_expr(
+                Code::NO_METHOD,
+                span,
+                format!(
+                    "`{method}` cannot be called on `{}` as a whole: {why}",
+                    ctx.ty_name(&recv.ty)
+                ),
+            );
+            ctx.help_last(Some(
+                "`match` on the value and call it in each arm".to_owned(),
+            ));
+            return Ok(e);
+        }
+        None => {}
+    }
+    Err(recv)
+}
+
 /// `method` on a sum value that only some of its cases have: name the
 /// case and show the `if let` that reaches it.
 pub(crate) fn sum_no_method(
@@ -461,29 +687,30 @@ pub(crate) fn sum_no_method(
     let HirTy::Sum(cases) = &recv.ty else {
         return None;
     };
-    let case = cases
-        .iter()
-        .find(|c| matches!(pick_method(ctx, c, method, None), Ok(Some(_))))?;
+    let has = |c: &&HirTy| matches!(pick_method(ctx, c, method, None), Ok(Some(_)));
+    let case = cases.iter().find(has)?;
+    let several = cases.iter().filter(has).count() > 1;
+    let lacks = cases.iter().find(|c| !has(c)).map(|c| ctx.ty_name(c));
     let (ty, case) = (ctx.ty_name(&recv.ty), ctx.ty_name(case));
     let place = place_text(ctx, recv).filter(|p| !p.starts_with('#'));
     let what = place
         .as_deref()
         .map_or_else(|| "this value".to_owned(), |p| format!("`{p}`"));
     let an = |t: &str| {
-        if t.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        if t.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
             "an"
         } else {
             "a"
         }
     };
+    let who = match lacks {
+        Some(l) if several => format!("`{l}` has no method `{method}`"),
+        _ => format!("only {} `{case}` has the method `{method}`", an(&case)),
+    };
     let e = ctx.error_expr(
         Code::NO_METHOD,
         span,
-        format!(
-            "{what} is {} `{ty}`, and only {} `{case}` has the method `{method}`",
-            an(&ty),
-            an(&case)
-        ),
+        format!("{what} is {} `{ty}`, and {who}", an(&ty)),
     );
     let src = place.as_deref().unwrap_or("value");
     let bind = match src.rsplit_once('.') {

@@ -397,7 +397,8 @@ impl Parser<'_> {
                 _ => return false,
             }
             if angle <= 0 {
-                return nest == 0;
+                // Below zero a `>>` was a shift.
+                return angle == 0 && nest == 0;
             }
         }
         false

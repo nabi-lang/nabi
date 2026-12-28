@@ -27,6 +27,7 @@
 mod bytes;
 mod diff;
 mod pm;
+mod program;
 mod rpc;
 mod tls;
 
@@ -1135,7 +1136,7 @@ fn diff_signature(src: &str) -> Option<String> {
     static N: AtomicUsize = AtomicUsize::new(0);
     let env = setup();
     let dir = crate::common::scratch(&format!("fuzz-diff-{}", N.fetch_add(1, Ordering::Relaxed)));
-    diff::compare(&env, &dir, src).err()
+    diff::compare(&env, &dir, src, &diff::levels(None)).err()
 }
 
 /// Random programs built at -O0 and at `NABI_FUZZ_OPTS`: the same
@@ -1149,22 +1150,25 @@ fn opt_differential() {
     let deadline = Instant::now() + budget();
     // Each worker runs nabic builds of about a gigabyte each.
     let workers = thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));
-    let (built, ran) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (agree, ran) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let rejected: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
     thread::scope(|s| {
         for w in 0..workers {
-            let (env, next, found, built, ran) = (&env, &next, &found, &built, &ran);
+            let (env, next, found, agree, ran) = (&env, &next, &found, &agree, &ran);
+            let rejected = &rejected;
             s.spawn(move || {
                 // One directory per worker: its standard library builds
                 // once per level.
                 let dir = crate::common::scratch(&format!("fuzz-diff-w{w}"));
                 while Instant::now() < deadline {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let src = diff::program(&mut input_rng(i));
+                    let src = program::program(&mut input_rng(i));
                     ran.fetch_add(1, Ordering::Relaxed);
-                    match diff::compare(env, &dir, &src) {
-                        Ok(()) => {
-                            built.fetch_add(1, Ordering::Relaxed);
+                    match diff::compare(env, &dir, &src, &diff::levels(Some(i))) {
+                        Ok(None) => {
+                            agree.fetch_add(1, Ordering::Relaxed);
                         }
+                        Ok(Some(error)) => rejected.lock().unwrap().push((i, error)),
                         Err(sig) => {
                             found.lock().unwrap().entry(sig).or_insert((i, src));
                         }
@@ -1176,11 +1180,22 @@ fn opt_differential() {
     println!(
         "diff: {} programs ({} agree) in {:.1}s at -O0 vs {:?} (seed {:#x}), {} signature(s)",
         ran.load(Ordering::Relaxed),
-        built.load(Ordering::Relaxed),
+        agree.load(Ordering::Relaxed),
         budget().as_secs_f64(),
-        diff::levels(),
+        diff::levels(None),
         seed(),
         found.lock().unwrap().len()
+    );
+    // The generator writes valid programs: a few constant panics the
+    // compiler sees are all it may refuse.
+    let rejected = rejected.into_inner().unwrap();
+    for (i, error) in rejected.iter().take(8) {
+        println!("rejected {i}: {error}");
+    }
+    assert!(
+        rejected.len() * 10 <= ran.load(Ordering::Relaxed),
+        "{} programs do not check",
+        rejected.len()
     );
     report("diff", found, &|src, sig| {
         diff_signature(src).as_deref() == Some(sig)
@@ -1220,8 +1235,8 @@ fn known_crashes() {
 #[test]
 fn generator_and_mutator_are_deterministic() {
     assert_eq!(
-        diff::program(&mut input_rng(3)),
-        diff::program(&mut input_rng(3))
+        program::program(&mut input_rng(3)),
+        program::program(&mut input_rng(3))
     );
     let seeds = vec![b"abcdef".to_vec()];
     assert_eq!(

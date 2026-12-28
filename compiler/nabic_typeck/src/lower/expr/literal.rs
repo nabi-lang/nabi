@@ -141,7 +141,8 @@ pub(crate) fn has_float_suffix(text: &str) -> bool {
 
 pub(crate) fn has_int_suffix(text: &str) -> bool {
     const SUFFIXES: &[&str] = &[
-        "isize", "usize", "i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8", "c_char",
+        "isize", "usize", "i128", "u128", "i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8",
+        "c_char",
     ];
     SUFFIXES.iter().any(|s| text.ends_with(s))
 }
@@ -255,6 +256,9 @@ pub(crate) fn literal_fits(ctx: &LowerCtx<'_>, v: LitVal, ty: &HirTy) -> bool {
         (LitVal::Float(f), HirTy::Prim(PrimTy::F64)) => f.is_finite(),
         (LitVal::Float(f), _) if crate::lower::half::half_of(ctx, ty).is_some() => {
             crate::lower::half::fits(ctx, ty, f)
+        }
+        (LitVal::Int(v), _) if crate::lower::wide::wide_of(ctx, ty).is_some() => {
+            crate::lower::wide::fits(ctx, ty, v)
         }
         (LitVal::Int(_), _) => {
             crate::lower::bignum::big_of(ctx, ty) == Some(crate::lower::bignum::Big::Int)
@@ -946,32 +950,6 @@ pub(crate) fn lower_literal(
     };
     match lit {
         AstLit::Int(text) => {
-            if let Some((digits, wide, narrow)) = ["i128", "u128"]
-                .into_iter()
-                .find_map(|w| Some((text.strip_suffix(w)?, w, crate::lower::wide_int_narrow(w)?)))
-            {
-                // Offer the 64-bit suffix only where the value fits it.
-                let max = if narrow == "u64" {
-                    u64::MAX.into()
-                } else {
-                    i128::from(i64::MAX)
-                };
-                let fits = parse_int_literal(digits)
-                    .is_some_and(|(v, _)| v <= max + i128::from(negate && narrow == "i64"));
-                let narrow = if fits {
-                    format!("`{digits}{narrow}`, or ")
-                } else {
-                    String::new()
-                };
-                return ctx.error_expr(
-                    Code::LITERAL_OUT_OF_RANGE,
-                    span,
-                    format!(
-                        "integer literal `{text}`: Nabi has no `{wide}`; write {narrow}`{digits}` \
-                         where an `int` is expected (any size)"
-                    ),
-                );
-            }
             let Some((value, suffix_ty)) = parse_int_literal(text) else {
                 return ctx.error_expr(
                     Code::LITERAL_OUT_OF_RANGE,

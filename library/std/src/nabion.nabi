@@ -751,7 +751,7 @@ fn out_of_range<T>(n: int) -> NabionError {
         }
     }
 }
-nabion_int!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+nabion_int!(i8, i16, i32, i64, isize, i128, u8, u16, u32, u64, usize, u128);
 
 impl ToNabion for Float {
     const fn to_nabion(self) -> Value { Value::Float(self) }
