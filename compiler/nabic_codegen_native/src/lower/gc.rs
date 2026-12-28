@@ -61,6 +61,18 @@ impl FnLower<'_, '_> {
     }
 
     pub(crate) fn call_rt(&mut self, name: &str, args: &[(V, K)], ret: Option<(Mem, K)>) {
+        // Not through a pointer: the call may take its register before the
+        // result is stored.
+        if let Some((dst @ Mem::Ind(..), k)) = ret {
+            let t = self.tmp_k(k);
+            self.call_rt(name, args, Some((t, k)));
+            self.push(Inst::Mov {
+                k,
+                dst,
+                src: V::M(t),
+            });
+            return;
+        }
         let sym = self.c.sym(name);
         let shapes: Vec<Shape> = args
             .iter()

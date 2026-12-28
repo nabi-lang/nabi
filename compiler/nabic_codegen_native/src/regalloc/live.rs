@@ -153,6 +153,12 @@ pub(crate) fn candidates(f: &Func, regs: &Regs, ops: &Ops) -> (Vec<Cand>, Vec<bo
                     }
                 }
                 for (p, m) in rets {
+                    // Its pointer would have to outlive the call, which no
+                    // range says: a lowering takes the result in a slot.
+                    debug_assert!(
+                        matches!(m, Mem::Frame(..)),
+                        "a call result stored through a pointer"
+                    );
                     odd(m, p.loc, true);
                 }
             }
