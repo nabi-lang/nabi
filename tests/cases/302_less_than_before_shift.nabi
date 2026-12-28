@@ -1,0 +1,17 @@
+// expect-exit: 0
+//
+// `<` before an operand in brackets with a `>>` or `>` in it is a
+// comparison, not the start of generic arguments.
+// expect-stdout:
+// true false true true false
+// false true true
+// 3 [[7]]
+fn two<T, U>(x: T, y: U) -> i64 { 3 }
+struct Pair<T> { a: T; b: List<T>; }
+
+fn main() {
+    let (x, y) = (1i64, 9i64);
+    println(x < (y >> (1i64)), x < (y) >> (4i64), x < ((y & 15i64) >> (1i64)), x < (y >> (1i64)) && (y > (x)), y < ([y][0] >> (x)));
+    println(y as i32 < (9i32) >> (1), x as i32 < (9i32) >> (1), x as i32 < 9 && 9 > (1));
+    println(two<List<List<i64>>, (i64, str)>([], (1, "a")), Pair<List<i64>> { a: [7], b: [[7]] }.b);
+}
