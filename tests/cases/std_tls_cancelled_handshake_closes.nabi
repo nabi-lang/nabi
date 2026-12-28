@@ -1,3 +1,4 @@
+// needs: net
 // expect-exit: 0
 //
 // A TLS handshake whose task is cancelled closes its socket: the peer
