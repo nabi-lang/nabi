@@ -763,7 +763,10 @@ pub(crate) fn convert_help(
     ann: Option<Span>,
     what: &str,
 ) {
-    let half = |t: &HirTy| crate::lower::half::half_of(ctx, t).is_some();
+    let half = |t: &HirTy| {
+        crate::lower::half::half_of(ctx, t).is_some()
+            || crate::lower::wide::wide_of(ctx, t).is_some()
+    };
     let prim_num = |t: &HirTy| matches!(t, HirTy::Prim(p) if p.is_int() || p.is_float());
     if (half(slot) || half(&v.ty))
         && (half(slot) || prim_num(slot))

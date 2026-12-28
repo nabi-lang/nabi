@@ -88,6 +88,12 @@ impl Neg for Int {
     }
 }
 
+/// `self^rhs`: exact, whatever its size.
+impl Pow<u32> for Int {
+    type Output = Int;
+    fn pow(self, rhs: u32) -> Int { self.pow(rhs) }
+}
+
 impl BitAnd for Int {
     type Output = Int;
     const fn bitand(self, rhs: Int) -> Int { self.bitwise(rhs, 0) }

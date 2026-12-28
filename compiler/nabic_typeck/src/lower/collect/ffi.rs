@@ -136,6 +136,15 @@ fn c_refusal(
         HirTy::Unit => refuse("C has no empty type: leave the parameter out"),
         HirTy::Struct(id) => {
             let def = env.defs.struct_at(*id);
+            if ["i128_type", "u128_type"]
+                .iter()
+                .any(|s| env.names.lang_item(s) == def.name)
+            {
+                return refuse(
+                    "`i128` / `u128` are not laid out as C's `__int128`: pass the two `u64` \
+                     words (`x.to_words()`), or a pointer to them",
+                );
+            }
             match def.repr.c_kind {
                 crate::CKind::F16 | crate::CKind::BF16 => return None,
                 crate::CKind::Simd if top || pos == CPos::Static => return None,

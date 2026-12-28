@@ -585,6 +585,10 @@ pub(crate) fn method_call_on(
                 span,
             );
         }
+        let recv_h = match sum_method(ctx, recv_h, method, args, span) {
+            Ok(e) => return e,
+            Err(r) => r,
+        };
         let since = ctx.env.sink.diagnostics.borrow().len();
         lower_args_only(ctx);
         if let Some(e) = generic_miss(ctx, &recv_h, method, span) {

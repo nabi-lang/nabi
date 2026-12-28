@@ -362,9 +362,6 @@ impl<'a> LowerCtx<'a> {
             return Some(h);
         }
         let name = segs.last()?;
-        if let (1, Some(h)) = (segs.len(), wide_int_help(name)) {
-            return Some(h);
-        }
         let module = self.current_module.as_str();
         let defs = &self.env.defs;
         let (structs, enums) = (defs.struct_table.borrow(), defs.enum_table.borrow());
@@ -395,13 +392,6 @@ impl<'a> LowerCtx<'a> {
                 return Some(h);
             }
             if let Some(h) = self.tier_help(segs, true) {
-                return Some(h);
-            }
-            if let Some(h) = segs
-                .first()
-                .filter(|_| segs.len() == 2)
-                .and_then(|t| wide_int_help(t))
-            {
                 return Some(h);
             }
             // `T::f` with `T` a type not imported.
@@ -645,6 +635,11 @@ impl<'a> LowerCtx<'a> {
                 if name == self.lang("bf16_type") {
                     return "bf16".to_owned();
                 }
+                for (slot, shown) in [("i128_type", "i128"), ("u128_type", "u128")] {
+                    if name == self.lang(slot) {
+                        return shown.to_owned();
+                    }
+                }
                 let full_base = name.split("__").next().unwrap_or(&name).to_owned();
                 // A library type by its name (`List<i32>`, not
                 // `core::collections::list::List<i32>`).
@@ -814,26 +809,8 @@ impl<'a> LowerCtx<'a> {
 /// Primitive type names, for "did you mean" hints.
 pub(crate) const PRIM_NAMES: &[&str] = &[
     "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool",
-    "char", "str", "int", "float", "f16", "bf16",
+    "char", "str", "int", "float", "f16", "bf16", "i128", "u128",
 ];
-
-/// The 64-bit type to suggest for a 128-bit integer name, which Nabi
-/// does not have.
-pub(crate) fn wide_int_narrow(name: &str) -> Option<&'static str> {
-    match name {
-        "i128" => Some("i64"),
-        "u128" => Some("u64"),
-        _ => None,
-    }
-}
-
-/// Help for a 128-bit integer type name.
-pub(crate) fn wide_int_help(name: &str) -> Option<String> {
-    let narrow = wide_int_narrow(name)?;
-    Some(format!(
-        "Nabi has no `{name}`; use `int` for integers of any size, or `{narrow}`"
-    ))
-}
 
 /// `::A` written for an item of this package: a leading `::` starts at
 /// the packages.

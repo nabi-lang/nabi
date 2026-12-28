@@ -38,6 +38,7 @@ mod suggest;
 mod traits;
 mod typedefs;
 mod typing;
+mod wide;
 
 pub(crate) use crate::lower::compat::*;
 pub(crate) use crate::lower::diag::*;

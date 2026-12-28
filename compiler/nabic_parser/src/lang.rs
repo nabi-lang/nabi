@@ -25,6 +25,8 @@ pub const KNOWN_SLOTS: &[&str] = &[
     "float_type",
     "f16_type",
     "bf16_type",
+    "i128_type",
+    "u128_type",
     "simd_type",
     "mask_type",
     "char_type",

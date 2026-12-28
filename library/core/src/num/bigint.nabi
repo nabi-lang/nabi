@@ -615,6 +615,15 @@ impl Int {
         Int { small: 0, neg: neg, big: m }
     }
 
+    /// The value of sign `neg` and the magnitude's two words.
+    pub(pkg) const fn from_words(neg: bool, hi: u64, lo: u64) -> Int { Int::from_parts(neg, IntMag::from_words(hi, lo)) }
+
+    /// The sign and the magnitude's low 128 bits, the high word first.
+    pub(pkg) const fn words(self) -> (bool, u64, u64) {
+        let (neg, m) = self.parts();
+        (neg, m.limb(3) << 32u64 | m.limb(2), m.low64())
+    }
+
     /// `self` vs `rhs`: -1, 0 or 1.
     pub(pkg) const fn cmp3(self, rhs: Int) -> i32 {
         if self.big is none && rhs.big is none {
