@@ -1,24 +1,36 @@
 // core::task::timer: timers and yielding: `sleep`, `yield_now`,
 // `timeout`, `interval`.
 
-use core::collections::raw::{GcBuf, buf_new};
-use core::future::{Context, Future, Poll};
+use core::collections::raw::{GcBuf, buf_new, buf_same};
+use core::future::{Context, Future, Poll, Waker};
 use core::task::handle::{cancel_by, task_result};
-use core::task::{BY_TIMEOUT, Task, add_timer, is_done, join_later, now_ns};
+use core::task::{BY_TIMEOUT, Task, TaskRef, add_timer, is_done, join_later, now_ns};
 use core::time::{Duration, Instant};
 
 /// Completes once `dur` has passed since its first poll.
 pub async fn sleep(dur: Duration) {
-    await Sleep { deadline: now_ns() + dur.as_ns() };
+    await Sleep { deadline: now_ns() + dur.as_ns(), armed: none };
 }
 
 /// Completes at `when`.
 pub async fn sleep_until(when: Instant) {
-    await Sleep { deadline: when.ns };
+    await Sleep { deadline: when.ns, armed: none };
 }
 
 struct Sleep {
     deadline: i64;
+    /// The task its timer wakes: one timer, however often it is polled.
+    armed: TaskRef | none;
+}
+
+/// Set the timer for `deadline`, unless `armed` says it is set for this
+/// task.
+fn arm(ref armed: TaskRef | none, deadline: i64, w: Waker) {
+    if let t: TaskRef = armed {
+        if buf_same(t.state, w.task.state) { return; }
+    }
+    add_timer(deadline, w);
+    armed = w.task;
 }
 
 impl Future for Sleep {
@@ -27,7 +39,7 @@ impl Future for Sleep {
         if now_ns() >= self.deadline {
             return Poll::Ready(());
         }
-        add_timer(self.deadline, ctx.waker);
+        arm(ref self.armed, self.deadline, ctx.waker);
         Poll::Pending
     }
 }
@@ -60,7 +72,7 @@ impl Future for YieldNow {
 /// not a spawned task, `task::within`.
 pub async fn timeout<T>(dur: Duration, task: Task<T>) throws (TimeoutError) -> T {
     try {
-        try await Timeout { task: task, deadline: now_ns() + dur.as_ns() }
+        try await Timeout { task: task, deadline: now_ns() + dur.as_ns(), armed: none }
     } finally {
         if !is_done(task.task) {
             cancel_by(task.task, BY_TIMEOUT);
@@ -71,6 +83,8 @@ pub async fn timeout<T>(dur: Duration, task: Task<T>) throws (TimeoutError) -> T
 struct Timeout<T> {
     task: Task<T>;
     deadline: i64;
+    /// As in `Sleep`.
+    armed: TaskRef | none;
 }
 
 impl<T> Timeout<T> {
@@ -84,7 +98,7 @@ impl<T> Timeout<T> {
             if now_ns() >= self.deadline {
                 throw TimeoutError;
             }
-            add_timer(self.deadline, ctx.waker);
+            arm(ref self.armed, self.deadline, ctx.waker);
             Poll::Pending
         }
     }
