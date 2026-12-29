@@ -402,10 +402,11 @@ impl Gen<'_> {
         ];
         let wide = *self.rng.pick(&[None, None, Some(Ty::I128), Some(Ty::U128)]);
         let v = format!("int::from({})", self.expr(Ty::I64));
-        let v = match self.rng.below(5) {
+        let v = match self.rng.below(6) {
             0 => format!("({v} * 18446744073709551616)"),
             1 => format!("({v} + {v})"),
             2 => self.open_sum(&v),
+            3 => self.int_range(&v),
             _ => v,
         };
         let mut cuts: Vec<i128> = (0..=self.rng.below(4))
@@ -458,6 +459,31 @@ impl Gen<'_> {
             .map(|p| format!("{p} => {}", self.expr(t)))
             .collect();
         format!("(match {v} {{ {} }})", arms.join(", "))
+    }
+
+    /// `v` and the items of an `int` range, small, past 64 bits or
+    /// across that edge.
+    fn int_range(&mut self, v: &str) -> String {
+        const EDGES: [i128; 4] = [0, i64::MIN as i128, i64::MAX as i128, 1 << 64];
+        let (a, i, n) = (self.fresh("a"), self.fresh("i"), self.fresh("n"));
+        let lo = *self.rng.pick(&EDGES) + i128::from(self.rng.range(-3, 3));
+        let len = self.rng.range(-1, 6);
+        let dots = *self.rng.pick(&["..", "..="]);
+        let to = format!("{n} + int::from({len} + ({} & 1i64))", self.leaf(Ty::I64));
+        let range = format!("{n}{dots}{to}");
+        let (range, stop) = match self.rng.below(5) {
+            0 => (format!("({range}).rev()"), String::new()),
+            1 => (
+                format!("({range}).step_by({})", self.rng.range(1, 3)),
+                String::new(),
+            ),
+            2 => (format!("{n}.."), format!("if {i} >= {to} {{ break; }} ")),
+            _ => (range, String::new()),
+        };
+        format!(
+            "{{ let {n}: int = {lo}; let {a} = {v}; \
+             for {i} in {range} {{ {stop}{a} = {a} * 3 + {i}; }} {a} }}"
+        )
     }
 
     /// `v` added up from literals whose uses make them `int`.

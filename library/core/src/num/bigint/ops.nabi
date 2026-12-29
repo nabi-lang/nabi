@@ -10,9 +10,17 @@ impl Add for Int {
         if self.big is none && rhs.big is none {
             if let s: i64 = self.small.checked_add(rhs.small) { return Int::from_i64(s); }
         }
+        self.sum_big(rhs, false)
+    }
+}
+
+impl Int {
+    /// `self + rhs`, or `self - rhs` for `minus`, past the small case: its
+    /// own function, so that case stays small enough to inline.
+    const fn sum_big(self, rhs: Int, minus: bool) -> Int {
         let (an, am) = self.parts();
         let (bn, bm) = rhs.parts();
-        add_signed(an, am, bn, bm)
+        add_signed(an, am, bn != minus, bm)
     }
 }
 
@@ -29,9 +37,7 @@ impl Sub for Int {
         if self.big is none && rhs.big is none {
             if let s: i64 = self.small.checked_sub(rhs.small) { return Int::from_i64(s); }
         }
-        let (an, am) = self.parts();
-        let (bn, bm) = rhs.parts();
-        add_signed(an, am, !bn, bm)
+        self.sum_big(rhs, true)
     }
 }
 
@@ -233,5 +239,29 @@ impl FromStr for Int {
     type Err = ParseError;
     fn from_str(s: str) throws (ParseError) -> Int {
         try Int::parse_radix(s, 10u32)
+    }
+}
+
+/// Never past an end: `int` has none. `forward_checked` is always a value.
+impl Step for Int {
+    #[inline]
+    const fn forward_checked(self, count: usize) -> Int | none {
+        if self.big is none && count <= 0x7FFF_FFFFusize {
+            if let s: i64 = self.small.checked_add(count as i64) { return Int::from_i64(s); }
+        }
+        self.sum_big(Int::from_u64(count as u64), false)
+    }
+    #[inline]
+    const fn backward_checked(self, count: usize) -> Int | none {
+        if self.big is none && count <= 0x7FFF_FFFFusize {
+            if let s: i64 = self.small.checked_sub(count as i64) { return Int::from_i64(s); }
+        }
+        self.sum_big(Int::from_u64(count as u64), true)
+    }
+    const fn steps_between(start: Int, end: Int) -> usize | none {
+        if end < start { return none; }
+        let n = (end - start).to_u64()?;
+        if n > usize::MAX as u64 { return none; }
+        n as usize
     }
 }

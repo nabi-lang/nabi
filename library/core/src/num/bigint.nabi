@@ -625,11 +625,18 @@ impl Int {
     }
 
     /// `self` vs `rhs`: -1, 0 or 1.
+    #[inline]
     pub(pkg) const fn cmp3(self, rhs: Int) -> i32 {
         if self.big is none && rhs.big is none {
             if self.small < rhs.small { return -1; }
             return if self.small > rhs.small { 1 } else { 0 };
         }
+        self.cmp_big(rhs)
+    }
+
+    /// `cmp3` when either is past `i64`: its own function, so the small
+    /// compare inlines.
+    const fn cmp_big(self, rhs: Int) -> i32 {
         let (an, am) = self.parts();
         let (bn, bm) = rhs.parts();
         if an != bn { return if an { -1 } else { 1 }; }

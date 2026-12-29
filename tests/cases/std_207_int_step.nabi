@@ -1,0 +1,107 @@
+// expect-exit: 0
+// expect-stdout:
+// 75
+// 3
+// 4
+// 5
+// 1 5
+// 2 4
+// 3 3
+// 1000000000000000000000
+// 1000000000000000000001
+// 9223372036854775806 9223372036854775807 9223372036854775808 9223372036854775809
+// 9223372036854775806 9223372036854775807 9223372036854775808 9223372036854775809
+// 9223372036854775809 9223372036854775808 9223372036854775807 9223372036854775806
+// -9223372036854775810 -9223372036854775809 -9223372036854775808 -9223372036854775807
+// -9223372036854775807 -9223372036854775808 -9223372036854775809 -9223372036854775810
+// -1000000000000000000000 -999999999999999999999 -999999999999999999998
+//  |
+// 0..5 5 true false 5
+// 10 15 10
+// 0 2 4 0 5 4 2 0
+// 5 1005 2005 9223372036854775806 9223372036854775807 9223372036854775808 9223372036854775809
+// 9223372036854775803 9223372036854775807 9223372036854775811
+// 0 5 2 4 3 none
+// 1000000000000000000010 1000000000000000000011 1000000000000000000012..
+// [1000000000000000000000, 1000000000000000000002, 1000000000000000000004, 1000000000000000000006, 1000000000000000000008]
+// 4 none 5 none none
+// none 0 8 true
+// 12 none
+// 5050
+
+// `int` steps: every range form iterates over it, in the small (`i64`)
+// case, past it and across its edge.
+
+fn sum<I: Iterator<Item = int>>(r: I) -> int {
+    let t: int = 0;
+    for x in r { t += x; }
+    t
+}
+
+const TRI: int = {
+    let t: int = 0;
+    for k in (0 as int)..=100 { t += k; }
+    t
+};
+
+fn list<I: Iterator<Item = int>>(r: I) -> str {
+    let out: List<str> = [];
+    for x in r { out.push(f"{x}"); }
+    out.join(" ")
+}
+
+fn main() {
+    let n: int = 5;
+    let big: int = 1_000_000_000_000_000_000_000;
+    let top: int = 9223372036854775807; // i64::MAX
+
+    // In a loop header; an unsuffixed bound or a whole range takes `int`
+    // from the other bound or from a later use.
+    let t: int = 0;
+    for k in 0..n { t += k; }
+    for k in 0..=n { t += k; }
+    for k in 0..10 { t += k; }
+    for k in n..0 { t += k * big; }
+    for k in (n + 1)..=n { t += k * big; }
+    for _ in 0..n { t += 1; }
+    println(t);
+    for k in (n - 2).. {
+        if k > n { break; }
+        println(k);
+    }
+    'outer: for a in 0..n {
+        for b in a..=n {
+            if a + b == 6 { println(a, b); continue 'outer; }
+        }
+    }
+
+    // Past `i64` and across its edge, both ways.
+    for k in big..(big + 2) { println(k); }
+    println(list((top - 1)..(top + 3)));
+    println(list((top - 1)..=(top + 2)));
+    println(list(((top - 1)..=(top + 2)).rev()));
+    println(list((-top - 3)..(-top + 1)));
+    println(list(((-top - 3)..(-top + 1)).rev()));
+    println(list((-big)..=(-big + 2)));
+    println(list((-big)..(-big)), "|");
+
+    // As values and through the adapters.
+    let r = 0..n;
+    println(r, r.len(), r.contains(3), r.contains(5), r.exact_len() ?? 99);
+    println(sum(r), sum(0..=n), sum((0..n).rev()));
+    println(list((0..n).step_by(2)), list((0..=n).step_by(5)), list((0..n).step_by(2).rev()));
+    println(list((n..).step_by(1000).take(3)), list(((top - 1)..).take(4)));
+    println(list(((top - 4)..(top + 5)).step_by(4)));
+    let q = 0..=n;
+    println(q.next(), q.next_back(), q.nth(1), q.next_back(), q.next(), q.next());
+    let f = big..;
+    println(f.nth(10), f.next(), f);
+    println((0..n).zip(big..).map(|(a, b)| a + b).collect::<List<int>>());
+    println((0..n).nth(4), (0..n).nth(5), (0..=n).nth(5), (0..=n).nth(6), (n..0).next());
+
+    // The count is a `usize`: `none` past it, the items still come.
+    let wide = 0..(big * big);
+    println(wide.exact_len(), wide.next(), wide.nth(7), wide.next_back() == big * big - 1);
+    println((big..(big + 12)).len(), ((-big)..=big).exact_len());
+    println(TRI);
+}
