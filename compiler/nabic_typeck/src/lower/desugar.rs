@@ -612,29 +612,40 @@ pub(crate) fn bind_irrefutable(
             }
         }
         (_, ty) => {
-            ctx.emit_error(
-                Code::PATTERN_TYPE,
-                format!(
-                    "this pattern can't destructure a value of type `{}` here - it must be \
-                     irrefutable: a name, `_`, `name @ pat`, or a tuple / struct of those",
-                    ctx.ty_name(&ty)
-                ),
-            );
-            // `let A(x) = e;`: a test, which `let .. else` makes (spec 3.16).
-            let whole = nabic_diagnostic::Span {
-                end: span.start,
-                ..pat.span
-            };
-            let p = ctx
-                .src(whole)
-                .filter(|_| whole.file == span.file && whole.start < span.start)
-                .map(|t| t.trim_end().trim_end_matches('=').trim_end());
-            if let (Some(p), Some(v)) = (p, ctx.src(span)) {
-                ctx.help_last(Some(format!(
-                    "to test it, say what happens otherwise: `let {p} = {v} else {{ .. }};`, or \
-                     `match`"
-                )));
-            }
+            refutable(ctx, &ty, pat.span, span);
         }
+    }
+}
+
+/// The error for the `let` pattern at `pat` that tests the value at
+/// `value`, of type `ty`.
+pub(crate) fn refutable(
+    ctx: &LowerCtx<'_>,
+    ty: &HirTy,
+    pat: nabic_diagnostic::Span,
+    value: nabic_diagnostic::Span,
+) {
+    ctx.emit_error(
+        Code::PATTERN_TYPE,
+        format!(
+            "this pattern can't destructure a value of type `{}` here - it must be \
+             irrefutable: a name, `_`, `name @ pat`, or a tuple / struct of those",
+            ctx.ty_name(ty)
+        ),
+    );
+    // `let A(x) = e;`: a test, which `let .. else` makes (spec 3.16).
+    let whole = nabic_diagnostic::Span {
+        end: value.start,
+        ..pat
+    };
+    let p = ctx
+        .src(whole)
+        .filter(|_| whole.file == value.file && whole.start < value.start)
+        .map(|t| t.trim_end().trim_end_matches('=').trim_end());
+    if let (Some(p), Some(v)) = (p, ctx.src(value)) {
+        ctx.help_last(Some(format!(
+            "to test it, say what happens otherwise: `let {p} = {v} else {{ .. }};`, or \
+             `match`"
+        )));
     }
 }

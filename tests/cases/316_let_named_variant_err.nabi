@@ -1,0 +1,18 @@
+// expect-error: this pattern can't destructure a value of type `E` here - it must be irrefutable
+// expect-error: to test it, say what happens otherwise: `let E::A { x, y: z } = u else { .. };`, or `match`
+// expect-error: unreachable match arm 2
+enum E {
+    A { x: i32; y: i32; },
+    B,
+}
+
+struct S {
+    x: i32;
+}
+
+fn main() {
+    let u = E::A { x: 1, y: 2 };
+    let E::A { x, y: z } = u;
+    let S { x } = S { x: 1 } else { return; };
+    println(x, z);
+}
