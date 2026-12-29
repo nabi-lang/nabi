@@ -1,0 +1,20 @@
+// needs: threads
+// expect-exit: 0
+// expect-stdout:
+// 400 jobs done
+
+// More blocking jobs at once than a 32-bit address space has room for
+// threads: the pool stops growing before that, and the rest queue.
+async fn main() {
+    let jobs: List<Task<usize>> = [];
+    for _ in 0..400 {
+        jobs.push(task::spawn_blocking(|| {
+            let held = List::filled(65536, 1u8);
+            std::thread::sleep(Duration::ms(200));
+            held.len() / 65536
+        }));
+    }
+    let done = 0usize;
+    for n in await task::join(jobs) { done += n; }
+    println(f"{done} jobs done");
+}
