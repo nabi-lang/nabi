@@ -587,7 +587,18 @@ fn is_const_fn(ctx: &LowerCtx<'_>, id: FunctionId) -> bool {
 }
 
 fn fold_call(ctx: &LowerCtx<'_>, h: &mut HirExpr, at: Span) {
-    match eval_in(ctx, h) {
+    if crate::lower::collect::hir_expr_has_unknown(h) {
+        return;
+    }
+    let mut bodies = CtxBodies::new(ctx);
+    let mut interp = Interp::new(&mut bodies);
+    let r = interp.eval(h);
+    // Something the handler calls works only at run time (a key's
+    // `hash` that is not a `const fn`): so does the literal.
+    if interp.needs_runtime() {
+        return;
+    }
+    match r {
         Ok(val) => {
             // A handler that threw: its carrier says so.
             if let (HirTy::Throws { .. }, Value::Tuple(fs)) = (&h.ty, &val)
