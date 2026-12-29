@@ -280,9 +280,118 @@ pub(crate) fn twin_help<'n>(
 /// Help for `Type::name(..)` (`display`), which type `full` lacks. Call
 /// right after the error.
 pub(crate) fn no_assoc_help(ctx: &LowerCtx<'_>, full: &str, name: &str, display: &str, span: Span) {
-    if !path_twin_help(ctx, full, name, display, span) {
-        ctx.help_last(crate::lower::reflect::inspect_help_key(ctx, full, name));
+    if path_twin_help(ctx, full, name, display, span) {
+        return;
     }
+    if let Some(help) = crate::lower::reflect::inspect_help_key(ctx, full, name) {
+        ctx.help_last(Some(help));
+        return;
+    }
+    near_assoc_help(ctx, &assoc_fns(ctx, full), name, display, span);
+}
+
+/// `Type::name`, not called, where the type is in scope and has no such
+/// constant or function: the error, naming the closest one it has.
+/// `None` when the path before `name` is no type.
+pub(crate) fn no_assoc_item(ctx: &LowerCtx<'_>, segs: &[&str], span: Span) -> Option<HirExpr> {
+    let (name, owner) = segs.split_last()?;
+    let bound = match owner {
+        ["Self"] => ctx.self_ty.clone(),
+        [one] => ctx.ty_subst.get(*one).cloned(),
+        [] => return None,
+        _ => None,
+    };
+    let full = match (&bound, owner) {
+        (Some(t), _) => crate::lower::expr::const_owner(ctx, t)?,
+        (None, [prim]) if crate::ty::prim_named(prim).is_some() => (*prim).to_owned(),
+        _ => ctx.canon_type(owner)?,
+    };
+    let e = ctx.unknown_name(
+        Code::UNRESOLVED_NAME,
+        span,
+        format!(
+            "no associated constant or function `{name}` on `{}`",
+            ctx.owner_name(&full)
+        ),
+        None,
+    );
+    let prefix = format!("{full}::");
+    let from = ctx.access_module();
+    let mut consts: Vec<String> = (ctx.env.consts.keys())
+        .filter_map(|k| {
+            let n = k.strip_prefix(&prefix).filter(|n| !n.contains("::"))?;
+            let vis = ctx.env.item_vis(k).unwrap_or(Visibility::Pub);
+            crate::lower::visible_from(&from, &module_of(&full), vis).then(|| n.to_owned())
+        })
+        .collect();
+    consts.sort();
+    let names = [&consts[..], &assoc_fns(ctx, &full)].concat();
+    let display = ctx.shown_path(segs);
+    let near = near_assoc_help(ctx, &names, name, &display, span);
+    if !near && !consts.is_empty() && consts.len() <= 8 {
+        let list: Vec<String> = consts.iter().map(|c| format!("`{c}`")).collect();
+        ctx.help_last(Some(format!("available constants: {}", list.join(", "))));
+    }
+    Some(e)
+}
+
+/// The functions a user writes after `Type::`, methods included.
+fn assoc_fns(ctx: &LowerCtx<'_>, full: &str) -> Vec<String> {
+    let ty = ctx
+        .lookup_struct(full)
+        .map(HirTy::Struct)
+        .or_else(|| ctx.lookup_enum(full).map(HirTy::Enum))
+        .or_else(|| crate::ty::prim_named(full).map(HirTy::Prim));
+    let target = ty.as_ref().and_then(resolve::method_target_for);
+    let user = |info: Option<&MethodInfo>, attrs: &[nabic_ast::Attribute]| {
+        info.is_none_or(|i| ctx.is_visible(&i.module, i.vis)) && !nabic_ast::doc_hidden(attrs)
+    };
+    let attrs = |id: FunctionId| {
+        ctx.env.decl(id).map_or_default(|d| match d {
+            MethodOrFn::Fn(d) => d.attrs.clone(),
+            MethodOrFn::Method { fn_def, .. } => fn_def.attrs.clone(),
+        })
+    };
+    let concrete = (ctx.env.all_methods().iter())
+        .filter(|((t, _), _)| Some(t) == target.as_ref())
+        .filter(|(_, ids)| {
+            ids.iter()
+                .any(|id| user(ctx.env.method_info(*id), &attrs(*id)))
+        })
+        .map(|((_, n), _)| n.clone());
+    let generic = (ctx.env.all_generic_methods().iter())
+        .filter(|((b, _), _)| b == full)
+        .filter(|(_, gms)| gms.iter().any(|g| user(Some(&g.info), &g.def.attrs)))
+        .map(|((_, n), _)| n.clone());
+    let mut out: Vec<String> = concrete.chain(generic).collect();
+    out.retain(|n| !n.is_empty() && !n.starts_with("__") && !n.contains(['#', '/']));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// "did you mean `Type::x`?" for the one of `names` closest to `name`,
+/// with its fix, on the diagnostic just emitted.
+fn near_assoc_help(
+    ctx: &LowerCtx<'_>,
+    names: &[String],
+    name: &str,
+    display: &str,
+    span: Span,
+) -> bool {
+    let Some(near) = nabic_diagnostic::suggest(name, names.iter().map(String::as_str)) else {
+        return false;
+    };
+    let owner = display.rsplit_once("::").map_or("", |(o, _)| o);
+    ctx.help_last(Some(format!("did you mean `{owner}::{near}`?")));
+    let at = ctx
+        .src(span)
+        .and_then(|t| t.find(&format!("::{name}")))
+        .and_then(|i| ctx.sub_span(span, i + 2, i + 2 + name.len()));
+    if let Some(at) = at {
+        ctx.sure_fix_last(at, near, format!("use `{near}`"));
+    }
+    true
 }
 
 /// `twin_help` for `Type::name(..)`: the help and a fix naming the plain

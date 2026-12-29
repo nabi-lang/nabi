@@ -49,7 +49,10 @@ pub(crate) fn method_path_value(
         Err(e) => return Some(e),
     };
     let display = match callee {
-        ExprKind::Path(path) => self_path_segs(ctx, path).join("::"),
+        ExprKind::Path(path) => {
+            let segs = self_path_segs(ctx, path);
+            ctx.shown_path(&segs.iter().map(String::as_str).collect::<Vec<_>>())
+        }
         ExprKind::QPath(q) => format!("<..>::{}", q.item),
         _ => String::new(),
     };

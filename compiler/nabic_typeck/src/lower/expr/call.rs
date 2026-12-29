@@ -1059,7 +1059,7 @@ pub(crate) fn lower_path_call(
     let self_segs = self_path_segs(ctx, p);
     let segs: Vec<&str> = self_segs.iter().map(String::as_str).collect();
     let hook = segs.first().is_some_and(|s| lang_slot(s).is_some());
-    let display = segs[usize::from(hook)..].join("::");
+    let display = ctx.shown_path(&segs[usize::from(hook)..]);
 
     let errors = ctx.env.sink.diagnostics.borrow().len();
     let concrete = ctx.resolve_fn_name(&segs);
@@ -1421,7 +1421,7 @@ pub(crate) fn lower_path_call(
                     span,
                     format!(
                         "no associated function `{method}` on `{}`",
-                        ctx.env.names.visible_path(&full)
+                        ctx.owner_name(&full)
                     ),
                 );
                 crate::lower::suggest::no_assoc_help(ctx, &full, &method, &display, span);
