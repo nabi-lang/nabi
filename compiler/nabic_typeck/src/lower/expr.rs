@@ -133,9 +133,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
     let span = expr.span;
     match &expr.kind {
         ExprKind::Literal(AstLit::ByteStr(body)) => lower_byte_str(ctx, body, span),
-        ExprKind::Literal(lit) => crate::lower::half::literal(ctx, lit, false, span)
-            .or_else(|| crate::lower::wide::literal(ctx, lit, false, span))
-            .or_else(|| crate::lower::bignum::literal(ctx, lit, false, span))
+        ExprKind::Literal(lit) => crate::lower::infer::library_literal(ctx, lit, false, span)
             .unwrap_or_else(|| lower_literal(ctx, lit, false, span)),
         ExprKind::Path(p) => lower_path(ctx, p, span),
         ExprKind::QPath(q) => lower_qpath_value(ctx, expr, q, span),

@@ -790,6 +790,7 @@ codec_struct!(ClosureSink {
     lit_open,
     implicit_depth,
     lit_vars,
+    lit_types,
     open_insts,
     bodies,
     assumed,

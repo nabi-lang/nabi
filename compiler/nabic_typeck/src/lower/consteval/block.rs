@@ -24,7 +24,7 @@ pub(crate) fn const_block(ctx: &mut LowerCtx<'_>, b: &nabic_ast::Block, span: Sp
         return poison(span);
     }
     let expected = ctx.current_expected().cloned().unwrap_or(HirTy::Unknown);
-    let v = crate::lower::infer::scoped(ctx, |c| lower_expected(c, &e, expected));
+    let v = crate::lower::infer::scoped(ctx, |c| lower_expected(c, &e, expected.clone()));
     instance_value(ctx, "const block", v, true)
 }
 

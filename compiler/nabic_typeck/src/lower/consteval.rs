@@ -497,7 +497,7 @@ pub(crate) fn guard(
     ctx: &mut LowerCtx<'_>,
     name: &str,
     span: Span,
-    lower: impl FnOnce(&mut LowerCtx<'_>) -> HirExpr,
+    lower: impl FnMut(&mut LowerCtx<'_>) -> HirExpr,
 ) -> Option<HirExpr> {
     let stack = &ctx.env.sink.const_stack;
     if stack.borrow().iter().any(|n| n == name) {

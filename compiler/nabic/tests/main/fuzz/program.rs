@@ -406,9 +406,10 @@ impl Gen<'_> {
             100_000_000_000_000_000_000,
         ];
         let v = format!("int::from({})", self.expr(Ty::I64));
-        let v = match self.rng.below(4) {
+        let v = match self.rng.below(5) {
             0 => format!("({v} * 18446744073709551616)"),
             1 => format!("({v} + {v})"),
+            2 => self.open_sum(&v),
             _ => v,
         };
         let mut cuts: Vec<i128> = (0..=self.rng.below(4))
@@ -445,6 +446,17 @@ impl Gen<'_> {
             .map(|p| format!("{p} => {}", self.expr(t)))
             .collect();
         format!("(match {v} {{ {} }})", arms.join(", "))
+    }
+
+    /// `v` added up from literals whose uses make them `int`.
+    fn open_sum(&mut self, v: &str) -> String {
+        let (a, i) = (self.fresh("a"), self.fresh("i"));
+        let (from, by) = (self.rng.range(-3, 3), self.rng.range(1, 3));
+        let (x, n) = (self.leaf(Ty::I64), self.rng.range(0, 5));
+        format!(
+            "{{ let {a} = {from}; let {i} = 0; while {i} < int::from({n}i64) \
+             {{ {a} += int::from({x}); {i} += {by}; }} {a} * 3 - {v} }}"
+        )
     }
 
     fn float(&mut self, t: Ty) -> String {

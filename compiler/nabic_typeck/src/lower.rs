@@ -194,6 +194,7 @@ impl ClosureSink {
             lit_open: std::cell::Cell::default(),
             implicit_depth: std::cell::Cell::default(),
             lit_vars: std::cell::RefCell::default(),
+            lit_types: std::cell::RefCell::default(),
             open_insts: std::cell::RefCell::default(),
             bodies: std::cell::RefCell::default(),
             assumed: std::cell::RefCell::default(),
@@ -508,6 +509,9 @@ pub struct ClosureSink {
     /// (`mono::open_body`): not again inside it.
     pub implicit_depth: std::cell::Cell<u32>,
     lit_vars: std::cell::RefCell<Vec<(Span, u32)>>,
+    /// The literals of the body being lowered again that are numbers of
+    /// the library (`infer::settle`).
+    lit_types: std::cell::RefCell<infer::LitTypes>,
     /// Instances asked for over open literal types, made once solved.
     pub open_insts: std::cell::RefCell<Vec<mono::OpenInst>>,
     /// The declarations whose bodies are being lowered, innermost last.

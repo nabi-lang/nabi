@@ -107,8 +107,38 @@ pub fn lower_fn_with(
     module: String,
     subst: &HashMap<String, HirTy>,
     ret: Option<HirTy>,
-    ret_tys: Option<&mut Vec<HirTy>>,
+    mut ret_tys: Option<&mut Vec<HirTy>>,
 ) -> HirFunction {
+    let mut outside = LowerCtx::new(env, subst, None, fn_def.span);
+    crate::lower::infer::settle(&mut outside, |_| {
+        lower_fn_once(
+            env,
+            fn_def,
+            id,
+            name.clone(),
+            self_ty.clone(),
+            module.clone(),
+            subst,
+            ret.clone(),
+            ret_tys.as_deref_mut(),
+        )
+    })
+}
+
+/// One lowering of a body, and the literal types to lower it again with
+/// (`infer::settle`).
+#[allow(clippy::too_many_arguments)]
+fn lower_fn_once(
+    env: &Env<'_>,
+    fn_def: &FnDef,
+    id: FunctionId,
+    name: String,
+    self_ty: Option<HirTy>,
+    module: String,
+    subst: &HashMap<String, HirTy>,
+    ret: Option<HirTy>,
+    ret_tys: Option<&mut Vec<HirTy>>,
+) -> (HirFunction, Option<crate::lower::infer::LitTypes>) {
     // A `rethrows` instance with a non-throwing argument doesn't vote on
     // warnings (its `try`s cover nothing by construction).
     let nothrow = HirTy::NoThrow;
@@ -192,7 +222,7 @@ pub fn lower_fn_with(
             if has_unknown(&ty) {
                 continue;
             }
-            let v = crate::lower::infer::scoped(&mut cx, |cx| lower_expected(cx, d, ty));
+            let v = crate::lower::infer::scoped(&mut cx, |cx| lower_expected(cx, d, ty.clone()));
             crate::lower::consteval::constant(
                 &mut cx,
                 &format!("the default of parameter `{}`", p.name),
@@ -311,10 +341,8 @@ pub fn lower_fn_with(
             bind_open_literals(&ctx, t, &w);
         }
     }
-    if let Some(s) = scope {
-        crate::lower::infer::close_scope(&ctx, s, &mut f, ret_tys);
-    }
-    f
+    let again = scope.and_then(|s| crate::lower::infer::close_scope(&ctx, s, &mut f, ret_tys));
+    (f, again)
 }
 
 /// `W` of a `-> some Tr<Item = W>` bound, when it is a number type.

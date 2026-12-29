@@ -636,7 +636,7 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     // `x: i32` on `#lit | none` (`xs.get(0)` of `[1, 2]`): the
                     // literal takes the pattern's type (spec 1.6.3).
                     if matches!(one, HirTy::Var(_))
-                        && matches!(&target_ty, HirTy::Prim(p) if p.is_int() || p.is_float())
+                        && crate::lower::infer::number_kind(ctx, &target_ty).is_some()
                     {
                         crate::lower::infer::unify(ctx, one, &target_ty);
                     } else {

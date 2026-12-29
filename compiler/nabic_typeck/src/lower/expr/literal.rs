@@ -935,10 +935,28 @@ pub(crate) fn ambiguous_int(
     );
 }
 
+const fn int_slot(p: PrimTy) -> bool {
+    p.is_int() && !matches!(p, PrimTy::CChar | PrimTy::Char)
+}
+
+/// Is `lit` a number nothing types yet: no suffix, and no primitive it can
+/// be expected?
+fn opens(ctx: &LowerCtx<'_>, lit: &AstLit) -> bool {
+    match lit {
+        AstLit::Int(t) => {
+            !has_int_suffix(t)
+                && expected_prim(ctx, int_slot).is_none()
+                && expected_prim(ctx, PrimTy::is_float).is_none()
+        }
+        AstLit::Float(t) => !has_float_suffix(t) && expected_prim(ctx, PrimTy::is_float).is_none(),
+        _ => false,
+    }
+}
+
 /// A literal (`negate`: under a unary minus). Unsuffixed numbers take the
-/// expected type (else `i32` / `f64`); integers are range-checked.
+/// expected type (else `i64` / `f64`); integers are range-checked.
 pub(crate) fn lower_literal(
-    ctx: &LowerCtx<'_>,
+    ctx: &mut LowerCtx<'_>,
     lit: &AstLit,
     negate: bool,
     span: nabic_diagnostic::Span,
@@ -948,20 +966,37 @@ pub(crate) fn lower_literal(
         ty,
         span,
     };
+    let open = opens(ctx, lit);
+    if open && let Some(e) = crate::lower::infer::settled_literal(ctx, lit, negate, span) {
+        return e;
+    }
+    // Past the default type's range: reported, unless a later use gives the
+    // literal a type that holds it.
+    let past = |ctx: &LowerCtx<'_>, prim: PrimTy, msg: String| {
+        let e = ctx.error_expr(Code::LITERAL_OUT_OF_RANGE, span, msg);
+        if !open {
+            return e;
+        }
+        let value = match prim {
+            PrimTy::F64 => ConstVal::Float { bits: 0, ty: prim },
+            _ => ConstVal::Int { value: 0, ty: prim },
+        };
+        konst(
+            value,
+            crate::lower::infer::literal_ty(ctx, span, prim, open, negate),
+        )
+    };
     match lit {
         AstLit::Int(text) => {
             let Some((value, suffix_ty)) = parse_int_literal(text) else {
-                return ctx.error_expr(
-                    Code::LITERAL_OUT_OF_RANGE,
-                    span,
-                    format!("integer literal `{text}` is too large (an `int` holds any size)"),
-                );
+                let msg =
+                    format!("integer literal `{text}` is too large (an `int` holds any size)");
+                return past(ctx, DEFAULT_INT, msg);
             };
             let value = if negate { -value } else { value };
             // An unsuffixed integer in a float slot is that float if exact
             // (`let x: f64 = 1`); an integer member of an expected sum wins
             // (`i32 | f64`). `char` takes no integer literal.
-            let int_slot = |p: PrimTy| p.is_int() && !matches!(p, PrimTy::CChar | PrimTy::Char);
             if let Some(fty) = (!has_int_suffix(text) && expected_prim(ctx, int_slot).is_none())
                 .then(|| expected_prim(ctx, PrimTy::is_float))
                 .flatten()
@@ -1008,15 +1043,11 @@ pub(crate) fn lower_literal(
                 } else {
                     text.clone()
                 };
-                let e = ctx.error_expr(
-                    Code::LITERAL_OUT_OF_RANGE,
-                    span,
-                    format!("integer literal `{shown}` out of range for `{}`", ty.name()),
-                );
+                let msg = format!("integer literal `{shown}` out of range for `{}`", ty.name());
+                let e = past(ctx, ty, msg);
                 ctx.help_last(int_range_help(if negate { -value } else { value }, ty));
                 return e;
             }
-            let open = !has_int_suffix(text) && expected_prim(ctx, int_slot).is_none();
             if open {
                 ctx.env.sink.default_lits.borrow_mut().insert(span);
             }
@@ -1044,11 +1075,8 @@ pub(crate) fn lower_literal(
             // Once from the decimal, not through `f64`.
             let narrow = cleaned.parse::<f32>().unwrap_or(f32::INFINITY);
             if v.is_infinite() || (ty == PrimTy::F32 && narrow.is_infinite()) {
-                return ctx.error_expr(
-                    Code::LITERAL_OUT_OF_RANGE,
-                    span,
-                    format!("float literal out of range for `{}`", ty.name()),
-                );
+                let msg = format!("float literal out of range for `{}`", ty.name());
+                return past(ctx, ty, msg);
             }
             let v = if negate { -v } else { v };
             let bits = if ty == PrimTy::F32 {
@@ -1056,7 +1084,6 @@ pub(crate) fn lower_literal(
             } else {
                 v.to_bits()
             };
-            let open = !suffixed && expected_prim(ctx, PrimTy::is_float).is_none();
             if open {
                 ctx.env.sink.default_lits.borrow_mut().insert(span);
             }
