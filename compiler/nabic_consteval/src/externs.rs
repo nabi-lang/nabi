@@ -17,9 +17,10 @@ pub(crate) fn plain_size(ty: &HirTy) -> Option<u32> {
 }
 
 /// Runtime functions evaluable at compile time: the pure ones core uses,
-/// sharing the runtime's own code where nontrivial (`#[path]`), so a
-/// constant equals the run-time result. Not libm's inexact ones
-/// (the target's may round differently) nor the `int` kernels.
+/// sharing the runtime's own code where nontrivial (`nabir_abi`), so a
+/// constant equals the run-time result. The `int` kernels are
+/// `nat::EVALUABLE`. Not libm's inexact ones (the target's may round
+/// differently).
 pub(crate) const EVALUABLE: &[&str] = &[
     "nabi_gc_pinned",
     "nabi_hash_keys",
@@ -125,7 +126,7 @@ pub(crate) const EVALUABLE: &[&str] = &[
 /// Whether extern `name` runs at compile time (`run_extern`, or a
 /// panic, which fails the evaluation).
 pub fn evaluable_extern(name: &str) -> bool {
-    panics(name) || EVALUABLE.contains(&name)
+    panics(name) || EVALUABLE.contains(&name) || nat::EVALUABLE.contains(&name)
 }
 
 /// A runtime function that panics: a failed `try!` is one.
@@ -305,6 +306,7 @@ pub(crate) fn run_extern(name: &str, args: &[Value]) -> Result<Value, Ext> {
         Ok(Value::Float(op(float_of(x)?, float_of(y)?), PrimTy::F64))
     };
     Ok(match (name, args) {
+        (kernel, args) if kernel.starts_with("nabi_nat_") => nat::run(kernel, args)?,
         ("nabi_str_len", [s]) => usize_value(str_of(s)?.len()),
         ("nabi_str_char_count" | "nabi_str_char_count_parked", [s]) => {
             usize_value(str_of(s)?.chars().count())

@@ -37,7 +37,7 @@ impl Sub for Int {
 
 impl Mul for Int {
     type Output = Int;
-    fn mul(self, rhs: Int) -> Int {
+    const fn mul(self, rhs: Int) -> Int {
         if self.big is none && rhs.big is none {
             if let s: i64 = self.small.checked_mul(rhs.small) { return Int::from_i64(s); }
         }
@@ -51,7 +51,7 @@ impl Mul for Int {
 impl Div for Int {
     type Output = Int;
     #[track_caller]
-    fn div(self, rhs: Int) -> Int {
+    const fn div(self, rhs: Int) -> Int {
         let (q, _) = self.div_rem(rhs);
         q
     }
@@ -61,7 +61,7 @@ impl Div for Int {
 impl Rem for Int {
     type Output = Int;
     #[track_caller]
-    fn rem(self, rhs: Int) -> Int {
+    const fn rem(self, rhs: Int) -> Int {
         let (_, r) = self.div_rem(rhs);
         r
     }
@@ -71,7 +71,7 @@ impl Rem for Int {
 impl Modulo for Int {
     type Output = Int;
     #[track_caller]
-    fn modulo(self, rhs: Int) -> Int {
+    const fn modulo(self, rhs: Int) -> Int {
         let r = self % rhs;
         if !r.is_zero() && r.is_negative() != rhs.is_negative() { r + rhs } else { r }
     }
@@ -91,7 +91,7 @@ impl Neg for Int {
 /// `self^rhs`: exact, whatever its size.
 impl Pow<u32> for Int {
     type Output = Int;
-    fn pow(self, rhs: u32) -> Int { self.pow(rhs) }
+    const fn pow(self, rhs: u32) -> Int { self.pow(rhs) }
 }
 
 impl BitAnd for Int {
@@ -231,7 +231,7 @@ impl Debug for Int {
 
 impl FromStr for Int {
     type Err = ParseError;
-    fn from_str(s: str) throws (ParseError) -> Int {
+    const fn from_str(s: str) throws (ParseError) -> Int {
         try Int::parse_radix(s, 10u32)
     }
 }

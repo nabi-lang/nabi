@@ -144,7 +144,7 @@ impl BitXorAssign for bool {
 // int: a new value each time
 
 impl PowAssign<u32> for Int {
-    fn pow_assign(ref self, rhs: u32) { self = self.pow(rhs); }
+    const fn pow_assign(ref self, rhs: u32) { self = self.pow(rhs); }
 }
 
 impl AddAssign for Int {
@@ -156,19 +156,19 @@ impl SubAssign for Int {
 }
 
 impl MulAssign for Int {
-    fn mul_assign(ref self, rhs: Int) { self = self * rhs; }
+    const fn mul_assign(ref self, rhs: Int) { self = self * rhs; }
 }
 
 impl DivAssign for Int {
-    fn div_assign(ref self, rhs: Int) { self = self / rhs; }
+    const fn div_assign(ref self, rhs: Int) { self = self / rhs; }
 }
 
 impl RemAssign for Int {
-    fn rem_assign(ref self, rhs: Int) { self = self % rhs; }
+    const fn rem_assign(ref self, rhs: Int) { self = self % rhs; }
 }
 
 impl ModuloAssign for Int {
-    fn modulo_assign(ref self, rhs: Int) { self = self %% rhs; }
+    const fn modulo_assign(ref self, rhs: Int) { self = self %% rhs; }
 }
 
 impl BitAndAssign for Int {

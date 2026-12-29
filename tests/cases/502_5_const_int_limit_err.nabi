@@ -1,0 +1,18 @@
+// A huge `int` shift, power or product stops at the evaluator's step
+// limit before it takes the memory.
+// expect-error: const `SHIFT` cannot be evaluated at compile time: evaluation exceeds the step limit
+// expect-error: const `POWER` cannot be evaluated at compile time: evaluation exceeds the step limit
+// expect-error: const `SQUARES` cannot be evaluated at compile time: evaluation exceeds the step limit
+// expect-error: const `ZERO` cannot be evaluated at compile time: panicked: attempt to divide an int by zero
+const SHIFT: int = int::from(1i64) << 4_294_967_295;
+const POWER: int = 3 ** 4_294_967_295;
+const SQUARES: int = squares();
+const ZERO: int = (1 << 80) / 0;
+
+const fn squares() -> int {
+    let x: int = 10;
+    loop { x = x * x; }
+    x
+}
+
+fn main() { println(SHIFT + POWER + SQUARES + ZERO); }
