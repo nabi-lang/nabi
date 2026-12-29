@@ -8,6 +8,10 @@ use nabic_diagnostic::{Code, NabiDiagnostic};
 use nabic_lexer::{Token, TokenKind};
 use std::collections::BTreeSet;
 
+/// The keys whose values are names nobody would give a flag of their own
+/// (unlike `big`, `gnu` or `sim`).
+const NAMES: [&str; 3] = ["target_arch", "target_family", "target_os"];
+
 /// The flags nabic sets itself.
 const FLAGS: [&str; 2] = ["debug_assertions", "test"];
 /// The key whose values are the package's.
@@ -135,7 +139,9 @@ fn problem(env: &CfgEnv, name: &str, value: Option<&str>) -> Option<(String, Str
         return None;
     }
     if value.is_none()
-        && let Some((k, v)) = known.pairs.iter().find(|(_, v)| v == name)
+        && let Some((k, v)) = known.pairs.iter().find(|(k, v)| {
+            v == name && NAMES.contains(&k.as_str()) && !["none", "unknown"].contains(&name)
+        })
     {
         return Some((
             format!("this build does not set the cfg flag `{name}`, a value of the key `{k}`"),
