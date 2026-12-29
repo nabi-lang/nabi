@@ -21,9 +21,11 @@
 )]
 
 mod apply;
+mod hygiene;
 mod template;
 
 pub(crate) use crate::parser::meta::apply::*;
+pub(crate) use crate::parser::meta::hygiene::*;
 pub(crate) use crate::parser::meta::template::*;
 
 use crate::parser::Parser;
@@ -542,27 +544,6 @@ fn enclosing_close(toks: &[Token], at: usize, braces: bool) -> usize {
         }
     }
     toks.len()
-}
-
-/// Index of the token closing the first `{..}` at or after `from` outside
-/// any other group (a `for` loop's body after its `in`).
-fn block_after(toks: &[Token], from: usize) -> Option<usize> {
-    let mut depth = 0u32;
-    for (k, t) in toks.iter().enumerate().skip(from) {
-        match t.kind {
-            TokenKind::LBrace if depth == 0 => return close_of(toks, k),
-            TokenKind::LParen
-            | TokenKind::LBracket
-            | TokenKind::LBrace
-            | TokenKind::HashLBracket
-            | TokenKind::HashBangLBracket => depth += 1,
-            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                depth = depth.checked_sub(1)?;
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// First token at or after `from` written at `span`.

@@ -4,9 +4,10 @@
 //! `meta.rs`, but matched against caller input, not a type's shape.
 
 use crate::MetaDef;
-use nabic_core::HashSet;
+use crate::parser::meta::{Locals, fresh};
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
 use nabic_lexer::{DocLine, Origin, Token, TokenKind};
+use std::ops::Range;
 use std::sync::Arc;
 
 const fn tok(kind: TokenKind, span: Span) -> Token {
@@ -486,57 +487,16 @@ fn transcribe(
     at: Span,
     origin: &Arc<Origin>,
 ) -> (Vec<Token>, Vec<NabiDiagnostic>) {
-    let bound = template_binders(template, binds);
     let mut out = Vec::new();
     let mut errs = Vec::new();
-    let site = Site { at, origin };
-    emit(template, binds, &bound, None, &site, &mut out, &mut errs);
+    let site = Site {
+        at,
+        origin,
+        locals: Locals::scan(template),
+    };
+    let all = 0..template.len();
+    emit(template, all, binds, None, &site, &mut out, &mut errs);
     (out, errs)
-}
-
-/// Names the template binds itself (let / for / closure), to make hygienic.
-fn template_binders(template: &[Token], binds: &Bindings) -> HashSet<String> {
-    let mut names = HashSet::default();
-    for k in 0..template.len() {
-        let prev_at = k > 0 && template[k - 1].kind == TokenKind::At;
-        if prev_at {
-            continue;
-        }
-        // `impl Tr for Ty`: a `for` in an impl header names a type.
-        let binds_here = matches!(template[k].kind, TokenKind::Let)
-            || template[k].kind == TokenKind::For && !in_impl_header(template, k)
-            || matches!(&template[k].kind, TokenKind::Ident(n) if n == "let");
-        if binds_here {
-            let mut j = k + 1;
-            if matches!(&template.get(j).map(|t| &t.kind), Some(TokenKind::Ident(m)) if m == "mut")
-            {
-                j += 1;
-            }
-            if let Some(TokenKind::Ident(n)) = template.get(j).map(|t| &t.kind)
-                && !binds.contains_key(n)
-                && n != "mut"
-                && n != "_"
-            {
-                names.insert(n.clone());
-            }
-        }
-    }
-    names
-}
-
-/// Whether `template[k]` sits in an `impl` header: `impl` comes before
-/// it with no `{`, `}` or `;` between.
-fn in_impl_header(template: &[Token], k: usize) -> bool {
-    template[..k]
-        .iter()
-        .rev()
-        .take_while(|t| {
-            !matches!(
-                t.kind,
-                TokenKind::LBrace | TokenKind::RBrace | TokenKind::Semi
-            )
-        })
-        .any(|t| t.kind == TokenKind::Impl)
 }
 
 fn hygienic(name: &str) -> String {
@@ -567,10 +527,11 @@ fn interp(s: &str, binds: &Bindings, rep: Option<&Bindings>) -> String {
 }
 
 /// Where a transcription lands: the call, and the definition its
-/// template tokens come from.
+/// template tokens come from, with the names that template binds.
 struct Site<'a> {
     at: Span,
     origin: &'a Arc<Origin>,
+    locals: Locals,
 }
 
 impl Site<'_> {
@@ -589,13 +550,13 @@ impl Site<'_> {
     }
 }
 
-/// Emit `template`, substituting metavariables and `@for` / `@concat`,
-/// renaming template-bound locals. `rep`: the current `@for` element's
-/// bindings.
+/// Emit `template[range]`, substituting metavariables and `@for` /
+/// `@concat`, renaming template-bound locals. `rep`: the current `@for`
+/// element's bindings.
 fn emit(
     template: &[Token],
+    range: Range<usize>,
     binds: &Bindings,
-    bound: &HashSet<String>,
     rep: Option<&Bindings>,
     site: &Site<'_>,
     out: &mut Vec<Token>,
@@ -613,13 +574,13 @@ fn emit(
             _ => None,
         }
     };
-    let mut k = 0;
-    while k < template.len() {
+    let mut k = range.start;
+    while k < range.end {
         let t = &template[k];
         if t.kind == TokenKind::At {
             // `for` is a keyword token, not an identifier.
             if template.get(k + 1).map(|t| &t.kind) == Some(&TokenKind::For) {
-                k = emit_for(template, k, binds, rep, bound, site, out, errs);
+                k = emit_for(template, k, binds, rep, site, out, errs);
                 continue;
             }
             if let Some(TokenKind::Ident(head)) = template.get(k + 1).map(|t| &t.kind) {
@@ -669,9 +630,6 @@ fn emit(
         }
         // A plain token: rename a template-bound local, else emit as is.
         let kind = match &t.kind {
-            TokenKind::Ident(n) if bound.contains(n) && renames(template, k) => {
-                TokenKind::Ident(hygienic(n))
-            }
             // `@name` inside a string / f-string interpolates the binding.
             TokenKind::StrLit(s) => TokenKind::StrLit(interp(s, binds, rep)),
             TokenKind::FStrText(s) => TokenKind::FStrText(interp(s, binds, rep)),
@@ -687,7 +645,7 @@ fn emit(
                 ..d.clone()
             })
             .collect();
-        out.push(t2);
+        out.extend(fresh(t2, site.locals.name(template, k), hygienic));
         k += 1;
     }
 }
@@ -730,7 +688,6 @@ fn emit_for(
     at_tok: usize,
     binds: &Bindings,
     rep: Option<&Bindings>,
-    bound: &HashSet<String>,
     site: &Site<'_>,
     out: &mut Vec<Token>,
     errs: &mut Vec<NabiDiagnostic>,
@@ -749,7 +706,6 @@ fn emit_for(
         return brace;
     };
     let end = close_of(template, brace).unwrap_or(template.len() - 1);
-    let body = &template[brace + 1..end];
     // Inside an outer `@for` its element's bindings come first: a nested
     // `@for @x` walks the inner sequence of the current `@x`.
     let scope: Bindings = match rep {
@@ -774,7 +730,15 @@ fn emit_for(
                 Binding::One(_) => None,
             })
             .collect();
-        emit(body, &scope, bound, Some(&elem), site, out, errs);
+        emit(
+            template,
+            brace + 1..end,
+            &scope,
+            Some(&elem),
+            site,
+            out,
+            errs,
+        );
     }
     end + 1
 }
@@ -831,14 +795,4 @@ fn emit_concat(
         site.template(TokenKind::Ident(name), None)
     });
     rp + 1
-}
-
-/// Whether the template-bound ident at `k` is a variable use / binding
-/// (not a member `.x`, path `::x`, or metavar `@x`).
-fn renames(template: &[Token], k: usize) -> bool {
-    let prev = k.checked_sub(1).map(|p| &template[p].kind);
-    !matches!(
-        prev,
-        Some(TokenKind::Dot | TokenKind::ColonColon | TokenKind::At)
-    )
 }

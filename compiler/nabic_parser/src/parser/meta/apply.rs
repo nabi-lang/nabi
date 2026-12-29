@@ -929,10 +929,8 @@ impl Parser<'_> {
             out: Vec::new(),
             diags: Vec::new(),
             where_all: Vec::new(),
-            bound: Vec::new(),
-            bind_pos: HashSet::default(),
+            locals: Locals::scan(&def.body),
         };
-        ex.scan_binders();
         ex.expand(0, def.body.len(), Ctx::default());
         let (mut tokens, diags) = (ex.out, ex.diags);
         place_declared(&mut tokens);
