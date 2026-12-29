@@ -554,6 +554,7 @@ impl Parser<'_> {
                                 body: Box::new(body),
                                 is_async: false,
                                 is_generator: false,
+                                trailing: false,
                             },
                         };
                         let path_span = start;

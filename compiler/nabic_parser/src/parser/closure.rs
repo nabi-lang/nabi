@@ -31,6 +31,7 @@ impl Parser<'_> {
                         body: Box::new(body),
                         is_async: false,
                         is_generator: false,
+                        trailing: false,
                     },
                 };
                 Some(Some(Box::new(closure)))
@@ -258,6 +259,7 @@ impl Parser<'_> {
             body: Box::new(body),
             is_async: false,
             is_generator: false,
+            trailing: false,
         })
     }
 
@@ -308,6 +310,7 @@ impl Parser<'_> {
                 }),
                 is_async: false,
                 is_generator: false,
+                trailing: false,
             },
         }))
     }

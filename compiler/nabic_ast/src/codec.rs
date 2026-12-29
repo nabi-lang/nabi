@@ -231,7 +231,8 @@ codec_enum!(ExprKind {
         ret_ty,
         body,
         is_async,
-        is_generator
+        is_generator,
+        trailing
     },
     Await(x0),
     InModule(x0, x1),

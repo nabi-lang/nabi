@@ -450,6 +450,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
             body,
             is_async,
             is_generator,
+            ..
         } => {
             let body = crate::lower::coro::closure_body(body, *is_async, *is_generator);
             lower_closure_expr(ctx, captures, params, ret_ty.as_ref(), &body, span)

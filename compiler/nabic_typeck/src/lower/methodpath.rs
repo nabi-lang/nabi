@@ -140,6 +140,7 @@ pub(crate) fn method_path_value(
             body: Box::new(body),
             is_async: false,
             is_generator: false,
+            trailing: false,
         },
         span,
     };

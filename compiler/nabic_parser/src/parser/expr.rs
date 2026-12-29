@@ -1034,7 +1034,7 @@ pub(crate) fn fold_chain(e: Expr) -> Result<Expr, Expr> {
             trailing_closure,
             ..
         } if matches!(receiver.kind, ExprKind::QuestionDot(..)) => {
-            args.extend(trailing_closure.map(|c| CallArg::Positional(*c)));
+            args.extend(trailing_closure.map(|c| CallArg::Positional(c.into_trailing())));
             (
                 receiver,
                 AccessTail::Method {

@@ -360,6 +360,7 @@ pub(crate) fn lower_fstring_args(
             )),
             is_async: false,
             is_generator: false,
+            trailing: false,
         },
         span,
     );

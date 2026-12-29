@@ -6,7 +6,7 @@
 
 use crate::lower::incr::Incr;
 use crate::lower::{Env, EnvIn};
-use nabic_core::{HashMap, HashSet};
+use nabic_core::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -24,7 +24,6 @@ struct Locals {
     deployment: Option<(bool, (u32, u32, u32))>,
     attrs: HashMap<String, crate::lower::reflect::attrs::TypeAttrs>,
     hot: Vec<String>,
-    trailing: HashSet<(u32, u32)>,
     type_names: [Vec<String>; 2],
     pointer_width: u32,
     stdcall_system: bool,
@@ -38,7 +37,6 @@ impl Locals {
             deployment: crate::lower::objc::deployment(),
             attrs: crate::lower::reflect::attrs::all(),
             hot: crate::lower::reflect::desc::hot(),
-            trailing: crate::lower::expr::trailing_closures(),
             type_names: crate::type_names(),
             pointer_width: crate::lower::consteval::pointer_width(),
             stdcall_system: crate::lower::consteval::stdcall_system(),
@@ -51,7 +49,6 @@ impl Locals {
         crate::lower::objc::set_deployment(self.deployment);
         crate::lower::reflect::attrs::set_all(self.attrs);
         crate::lower::reflect::desc::set_hot(self.hot);
-        crate::lower::expr::set_trailing_closures(self.trailing);
         crate::set_type_names(self.type_names);
         crate::lower::consteval::set_pointer_width(self.pointer_width);
         crate::lower::consteval::set_stdcall_system(self.stdcall_system);

@@ -340,6 +340,17 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// A closure written after a call, as its last argument.
+    #[must_use]
+    pub const fn into_trailing(mut self) -> Self {
+        if let ExprKind::Closure { trailing, .. } = &mut self.kind {
+            *trailing = true;
+        }
+        self
+    }
+}
+
 /// A qualified path `<T as Tr>::item`: `item` of the impl
 /// of `Tr` for `T` (an associated type, method or const).
 #[derive(Clone, Debug)]
@@ -499,6 +510,10 @@ pub enum ExprKind {
         body: Box<Expr>,
         is_async: bool,
         is_generator: bool,
+        /// Written after the call (`f(1) |x| { .. }`): it fills the last
+        /// parameter, past defaulted or named ones. Set where it joins the
+        /// arguments (`Expr::into_trailing`).
+        trailing: bool,
     },
     Await(Box<Expr>),
     /// `expr` resolved in `module`'s scope with no locals: a parameter /
