@@ -296,6 +296,20 @@ fn meta_hygiene_renames_locals_only() {
 }
 
 #[test]
+fn last_block_of_a_mod_is_in_it() {
+    let src = "mod a { mod b { #[impl_macro(x)] @macro { () => { 1 } } } \
+               #[impl_macro(y)] @macro { () => { 2 } } }\n\
+               #[impl_macro(z)] @macro { () => { 3 } }";
+    let (tokens, _) = nabic_lexer::Lexer::new(src, "test").lex_all();
+    let at: Vec<_> = crate::collect_meta_blocks(&tokens, "test")
+        .into_iter()
+        .map(|d| (d.name, d.module))
+        .collect();
+    let want = [("x", "a::b"), ("y", "a"), ("z", "")];
+    assert_eq!(at, want.map(|(n, m)| (n.to_owned(), m.to_owned())));
+}
+
+#[test]
 fn hygiene_leaves_labels() {
     // `n` is a local where it is a variable, not where it names a field,
     // an argument or a parameter.

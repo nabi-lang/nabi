@@ -418,12 +418,12 @@ fn meta_blocks(tokens: &[Token], file: &str) -> Vec<MetaDef> {
             mods.push(m);
             continue;
         }
+        let at = p.pos;
         match p.meta_block() {
             Some(Some(mut d)) => {
                 d.cfg
                     .extend(mods.iter().flat_map(|(_, c)| c.iter().cloned()));
                 d.imports.clone_from(&imports);
-                let at = p.pos;
                 d.module = inline
                     .iter()
                     .filter(|(open, close, _)| *open < at && at < *close)
