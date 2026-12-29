@@ -644,6 +644,9 @@ impl<T> core::stream::Stream for Receiver<T> {
             atomic_xchg(ch.rx, SUSPENDED, 0, SeqCst);
             return core::future::Poll::Pending;
         }
+        // A value already queued needs no parking.
+        let ready = ch.take();
+        if !(ready is none) { return core::future::Poll::Ready(ready); }
         // Park and count before looking, so a send after the look
         // unparks us (single consumer: the count is a flag).
         core::task::park(ch.recv_key(), ctx.waker());
@@ -652,6 +655,7 @@ impl<T> core::stream::Stream for Receiver<T> {
         let v = ch.take();
         if closed || !(v is none) {
             atomic_xchg(ch.rx, SUSPENDED, 0, SeqCst);
+            core::task::unpark_mine(ch.recv_key(), ctx.waker());
             return core::future::Poll::Ready(v);
         }
         core::future::Poll::Pending
@@ -726,6 +730,7 @@ impl<T> SendFuture<T> {
             return core::future::Poll::Pending;
         }
         self.uncount();
+        core::task::unpark_mine(ch.send_key(), ctx.waker());
         core::future::Poll::Ready(())
     }
 }

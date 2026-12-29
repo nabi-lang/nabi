@@ -1,0 +1,90 @@
+// needs: threads
+// expect-exit: 0
+// expect-stdout:
+// ready receives: 0 left
+// receives that wait: 0 left
+// sends: 0 left
+// selects: the heap does not grow with the rounds: true
+// a sleep polled often: the heap does not grow with the polls: true
+
+// A task that lives on (a server's connection) makes channels and sets
+// time limits for each request: what a wait registered goes when the
+// wait ends, not when the task does.
+use bare::gc;
+use core::time::Duration;
+
+fn left(before: usize) -> usize {
+    let n = task::registrations();
+    if n > before { n - before } else { 0 }
+}
+
+async fn late(d: Duration) -> i64 { await task::sleep(d); -1 }
+
+async fn next(rx: Receiver<i64>) -> i64 { await rx.recv_async() ?? -2 }
+
+async fn main() {
+    let long = Duration::secs(600);
+
+    let before = task::registrations();
+    for i in 0..2000 {
+        let (tx, rx) = channel::<i64>();
+        try! tx.send(i);
+        assert(await rx.recv_async() == i);
+    }
+    println(f"ready receives: {left(before)} left");
+
+    before = task::registrations();
+    for i in 0..2000 {
+        let (tx, rx) = channel::<i64>();
+        let t = task::spawn(async { try! tx.send(i); 0 });
+        assert(await rx.recv_async() == i);
+        _ = await t;
+    }
+    println(f"receives that wait: {left(before)} left");
+
+    before = task::registrations();
+    for i in 0..2000 {
+        let (tx, rx) = channel_bounded::<i64>(1);
+        try! await tx.send_async(i);
+        assert(await rx.recv_async() == i);
+    }
+    println(f"sends: {left(before)} left");
+
+    // The timers of finished `select`s go in batches: how many are held
+    // does not grow with the rounds.
+    await selects(2000, long);
+    let small = live();
+    await selects(10000, long);
+    println(f"selects: the heap does not grow with the rounds: {live() < small + 500_000}");
+
+    // One timer however often the `sleep` is polled.
+    await polls(100, long);
+    small = live();
+    await polls(20000, long);
+    println(f"a sleep polled often: the heap does not grow with the polls: {live() < small + 500_000}");
+}
+
+async fn selects(rounds: i64, long: Duration) {
+    for i in 0..rounds {
+        let (tx, rx) = channel::<i64>();
+        try! tx.send(i);
+        let (_, v) = await task::select([next(rx), late(long), late(long), late(long)]);
+        assert(v == i);
+    }
+}
+
+async fn yields(n: i64) -> i64 {
+    for _ in 0..n { await task::yield_now(); }
+    n
+}
+
+/// Every yield polls the `sleep` beside it too; measured while both live.
+async fn polls(n: i64, long: Duration) {
+    let (_, v) = await task::select([late(long), yields(n)]);
+    assert(v == n);
+}
+
+fn live() -> u64 {
+    gc::collect();
+    gc::stats().live_bytes
+}
