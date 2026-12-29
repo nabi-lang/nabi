@@ -159,6 +159,9 @@ pub struct Parser<'a> {
     /// Paths the file's `use`s import (a glob ends in `*`): where a
     /// bare meta name may come from.
     meta_imports: Vec<Vec<String>>,
+    /// Those renamed (`use json::Json as J;`): the new name, the path and
+    /// where it is written.
+    meta_renames: Vec<(String, Vec<String>, Span)>,
 }
 
 /// A closure or fn body being parsed.
@@ -380,6 +383,7 @@ impl<'a> Parser<'a> {
             closure_returns: nabic_core::HashMap::default(),
             package: String::new(),
             meta_imports: Vec::new(),
+            meta_renames: Vec::new(),
         }
     }
 

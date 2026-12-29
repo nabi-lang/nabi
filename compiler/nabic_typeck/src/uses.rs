@@ -605,8 +605,19 @@ pub fn check_use_targets(
             };
             if let UseEntry::Single { local, full } = &entry {
                 if !known.contains(full) && metas.contains(full) {
-                    if *use_vis != Visibility::Private {
-                        let name = full.rsplit("::").next().unwrap_or(full);
+                    let name = full.rsplit("::").next().unwrap_or(full);
+                    if local != name {
+                        diags.push(
+                            NabiDiagnostic::error(
+                                Code::META_NAME,
+                                span,
+                                format!("a `use` cannot rename the derive or attribute `{name}`"),
+                            )
+                            .with_help(format!(
+                                "write `use {full};`, or `{full}` where it is used"
+                            )),
+                        );
+                    } else if *use_vis != Visibility::Private {
                         diags.push(
                             NabiDiagnostic::error(
                                 Code::INVALID_REEXPORT,
