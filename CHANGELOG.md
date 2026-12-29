@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.2.18 (2026-12-29)
+
+<!-- begin summary -->
+Summary: Async servers no longer slow down and leak on long connections, a rare hang of async sockets on Windows is gone, and `int` works in `match`, `for` and constants.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- **Servers: update.** A task that waited on channels or with time limits again and again, such as a kept-alive connection of an `http` server, slowed down and used more memory with every wait. A hello server on Linux answers about five times as many requests per second, in a fifth of the memory (#467)
+- **Windows: update.** An async socket read or write could wait forever for data that had arrived (#470)
+- `match` takes literals and ranges on `int`, `i128` and `u128`; `for i in 0..n`, constants past `i64` and `let i = 0` followed by a use as `int` work too (#468)
+- A macro or derive could mix a name of its template with one of the caller's and give a wrong result without an error (#468)
+- A `#[cfg]` test that can never hold, such as `target_os = "darwin"` or `unix`, is a warning that says what to write (#468)
+<!-- end highlights -->
+
+### Added
+
+- `match` on `int`, `i128` and `u128` takes literals and ranges (#468)
+- `..hi` and `..=hi` as patterns (#468)
+- A `let` with a literal takes `int`, `float`, `i128`, `u128`, `f16` or `bf16` from a later use (#468)
+- Ranges of `int` iterate (`for i in 0..n`) (#468)
+- `int` constants of any size, and `array::from_fn` in a `const` (#468)
+- The lint `unknown_cfg` warns of a `#[cfg]` test that can never hold (#468)
+- `let S { x } = v else { .. }`, a pattern with named fields (#468)
+- `use dep::Name;` imports a derive or attribute that has no item of its name (#468)
+
+### Changed
+
+- A private associated constant cannot be read outside its module (#468)
+- The warning for an unknown field in `nabi.nabion` names the field that is meant (#468)
+
+### Fixed
+
+- A task that waits on channels or with time limits again and again, such as a server's connection, slowed down and used more memory with every wait (#467)
+- On Windows, an async socket read or write could wait forever for data that had arrived (#470)
+- A macro or derive could mix a name of its template with one of the caller's, and give a wrong result without an error (#468)
+- A derive could not name a variant of its package's `pub(pkg)` enum when used from another package (#468)
+- `int`, `str` and other type keywords were not found in a macro's template (#468)
+- A macro with a trailing closure inside an f-string failed with internal errors (#468)
+- A set or dict literal failed to compile when its key's `hash` is not a `const fn` (#468)
+- An enum variant declared `B { }` could not be built or derived (#468)
+- On 32-bit targets, a program with hundreds of blocking calls at once ran out of memory (#468)
+
+<!-- silent: #469 -->
+
 ## 0.2.17 (2026-12-29)
 
 <!-- begin summary -->
