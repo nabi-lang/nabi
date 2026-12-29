@@ -94,6 +94,8 @@ pub struct Parser<'a> {
     meta_stack: Vec<String>,
     /// Source text of the meta expansions so far (`Program::expanded`).
     expanded: Vec<String>,
+    /// `Program::meta_names`.
+    meta_names: Vec<String>,
     /// `#[literal]` registrations, gathered by the pre-pass.
     literals: std::sync::Arc<literal::LiteralTable>,
     /// The last `parse_item` consumed an item that expanded to nothing.
@@ -356,6 +358,7 @@ impl<'a> Parser<'a> {
             cfg: None,
             meta_stack: Vec::new(),
             expanded: Vec::new(),
+            meta_names: Vec::new(),
             literals: std::sync::Arc::default(),
             vanished: false,
             lifted: Vec::new(),
@@ -874,6 +877,7 @@ impl Parser<'_> {
             items,
             stmts,
             expanded: std::mem::take(&mut self.expanded),
+            meta_names: std::mem::take(&mut self.meta_names),
             tops,
         }
     }

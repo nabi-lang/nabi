@@ -1,0 +1,26 @@
+//! A derive and an attribute that share their names with no item.
+
+pub enum Value { Num(i64), Text(str) }
+
+pub fn show(v: Value) -> str {
+    match v {
+        Value::Num(n) => f"{n}",
+        Value::Text(s) => s,
+    }
+}
+
+#[impl_derive(Json)]
+pub @derive {
+    impl @Self {
+        pub fn json(self) -> str { pkg::show(pkg::Value::Text(@Self.as_str())) }
+    }
+}
+
+#[impl_attribute(twice)]
+pub @attribute {
+    @item
+    pub fn doubled() -> i64 { 2 }
+}
+
+#[impl_derive(Hidden)]
+@derive { impl @Self {} }

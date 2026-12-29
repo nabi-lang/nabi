@@ -20,6 +20,8 @@ pub struct Program {
     pub stmts: Vec<Stmt>,
     /// Source text of each meta expansion (`--emit=expansions`).
     pub expanded: Vec<String>,
+    /// The bare derive and attribute names a `use` of the file gave.
+    pub meta_names: Vec<String>,
     /// Start of each top-level item / statement (first token, attributes
     /// included): (byte offset, is an item). The REPL splits programs by
     /// it.

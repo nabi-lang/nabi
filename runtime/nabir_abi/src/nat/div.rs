@@ -1,26 +1,18 @@
 //! Single-limb and Knuth D division.
 
 #[allow(clippy::wildcard_imports)]
-use crate::bignum::*;
+use crate::nat::*;
 
-/// `q[0..n] = a / v`; the remainder.
-///
-/// # Safety
-/// Live `GcBuf<u32>`s of at least `n` elements; `v != 0`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_divmod_small(q: *mut u8, a: *mut u8, n: usize, v: u32) -> u32 {
-    // SAFETY: caller contract (`q` may be `a`: each limb is read first).
-    let (q, a) = unsafe { (limbs(q, n), limbs(a, n)) };
-    park::parked(n >= PARK_LINEAR, || {
-        let d = u64::from(v);
-        let mut rem = 0u64;
-        for i in (0..n).rev() {
-            let cur = (rem << 32) | u64::from(a[i]);
-            q[i] = (cur / d) as u32;
-            rem = cur % d;
-        }
-        rem as u32
-    })
+/// `q = a / v` (`v != 0`, as many limbs); the remainder.
+pub fn divmod_small(q: &mut [u32], a: &[u32], v: u32) -> u32 {
+    let d = u64::from(v);
+    let mut rem = 0u64;
+    for (q, &x) in q.iter_mut().zip(a).rev() {
+        let cur = (rem << 32) | u64::from(x);
+        *q = (cur / d) as u32;
+        rem = cur % d;
+    }
+    rem as u32
 }
 
 /// floor((B^2 - 1) / d) - B for a normalized `d` (top bit set): the
@@ -131,55 +123,28 @@ pub(crate) fn knuth_d(q: &mut [L], u: &mut [L], v: &[L]) {
     }
 }
 
-/// `u32` limbs of scratch `nabi_nat_divmod` needs.
-#[unsafe(no_mangle)]
-pub const extern "C" fn nabi_nat_divmod_scratch(an: usize, bn: usize) -> usize {
+/// Scratch `L`s `divmod` needs.
+pub const fn divmod_scratch(an: usize, bn: usize) -> usize {
     let (na, nb) = (packed(an), packed(bn));
-    (2 * na + nb + 2) * PER
+    2 * na + nb + 2
 }
 
-/// `q[0..=an - bn] = a / b`, `r[0..bn] = a % b` for `an >= bn >= 2`, the
-/// top limb of `b` nonzero; `t` holds `nabi_nat_divmod_scratch(an, bn)`.
-///
-/// # Safety
-/// Live `GcBuf<u32>`s of at least those lengths; `q`, `r` and `t`
-/// distinct from each other and from `a` / `b`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_divmod(
-    q: *mut u8,
-    r: *mut u8,
-    a: *mut u8,
-    an: usize,
-    b: *mut u8,
-    bn: usize,
-    t: *mut u8,
-) {
-    let (na, nb) = (packed(an), packed(bn));
-    let tn = nabi_nat_divmod_scratch(an, bn) / PER;
-    // SAFETY: caller contract; `a` / `b` only read.
-    let (a, b, q, r) = unsafe {
-        (
-            &*limbs(a, an),
-            &*limbs(b, bn),
-            limbs(q, an - bn + 1),
-            limbs(r, bn),
-        )
-    };
-    // SAFETY: as above; `t` is its own buffer of `tn * PER` limbs.
-    let t = unsafe { slice::from_raw_parts_mut(t.add(HEADER_SIZE).cast::<L>(), tn) };
+/// `q = a / b`, `r = a % b` for `an >= bn >= 2` limbs, the top limb of
+/// `b` nonzero, `q` of `an - bn + 1` and `r` of `bn`; `t` of
+/// `divmod_scratch(an, bn)`.
+pub fn divmod(q: &mut [u32], r: &mut [u32], a: &[u32], b: &[u32], t: &mut [L]) {
+    let (na, nb) = (packed(a.len()), packed(b.len()));
     let (u, t) = t.split_at_mut(na + 1);
     let (v, t) = t.split_at_mut(nb);
     let qs = &mut t[..=na - nb];
-    parked(an, || {
-        pack(&mut u[..na], a);
-        u[na] = 0;
-        pack(v, b);
-        let s = v[nb - 1].leading_zeros();
-        shl_in(v, s);
-        u[na] = shl_in(&mut u[..na], s);
-        knuth_d(qs, u, v);
-        shr_in(&mut u[..nb], s);
-        unpack(q, qs);
-        unpack(r, &u[..nb]);
-    });
+    pack(&mut u[..na], a);
+    u[na] = 0;
+    pack(v, b);
+    let s = v[nb - 1].leading_zeros();
+    shl_in(v, s);
+    u[na] = shl_in(&mut u[..na], s);
+    knuth_d(qs, u, v);
+    shr_in(&mut u[..nb], s);
+    unpack(q, qs);
+    unpack(r, &u[..nb]);
 }

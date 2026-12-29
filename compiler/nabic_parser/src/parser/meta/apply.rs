@@ -134,7 +134,10 @@ impl Parser<'_> {
                 .copied()
                 .collect();
             return Some(match used.as_slice() {
-                [d] => MetaUse::Def((*d).clone()),
+                [d] => {
+                    self.meta_names.push(name.to_owned());
+                    MetaUse::Def((*d).clone())
+                }
                 [_, _, ..] => self.ambiguous_meta(kind, name, &used, at),
                 [] => match all.iter().find(|d| is_std(&d.package)) {
                     Some(d) => MetaUse::Def((*d).clone()),
@@ -930,10 +933,8 @@ impl Parser<'_> {
             out: Vec::new(),
             diags: Vec::new(),
             where_all: Vec::new(),
-            bound: Vec::new(),
-            bind_pos: HashSet::default(),
+            locals: Locals::scan(&def.body),
         };
-        ex.scan_binders();
         ex.expand(0, def.body.len(), Ctx::default());
         let (mut tokens, diags) = (ex.out, ex.diags);
         place_declared(&mut tokens);

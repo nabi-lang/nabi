@@ -1,35 +1,18 @@
 //! Decimal (radix) output of small numbers.
 
 #[allow(clippy::wildcard_imports)]
-use crate::bignum::*;
+use crate::nat::*;
 
-/// Writes the digits of `a[0..n]` (`n <= 64`) in base `radix` ending at
-/// `out[end]` (exclusive), zero-padded to `width`; the start. Chunks of
-/// the largest power of `radix` in an `L`, by single-limb division with
-/// a reciprocal.
+/// Writes the digits of `a` (at most 64 limbs) in base `radix` at the
+/// end of `out` (long enough), zero-padded to `width`; the start.
 ///
-/// # Safety
-/// Live `GcBuf`s: `out` (`u8`) of at least `end` bytes with room for the
-/// digits, `a` (`u32`) of at least `n` limbs.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_put_digits(
-    out: *mut u8,
-    end: usize,
-    a: *mut u8,
-    n: usize,
-    width: usize,
-    radix: u32,
-) -> usize {
+/// Chunks of the largest power of `radix` in an `L`, by single-limb
+/// division with a reciprocal.
+pub fn put_digits(out: &mut [u8], a: &[u32], width: usize, radix: u32) -> usize {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    // SAFETY: caller contract.
-    let (out, a) = unsafe {
-        (
-            slice::from_raw_parts_mut(out.add(HEADER_SIZE), end),
-            &*limbs(a, n),
-        )
-    };
+    let end = out.len();
     let mut buf = [0 as L; 64 / PER];
-    let mut wn = packed(n);
+    let mut wn = packed(a.len());
     if wn > 0 {
         pack(&mut buf[..wn], a);
     }

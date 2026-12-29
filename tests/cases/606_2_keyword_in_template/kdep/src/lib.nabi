@@ -1,0 +1,31 @@
+// `int`, `float`, `f16`, `i128` in templates another package expands.
+
+/// Writes a `wide` of each `@name` field.
+#[impl_derive(Wide)]
+pub @derive {
+    impl @Self {
+        pub fn wide(self) -> int {
+            let t: int = 1 << 64;
+            @for_fields { t += int::from(self.@field.name); }
+            t
+        }
+        pub fn halves(self) -> List<f16> { [f16::from_f64(0.5), 1.5] }
+    }
+}
+
+#[impl_attribute(logged)]
+pub @attribute {
+    @item
+    pub fn big() -> i128 { i128::MAX }
+}
+
+#[impl_macro(sum)]
+pub @macro {
+    (@int: ty, @x: expr) => {
+        {
+            let as_float = |v: float| -> float { v * 2.0 };
+            let whole: int = int::from(@x as @int);
+            (whole ** 40, as_float(float::from_int(whole)))
+        }
+    }
+}

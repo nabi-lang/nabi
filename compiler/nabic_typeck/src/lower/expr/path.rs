@@ -818,11 +818,17 @@ pub(crate) fn lower_path(
         ctx.name_fixes_last(span, &segs, Some(&help));
         return e;
     }
+    if let Some(e) = crate::lower::suggest::no_assoc_item(ctx, &segs, span) {
+        return e;
+    }
     let help = ctx.value_help(&segs);
     let e = ctx.unknown_name(
         Code::UNRESOLVED_NAME,
         span,
-        format!("cannot find value `{}` in this scope", segs.join("::")),
+        format!(
+            "cannot find value `{}` in this scope",
+            ctx.shown_path(&segs)
+        ),
         help.clone(),
     );
     ctx.name_fixes_last(span, &segs, help.as_deref());

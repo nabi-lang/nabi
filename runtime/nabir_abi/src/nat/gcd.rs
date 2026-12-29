@@ -1,7 +1,7 @@
 //! Lehmer and half-gcd.
 
 #[allow(clippy::wildcard_imports)]
-use crate::bignum::*;
+use crate::nat::*;
 
 /// gcd of two words (binary).
 pub(crate) const fn gcd_word(mut a: L, mut b: L) -> L {
@@ -537,9 +537,8 @@ pub(crate) fn gcd_dc(x: &mut [L], y: &mut [L], t: &mut [L]) {
     }
 }
 
-/// `u32` limbs of scratch `nabi_nat_gcd` needs.
-#[unsafe(no_mangle)]
-pub const extern "C" fn nabi_nat_gcd_scratch(an: usize, bn: usize) -> usize {
+/// Scratch `L`s `gcd` needs.
+pub const fn gcd_scratch(an: usize, bn: usize) -> usize {
     let m = packed(if an > bn { an } else { bn });
     let dc = if m < GCD_DC {
         0
@@ -550,44 +549,23 @@ pub const extern "C" fn nabi_nat_gcd_scratch(an: usize, bn: usize) -> usize {
         );
         4 * (m / 6 + 4) + if h > a { h } else { a }
     };
-    (2 * m + if dc > 3 * m + 1 { dc } else { 3 * m + 1 }) * PER
+    2 * m + if dc > 3 * m + 1 { dc } else { 3 * m + 1 }
 }
 
 /// `r = gcd(a, b)` (`an >= bn >= 1`, `a >= b`, both without leading
-/// zero limbs): half-gcd reductions down to `GCD_DC` limbs, then
-/// Lehmer; its limbs (at most `bn`). `t` holds
-/// `nabi_nat_gcd_scratch(an, bn)` limbs.
-///
-/// # Safety
-/// Live `GcBuf<u32>`s of at least those lengths (`r` of `bn`); `r` and
-/// `t` distinct from each other and from `a` / `b`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_gcd(
-    r: *mut u8,
-    a: *mut u8,
-    an: usize,
-    b: *mut u8,
-    bn: usize,
-    t: *mut u8,
-) -> usize {
-    let m = packed(an);
-    let tn = nabi_nat_gcd_scratch(an, bn) / PER;
-    // SAFETY: caller contract; `a` / `b` only read.
-    let (a, b, r) = unsafe { (&*limbs(a, an), &*limbs(b, bn), limbs(r, bn)) };
-    // SAFETY: as above; `t` is its own buffer of `tn * PER` limbs.
-    let t = unsafe { slice::from_raw_parts_mut(t.add(HEADER_SIZE).cast::<L>(), tn) };
+/// zero limbs, `r` of `bn`): half-gcd reductions down to `GCD_DC` limbs,
+/// then Lehmer; its limbs. `t` of `gcd_scratch(an, bn)`.
+pub fn gcd(r: &mut [u32], a: &[u32], b: &[u32], t: &mut [L]) -> usize {
+    let m = packed(a.len());
     let (x, t) = t.split_at_mut(m);
     let (y, t) = t.split_at_mut(m);
-    parked(an, || {
-        pack(x, a);
-        y.fill(0);
-        pack(&mut y[..packed(bn)], b);
-        gcd_dc(x, y, t);
-        let (g, gn) = gcd_lehmer(x, y, t);
-        // SAFETY: as in `digits32`.
-        let g32 = unsafe { slice::from_raw_parts(g.as_ptr().cast::<u32>(), gn * PER) };
-        let k = g32.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
-        r[..k].copy_from_slice(&g32[..k]);
-        k
-    })
+    pack(x, a);
+    y.fill(0);
+    pack(&mut y[..packed(b.len())], b);
+    gcd_dc(x, y, t);
+    let (g, gn) = gcd_lehmer(x, y, t);
+    let g = digits32(&g[..gn]);
+    let k = g.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
+    r[..k].copy_from_slice(&g[..k]);
+    k
 }

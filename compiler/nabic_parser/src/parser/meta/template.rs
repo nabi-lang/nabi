@@ -70,10 +70,8 @@ pub(crate) struct Expander<'a> {
     pub(crate) diags: Vec<NabiDiagnostic>,
     /// `@where_all(Tr)` bounds for the type parameters of later impls.
     pub(crate) where_all: Vec<Vec<Token>>,
-    /// Hygiene: names the template binds (with the token range each is
-    /// in scope over), and token indices that are binding positions.
-    pub(crate) bound: Vec<(String, usize, usize)>,
-    pub(crate) bind_pos: HashSet<usize>,
+    /// Hygiene: the names the template binds.
+    pub(crate) locals: Locals,
 }
 
 /// Hygienic name of a template-introduced local.
@@ -254,142 +252,17 @@ impl Expander<'_> {
         s
     }
 
-    /// Hygiene pre-scan: names bound by `let` / `for` / closure params
-    /// written in the template itself (not those spliced in by `@..`),
-    /// each with the token range it is in scope over.
-    pub(crate) fn scan_binders(&mut self) {
-        let body = &self.def.body;
-        let mut names = Vec::new();
-        let mut pos = HashSet::default();
-        let mut mark = |k: usize, end: usize, names: &mut Vec<(String, usize, usize)>| {
-            if let TokenKind::Ident(n) = &body[k].kind
-                && n != "mut"
-                && n != "in"
-                && n != "_"
-            {
-                names.push((n.clone(), k, end));
-                pos.insert(k);
-            }
-        };
-        for k in 0..body.len() {
-            let prev_at = k > 0 && body[k - 1].kind == TokenKind::At;
-            match body[k].kind {
-                TokenKind::Let | TokenKind::For if !prev_at => {
-                    let mut j = k + 1;
-                    if matches!(&body.get(j).map(|t| &t.kind), Some(TokenKind::Ident(m)) if m == "mut")
-                    {
-                        j += 1;
-                    }
-                    // `for x in` binds; `impl Tr for Ty` doesn't.
-                    let after = match body.get(j).map(|t| &t.kind) {
-                        Some(TokenKind::LParen) => close_of(body, j).map(|e| e + 1),
-                        _ => Some(j + 1),
-                    };
-                    let is_in = matches!(
-                        after.and_then(|a| body.get(a)).map(|t| &t.kind),
-                        Some(TokenKind::Ident(w)) if w == "in"
-                    );
-                    if body[k].kind == TokenKind::For && !is_in {
-                        continue;
-                    }
-                    // A `let` holds to the end of its block, a `for`
-                    // binding over the loop body.
-                    let scope = if body[k].kind == TokenKind::For {
-                        after.and_then(|a| block_after(body, a))
-                    } else {
-                        None
-                    }
-                    .unwrap_or_else(|| enclosing_close(body, k, true));
-                    match body.get(j).map(|t| &t.kind) {
-                        // `let m::E::V(..)` / `let V { .. }`: a path binds nothing.
-                        Some(TokenKind::Ident(_))
-                            if matches!(
-                                body.get(j + 1).map(|t| &t.kind),
-                                Some(TokenKind::ColonColon | TokenKind::LParen | TokenKind::LBrace)
-                            ) => {}
-                        Some(TokenKind::Ident(_)) => mark(j, scope, &mut names),
-                        Some(TokenKind::LParen) => {
-                            let end = close_of(body, j).unwrap_or(j);
-                            for m in j + 1..end {
-                                if matches!(
-                                    body.get(m + 1).map(|t| &t.kind),
-                                    Some(TokenKind::Comma | TokenKind::RParen)
-                                ) && !matches!(
-                                    body[m - 1].kind,
-                                    TokenKind::At | TokenKind::Dot | TokenKind::ColonColon
-                                ) {
-                                    mark(m, scope, &mut names);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                // A closure's `|a, b: T|` (a `|` where an expression starts).
-                TokenKind::Pipe
-                    if k > 0
-                        && matches!(
-                            body[k - 1].kind,
-                            TokenKind::LParen
-                                | TokenKind::Comma
-                                | TokenKind::Eq
-                                | TokenKind::LBrace
-                                | TokenKind::Semi
-                                | TokenKind::FatArrow
-                                | TokenKind::Return
-                        ) =>
-                {
-                    let mut params = Vec::new();
-                    let mut m = k + 1;
-                    let mut expect_name = true;
-                    while m < body.len() && body[m].kind != TokenKind::Pipe {
-                        match body[m].kind {
-                            TokenKind::Ident(_) if expect_name => {
-                                params.push(m);
-                                expect_name = false;
-                            }
-                            TokenKind::Comma => expect_name = true,
-                            _ => {}
-                        }
-                        m += 1;
-                    }
-                    // The closure body: a block, else up to the end of the
-                    // group the closure is written in.
-                    let scope = match body.get(m + 1).map(|t| &t.kind) {
-                        Some(TokenKind::LBrace) => close_of(body, m + 1),
-                        _ => None,
-                    }
-                    .unwrap_or_else(|| enclosing_close(body, k, false));
-                    for p in params {
-                        mark(p, scope, &mut names);
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.bound = names;
-        self.bind_pos = pos;
-    }
-
     /// Emit template token `k` (renamed if it is a hygienic local).
     pub(crate) fn emit_plain(&mut self, k: usize, ctx: Ctx) {
         let t = self.body()[k].clone();
         let kind = match &t.kind {
-            TokenKind::Ident(n)
-                if self
-                    .bound
-                    .iter()
-                    .any(|(b, from, to)| b == n && (*from..=*to).contains(&k))
-                    && self.renames(k) =>
-            {
-                TokenKind::Ident(hygienic(n))
-            }
             TokenKind::StrLit(s) => TokenKind::StrLit(self.string_text(s, ctx)),
             TokenKind::FStrText(s) => TokenKind::FStrText(self.string_text(s, ctx)),
             k => k.clone(),
         };
-        self.out
-            .push(self.stamp(tok(kind, t.span), t.origin.as_ref()));
+        let name = self.locals.name(self.body(), k);
+        let t = self.stamp(tok(kind, t.span), t.origin.as_ref());
+        self.out.extend(fresh(t, name, hygienic));
     }
 
     /// `t` as written by the template: its definition's origin, unless
@@ -397,29 +270,6 @@ impl Expander<'_> {
     pub(crate) fn stamp(&self, mut t: Token, had: Option<&Arc<nabic_lexer::Origin>>) -> Token {
         t.origin = Some(Arc::clone(had.unwrap_or(&self.origin)));
         t
-    }
-
-    /// Whether the bound name at `k` is a variable use / binding (not a
-    /// member, path segment or `label:`).
-    pub(crate) fn renames(&self, k: usize) -> bool {
-        if self.bind_pos.contains(&k) {
-            return true;
-        }
-        let b = self.body();
-        let prev = k.checked_sub(1).map(|p| &b[p].kind);
-        let next = b.get(k + 1).map(|t| &t.kind);
-        if matches!(
-            prev,
-            Some(TokenKind::Dot | TokenKind::ColonColon | TokenKind::At)
-        ) || matches!(next, Some(TokenKind::ColonColon))
-        {
-            return false;
-        }
-        let label = matches!(
-            prev,
-            Some(TokenKind::LBrace | TokenKind::Comma | TokenKind::LParen)
-        ) && matches!(next, Some(TokenKind::Colon));
-        !label
     }
 
     /// Expand `body[lo..hi]`.

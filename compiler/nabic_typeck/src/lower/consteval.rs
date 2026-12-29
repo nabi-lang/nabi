@@ -199,7 +199,7 @@ pub(crate) fn check_const_fns(env: &Env<'_>, fns: &[&HirFunction]) {
             let d = nabic_diagnostic::NabiDiagnostic::error(
                 Code::CONST_EVAL,
                 at,
-                format!("`const fn {}` {why}", leaf_name(&f.name)),
+                format!("`const fn {}` {why}", nabic_hir::shown_fn(&f.name)),
             );
             env.sink.diagnostics.borrow_mut().push(d);
         }
@@ -278,7 +278,7 @@ fn callee_impure(
     let r = match bodies.callee(id) {
         Callee::Body(func, _) => func.body.as_ref().and_then(|b| {
             impure(bodies, b, memo)
-                .map(|(_, why)| format!("calls `{}`, which {why}", leaf_name(&func.name)))
+                .map(|(_, why)| format!("calls `{}`, which {why}", nabic_hir::shown_fn(&func.name)))
         }),
         Callee::Extern(name) if evaluable_extern(&name) => None,
         Callee::Extern(name) => Some(format!("calls the extern function `{name}`")),
@@ -340,15 +340,7 @@ impl Bodies for CtxBodies<'_, '_> {
             return Callee::Body(Rc::clone(f), *std);
         }
         let env = self.ctx.env;
-        // Report the source name, not a generic instance's mangled
-        // `name__mono__..`; the message is user-facing.
-        let name = |f: &str| {
-            let leaf = leaf_name(f);
-            leaf.split(nabic_ir_common::MONO_MARK)
-                .next()
-                .unwrap_or(leaf)
-                .to_owned()
-        };
+        let name = nabic_hir::shown_fn;
         let found = env
             .sink
             .extras
@@ -587,7 +579,18 @@ fn is_const_fn(ctx: &LowerCtx<'_>, id: FunctionId) -> bool {
 }
 
 fn fold_call(ctx: &LowerCtx<'_>, h: &mut HirExpr, at: Span) {
-    match eval_in(ctx, h) {
+    if crate::lower::collect::hir_expr_has_unknown(h) {
+        return;
+    }
+    let mut bodies = CtxBodies::new(ctx);
+    let mut interp = Interp::new(&mut bodies);
+    let r = interp.eval(h);
+    // Something the handler calls works only at run time (a key's
+    // `hash` that is not a `const fn`): so does the literal.
+    if interp.needs_runtime() {
+        return;
+    }
+    match r {
         Ok(val) => {
             // A handler that threw: its carrier says so.
             if let (HirTy::Throws { .. }, Value::Tuple(fs)) = (&h.ty, &val)

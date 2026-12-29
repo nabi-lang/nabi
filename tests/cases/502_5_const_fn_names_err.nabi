@@ -1,0 +1,34 @@
+// A `const fn` error names functions as they are written: the type of a
+// method, no instance suffix, a `__` of the function's own name kept.
+// expect-error: `const fn Side::away` calls `plain`, which is not a `const fn`
+// expect-error: `const fn Side::weigh` calls `plain`, which is not a `const fn`
+// expect-error: `const fn Cell2::inner` calls `plain`, which is not a `const fn`
+// expect-error: `const fn weigh_all` calls `extra`, which is not a `const fn`
+// expect-error: `const fn two__parts` calls `plain`, which is not a `const fn`
+// forbid-error: __mono__
+// forbid-error: Enum8
+enum Side { Left, Right }
+struct Cell2<T> { x: T; }
+trait Weigh {
+    fn weigh(self) -> i64;
+    fn extra(self) -> i64 { plain() }
+}
+
+fn plain() -> i64 {
+    println("x");
+    1
+}
+
+impl Side { const fn away(self) -> i64 { plain() } }
+impl Weigh for Side { const fn weigh(self) -> i64 { plain() } }
+impl<T> Cell2<T> {
+    const fn inner(self) -> i64 { plain() }
+}
+
+const fn weigh_all<T: Weigh>(x: T) -> i64 { x.extra() }
+const fn two__parts() -> i64 { plain() }
+
+fn main() {
+    println(Cell2 { x: 1 }.inner() + Side::Left.away() + Side::Left.weigh());
+    println(weigh_all(Side::Left) + two__parts());
+}

@@ -17,6 +17,7 @@ codec_struct!(Program {
     items,
     stmts,
     expanded,
+    meta_names,
     tops
 });
 codec_struct!(Attribute {

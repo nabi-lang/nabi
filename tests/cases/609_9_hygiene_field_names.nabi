@@ -1,0 +1,75 @@
+// expect-exit: 0
+// expect-stdout: 10 7 9 12 5 6 8 3 4 21 2 11 1 13 14 6
+// A template local is renamed where the name is a variable; a struct
+// field (literal, pattern, shorthand), a member, a method, a named
+// argument, a parameter and a macro of the same name are left alone.
+#[derive(Twin)]
+struct P { n: i64; m: i64 = 0; }
+impl P {
+    fn m(self) -> i64 { self.n + self.m }
+}
+fn area(n: i64, m: i64 = 1) -> i64 { n * m }
+
+#[impl_derive(Twin)]
+@derive {
+    impl @Self {
+        fn twin(self) -> P { let n = self.n; let n = n + n; let m = P { n }; P { m: m.n, n: n } }
+    }
+}
+
+#[impl_macro(n)]
+@macro {
+    () => { 13 }
+}
+
+#[impl_macro(mk)]
+@macro {
+    (@rep[sep = ","] { @t: ty }) => {
+        @for @t {
+            impl From<@t> for P {
+                fn from(value: @t) -> P { P { n: value as i64 } }
+            }
+            impl P {
+                fn literal(self) -> i64 { let n = 2; let q = P { n: n + 3, m: 0 }; q.n * n }
+                fn shorthand(self) -> i64 { let n = 3; let m = 4; let q = P { n, m }; q.n + q.m }
+                fn pattern(self) -> i64 { let n = 3; let P { n: k, .. } = self; k * n }
+                fn head(self) -> i64 {
+                    let n = 5;
+                    if let P { n, .. } = self { n * 4 } else { n }
+                }
+                fn named(self) -> i64 { let m = 5; area(1, m: m) }
+                fn method(self) -> i64 { let m = 3; self.m() + m }
+                fn param(n: i64) -> i64 { let n = n + 1; n }
+                fn arm(self) -> i64 {
+                    let n = 1;
+                    match self.n {
+                        3 => n + 2,
+                        n: i64 => n + 1,
+                    }
+                }
+                fn dict() -> i64 { let n = 2; let d = {n: 4}; d[n] }
+                fn block(self) -> i64 { let n = 21; if self.m == 0 { n } else { 0 } }
+                fn nested() -> i64 {
+                    let n = 1;
+                    fn twice(n: i64) -> i64 { n * 2 }
+                    twice(n: n)
+                }
+                fn closure() -> i64 { let n = 1; let f = |n: i64| n + 10; f(n) }
+                fn chain(self) -> i64 { let n = P { n: 1 }; let q: P | none = n; q?.n ?? 0 }
+                fn macro_name() -> i64 { let n = n!(); n }
+                fn tuple(self) -> i64 { let (n, m) = (6, 8); P { m, n }.m() }
+            }
+        }
+    }
+}
+
+mk!(i32);
+
+fn main() {
+    let p = P::from(3i32);
+    println(
+        f"{p.literal()} {p.shorthand()} {p.pattern()} {p.head()} {p.named()} {p.method()} \
+          {P::param(7)} {p.arm()} {P::dict()} {p.block()} {P::nested()} {P::closure()} \
+          {p.chain()} {P::macro_name()} {p.tuple()} {p.twin().n}"
+    );
+}

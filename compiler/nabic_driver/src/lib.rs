@@ -233,6 +233,8 @@ pub struct SourceFile {
     pub stmts: Vec<nabic_ast::Stmt>,
     /// Its meta expansions as source text (`--emit=expansions`).
     pub expanded: Vec<String>,
+    /// `nabic_ast::Program::meta_names`.
+    pub meta_names: Vec<String>,
     /// The names its meta blocks' templates write (uses for `dead_code`).
     pub template_names: Vec<String>,
 }

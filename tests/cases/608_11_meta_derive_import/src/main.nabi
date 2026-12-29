@@ -1,0 +1,29 @@
+// nabic-arg: --extern jdep=tests/cases/608_11_meta_derive_import/jdep
+// expect-exit: 0
+// expect-stdout: P Q R 2 7
+// forbid-warning: unused import
+// `use dep::Name;` of a derive or attribute with no item of its name
+// imports it alone, in a group too.
+mod deep {
+    use jdep::{Json, Value, show};
+    #[derive(Json, Debug)]
+    pub struct Q { pub x: i64; }
+    pub fn seven() -> str { show(Value::Num(7)) }
+}
+use jdep::Json;
+
+mod attr {
+    use jdep::*;
+    use jdep::twice;
+    #[twice]
+    fn f() {}
+    #[derive(Json)]
+    pub struct R;
+}
+
+#[derive(Json)]
+struct P { x: i64; }
+
+fn main() {
+    println(f"{P { x: 1 }.json()} {deep::Q { x: 1 }.json()} {attr::R.json()} {attr::doubled()} {deep::seven()}");
+}

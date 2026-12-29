@@ -95,6 +95,9 @@ pub struct HirInput {
     /// The rooted paths the package's `pub` meta blocks write, checked
     /// from each block's module.
     pub templates: Vec<TemplateRefs>,
+    /// The `pub` derives and attributes meta blocks register, as a `use`
+    /// names them (`json::Json`): one need name no item.
+    pub metas: Vec<String>,
     /// `--crate-type=plugin`.
     pub plugin: bool,
     /// `--hot`: the hot packages (the plugin's own and `--hot-dep`s).

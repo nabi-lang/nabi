@@ -422,6 +422,7 @@ mod tests {
                     all_items: Vec::new(),
                     stmts: Vec::new(),
                     expanded: Vec::new(),
+                    meta_names: Vec::new(),
                     template_names: Vec::new(),
                 }
             })

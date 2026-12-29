@@ -1,0 +1,47 @@
+// A constant or function a type in scope lacks is an error about the
+// type, with the closest name it has; never "add a `use`" for it.
+// expect-error: no associated constant or function `NOPE` on `h::StatusCode`
+// expect-error: help: available constants: `LIM`, `NOT_FOUND`, `OK`
+// expect-error: no associated constant or function `NOT_FOUMD` on `h::StatusCode`
+// expect-error: help: did you mean `StatusCode::NOT_FOUND`?
+// expect-error: no associated constant or function `biuld` on `h::StatusCode`
+// expect-error: help: did you mean `StatusCode::build`?
+// expect-error: no associated constant or function `MAXY` on `h::Grid`
+// expect-error: help: did you mean `Grid::MAXI`?
+// expect-error: no associated constant or function `MAXX` on `i64`
+// expect-error: help: did you mean `i64::MAX`?
+// expect-error: no associated constant or function `ZERRO` on `int`
+// expect-error: no associated function `biuld` on `h::StatusCode`
+// expect-error: `float::from`: no `From<i64>` impl for `float`
+// expect-error: cannot find value `Other::X` in this scope
+// expect-error: help: add `use pkg::h::Other;`
+// forbid-error: use pkg::h::StatusCode
+// forbid-error: use pkg::h::Grid
+// forbid-error: pkg@
+mod h {
+    pub struct StatusCode { pub n: i64; }
+    impl StatusCode {
+        pub const NOT_FOUND: StatusCode = StatusCode { n: 404 };
+        pub const OK: StatusCode = StatusCode { n: 200 };
+        pub fn build() -> StatusCode { StatusCode { n: 1 } }
+    }
+    pub trait Limit { const LIM: i64; }
+    impl Limit for StatusCode { const LIM: i64 = 3; }
+    pub struct Grid<T> { pub x: T; }
+    impl<T> Grid<T> { pub const MAXI: i64 = 4; }
+    pub struct Other { pub n: i64; }
+}
+
+use h::{Grid, StatusCode};
+
+fn main() {
+    let a = StatusCode::NOPE;
+    let b = StatusCode::NOT_FOUMD;
+    let c = StatusCode::biuld;
+    let d = Grid::<i64>::MAXY;
+    let e = i64::MAXX;
+    let f = int::ZERRO;
+    let g = StatusCode::biuld();
+    let h = float::from(3i64);
+    let i = Other::X;
+}

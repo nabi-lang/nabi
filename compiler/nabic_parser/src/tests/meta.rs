@@ -296,6 +296,32 @@ fn meta_hygiene_renames_locals_only() {
 }
 
 #[test]
+fn hygiene_leaves_labels() {
+    // `n` is a local where it is a variable, not where it names a field,
+    // an argument or a parameter.
+    let (p, diags) = parse_meta(
+        "#[impl_macro(mk)] @macro { () => { fn f(p: P) -> i64 { let n = 2; \
+         let q = P { n: n, m: p.n }; let P { n } = q; g(n: n); \
+         if p.n == n { n } else { h(|x| x + n) } } fn k(n: i64) -> i64 { n } } }\n\
+         mk!();",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let text = nabic_ast::print::print_file(&p.attrs, &p.items, &[]);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "let n__mac = 2;",
+        "P { n: n__mac, m: p.n }",
+        "g(n: n__mac)",
+        "n: n__mac",
+        "p.n == n__mac",
+        "x__mac + n__mac",
+        "fn k(n: i64) -> i64 { n }",
+    ] {
+        assert!(flat.contains(want), "no `{want}` in {flat}");
+    }
+}
+
+#[test]
 fn macro_probe_multirule() {
     // Several rules; the first matching one is chosen by arity.
     let (_, d) = parse_meta(

@@ -573,6 +573,37 @@ impl<'a> LowerCtx<'a> {
         self.ty_text(ty, false)
     }
 
+    /// Type `full` (a key) in a message: `int` for `core::num::bigint::Int`,
+    /// else its public path.
+    pub(crate) fn owner_name(&self, full: &str) -> String {
+        let keyword = ["int", "float", "f16", "bf16", "i128", "u128"]
+            .iter()
+            .any(|k| full == self.lang(&format!("{k}_type")));
+        match self.lookup_struct(full).filter(|_| keyword) {
+            Some(id) => self.ty_name(&HirTy::Struct(id)),
+            None => self.env.names.visible_path(full).to_owned(),
+        }
+    }
+
+    /// A path in a message as written: a keyword's type is its path from
+    /// the package root by now (`int::from`).
+    pub(crate) fn shown_path(&self, segs: &[&str]) -> String {
+        if segs
+            .first()
+            .is_some_and(|s| s.starts_with(nabic_parser::PKG_ROOT))
+        {
+            for n in (1..=segs.len()).rev() {
+                if let Some(full) = self.canon_type(&segs[..n]) {
+                    let owner = self.owner_name(&full);
+                    return [&[owner.as_str()], &segs[n..]].concat().join("::");
+                }
+            }
+        }
+        let path = segs.join("::");
+        path.strip_prefix(nabic_parser::PKG_ROOT)
+            .map_or_else(|| path.clone(), str::to_owned)
+    }
+
     /// `ty` for a diagnostic: a sum one plain alias names, by that alias
     /// (`Event`, not its members).
     pub(crate) fn ty_shown(&self, ty: &HirTy) -> String {

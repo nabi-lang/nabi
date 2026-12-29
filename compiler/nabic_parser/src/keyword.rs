@@ -233,6 +233,11 @@ pub fn apply_keywords(
         };
         let prev = k.checked_sub(1).map(|p| &tokens[p].kind);
         let next = tokens.get(k + 1).map(|t| &t.kind);
+        // A template's metavariable (`@int: ty`, `@int`).
+        if prev == Some(&TokenKind::At) {
+            out.push(t.clone());
+            continue;
+        }
         // A keyword can't name anything.
         let names = matches!(
             prev,
