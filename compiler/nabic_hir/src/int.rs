@@ -1,4 +1,5 @@
-//! Integers of any size, for the literals of patterns on `int`.
+//! Integers of any size, for the literals of patterns on `int`, `i128`
+//! and `u128`.
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -110,6 +111,14 @@ impl BigInt {
             .filter(|_| self.mag.len() <= 2)
     }
 
+    /// The low 128 bits, in two's complement.
+    #[must_use]
+    pub fn low_bits(&self) -> u128 {
+        let limbs = self.mag.iter().take(4).rev();
+        let m = limbs.fold(0, |m, limb| m << 32 | u128::from(*limb));
+        if self.neg { m.wrapping_neg() } else { m }
+    }
+
     /// The magnitude in lower-case hexadecimal, without leading zeros.
     #[must_use]
     pub fn hex(&self) -> String {
@@ -187,6 +196,21 @@ mod tests {
         assert_eq!(big("0XFF").hex(), "ff");
         assert_eq!(BigInt::parse("0x"), None);
         assert_eq!(BigInt::parse("12a"), None);
+    }
+
+    #[test]
+    fn low_bits() {
+        assert_eq!(big("0").low_bits(), 0);
+        assert_eq!(big("-1").low_bits(), u128::MAX);
+        assert_eq!(big("0x1_0000_0000_0000_0002").low_bits(), (1 << 64) + 2);
+        assert_eq!(
+            big("-170141183460469231731687303715884105728").low_bits(),
+            1 << 127
+        );
+        assert_eq!(
+            big("0x1_0000_0000_0000_0000_0000_0000_0000_0003").low_bits(),
+            3
+        );
     }
 
     #[test]

@@ -1,39 +1,89 @@
-//! Literal and range patterns on `int`.
+//! Literal and range patterns on the integers of the library: `int`,
+//! `i128` and `u128`.
 
 use crate::lower::bignum::{Big, big_of, path_expr};
+use crate::lower::wide::{Wide, wide_of};
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
 use crate::{BigInt, IntPattern};
 use nabic_ast::CallArg;
-use nabic_diagnostic::Span;
+use nabic_diagnostic::{Code, Span};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LibInt {
+    Any,
+    Wide(Wide),
+}
 
 pub(crate) fn is_int(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
     big_of(ctx, ty) == Some(Big::Int)
 }
 
-/// An unsuffixed integer literal's value; no other literal is an `int`.
-pub(crate) fn int_value(lit: &AstLit) -> Option<BigInt> {
-    match lit {
-        AstLit::Int(t) if !has_int_suffix(t) => BigInt::parse(t),
+/// Which integer of the library `ty` is.
+pub(crate) fn lib_int(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<LibInt> {
+    if is_int(ctx, ty) {
+        return Some(LibInt::Any);
+    }
+    wide_of(ctx, ty).map(LibInt::Wide)
+}
+
+/// An integer literal's value on an `n`: unsuffixed, or with the suffix
+/// of an `i128` / `u128`.
+fn value(n: LibInt, lit: &AstLit) -> Option<BigInt> {
+    match (n, lit) {
+        (LibInt::Wide(w), _) => crate::lower::wide::pattern_value(w, lit),
+        (LibInt::Any, AstLit::Int(t)) if !has_int_suffix(t) => BigInt::parse(t),
         _ => None,
     }
 }
 
-/// `lit` on an `int`.
+fn holds(n: LibInt, v: &BigInt) -> bool {
+    match n {
+        LibInt::Any => true,
+        LibInt::Wide(w) => {
+            let (min, max) = w.ends();
+            (&min..=&max).contains(&v)
+        }
+    }
+}
+
+/// Can `lit` be a pattern on an `n`?
+pub(crate) fn lib_int_takes(n: LibInt, lit: &AstLit) -> bool {
+    value(n, lit).is_some_and(|v| holds(n, &v))
+}
+
+/// `value`, an error when an `n` can't hold it.
+fn checked(ctx: &LowerCtx<'_>, n: LibInt, lit: &AstLit, ty: &HirTy, at: Span) -> Option<BigInt> {
+    let v = value(n, lit)?;
+    if let AstLit::Int(text) = lit
+        && !holds(n, &v)
+    {
+        ctx.emit_error_at(
+            Code::LITERAL_OUT_OF_RANGE,
+            at,
+            format!("literal `{text}` out of range for `{}`", ctx.ty_name(ty)),
+        );
+    }
+    Some(v)
+}
+
+/// `lit` on an `n` of type `ty`; `None` when it is no literal of one.
 pub(crate) fn int_literal(
     ctx: &mut LowerCtx<'_>,
+    n: LibInt,
     lit: &AstLit,
     ty: &HirTy,
     span: Span,
 ) -> Option<HirPattern> {
-    let v = int_value(lit)?;
+    let v = checked(ctx, n, lit, ty, span)?;
     let hi = v.succ();
-    Some(int_pattern(ctx, Some(v), Some(hi), ty, span))
+    Some(int_pattern(ctx, n, (Some(v), Some(hi)), ty, span))
 }
 
-/// `start..end` on an `int`; `None` when a bound is no `int` literal.
+/// `start..end` on an `n`; `None` when a bound is no literal of one.
 pub(crate) fn int_range(
     ctx: &mut LowerCtx<'_>,
+    n: LibInt,
     (start, end): (Option<&AstLit>, Option<&AstLit>),
     inclusive: bool,
     ty: &HirTy,
@@ -41,28 +91,109 @@ pub(crate) fn int_range(
 ) -> Option<HirPattern> {
     let bound = |l: Option<&AstLit>| match l {
         None => Some(None),
-        Some(l) => int_value(l).map(Some),
+        Some(l) => checked(ctx, n, l, ty, span).map(Some),
     };
     let (lo, hi) = (bound(start)?, bound(end)?);
     let hi = hi.map(|h| if inclusive { h.succ() } else { h });
-    Some(int_pattern(ctx, lo, hi, ty, span))
+    Some(int_pattern(ctx, n, (lo, hi), ty, span))
 }
 
 fn int_pattern(
     ctx: &mut LowerCtx<'_>,
-    lo: Option<BigInt>,
-    hi: Option<BigInt>,
+    n: LibInt,
+    (lo, hi): (Option<BigInt>, Option<BigInt>),
     ty: &HirTy,
     span: Span,
 ) -> HirPattern {
     let whole = ctx.declare(None, ty.clone());
-    let test = test(ctx, whole, lo.as_ref(), hi.as_ref(), ty, span);
+    let test = match n {
+        LibInt::Any => test(ctx, whole, lo.as_ref(), hi.as_ref(), ty, span),
+        LibInt::Wide(w) => {
+            let last = hi.as_ref().map(BigInt::pred);
+            wide_test(ctx, w, whole, (lo.as_ref(), last.as_ref()), ty, span)
+        }
+    };
     HirPattern::Int(Box::new(IntPattern {
         whole,
         lo,
         hi,
         test,
     }))
+}
+
+/// Whether the `w` in `whole` is in `lo..=last`: its high words are
+/// compared, signed for `i128`, and where they are equal the low ones.
+fn wide_test(
+    ctx: &LowerCtx<'_>,
+    w: Wide,
+    whole: LocalId,
+    (lo, last): (Option<&BigInt>, Option<&BigInt>),
+    ty: &HirTy,
+    span: Span,
+) -> HirExpr {
+    let (min, max) = w.ends();
+    if lo.unwrap_or(&min) > last.unwrap_or(&max) {
+        return truth(false, span);
+    }
+    let u64_ = HirTy::Prim(PrimTy::U64);
+    let word = |name: &str, op: PrimOp, v: u64| {
+        let v = crate::lower::expr::hir_int(i128::from(v), PrimTy::U64, span);
+        both(op, field(ctx, whole, name, &u64_, ty, span), v, span)
+    };
+    let high = |op: PrimOp, v: u64| {
+        if w == Wide::U128 || op == PrimOp::Eq {
+            return word("hi", op, v);
+        }
+        let i64_ = HirTy::Prim(PrimTy::I64);
+        let hi = HirExpr {
+            kind: HirExprKind::Cast {
+                operand: Box::new(field(ctx, whole, "hi", &u64_, ty, span)),
+                from_ty: u64_.clone(),
+                to_ty: i64_.clone(),
+            },
+            ty: i64_,
+            span,
+        };
+        let v = crate::lower::expr::hir_int(i128::from(v.cast_signed()), PrimTy::I64, span);
+        both(op, hi, v, span)
+    };
+    #[allow(clippy::cast_possible_truncation)] // its two words
+    let words = |v: &BigInt| {
+        let bits = v.low_bits();
+        ((bits >> 64) as u64, bits as u64)
+    };
+    let and = |l, r| both(PrimOp::LogicalAnd, l, r, span);
+    // A bound at the type's end says nothing.
+    let lo = lo.filter(|v| **v > min).map(words);
+    let last = last.filter(|v| **v < max).map(words);
+    if let (Some((h, a)), Some((h2, b))) = (lo, last)
+        && h == h2
+    {
+        let mut out = high(PrimOp::Eq, h);
+        if a == b {
+            return and(out, word("lo", PrimOp::Eq, a));
+        }
+        if a > 0 {
+            out = and(out, word("lo", PrimOp::Ge, a));
+        }
+        if b < u64::MAX {
+            out = and(out, word("lo", PrimOp::Le, b));
+        }
+        return out;
+    }
+    let side = |(h, l): (u64, u64), past: PrimOp, or_at: PrimOp, whole_word: u64| {
+        if l == whole_word {
+            return high(or_at, h);
+        }
+        let at = and(high(PrimOp::Eq, h), word("lo", or_at, l));
+        both(PrimOp::LogicalOr, high(past, h), at, span)
+    };
+    let from = lo.map(|v| side(v, PrimOp::Gt, PrimOp::Ge, 0));
+    let to = last.map(|v| side(v, PrimOp::Lt, PrimOp::Le, u64::MAX));
+    match (from, to) {
+        (Some(l), Some(r)) => and(l, r),
+        (one, other) => one.or(other).unwrap_or_else(|| truth(true, span)),
+    }
 }
 
 fn both(op: PrimOp, l: HirExpr, r: HirExpr, span: Span) -> HirExpr {
@@ -166,7 +297,7 @@ fn field(
     span: Span,
 ) -> HirExpr {
     let HirTy::Struct(id) = ty else {
-        unreachable!("`int` is a struct")
+        unreachable!("an integer of the library is a struct")
     };
     let def = ctx.struct_def(*id);
     let i = def.fields.iter().position(|f| f.name == name);
@@ -174,7 +305,7 @@ fn field(
         kind: HirExprKind::FieldRead {
             target: Box::new(crate::lower::expr::hir_local(whole, ty, span)),
             struct_id: *id,
-            field_index: u32::try_from(i.expect("a field of `int`")).expect("field overflow"),
+            field_index: u32::try_from(i.expect("its field")).expect("field overflow"),
             field_ty: field_ty.clone(),
         },
         ty: field_ty.clone(),
@@ -185,7 +316,7 @@ fn field(
 /// Whether `whole` fits `i64` (`hit`), or does not.
 fn is_small(ctx: &mut LowerCtx<'_>, whole: LocalId, hit: bool, ty: &HirTy, span: Span) -> HirExpr {
     let HirTy::Struct(id) = ty else {
-        unreachable!("`int` is a struct")
+        unreachable!("an integer of the library is a struct")
     };
     let def = ctx.struct_def(*id);
     let big = def.fields.iter().find(|f| f.name == "big");

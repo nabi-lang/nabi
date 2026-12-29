@@ -38,6 +38,19 @@ impl Wide {
         }
     }
 
+    /// The least and the greatest value.
+    pub(crate) fn ends(self) -> (crate::BigInt, crate::BigInt) {
+        let (min, max) = match self {
+            Self::I128 => (
+                "-0x8000_0000_0000_0000_0000_0000_0000_0000",
+                "0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff",
+            ),
+            Self::U128 => ("0", "0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff"),
+        };
+        let big = |t| crate::BigInt::parse(t).expect("a literal");
+        (big(min), big(max))
+    }
+
     const fn path(self) -> &'static str {
         match self {
             Self::I128 => "core::num::wide::I128",
@@ -111,6 +124,18 @@ fn call(w: Wide, method: &str, args: Vec<Expr>, span: Span) -> Expr {
         },
         span,
     }
+}
+
+/// An integer literal pattern's value on `w`, in range or not: one
+/// without a suffix, or with `w`'s.
+pub(crate) fn pattern_value(w: Wide, lit: &AstLit) -> Option<crate::BigInt> {
+    let AstLit::Int(text) = lit else { return None };
+    let digits = match text.strip_suffix(w.name()) {
+        Some(d) => d,
+        None if crate::lower::expr::has_int_suffix(text) => return None,
+        None => text,
+    };
+    crate::BigInt::parse(digits)
 }
 
 /// `lit` (negated if `negate`) as its words; `None` when it is neither

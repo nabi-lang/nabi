@@ -35,8 +35,8 @@ pub(crate) enum Ctor {
     /// An integer / `char` literal or range as `lo..=hi`. Ranges never make a
     /// match exhaustive but subsume each other for unreachable arms.
     ///
-    /// On `int`, which has no first or last value, the ends are places in
-    /// `INT_EDGES` and ranges may cover the type.
+    /// On `int`, `i128` and `u128` the ends are places in `INT_EDGES`; on
+    /// `int`, which has no first or last value, ranges may cover the type.
     Int(i128, i128),
     /// A literal of another open domain (strings, floats): only equal
     /// spellings are the same constructor.
@@ -49,13 +49,13 @@ thread_local! {
     /// The lengths a `List` / `Slice` column splits into in the match
     /// at hand: `0 .. n` exactly, and `n` or more.
     static SEQ_SPLIT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// The ends of the match's `int` patterns, in order: the values from
+    /// The ends of the match's `Int` patterns, in order: the values from
     /// one to the next are alike to every arm.
     static INT_EDGES: std::cell::RefCell<Vec<crate::BigInt>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The edges of `arms`' `int` patterns.
+/// The edges of `arms`' `Int` patterns.
 fn int_edges(arms: &[HirMatchArm]) -> Vec<crate::BigInt> {
     let mut out = Vec::new();
     for a in arms {
@@ -83,7 +83,7 @@ fn each_sub(p: &HirPattern, f: &mut impl FnMut(&HirPattern)) {
     }
 }
 
-/// The place of an `int` edge in the match's `INT_EDGES`.
+/// The place of an `Int` pattern's edge in the match's `INT_EDGES`.
 fn edge(v: &crate::BigInt) -> i128 {
     INT_EDGES.with_borrow(|e| e.partition_point(|x| x < v) as i128)
 }
@@ -260,6 +260,7 @@ pub(crate) fn ctors_of(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<Vec<(Ctor, Vec<
             (Ctor::Bool(true), Vec::new()),
         ],
         HirTy::Tuple(ts) => vec![(Ctor::Single, ts.clone())],
+        HirTy::Struct(_) if crate::lower::wide::wide_of(ctx, ty).is_some() => return None,
         HirTy::Struct(id) => vec![(
             Ctor::Single,
             ctx.struct_def(*id)
@@ -671,7 +672,7 @@ pub(crate) fn check_match_exhaustiveness(
                 .map(|(_, v)| format!("`{}`", ctx.ty_name(v)))
                 .collect()
         }
-        HirTy::Tuple(_) | HirTy::Struct(_) if !is_int(ctx, scrut_ty) => Vec::new(),
+        HirTy::Tuple(_) | HirTy::Struct(_) if lib_int(ctx, scrut_ty).is_none() => Vec::new(),
         other => vec![format!("other `{}` values", ctx.ty_name(other))],
     };
     if missing.is_empty() {

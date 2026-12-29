@@ -1,14 +1,13 @@
-// expect-error: 19:19: integer literal `340282366920938463463374607431768211456` out of range for `u128`
-// expect-error: 20:19: integer literal `-1` out of range for `u128`
-// expect-error: 21:13: integer literal `170141183460469231731687303715884105728i128` out of range for `i128`
+// expect-error: 18:19: integer literal `340282366920938463463374607431768211456` out of range for `u128`
+// expect-error: 19:19: integer literal `-1` out of range for `u128`
+// expect-error: 20:13: integer literal `170141183460469231731687303715884105728i128` out of range for `i128`
 // expect-error: help: an `int` holds any size
-// expect-error: 22:13: cannot cast `f16` as `i128`
-// expect-error: 23:5: this literal pattern can't match a value of type `i128`
-// expect-error: help: a 128-bit integer matches no literal; compare in a guard: `x if x == 1 =>`
-// expect-error: 28:21: mismatched types: the right operand of `+` expects `i128`, found `i64`
-// expect-error: 29:10: mismatched types: argument `x` of `take` expects `i128`, found `i64`
+// expect-error: 21:13: cannot cast `f16` as `i128`
+// expect-error: 22:5: this literal pattern can't match a value of type `i128`
+// expect-error: 27:21: mismatched types: the right operand of `+` expects `i128`, found `i64`
+// expect-error: 28:10: mismatched types: argument `x` of `take` expects `i128`, found `i64`
 // expect-error: help: convert it with `as`: `y as i128`
-// expect-error: 16:25: parameter `x` of `extern "C" fn` `c_take` has type `i128`, which C cannot hold
+// expect-error: 15:25: parameter `x` of `extern "C" fn` `c_take` has type `i128`, which C cannot hold
 //
 // A 128-bit literal past its type, a cast it has none of, a literal
 // pattern, and numbers of two widths.
@@ -21,7 +20,7 @@ fn main() {
     let c = 170141183460469231731687303715884105728i128;
     let d = 1.5f16 as i128;
     match 5i128 {
-        1 => {}
+        1i64 => {}
         _ => {}
     }
     let y = 5i64;

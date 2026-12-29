@@ -619,11 +619,11 @@ pub enum HirPattern {
     },
     /// `[a, ..rest, z]` on a list, slice or fixed array.
     Slice(Box<SlicePattern>),
-    /// A literal or range on `int`.
+    /// A literal or range on `int`, `i128` or `u128`.
     Int(Box<IntPattern>),
 }
 
-/// An `int` literal or range pattern: the values from `lo` up to but not
+/// A literal or range pattern on an integer of the library: the values from `lo` up to but not
 /// including `hi`, an open end `None`.
 ///
 /// `whole` takes the scrutinee; it matches when `test` (over `whole`) is
@@ -697,7 +697,7 @@ impl HirPattern {
         }
     }
 
-    /// The expressions slice and `int` patterns read with, in order.
+    /// The expressions slice and `Int` patterns read with, in order.
     pub fn each_expr<'a>(&'a self, f: &mut impl FnMut(&'a HirExpr)) {
         match self {
             Self::Slice(s) => {

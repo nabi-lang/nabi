@@ -372,13 +372,6 @@ impl Gen<'_> {
                 format!("{}.{op}({})", self.expr(t), self.expr(t))
             }
             18 => self.on_int(t),
-            // No literal pattern takes a 128-bit integer.
-            _ if t.bits() == 128 => format!(
-                "(match {} {{ x if x == 1{n} => {}, _ => {} }})",
-                self.expr(t),
-                self.expr(t),
-                self.expr(t)
-            ),
             _ => {
                 let v = self.expr(t);
                 let a = self.rng.range(0, 3);
@@ -394,17 +387,20 @@ impl Gen<'_> {
         }
     }
 
-    /// A `match` on an `int`, small or past 64 bits, whose arms are
-    /// ranges that follow each other.
+    /// A `match` on an `int`, small or past 64 bits, or on a 128-bit
+    /// integer, whose arms are ranges that follow each other.
     fn on_int(&mut self, t: Ty) -> String {
-        const EDGES: [i128; 6] = [
+        const EDGES: [i128; 8] = [
             0,
             i64::MIN as i128,
             i64::MAX as i128,
             1 << 64,
             -(1 << 64),
             100_000_000_000_000_000_000,
+            i128::MIN,
+            i128::MAX,
         ];
+        let wide = *self.rng.pick(&[None, None, Some(Ty::I128), Some(Ty::U128)]);
         let v = format!("int::from({})", self.expr(Ty::I64));
         let v = match self.rng.below(5) {
             0 => format!("({v} * 18446744073709551616)"),
@@ -415,18 +411,34 @@ impl Gen<'_> {
         let mut cuts: Vec<i128> = (0..=self.rng.below(4))
             .map(|_| {
                 let near = i128::from(self.rng.range(-3, 3));
-                *self.rng.pick(&EDGES) + near
+                self.rng.pick(&EDGES).saturating_add(near)
             })
+            .filter(|c| *c >= 0 || wide != Some(Ty::U128))
             .collect();
+        if cuts.is_empty() {
+            cuts.push(1);
+        }
+        let v = match wide {
+            Some(w) if self.rng.chance(60) => {
+                let near = self.small(w, 3);
+                format!(
+                    "({}{}).wrapping_add({near})",
+                    self.rng.pick(&cuts),
+                    w.name()
+                )
+            }
+            Some(w) => self.expr(w),
+            None => v,
+        };
         cuts.sort_unstable();
         cuts.dedup();
         let mut pats = vec![format!("..{}", cuts[0])];
-        let mut rest = false;
+        let mut rest = wide.is_some();
         for (i, lo) in cuts.iter().enumerate() {
             let hi = cuts.get(i + 1);
             pats.push(match (self.rng.below(3), hi) {
                 (0, _) => {
-                    rest |= hi != Some(&(lo + 1));
+                    rest |= hi.is_none_or(|h| h - 1 != *lo);
                     lo.to_string()
                 }
                 (1, Some(hi)) => format!("{lo}..={}", hi - 1),

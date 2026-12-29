@@ -1,0 +1,186 @@
+// expect-exit: 0
+// expect-stdout:
+// zero one two-or-three neg small other other
+// max min 2^64 2^64-1 -2^64 hex other
+// a b c d e f g h
+// zero max 2^127 2^64 suffixed other
+// low low mid mid high high top
+// i i j j k
+// first pair point list some none i64 i128 int
+// 5 is odd one other
+// 7 9 -8 if-let
+// const 1 2 3 4 5
+// 0 1 2
+
+// Literal, or- and range patterns on `i128` and `u128`, on either side of
+// the 64-bit words.
+
+struct P {
+    x: i128;
+    y: u128;
+}
+
+enum E { A(i128), B { n: u128; }, C }
+
+fn name(x: i128) -> str {
+    match x {
+        0 => "zero",
+        1i128 => "one",
+        2 | 3 => "two-or-three",
+        -5 => "neg",
+        10..=20 | 30..40 => "small",
+        _ => "other",
+    }
+}
+
+fn big(x: i128) -> str {
+    match x {
+        170141183460469231731687303715884105727 => "max",
+        -170141183460469231731687303715884105728 => "min",
+        18_446_744_073_709_551_616 => "2^64",
+        0xFFFF_FFFF_FFFF_FFFF => "2^64-1",
+        -0x1_0000_0000_0000_0000 => "-2^64",
+        0xDEAD_BEEF_0000_0001_0000_0000 => "hex",
+        _ => "other",
+    }
+}
+
+fn range(x: i128) -> str {
+    match x {
+        ..-0x1_0000_0000_0000_0000_0000 => "a",
+        -0x1_0000_0000_0000_0000_0000..=-0x1_0000_0000_0000_0001 => "b",
+        -0x1_0000_0000_0000_0000..0 => "c",
+        0..=0xFFFF_FFFF_FFFF_FFFF => "d",
+        0x1_0000_0000_0000_0000..0x1_0000_0000_0000_0005 => "e",
+        0x1_0000_0000_0000_0005..=0x7_0000_0000_0000_0003 => "f",
+        0x7_0000_0000_0000_0004.. => "g",
+        _ => "h",
+    }
+}
+
+fn unsigned(x: u128) -> str {
+    match x {
+        0 => "zero",
+        340282366920938463463374607431768211455 => "max",
+        0x8000_0000_0000_0000_0000_0000_0000_0000 => "2^127",
+        18446744073709551616 => "2^64",
+        7u128 => "suffixed",
+        _ => "other",
+    }
+}
+
+// The high word is compared without a sign.
+fn halves(x: u128) -> str {
+    match x {
+        ..0x1_0000_0000_0000_0000 => "low",
+        0x1_0000_0000_0000_0000..0x8000_0000_0000_0000_0000_0000_0000_0000 => "mid",
+        0x8000_0000_0000_0000_0000_0000_0000_0000..0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF => "high",
+        _ => "top",
+    }
+}
+
+fn wide(x: i128) -> str {
+    match x {
+        -100000000000000000000..=5 => "i",
+        6..100000000000000000000 => "j",
+        _ => "k",
+    }
+}
+
+fn pair(p: (i128, bool)) -> str {
+    match p { (1, true) => "first", (..0, _) | (0.., _) => "pair", _ => "?" }
+}
+
+fn point(p: P) -> str {
+    match p { P { x: -1, y: 1..=9 } => "point", _ => "?" }
+}
+
+fn list(xs: List<u128>) -> str {
+    match xs { [1, .., 100000000000000000000] => "list", _ => "?" }
+}
+
+fn opt(x: u128 | none) -> str {
+    match x { 1..=3 => "some", none => "none", _ => "?" }
+}
+
+// A literal is the primitive member's, then the `int`'s; a suffix says so.
+fn sum(x: i64 | i128) -> str {
+    match x { 7 => "i64", 7i128 => "i128", _ => "?" }
+}
+
+fn sum_int(x: int | i128) -> str {
+    match x { 7 => "int", _ => "?" }
+}
+
+fn payload(e: E) -> i128 {
+    match e {
+        E::A(n @ 1..=5) => n,
+        E::B { n: 6 } => 7,
+        E::A(_) | E::B { .. } => 9,
+        E::C => -8,
+    }
+}
+
+fn odd(x: u128) -> str {
+    match x {
+        n @ (1 | 3 | 5) if n > 1 => f"{n} is odd",
+        1 => "one",
+        _ => "other",
+    }
+}
+
+const fn at_compile_time(x: i128) -> i32 {
+    match x {
+        ..=0 => 1,
+        7 | 8 => 2,
+        9223372036854775808..18446744073709551616 => 3,
+        18446744073709551616 => 4,
+        _ => 5,
+    }
+}
+const C1: i32 = at_compile_time(-3);
+const C2: i32 = at_compile_time(7);
+const C3: i32 = at_compile_time(9223372036854775809);
+const C4: i32 = at_compile_time(18446744073709551616);
+const C5: i32 = at_compile_time(i128::MAX);
+
+// `..0` matches nothing, the full range everything.
+fn ends(x: u128) -> i32 {
+    match x {
+        ..0 => 9,
+        0 => 0,
+        1..=0xFFFF_FFFF_FFFF_FFFF => 1,
+        0..=340282366920938463463374607431768211455 => 2,
+        _ => 7,
+    }
+}
+
+fn main() {
+    println(name(0), name(1), name(3), name(-5), name(39), name(40), name(1i128 << 64));
+    println(
+        big(i128::MAX), big(i128::MIN), big(1i128 << 64), big((1i128 << 64) - 1), big(-(1i128 << 64)),
+        big((0xDEADBEEFi128 << 64) + (1i128 << 32)), big(0xDEADBEEFi128 << 64),
+    );
+    println(
+        range(i128::MIN), range(-(1i128 << 64) - 1), range(-1), range(5), range((1i128 << 64) + 4),
+        range((7i128 << 64) + 3), range(i128::MAX), if range((7i128 << 64) + 4) == "g" { "h" } else { "?" },
+    );
+    println(
+        unsigned(0), unsigned(u128::MAX), unsigned(1u128 << 127), unsigned(1u128 << 64), unsigned(7),
+        unsigned(1u128 << 65),
+    );
+    println(
+        halves(0), halves((1u128 << 64) - 1), halves(1u128 << 64), halves((1u128 << 127) - 1), halves(1u128 << 127),
+        halves(u128::MAX - 1), halves(u128::MAX),
+    );
+    println(wide(-100000000000000000000), wide(5), wide(6), wide(99999999999999999999), wide(100000000000000000000));
+    println(
+        pair((1, true)), pair((1, false)), point(P { x: -1, y: 9 }), list([1, 2, 100000000000000000000]), opt(2),
+        opt(none), sum(7i64), sum(7i128), sum_int(int::from(7i64)),
+    );
+    println(odd(5), odd(1), odd(2));
+    let past = if let 1.. = -1i128 { "?" } else { "if-let" };
+    println(payload(E::B { n: 6 }), payload(E::A(6)), payload(E::C), past);
+    println("const", C1, C2, C3, C4, C5);
+    println(ends(0), ends(1u128 << 63), ends(1u128 << 64));
+}
