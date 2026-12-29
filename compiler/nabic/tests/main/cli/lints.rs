@@ -476,7 +476,7 @@ fn unknown_cfg_levels_and_dependencies() {
     put(
         dir.join("app.nabi"),
         "use dep::two!;\n#[cfg(target_os = \"darwin\")]\nfn a() {}\n\
-         #[cfg(tests)]\nfn b() {}\nfn main() { println(two!()); }\n",
+         #[cfg(tests)]\nfn b() {}\n#[cfg(windows)]\nfn c() {}\nfn main() { println(two!()); }\n",
     )
     .unwrap();
     let check = |args: &[&str]| {
@@ -494,7 +494,11 @@ fn unknown_cfg_levels_and_dependencies() {
                 "does not set the cfg `tests`, a name close to the flag `test`",
                 1,
             ),
-            ("`#[warn(unknown_cfg)]` on by default", 2),
+            (
+                "write `target_family = \"windows\"`, or set the flag with `--cfg windows`",
+                1,
+            ),
+            ("`#[warn(unknown_cfg)]` on by default", 3),
             ("target_vendor", 0),
         ] {
             assert_eq!(err.matches(want).count(), n, "{want}\n{err}");
@@ -511,6 +515,8 @@ fn unknown_cfg_levels_and_dependencies() {
         &[
             "--cfg",
             "tests",
+            "--cfg",
+            "windows",
             "--cfg",
             "target_os=darwin",
             "-A",

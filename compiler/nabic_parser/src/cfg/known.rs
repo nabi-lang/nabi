@@ -134,6 +134,14 @@ fn problem(env: &CfgEnv, name: &str, value: Option<&str>) -> Option<(String, Str
     if FLAGS.contains(&name) || name == FEATURE || env.pairs.iter().any(|(k, _)| k == name) {
         return None;
     }
+    if value.is_none()
+        && let Some((k, v)) = known.pairs.iter().find(|(_, v)| v == name)
+    {
+        return Some((
+            format!("this build does not set the cfg flag `{name}`, a value of the key `{k}`"),
+            format!("write `{k} = \"{v}\"`, or set the flag with `--cfg {name}`"),
+        ));
+    }
     let n = near(name, known.keys().chain([FEATURE]).chain(FLAGS))?;
     let (what, write, set) = match value {
         _ if FLAGS.contains(&n) => ("flag", n.to_owned(), name.to_owned()),

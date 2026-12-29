@@ -1,32 +1,37 @@
 // expect-exit: 0
-// expect-lint: 31:7 no target has a cfg key `target_vendor`, so `target_vendor = "apple"` never holds
-// expect-lint: 34:23 no target has the cfg `target_os = "darwin"`, so it never holds
-// expect-lint: 34:51 no target has the cfg `target_arch = "arm64"`, so it never holds
-// expect-lint: 37:23 no target has the cfg `target_os = "maccos"`, so it never holds
-// expect-lint: 40:7 this build does not set the cfg `debug_assertion`, a name close to the flag `debug_assertions`
-// expect-lint: 43:12 this build does not set the cfg `featur = "tls"`, a name close to the key `feature`
-// expect-lint: 47:35 no target has the cfg `target_env = "glibc"`, so it never holds
-// expect-lint: 50:7 the cfg key `target_os` is tested without a value, which never holds
-// expect-lint: 53:7 the cfg key `feature` is tested without a value, which never holds
-// expect-lint: 56:7 the cfg flag `test` is tested with a value, which never holds
-// expect-lint: 58:11 no target has a cfg key `target_oss`, so `target_oss = "linux"` never holds
-// expect-lint: 59:46 no target has the cfg `target_abi = "device"`, so it never holds
-// expect-lint: 64:34 no target has the cfg `target_pointer_width = "128"`, so it never holds
-// expect-lint: 70:11 this build does not set the cfg `tests`, a name close to the flag `test`
-// expect-lint: 76:11 no target has a cfg key `target_vendor`, so `target_vendor = "pc"` never holds
-// expect-lint: 80:12 no target has a cfg key `target_vendor`, so `target_vendor = "param"` never holds
-// expect-lint: 81:11 no target has a cfg key `target_vendor`, so `target_vendor = "stmt"` never holds
-// expect-lint: 83:29 no target has a cfg key `target_vendor`, so `target_vendor = "field"` never holds
-// expect-lint: 85:15 no target has a cfg key `target_vendor`, so `target_vendor = "arm"` never holds
-// expect-lint: 93:34 no target has a cfg key `target_vendor`, so `target_vendor = "macro"` never holds
-// expect-lint: 103:7 no target has a cfg key `target_vendor`, so `target_vendor = "after"` never holds
-// expect-lint: 124:77 no target has a cfg key `target_vendor`, so `target_vendor = "text"` never holds
-// expect-stdout: 1 2 3 9 5 false
+// expect-lint: 36:7 no target has a cfg key `target_vendor`, so `target_vendor = "apple"` never holds
+// expect-lint: 39:23 no target has the cfg `target_os = "darwin"`, so it never holds
+// expect-lint: 39:51 no target has the cfg `target_arch = "arm64"`, so it never holds
+// expect-lint: 42:23 no target has the cfg `target_os = "maccos"`, so it never holds
+// expect-lint: 45:7 this build does not set the cfg `debug_assertion`, a name close to the flag `debug_assertions`
+// expect-lint: 48:12 this build does not set the cfg `featur = "tls"`, a name close to the key `feature`
+// expect-lint: 52:35 no target has the cfg `target_env = "glibc"`, so it never holds
+// expect-lint: 55:7 the cfg key `target_os` is tested without a value, which never holds
+// expect-lint: 58:7 the cfg key `feature` is tested without a value, which never holds
+// expect-lint: 61:7 the cfg flag `test` is tested with a value, which never holds
+// expect-lint: 63:11 no target has a cfg key `target_oss`, so `target_oss = "linux"` never holds
+// expect-lint: 64:46 no target has the cfg `target_abi = "device"`, so it never holds
+// expect-lint: 69:34 no target has the cfg `target_pointer_width = "128"`, so it never holds
+// expect-lint: 75:11 this build does not set the cfg `tests`, a name close to the flag `test`
+// expect-lint: 81:11 no target has a cfg key `target_vendor`, so `target_vendor = "pc"` never holds
+// expect-lint: 85:12 no target has a cfg key `target_vendor`, so `target_vendor = "param"` never holds
+// expect-lint: 86:11 no target has a cfg key `target_vendor`, so `target_vendor = "stmt"` never holds
+// expect-lint: 88:29 no target has a cfg key `target_vendor`, so `target_vendor = "field"` never holds
+// expect-lint: 90:15 no target has a cfg key `target_vendor`, so `target_vendor = "arm"` never holds
+// expect-lint: 98:34 no target has a cfg key `target_vendor`, so `target_vendor = "macro"` never holds
+// expect-lint: 108:7 no target has a cfg key `target_vendor`, so `target_vendor = "after"` never holds
+// expect-lint: 126:7 this build does not set the cfg flag `unix`, a value of the key `target_family`
+// expect-lint: 129:15 this build does not set the cfg flag `windows`, a value of the key `target_family`
+// expect-lint: 129:29 this build does not set the cfg flag `linux`, a value of the key `target_os`
+// expect-lint: 129:36 this build does not set the cfg flag `wasm32`, a value of the key `target_arch`
+// expect-lint: 136:77 no target has a cfg key `target_vendor`, so `target_vendor = "text"` never holds
+// expect-lint: 136:108 this build does not set the cfg flag `macos`, a value of the key `target_os`
+// expect-stdout: 1 2 3 9 5 false false
 
 // `unknown_cfg`: a cfg test nothing can make true: a `target_*` key or
-// value no target has, a name one slip from a flag or key. It is found in
-// every position, in dropped code too, once where it is written. Another
-// flag or key may come from `--cfg`.
+// value no target has, such a value as a flag, a name one slip from a
+// flag or key. It is found in every position, in dropped code too, once
+// where it is written. Another flag or key may come from `--cfg`.
 
 #[cfg(target_vendor = "apple")]
 fn vendor() {}
@@ -93,7 +98,7 @@ fn f(#[cfg(target_vendor = "param")] x: i32, n: i32) -> i32 {
 @macro { (@a: expr) => { if cfg!(target_vendor = "macro") { 0 } else { @a } } }
 
 // Not these: any flag or key of one's own, the levels of the item itself.
-#[cfg(any(unix, text, future, vendor = "x", backend = "native", feature = "anything"))]
+#[cfg(any(text, future, vendor = "x", backend = "native", feature = "anything"))]
 fn own() {}
 
 #[allow(unknown_cfg)]
@@ -117,9 +122,16 @@ struct T {
     b: i32;
 }
 
+// The value of a target key, written as a flag.
+#[cfg(unix)]
+fn family() {}
+
+#[cfg(all(not(windows), any(linux, wasm32)))]
+fn system() {}
+
 fn main() {
     let e = E::B;
     let n = match e { E::B => 3 };
     _ = Attr;
-    println(kept(), key(), f(n), pick!(4) + pick!(5), T { b: 5 }.b, f"{cfg!(target_vendor = "text")}");
+    println(kept(), key(), f(n), pick!(4) + pick!(5), T { b: 5 }.b, f"{cfg!(target_vendor = "text")} {cfg!(macos)}");
 }

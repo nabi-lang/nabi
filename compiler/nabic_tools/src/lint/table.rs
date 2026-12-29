@@ -178,7 +178,7 @@ pub const LINTS: &[Lint] = &[
     lint(
         Group::Suspicious,
         nabic_core::lint::UNKNOWN_CFG,
-        "a `cfg` test that never holds: a `target_*` key or value no target has, or a misspelt flag or key",
+        "a `cfg` test that never holds: a `target_*` key or value no target has, a target value without its key, or a misspelt flag or key",
     )
     .since("0.2.18"),
     lint(
