@@ -123,6 +123,8 @@ pub struct HirEnumVariant {
     /// Field names of a named-form variant (`Move { x: i32; y: i32; }`),
     /// by payload tuple index. Empty for unit and tuple-form variants.
     pub named_fields: Vec<String>,
+    /// Declared with braces, which may hold no field (`V { }`).
+    pub named: bool,
     /// Constructor argument count (0 = unit). `V(T)` and `V(A, B)` both
     /// store one `payload_ty`, so a tuple payload is otherwise ambiguous.
     pub arity: usize,

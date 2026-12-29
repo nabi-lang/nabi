@@ -1288,12 +1288,8 @@ pub(crate) fn lower_path_call(
         EnumRes::Found(enum_id, idx) => {
             let variant = ctx.enum_def(enum_id).variants[idx].clone();
             let slots = variant_arg_tys(&variant);
-            if !variant.named_fields.is_empty() {
-                return ctx.error_expr(
-                    Code::WRONG_ITEM_FORM,
-                    span,
-                    format!("`{display}` has named fields - use `{display} {{ ... }}`"),
-                );
+            if variant.named {
+                return braces_needed(ctx, &display, &variant, span);
             }
             let mut lets = Vec::new();
             let args_h = if let Some(pre) = pre_args {

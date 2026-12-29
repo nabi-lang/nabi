@@ -102,7 +102,7 @@ pub(crate) fn explicit_enum(ctx: &LowerCtx<'_>, p: &AstPath) -> Option<HirTy> {
 /// The variant a struct-literal path names, if any. A non-core struct
 /// beats a same-named core variant from the library's `core::**`
 /// (`struct Sha256` vs `HashAlgorithm::Sha256`), and any struct beats a
-/// variant without named fields (`struct Sha3_256` vs
+/// variant without braces (`struct Sha3_256` vs
 /// `HashAlgorithm::Sha3_256`): that literal could never build it.
 pub(crate) fn init_variant(ctx: &LowerCtx<'_>, segs: &[&str], hint: Option<&HirTy>) -> EnumRes {
     let unnamed = |e: &str, v: &str| {
@@ -110,7 +110,7 @@ pub(crate) fn init_variant(ctx: &LowerCtx<'_>, segs: &[&str], hint: Option<&HirT
             ctx.enum_def(id)
                 .variants
                 .iter()
-                .any(|x| x.name == v && x.named_fields.is_empty())
+                .any(|x| x.name == v && !x.named)
         })
     };
     let shadowed = segs.len() == 1
@@ -247,7 +247,7 @@ pub(crate) fn lower_struct_init(
         }
         EnumRes::Found(enum_id, idx) => {
             let variant = ctx.enum_def(enum_id).variants[idx].clone();
-            if variant.named_fields.is_empty() {
+            if !variant.named {
                 return ctx.error_expr(
                     Code::WRONG_ITEM_FORM,
                     span,

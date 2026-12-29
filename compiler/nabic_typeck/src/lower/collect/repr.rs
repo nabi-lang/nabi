@@ -23,6 +23,7 @@ pub(crate) fn lower_enum_def(
                     tag,
                     payload_ty: None,
                     named_fields: Vec::new(),
+                    named: false,
                     arity: 0,
                 },
                 // Single-element tuple: store the payload type directly.
@@ -31,6 +32,7 @@ pub(crate) fn lower_enum_def(
                     tag,
                     payload_ty: Some(resolve_ty_with_structs(&tys[0], defs, None, sc)),
                     named_fields: Vec::new(),
+                    named: false,
                     arity: 1,
                 },
                 // Multi-element tuple: pack into a tuple payload type.
@@ -43,6 +45,7 @@ pub(crate) fn lower_enum_def(
                             .collect(),
                     )),
                     named_fields: Vec::new(),
+                    named: false,
                     arity: tys.len(),
                 },
                 // `Move { x: i32; y: i32; }`: a tuple payload in
@@ -57,6 +60,7 @@ pub(crate) fn lower_enum_def(
                             .collect(),
                     )),
                     named_fields: fields.iter().map(|f| f.name.clone()).collect(),
+                    named: true,
                     arity: fields.len(),
                 },
             }

@@ -730,6 +730,10 @@ pub(crate) fn lower_path(
     match resolve_enum_variant(ctx, &segs, hint.as_ref(), None) {
         EnumRes::Found(enum_id, idx) => {
             let variant = &ctx.enum_def(enum_id).variants[idx];
+            if variant.named {
+                let variant = variant.clone();
+                return braces_needed(ctx, &segs.join("::"), &variant, span);
+            }
             if variant.payload_ty.is_some() {
                 return ctx.error_expr(
                     Code::WRONG_ITEM_FORM,

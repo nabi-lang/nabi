@@ -37,6 +37,7 @@ codec_struct!(HirEnumVariant {
     tag,
     payload_ty,
     named_fields,
+    named,
     arity
 });
 codec_struct!(HirStructDef {

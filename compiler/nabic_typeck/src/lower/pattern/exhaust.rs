@@ -745,7 +745,7 @@ pub(crate) fn missing_arms(
                     .filter(|(i, _)| open(*i))
                     .map(|(_, v)| {
                         let n = crate::lower::expr::variant_arg_tys(v).len();
-                        if !v.named_fields.is_empty() {
+                        if v.named {
                             format!("{base}::{} {{ .. }}", v.name)
                         } else if n > 0 {
                             format!("{base}::{}({})", v.name, vec!["_"; n].join(", "))
