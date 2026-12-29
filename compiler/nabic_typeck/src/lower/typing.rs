@@ -351,10 +351,8 @@ impl LowerCtx<'_> {
         let base = self.resolve_ty_inner(&q.self_ty);
         let tp = &q.trait_path;
         let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
-        let key = self
-            .env
-            .names
-            .trait_key(&segs, &self.current_module, self.here());
+        let module = tp.origin.as_deref().unwrap_or(&self.current_module);
+        let key = self.env.names.trait_key(&segs, module, self.here());
         if !self.env.names.is_trait(&key) {
             self.emit_error(
                 Code::NOT_A_TRAIT,
@@ -399,7 +397,7 @@ impl LowerCtx<'_> {
                     kind: AstTyKind::Path(AstPath {
                         segments: prefix.to_vec(),
                         span: p.span,
-                        origin: None,
+                        origin: self.origin(),
                     }),
                     span: p.span,
                 };

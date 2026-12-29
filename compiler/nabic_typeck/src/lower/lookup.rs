@@ -168,8 +168,8 @@ impl LowerCtx<'_> {
         if ty.is_empty() {
             let key = self.env.names.canon_variant(
                 segments,
-                &self.current_module,
-                &self.local_uses,
+                &self.access_module(),
+                self.reach_uses(),
                 self.here(),
             )?;
             let (e, v) = key.rsplit_once("::")?;

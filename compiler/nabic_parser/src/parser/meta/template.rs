@@ -301,6 +301,12 @@ impl Expander<'_> {
                     }
                     .unwrap_or_else(|| enclosing_close(body, k, true));
                     match body.get(j).map(|t| &t.kind) {
+                        // `let m::E::V(..)` / `let V { .. }`: a path binds nothing.
+                        Some(TokenKind::Ident(_))
+                            if matches!(
+                                body.get(j + 1).map(|t| &t.kind),
+                                Some(TokenKind::ColonColon | TokenKind::LParen | TokenKind::LBrace)
+                            ) => {}
                         Some(TokenKind::Ident(_)) => mark(j, scope, &mut names),
                         Some(TokenKind::LParen) => {
                             let end = close_of(body, j).unwrap_or(j);
@@ -308,9 +314,10 @@ impl Expander<'_> {
                                 if matches!(
                                     body.get(m + 1).map(|t| &t.kind),
                                     Some(TokenKind::Comma | TokenKind::RParen)
-                                ) && body[m - 1].kind != TokenKind::At
-                                    && body[m - 1].kind != TokenKind::Dot
-                                {
+                                ) && !matches!(
+                                    body[m - 1].kind,
+                                    TokenKind::At | TokenKind::Dot | TokenKind::ColonColon
+                                ) {
                                     mark(m, scope, &mut names);
                                 }
                             }

@@ -17,7 +17,7 @@ pub(crate) fn alias_path(ctx: &LowerCtx<'_>, p: &AstPath) -> Result<Option<AstPa
         kind: AstTyKind::Path(AstPath {
             segments: prefix.to_vec(),
             span: p.span,
-            origin: None,
+            origin: ctx.origin(),
         }),
         span: p.span,
     };
@@ -132,7 +132,7 @@ pub(crate) fn alias_path(ctx: &LowerCtx<'_>, p: &AstPath) -> Result<Option<AstPa
     Ok(through.then(|| AstPath {
         segments: tp.segments.into_iter().chain([last.clone()]).collect(),
         span: p.span,
-        origin: None,
+        origin: ctx.origin(),
     }))
 }
 
@@ -284,12 +284,12 @@ pub(crate) fn qpath_trait(ctx: &LowerCtx<'_>, q: &nabic_ast::QPath) -> Option<St
         .iter()
         .map(|s| s.name.as_str())
         .collect();
-    Some(
-        ctx.env
-            .names
-            .trait_key(&segs, &ctx.current_module, ctx.here()),
-    )
-    .filter(|k| ctx.env.names.is_trait(k))
+    let module = q
+        .trait_path
+        .origin
+        .as_deref()
+        .unwrap_or(&ctx.current_module);
+    Some(ctx.env.names.trait_key(&segs, module, ctx.here())).filter(|k| ctx.env.names.is_trait(k))
 }
 
 /// `<T as Tr>::N` (an associated const) or `<T as Tr>::m` (a method
@@ -432,7 +432,7 @@ pub(crate) fn assoc_const_path(ctx: &mut LowerCtx<'_>, path: &AstPath) -> Option
             kind: AstTyKind::Path(AstPath {
                 segments: prefix.to_vec(),
                 span: path.span,
-                origin: None,
+                origin: ctx.origin(),
             }),
             span: path.span,
         };

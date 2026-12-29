@@ -1131,7 +1131,7 @@ pub(crate) fn lower_path_call(
                     kind: AstTyKind::Path(nabic_ast::Path {
                         segments: p.segments[..n - 1].to_vec(),
                         span: p.span,
-                        origin: None,
+                        origin: ctx.origin(),
                     }),
                     span: p.span,
                 })
@@ -1622,7 +1622,7 @@ pub(crate) fn named_type_call(
             kind: AstTyKind::Path(AstPath {
                 segments: ty_segs.to_vec(),
                 span,
-                origin: None,
+                origin: ctx.origin(),
             }),
             span,
         })

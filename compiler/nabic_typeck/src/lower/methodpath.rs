@@ -171,7 +171,7 @@ fn shape(
         kind: AstTyKind::Path(AstPath {
             segments: segments.to_vec(),
             span,
-            origin: None,
+            origin: ctx.origin(),
         }),
         span,
     };
@@ -214,10 +214,12 @@ fn qpath_shape(
         .iter()
         .map(|s| s.name.as_str())
         .collect();
-    let key = ctx
-        .env
-        .names
-        .trait_key(&segs, &ctx.current_module, ctx.here());
+    let module = q
+        .trait_path
+        .origin
+        .as_deref()
+        .unwrap_or(&ctx.current_module);
+    let key = ctx.env.names.trait_key(&segs, module, ctx.here());
     picked(ctx, &t, &q.item, Some(&key), &[], span)
 }
 

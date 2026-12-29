@@ -1,0 +1,14 @@
+// nabic-arg: --extern edep=tests/cases/meta_def_site_enum/edep
+// expect-error: 11:13: type `edep::Slot` is private to module `edep` and cannot be used from `<root>`
+// expect-error: 12:13: type `edep::Slot` is private to module `edep` and cannot be used from `<root>`
+// expect-error: 13:13: type `edep::inner::Named` is private to module `edep::inner` and cannot be used from `<root>`
+
+// A variant written in an argument, or outside a template, is not the
+// template's: only the enum's package may name it.
+
+fn main() {
+    // `shown!` may name `Slot`, its argument may not.
+    println(edep::shown!(edep::Slot::Empty));
+    let s = edep::Slot::Empty;
+    println(<i32 as edep::inner::Named>::N);
+}

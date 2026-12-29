@@ -93,7 +93,7 @@ pub(crate) fn explicit_enum(ctx: &LowerCtx<'_>, p: &AstPath) -> Option<HirTy> {
         kind: AstTyKind::Path(AstPath {
             segments: p.segments[..n - 1].to_vec(),
             span: p.span,
-            origin: None,
+            origin: ctx.origin(),
         }),
         span: p.span,
     }))

@@ -951,6 +951,12 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    /// Where the name being resolved was written, for a path made of its
+    /// segments (`AstPath::origin`).
+    fn origin(&self) -> Option<String> {
+        self.access.borrow().as_deref().map(str::to_owned)
+    }
+
     /// Block `use`s in reach: none for a name from a definition.
     fn reach_uses(&self) -> &[Vec<crate::uses::UseEntry>] {
         if self.access.borrow().is_some() {

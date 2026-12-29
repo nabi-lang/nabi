@@ -334,7 +334,7 @@ pub(crate) fn path_call_via_impls(
     let ty_path = nabic_ast::Path {
         segments: all_segs[..all_segs.len() - 1].to_vec(),
         span,
-        origin: None,
+        origin: ctx.origin(),
     };
     let ty_ast = nabic_ast::Ty {
         kind: nabic_ast::TyKind::Path(ty_path.clone()),
