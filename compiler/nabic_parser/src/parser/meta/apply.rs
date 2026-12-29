@@ -134,7 +134,10 @@ impl Parser<'_> {
                 .copied()
                 .collect();
             return Some(match used.as_slice() {
-                [d] => MetaUse::Def((*d).clone()),
+                [d] => {
+                    self.meta_names.push(name.to_owned());
+                    MetaUse::Def((*d).clone())
+                }
                 [_, _, ..] => self.ambiguous_meta(kind, name, &used, at),
                 [] => match all.iter().find(|d| is_std(&d.package)) {
                     Some(d) => MetaUse::Def((*d).clone()),

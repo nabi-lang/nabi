@@ -204,6 +204,21 @@ impl MetaTable {
             .any(|d| d.name == name && d.kind != MetaKind::Macro)
     }
 
+    /// The `pub` derives and attributes other packages can `use`, as
+    /// `package::name`.
+    #[must_use]
+    pub fn importable(&self) -> Vec<String> {
+        self.defs
+            .iter()
+            .filter(|d| {
+                d.public
+                    && !d.package.is_empty()
+                    && matches!(d.kind, MetaKind::Derive | MetaKind::Attribute)
+            })
+            .map(|d| format!("{}::{}", d.package, d.name))
+            .collect()
+    }
+
     /// Every name the templates of the blocks in `file` write: their
     /// uses, for `dead_code`.
     #[must_use]

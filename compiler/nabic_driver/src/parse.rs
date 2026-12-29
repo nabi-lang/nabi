@@ -225,6 +225,7 @@ pub(crate) fn prepass_tree(
         items: f.sum.skeleton.clone(),
         stmts: Vec::new(),
         expanded: Vec::new(),
+        meta_names: Vec::new(),
         tops: Vec::new(),
     };
     out.push(collect_prec_table(&skeleton, module));
@@ -959,6 +960,7 @@ pub(crate) fn settle(
         items: items.clone(),
         stmts: program.stmts.clone(),
         expanded: program.expanded,
+        meta_names: program.meta_names,
         template_names: metas.table.names_in(&path.display().to_string()),
     });
     Parsed {

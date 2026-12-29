@@ -585,6 +585,8 @@ impl<'a> Cx<'a> {
 
     fn file(&mut self, f: &SourceFile) {
         self.file_names.clear();
+        // Derives and attributes are gone from the items they expanded on.
+        self.file_names.extend(f.meta_names.iter().cloned());
         for a in &f.attrs {
             self.attr_names(a);
         }

@@ -150,6 +150,7 @@ pub(crate) fn collect<'a>(
         &all_items,
         uses,
         &reexports,
+        &input.metas,
         input.lib.is_none().then_some(missing),
     );
     early.extend(use_diags);

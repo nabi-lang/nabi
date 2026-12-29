@@ -668,6 +668,7 @@ pub(crate) fn compile_unit_in(
         library,
         stage: kept_stage.clone(),
         cfg_dropped: lib_dropped,
+        metas: metas[0].table.importable(),
         templates,
         plugin: config.plugin,
         hot: config.hot.as_ref().map(|h| {
@@ -681,6 +682,7 @@ pub(crate) fn compile_unit_in(
         items,
         stmts: Vec::new(),
         expanded: Vec::new(),
+        meta_names: Vec::new(),
         tops: Vec::new(),
     };
 
