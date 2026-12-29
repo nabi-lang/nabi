@@ -351,12 +351,15 @@ impl Future for IoReady {
             return Poll::Ready(());
         }
         start_driver();
+        // Park, watch, look. An edge after the look unparks us, and so
+        // does an event of before the watch that comes late: on Windows
+        // it ends the watch, and must not find nobody parked.
+        park(io_key(self.fd, self.write), ctx.waker);
         if unsafe { nabi_io_watch(self.fd, 1u32 << (self.write as u32)) } < 0 {
             // Not pollable: let the operation report the error.
+            unpark_mine(io_key(self.fd, self.write), ctx.waker);
             return Poll::Ready(());
         }
-        // Park first, then look: an edge after the look unparks us.
-        park(io_key(self.fd, self.write), ctx.waker);
         if unsafe { nabi_net_wait(self.fd, self.write, 0) } != 0 {
             // Ready already: the edge may have come before the park.
             unpark_mine(io_key(self.fd, self.write), ctx.waker);
@@ -440,15 +443,14 @@ pub(pkg) extern "C" fn hook_io(fd: i32, interest: u32, w: GcBuf<Waker>) {
     unsafe {
         let waker = w[0];
         start_driver();
-        if nabi_io_watch(fd, interest) < 0 {
-            waker.wake();
-            return;
+        // Park, watch, look (as `readable`).
+        for dir in 0..2 {
+            if (interest >> (dir as u32)) & 1u32 != 0u32 { park(io_key(fd, dir), waker); }
         }
+        let watched = nabi_io_watch(fd, interest) >= 0;
         for dir in 0..2 {
             if (interest >> (dir as u32)) & 1u32 != 0u32 {
-                // Park first, then look (as `readable`).
-                park(io_key(fd, dir), waker);
-                if nabi_net_wait(fd, dir, 0) != 0 {
+                if !watched || nabi_net_wait(fd, dir, 0) != 0 {
                     unpark_mine(io_key(fd, dir), waker);
                     unwatch(fd, dir);
                     waker.wake();
