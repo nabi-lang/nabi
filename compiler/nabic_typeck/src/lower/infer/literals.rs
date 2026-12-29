@@ -74,9 +74,12 @@ pub(crate) fn open_literal(ctx: &LowerCtx<'_>, t: &HirTy) -> Option<(usize, Prim
 /// `f` without its effect on the inference variables: a question asked
 /// of a candidate type binds nothing.
 pub fn trial(ctx: &LowerCtx<'_>, f: &dyn Fn() -> bool) -> bool {
-    let saved = ctx.env.sink.infer_vars.borrow().clone();
+    let sink = &ctx.env.sink;
+    let saved = sink.infer_vars.borrow().clone();
+    let lits = sink.lit_vars.borrow().len();
     let ok = f();
-    *ctx.env.sink.infer_vars.borrow_mut() = saved;
+    *sink.infer_vars.borrow_mut() = saved;
+    sink.lit_vars.borrow_mut().truncate(lits);
     ok
 }
 
