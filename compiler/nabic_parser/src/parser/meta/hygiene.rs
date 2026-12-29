@@ -224,6 +224,113 @@ fn head_group(body: &[Token], open: usize) -> Group {
     Group::Fields
 }
 
+/// Whether an operand ends before the `|` at `k`, so that it may be an
+/// operator. A capture list (`[ref x] |a| ..`) is none.
+fn ends_operand(body: &[Token], k: usize) -> bool {
+    let end = |k: usize| {
+        matches!(
+            before(body, k),
+            Some(
+                K::Ident(_)
+                    | K::IntLit(_)
+                    | K::FloatLit(_)
+                    | K::CharLit(_)
+                    | K::CCharLit(_)
+                    | K::ByteCharLit(_)
+                    | K::StrLit(_)
+                    | K::RawStrLit(_)
+                    | K::ByteStrLit(_)
+                    | K::FStrEnd(_)
+                    | K::True
+                    | K::False
+                    | K::None
+                    | K::SelfLower
+                    | K::SelfUpper
+                    | K::Gt
+                    | K::RParen
+                    | K::RBracket
+                    | K::RBrace
+            )
+        )
+    };
+    let captures = before(body, k) == Some(&K::RBracket)
+        && open_of(body, k - 1).is_some_and(|open| !end(open));
+    end(k) && !captures
+}
+
+/// The names a closure's `|a, (b, c), d: T|` at `k` binds and the index
+/// of its closing `|`; `None` when the tokens are no parameter list.
+fn closure_head(body: &[Token], k: usize) -> Option<(Vec<usize>, usize)> {
+    let mut names = Vec::new();
+    let mut m = k + 1;
+    loop {
+        if kind(body, m) == Some(&K::Pipe) {
+            return (m > k + 1).then_some((names, m));
+        }
+        if kind(body, m) == Some(&K::Ref) || is_word(kind(body, m), "mut") {
+            m += 1;
+        }
+        match kind(body, m)? {
+            K::At => m += 2,
+            K::LParen => {
+                let end = close_of(body, m)?;
+                names.extend(tuple_names(body, m, end));
+                m = end + 1;
+            }
+            K::Ident(_) => {
+                let name = m;
+                m += 1;
+                while kind(body, m) == Some(&K::ColonColon) {
+                    m += 2;
+                }
+                // A path's pattern binds nothing here, as in a `let`.
+                match kind(body, m) {
+                    Some(K::LBrace | K::LParen) => m = close_of(body, m)? + 1,
+                    _ if m == name + 1 => names.push(name),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+        if kind(body, m) == Some(&K::Colon) {
+            m = type_end(body, m + 1)?;
+        }
+        match kind(body, m)? {
+            K::Comma => m += 1,
+            K::Pipe => {}
+            _ => return None,
+        }
+    }
+}
+
+/// Index of the `,` or `|` after the parameter type at `from`.
+fn type_end(body: &[Token], from: usize) -> Option<usize> {
+    let (mut k, mut angle) = (from, 0u32);
+    loop {
+        match kind(body, k)? {
+            K::Comma | K::Pipe if angle == 0 => return Some(k),
+            K::Lt => angle += 1,
+            K::Gt => angle = angle.checked_sub(1)?,
+            K::Shr => angle = angle.checked_sub(2)?,
+            K::LParen | K::LBracket => k = close_of(body, k)?,
+            K::LBrace | K::RBrace | K::RParen | K::RBracket | K::Semi | K::Eq | K::FatArrow => {
+                return None;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+}
+
+/// The names the tuple pattern `body[open..=end]` binds.
+fn tuple_names(body: &[Token], open: usize, end: usize) -> impl Iterator<Item = usize> {
+    (open + 1..end).filter(|&m| {
+        matches!(body[m].kind, K::Ident(_))
+            && matches!(kind(body, m + 1), Some(K::Comma | K::RParen))
+            && !matches!(body[m - 1].kind, K::At | K::Dot | K::ColonColon)
+    })
+}
+
 /// Whether `body[k]` sits in an `impl` header: `impl` comes before it
 /// with no `{`, `}` or `;` between.
 pub(crate) fn in_impl_header(body: &[Token], k: usize) -> bool {
@@ -246,24 +353,7 @@ impl Locals {
                 K::Let if !prev_at => locals.scan_let(body, k),
                 K::For if !prev_at => locals.scan_for(body, k),
                 K::Fn => locals.scan_fn(body, k),
-                // A closure's `|a, b: T|` (a `|` where an expression
-                // starts).
-                K::Pipe
-                    if matches!(
-                        before(body, k),
-                        Some(
-                            K::LParen
-                                | K::Comma
-                                | K::Eq
-                                | K::LBrace
-                                | K::Semi
-                                | K::FatArrow
-                                | K::Return
-                        )
-                    ) =>
-                {
-                    locals.scan_closure(body, k);
-                }
+                K::Pipe => locals.scan_closure(body, k),
                 _ => {}
             }
         }
@@ -298,12 +388,8 @@ impl Locals {
             Some(K::Ident(_)) => self.bind(body, j, from, to),
             Some(K::LParen) => {
                 let end = close_of(body, j).unwrap_or(j);
-                for m in j + 1..end {
-                    if matches!(kind(body, m + 1), Some(K::Comma | K::RParen))
-                        && !matches!(body[m - 1].kind, K::At | K::Dot | K::ColonColon)
-                    {
-                        self.bind(body, m, from, to);
-                    }
+                for m in tuple_names(body, j, end) {
+                    self.bind(body, m, from, to);
                 }
             }
             _ => {}
@@ -341,28 +427,29 @@ impl Locals {
         self.pattern(body, j, from, to);
     }
 
+    /// A closure's `|a, b: T|`, over its body.
     fn scan_closure(&mut self, body: &[Token], k: usize) {
-        let mut params = Vec::new();
-        let mut m = k + 1;
-        let mut expect_name = true;
-        while m < body.len() && body[m].kind != K::Pipe {
-            match body[m].kind {
-                K::Ident(_) if expect_name => {
-                    params.push(m);
-                    expect_name = false;
-                }
-                K::Comma => expect_name = true,
-                _ => {}
-            }
-            m += 1;
-        }
-        // The closure body: a block, else up to the end of the group the
-        // closure is written in.
-        let to = match kind(body, m + 1) {
-            Some(K::LBrace) => close_of(body, m + 1),
+        let Some((params, close)) = closure_head(body, k) else {
+            return;
+        };
+        let block = match kind(body, close + 1) {
+            Some(K::LBrace) => Some(close + 1),
+            Some(K::Arrow) => next_at_top(body, close, &K::LBrace),
             _ => None,
+        };
+        // After a callee (`xs.map |x| {`) a `|` is an operator unless a
+        // block follows, as the parser reads it.
+        if block.is_none() && ends_operand(body, k) {
+            return;
         }
-        .unwrap_or_else(|| enclosing_close(body, k, false));
+        // An expression body ends with its argument or statement.
+        let to = block.and_then(|b| close_of(body, b)).unwrap_or_else(|| {
+            let end = enclosing_close(body, k, false);
+            [K::Comma, K::Semi]
+                .iter()
+                .filter_map(|t| next_at_top(body, close, t))
+                .fold(end, usize::min)
+        });
         for p in params {
             self.bind(body, p, k, to);
         }
