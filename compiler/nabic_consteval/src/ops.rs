@@ -25,9 +25,19 @@ pub(crate) fn reinterpret(v: Value, to: &HirTy) -> Option<Value> {
     })
 }
 
-/// The zeroed element of a fresh buffer.
-pub(crate) const fn zero(ty: &HirTy) -> Value {
+/// Elements the zeroed value of `ty` holds, for its cost in steps.
+pub(crate) fn zero_len(ty: &HirTy) -> u64 {
     match ty {
+        HirTy::Array(e, n) => zero_len(e).saturating_mul(u64::from(*n)).max(1),
+        _ => 1,
+    }
+}
+
+/// The zeroed element of a fresh buffer. An array's elements are written
+/// in place, so it has them all.
+pub(crate) fn zero(ty: &HirTy) -> Value {
+    match ty {
+        HirTy::Array(e, n) => Value::Array(vec![zero(e); *n as usize]),
         HirTy::Prim(PrimTy::Bool) => Value::Bool(false),
         HirTy::Prim(p) if p.is_float() => Value::Float(0.0, *p),
         HirTy::Prim(PrimTy::Char | PrimTy::CChar) => Value::Char(0),

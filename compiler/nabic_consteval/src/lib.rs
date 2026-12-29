@@ -21,7 +21,7 @@ mod ops;
 mod tests;
 
 pub use crate::externs::*;
-pub(crate) use crate::ops::{binop, cast, index_of, reinterpret, unop, zero};
+pub(crate) use crate::ops::{binop, cast, index_of, reinterpret, unop, zero, zero_len};
 
 use HirExprKind as K;
 use PrimOp as O;
@@ -671,7 +671,8 @@ impl<'b> Interp<'b> {
                 };
                 let n = usize::try_from(n)
                     .map_err(|_| Stop::Fail(span, format!("buffer length {n} is out of range")))?;
-                self.steps += n as u64;
+                let cost = zero_len(elem).saturating_mul(n as u64);
+                self.steps = self.steps.saturating_add(cost);
                 self.step(span)?;
                 Ok(Value::Buf(Rc::new(RefCell::new(vec![zero(elem); n]))))
             }

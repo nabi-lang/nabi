@@ -1,0 +1,48 @@
+// expect-exit: 0
+// expect-stdout:
+// 0 1 4 9
+// 0 1 2 10 11 12
+// a b c
+// 1 true 2 false
+// 0 5
+// 1 3 6
+// 6 none
+
+// `array::from_fn` in a const, a static and an array length.
+
+struct P {
+    n: i32;
+    even: bool;
+}
+
+const fn square(i: usize) -> usize { i * i }
+
+const fn first_only(i: usize) -> i32 | none { if i == 0 { 6 } else { none } }
+
+const T: [usize; 4] = array::from_fn(|i| i * i);
+const F: [usize; 4] = array::from_fn(square);
+const GRID: [[usize; 3]; 2] = array::from_fn(|r| array::from_fn::<usize, 3>(|c| r * 10 + c));
+const NAMES: [str; 3] = array::from_fn(|i| ["a", "b", "c"][i]);
+const PS: [P; 2] = array::from_fn(|i| P { n: i as i32 + 1, even: i == 0 });
+const EMPTY: [i32; 0] = array::from_fn(|i| i as i32);
+const OPT: [i32 | none; 2] = array::from_fn(first_only);
+static S: [u8; 3] = array::from_fn(|i| (i * (i + 3) / 2 + 1) as u8);
+
+const fn total<const N: usize>() -> usize {
+    let xs: [usize; N] = array::from_fn(|i| i + 1);
+    let sum = 0usize;
+    for x in xs { sum += x; }
+    sum
+}
+
+fn main() {
+    println(T[0], F[1], T[2], F[3]);
+    println(GRID[0][0], GRID[0][1], GRID[0][2], GRID[1][0], GRID[1][1], GRID[1][2]);
+    println(NAMES[0], NAMES[1], NAMES[2]);
+    println(PS[0].n, PS[0].even, PS[1].n, PS[1].even);
+    let sized: [i32; T[2] + 1] = [0; 5];
+    println(EMPTY.len(), sized.len());
+    println(S[0], S[1], S[2]);
+    let n: [i32; total::<3>()] = [0; 6];
+    println(n.len(), OPT[1]);
+}
