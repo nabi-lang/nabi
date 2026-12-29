@@ -30,6 +30,7 @@ use nabic_core::HashMap;
 use nabic_diagnostic::Span;
 use nabic_hir::{
     EnumId, HirBlock, HirExpr, HirExprKind, HirFunction, HirPattern, HirStmt, HirTy, StructId,
+    shown_fn,
 };
 use nabic_ir_common::{ConstVal, FunctionId, LocalId, PrimOp, PrimTy};
 use nabir_abi::float;
@@ -794,7 +795,10 @@ impl<'b> Interp<'b> {
         let Some(body) = &func.body else {
             return Err(Stop::Runtime(
                 span,
-                format!("calls `{}`, whose body is not available", func.name),
+                format!(
+                    "calls `{}`, whose body is not available",
+                    shown_fn(&func.name)
+                ),
             ));
         };
         if self.depth >= DEPTH_LIMIT {
@@ -811,7 +815,7 @@ impl<'b> Interp<'b> {
         let r = self.block(body, &mut frame);
         self.depth -= 1;
         if !std && matches!(r, Err(Stop::Runtime(..) | Stop::Fail(..) | Stop::Limit(..))) {
-            self.chain.push(shown_name(&func.name));
+            self.chain.push(shown_fn(&func.name));
         }
         match r {
             Ok(v) | Err(Stop::Return(v)) => Ok(v),
@@ -981,13 +985,4 @@ pub(crate) fn bad_spec(spec: &str, why: &str) -> Ext {
 /// `a::b::c`'s last segment.
 fn leaf_name(name: &str) -> &str {
     name.rsplit_once("::").map_or(name, |(_, l)| l)
-}
-
-/// A function's name as written: no path, no instance suffix.
-pub fn shown_name(name: &str) -> String {
-    let leaf = leaf_name(name);
-    leaf.split(nabic_ir_common::MONO_MARK)
-        .next()
-        .unwrap_or(leaf)
-        .replace("__", "::")
 }

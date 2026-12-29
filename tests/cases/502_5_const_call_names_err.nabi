@@ -1,0 +1,25 @@
+// The calls a failed constant names are the functions as written: the
+// type of a method, no instance suffix.
+// expect-error: const `A` cannot be evaluated at compile time: calls `println`, which is not a `const fn` (in `Side::extra` -> `plain`)
+// expect-error: const `B` cannot be evaluated at compile time: panicked: no (in `Cell2::boom`)
+// expect-error: const `C` cannot be evaluated at compile time: calls `println`, which is not a `const fn` (in `Cell2::with` -> `Side::extra` -> `plain`)
+enum Side { Left, Right }
+struct Cell2<T> { x: T; }
+trait Weigh { fn extra(self) -> i64 { plain() } }
+impl Weigh for Side {}
+
+fn plain() -> i64 {
+    println("x");
+    1
+}
+
+impl<T: Weigh> Cell2<T> {
+    fn boom(self) -> i64 { panic("no") }
+    fn with<U>(self, u: U) -> i64 { self.x.extra() }
+}
+
+const A: i64 = Side::Left.extra();
+const B: i64 = Cell2 { x: Side::Right }.boom();
+const C: i64 = Cell2 { x: Side::Left }.with(Cell2 { x: Side::Right });
+
+fn main() { println(A + B + C); }

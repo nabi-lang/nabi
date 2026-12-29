@@ -841,6 +841,36 @@ pub fn type_name(enum_: bool, id: u32) -> Option<String> {
     })
 }
 
+/// A function's name as a message shows it: `Point::sum` for the method
+/// `a::Struct12__sum`, `first` for the instance `a::first__mono__..`.
+#[must_use]
+pub fn shown_fn(name: &str) -> String {
+    let path = name
+        .split(nabic_ir_common::MONO_MARK)
+        .next()
+        .unwrap_or(name);
+    let leaf = path.rsplit("::").next().unwrap_or(path);
+    let Some((ty, method)) = leaf.split_once("__") else {
+        return leaf.replace('.', "::");
+    };
+    // `Struct<id>` / `Enum<id>`: a type of this build.
+    let id = |kind: &str| ty.strip_prefix(kind)?.parse::<u32>().ok();
+    let named = id("Struct")
+        .and_then(|i| type_name(false, i))
+        .or_else(|| id("Enum").and_then(|i| type_name(true, i)));
+    if let Some(full) = named {
+        let ty = full.split('<').next().unwrap_or(&full);
+        let ty = ty.rsplit("::").next().unwrap_or(ty);
+        return format!("{}::{method}", enum_base_name(ty));
+    }
+    // A free function may have `__` in its own name.
+    if ty.starts_with(char::is_uppercase) {
+        format!("{ty}::{method}")
+    } else {
+        leaf.to_owned()
+    }
+}
+
 /// A type name without its instance suffix (from the first `__` on).
 #[must_use]
 pub fn enum_base_name(name: &str) -> &str {

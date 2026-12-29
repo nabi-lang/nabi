@@ -505,7 +505,7 @@ fn instance_site(
     let (Some((outer, at, _)), Some((inner, _, _))) = (sites.first(), sites.last()) else {
         return diag;
     };
-    let shown = |f: &str| leaf_name(f).replace("__", "::");
+    let shown = nabic_hir::shown_fn;
     let with = consts
         .iter()
         .map(|(name, v)| format!("`{name} = {v}`"))
