@@ -1,0 +1,25 @@
+// nabic-arg: --extern kdep=tests/cases/606_2_keyword_in_template/kdep
+// expect-exit: 0
+// expect-stdout: 18446744073709551622 12157665459056928801 6 [0.5, 1.5] 170141183460469231731687303715884105727 9
+// A type the standard library names with a keyword (`int`, `float`, ..)
+// has that name in a template too, wherever it expands.
+use kdep::sum!;
+
+#[derive(kdep::Wide)]
+struct P { a: i64; b: u8; }
+
+#[kdep::logged]
+fn small() {}
+
+#[impl_macro(conv)]
+@macro {
+    (@t: ty) => { fn conv(x: @t) -> int { int::from(x) } }
+}
+
+conv!(i32);
+
+fn main() {
+    let p = P { a: 2, b: 4 };
+    let (whole, twice) = sum!(i64, 3);
+    println(f"{p.wide()} {whole} {twice} {p.halves():?} {big()} {conv(9)}");
+}
