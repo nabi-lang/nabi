@@ -1,0 +1,40 @@
+// needs: net threads
+// expect-exit: 0
+// expect-stdout:
+// 32 connections x 300 rounds: true
+
+// Echoes back and forth without a pause: each side reads what is there
+// and waits again at once, while events of what it has read already are
+// still on their way. A wait that misses its event hangs here.
+use core::io::IoError;
+use std::net::{TcpListener, TcpStream};
+
+const CONNS: i64 = 32;
+const ROUNDS: i64 = 300;
+
+async fn bounce(s: TcpStream, first: bool) throws (IoError) -> i64 {
+    let buf = List::filled(8, 0u8);
+    let done: i64 = 0;
+    if first { try await s.write_all_async([1u8]); }
+    while done < ROUNDS {
+        if (try await s.read_async(buf)) == 0 { break; }
+        done += 1;
+        if !first || done < ROUNDS { try await s.write_all_async([1u8]); }
+    }
+    done
+}
+
+async fn main() throws {
+    let l = try TcpListener::bind(try "127.0.0.1:0".parse::<std::net::SocketAddr>());
+    let at = try l.local_addr();
+    let ends: List<Task<i64>> = [];
+    for _ in 0..CONNS {
+        let (a, b) = (try await TcpStream::connect_async(at), (try await l.accept_async()).0);
+        ends.push(task::spawn(async { let n = try! await bounce(a, true); try! a.close(); n }));
+        ends.push(task::spawn(async { let n = try! await bounce(b, false); try! b.close(); n }));
+    }
+    try l.close();
+    let total: i64 = 0;
+    for n in await task::join(ends) { total += n; }
+    println(f"{CONNS} connections x {ROUNDS} rounds: {total == 2 * CONNS * ROUNDS}");
+}
