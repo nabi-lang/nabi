@@ -289,7 +289,8 @@ pub(pkg) struct Pool {
     pub(pkg) timers: Mutex<BinaryHeap<Timer>>;
     /// The top's deadline (`NO_TIMER`: none), stored under `timers`.
     earliest: GcBuf<i64>;
-    /// Cancelled tasks with timers since the last sweep (under `timers`).
+    /// `[0]`: cancelled tasks with timers since the last sweep; `[1]`: the
+    /// timers that sweep left (under `timers`).
     dead: GcBuf<usize>;
     pub(pkg) signal: GcBuf<i32>;
     /// Every non-proxy task's `up`.
@@ -426,7 +427,7 @@ impl Pool {
                 workers: List::new(),
                 injector: queue_new(),
                 timers: Mutex::new(BinaryHeap::by_ordering(|a: Timer, b: Timer| b.at.cmp(a.at))),
-                dead: buf_new(1),
+                dead: buf_new(2),
                 earliest: buf_new(1),
                 signal: buf_new(5),
                 no_up: buf_new(0),
@@ -837,18 +838,20 @@ pub(pkg) fn add_timer(deadline: i64, w: Waker) {
 }
 
 /// Drop cancelled task `t`'s timers, lazily: a finished task's timer
-/// wakes nobody, and once the cancelled tasks since the last sweep reach
-/// half the heap, one O(heap) sweep drops every finished task's timers
-/// (amortized O(1) per cancel).
+/// wakes nobody, and one O(heap) sweep drops every finished task's timers
+/// once the cancelled tasks since the last sweep reach half the heap, or
+/// the heap twice what that sweep left (a `select` may leave several
+/// timers and count once): amortized O(1) per timer.
 pub(pkg) fn remove_timers(t: TaskRef) {
     unsafe {
         let pool = executor();
         using g = pool.timers.lock() {
             let heap = g.get();
             pool.dead[0] += 1;
-            if pool.dead[0] * 2 >= heap.len() {
+            if pool.dead[0] * 2 >= heap.len() || heap.len() > pool.dead[1] * 2 + 64 {
                 heap.retain(|tm: Timer| !is_done(tm.who.task));
                 pool.dead[0] = 0;
+                pool.dead[1] = heap.len();
                 set_earliest(pool, heap);
             }
         }
