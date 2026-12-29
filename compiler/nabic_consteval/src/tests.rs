@@ -209,3 +209,68 @@ fn plain_arithmetic_still_folds() {
     assert!(matches!(i.eval(&sum), Ok(Value::Int(42, PrimTy::I64))));
     assert_eq!(i.chain(), "");
 }
+
+fn buffer(limbs: &[u32]) -> Value {
+    let items = limbs
+        .iter()
+        .map(|&x| Value::Int(i128::from(x), PrimTy::U32))
+        .collect();
+    Value::Buf(Rc::new(std::cell::RefCell::new(items)))
+}
+
+fn limbs(v: &Value) -> Vec<i128> {
+    let Value::Buf(b) = v else { panic!("a buffer") };
+    let items = b.borrow();
+    items
+        .iter()
+        .map(|x| match x {
+            Value::Int(i, PrimTy::U32) => *i,
+            _ => panic!("a limb"),
+        })
+        .collect()
+}
+
+/// The `int` kernels read and write the interpreter's buffers in place.
+#[test]
+fn int_kernels() {
+    let n = |v: usize| crate::usize_value(v);
+    let run = |name: &str, args: &[Value]| {
+        assert!(crate::evaluable_extern(name));
+        crate::run_extern(name, args).unwrap_or_else(|_| panic!("{name} runs"))
+    };
+    let max = i128::from(u32::MAX);
+    let (a, r) = (buffer(&[u32::MAX, u32::MAX]), buffer(&[7; 5]));
+    run("nabi_nat_shl", &[r.clone(), n(1), a.clone(), n(2), n(4)]);
+    assert_eq!(limbs(&r), [7, max - 15, max, 15, 7]);
+    let r = buffer(&[7; 4]);
+    run(
+        "nabi_nat_mul",
+        &[r.clone(), a.clone(), n(2), a.clone(), n(2), n(0)],
+    );
+    assert_eq!(limbs(&r), [1, 0, max - 1, max]);
+    let (q, m) = (buffer(&[7; 3]), buffer(&[7; 2]));
+    run(
+        "nabi_nat_divmod",
+        &[q.clone(), m.clone(), r, n(4), a.clone(), n(2), n(0)],
+    );
+    assert_eq!(limbs(&q), [max, max, 0]);
+    assert_eq!(limbs(&m), [0, 0]);
+    // A buffer too short for the result is refused, not written past.
+    assert!(crate::run_extern("nabi_nat_shl", &[m, n(1), a, n(2), n(4)]).is_err());
+}
+
+/// A kernel's work counts, so a long product cannot run for free.
+#[test]
+fn int_kernels_cost_their_work() {
+    let n = |v: usize| crate::usize_value(v);
+    let none = || buffer(&[]);
+    let product = |k: usize| {
+        crate::nat::steps(
+            "nabi_nat_mul",
+            &[none(), none(), n(k), none(), n(k), none()],
+        )
+    };
+    assert_eq!(product(1), 0);
+    assert!(product(100) > 100 && product(100) < 1000);
+    assert!(product(1_000_000) > crate::STEP_LIMIT);
+}

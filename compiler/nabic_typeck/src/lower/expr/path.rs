@@ -17,7 +17,7 @@ pub(crate) fn alias_path(ctx: &LowerCtx<'_>, p: &AstPath) -> Result<Option<AstPa
         kind: AstTyKind::Path(AstPath {
             segments: prefix.to_vec(),
             span: p.span,
-            origin: None,
+            origin: ctx.origin(),
         }),
         span: p.span,
     };
@@ -132,7 +132,7 @@ pub(crate) fn alias_path(ctx: &LowerCtx<'_>, p: &AstPath) -> Result<Option<AstPa
     Ok(through.then(|| AstPath {
         segments: tp.segments.into_iter().chain([last.clone()]).collect(),
         span: p.span,
-        origin: None,
+        origin: ctx.origin(),
     }))
 }
 
@@ -225,7 +225,11 @@ pub(crate) fn lower_assoc_const(
         ));
     }
     let (imp, subst) = hits.into_iter().next()?;
-    let (_, cty, value) = imp.consts.iter().find(|(n, ..)| n == name)?;
+    let (_, cty, value, vis) = imp.consts.iter().find(|(n, ..)| n == name)?;
+    if imp.trait_key.is_empty() {
+        let shown = format!("{}::{name}", ctx.ty_name(ty));
+        ctx.check_assoc_visible(&shown, &imp.module, *vis);
+    }
     let sc = Scope {
         names: &env.names,
         module: &imp.module,
@@ -284,12 +288,12 @@ pub(crate) fn qpath_trait(ctx: &LowerCtx<'_>, q: &nabic_ast::QPath) -> Option<St
         .iter()
         .map(|s| s.name.as_str())
         .collect();
-    Some(
-        ctx.env
-            .names
-            .trait_key(&segs, &ctx.current_module, ctx.here()),
-    )
-    .filter(|k| ctx.env.names.is_trait(k))
+    let module = q
+        .trait_path
+        .origin
+        .as_deref()
+        .unwrap_or(&ctx.current_module);
+    Some(ctx.env.names.trait_key(&segs, module, ctx.here())).filter(|k| ctx.env.names.is_trait(k))
 }
 
 /// `<T as Tr>::N` (an associated const) or `<T as Tr>::m` (a method
@@ -432,7 +436,7 @@ pub(crate) fn assoc_const_path(ctx: &mut LowerCtx<'_>, path: &AstPath) -> Option
             kind: AstTyKind::Path(AstPath {
                 segments: prefix.to_vec(),
                 span: path.span,
-                origin: None,
+                origin: ctx.origin(),
             }),
             span: path.span,
         };
@@ -572,7 +576,11 @@ pub(crate) fn lower_path(
     if let Some(full) = assoc.or_else(|| ctx.resolve_in(&segs, false)) {
         let written = full.clone();
         let full = ctx.env.names.value_reexport(&full).cloned().unwrap_or(full);
-        ctx.check_reached_visible(&written, &full, "const");
+        if let Some((module, vis)) = ctx.env.assoc_home(&full) {
+            ctx.check_assoc_visible(ctx.env.names.visible_path(&full), module, *vis);
+        } else {
+            ctx.check_reached_visible(&written, &full, "const");
+        }
         item_marked(ctx, "constant", &full, span);
         let (ty, value) = ctx.env.konst(&full).expect("a const").clone();
         // An impl const `m::T::N` resolves its type and value in `m`.
@@ -730,6 +738,10 @@ pub(crate) fn lower_path(
     match resolve_enum_variant(ctx, &segs, hint.as_ref(), None) {
         EnumRes::Found(enum_id, idx) => {
             let variant = &ctx.enum_def(enum_id).variants[idx];
+            if variant.named {
+                let variant = variant.clone();
+                return braces_needed(ctx, &segs.join("::"), &variant, span);
+            }
             if variant.payload_ty.is_some() {
                 return ctx.error_expr(
                     Code::WRONG_ITEM_FORM,
@@ -814,11 +826,17 @@ pub(crate) fn lower_path(
         ctx.name_fixes_last(span, &segs, Some(&help));
         return e;
     }
+    if let Some(e) = crate::lower::suggest::no_assoc_item(ctx, &segs, span) {
+        return e;
+    }
     let help = ctx.value_help(&segs);
     let e = ctx.unknown_name(
         Code::UNRESOLVED_NAME,
         span,
-        format!("cannot find value `{}` in this scope", segs.join("::")),
+        format!(
+            "cannot find value `{}` in this scope",
+            ctx.shown_path(&segs)
+        ),
         help.clone(),
     );
     ctx.name_fixes_last(span, &segs, help.as_deref());

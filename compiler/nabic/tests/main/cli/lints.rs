@@ -459,3 +459,71 @@ fn needless_lints_carry_fixes() {
         assert!(stdout.contains(fix), "{fix}\n{stdout}");
     }
 }
+
+/// `unknown_cfg` takes a level like any lint, `--cfg` makes a name known,
+/// and a dependency's own tests are its author's.
+#[test]
+fn unknown_cfg_levels_and_dependencies() {
+    let env = setup();
+    let dir = scratch("lint-unknown-cfg");
+    fs::create_dir_all(dir.join("dep/src")).unwrap();
+    put(
+        dir.join("dep/src/lib.nabi"),
+        "#[cfg(target_vendor = \"dep\")]\npub fn g() {}\n\
+         #[impl_macro(two)]\npub @macro { () => { if cfg!(target_vendor = \"dep\") { 1 } else { 2 } } }\n",
+    )
+    .unwrap();
+    put(
+        dir.join("app.nabi"),
+        "use dep::two!;\n#[cfg(target_os = \"darwin\")]\nfn a() {}\n\
+         #[cfg(tests)]\nfn b() {}\n#[cfg(windows)]\nfn c() {}\nfn main() { println(two!()); }\n",
+    )
+    .unwrap();
+    let check = |args: &[&str]| {
+        let base = ["check", "app.nabi", "--extern", "dep=dep/src/lib.nabi"];
+        let out = nabic(Some(&env), &dir, &[&base, args].concat());
+        (out.status.success(), text(&out.stderr))
+    };
+    // Twice: the second reads what the first kept.
+    for _ in 0..2 {
+        let (ok, err) = check(&[]);
+        assert!(ok, "{err}");
+        for (want, n) in [
+            ("no target has the cfg `target_os = \"darwin\"`", 1),
+            (
+                "does not set the cfg `tests`, a name close to the flag `test`",
+                1,
+            ),
+            (
+                "write `target_family = \"windows\"`, or set the flag with `--cfg windows`",
+                1,
+            ),
+            ("`#[warn(unknown_cfg)]` on by default", 3),
+            ("target_vendor", 0),
+        ] {
+            assert_eq!(err.matches(want).count(), n, "{want}\n{err}");
+        }
+    }
+    let (ok, err) = check(&["-D", "unknown_cfg"]);
+    assert!(
+        !ok && err.contains("error[E0131]: no target has the cfg"),
+        "{err}"
+    );
+    for off in [
+        &["-A", "unknown_cfg"][..],
+        &["-A", "suspicious"],
+        &[
+            "--cfg",
+            "tests",
+            "--cfg",
+            "windows",
+            "--cfg",
+            "target_os=darwin",
+            "-A",
+            "dead_code",
+        ],
+    ] {
+        let (ok, err) = check(off);
+        assert!(ok && !err.contains("cfg `"), "{off:?}\n{err}");
+    }
+}

@@ -1,0 +1,39 @@
+// expect-exit: 0
+// expect-stdout: 1 2 3 9 9 4 4 [1, 1] 7 1 1
+// A private associated const is read anywhere in its module: a generic
+// body instantiated elsewhere, a default, another const; `pub(pkg)` and a
+// trait impl's reach further, and so does what a macro of the module reads.
+mod h {
+    pub struct S { pub n: i64 = S::SECRET; }
+    impl S {
+        const SECRET: i64 = 1;
+        const SIZE: usize = 2;
+        pub(pkg) const SHARED: i64 = S::SECRET + Self::SECRET;
+        pub const OPEN: i64 = Self::SHARED + 1;
+        pub fn all() -> [i64; S::SIZE] { [S::SECRET; 2] }
+        pub fn read<T: Far>(x: T) -> i64 { T::T - S::SHARED }
+    }
+    pub trait Far { const T: i64; }
+    impl Far for S { const T: i64 = 9; }
+    pub struct Grid<T> { pub x: T; }
+    impl<T> Grid<T> {
+        const HID: i64 = 4;
+        pub fn hid(self) -> i64 { Self::HID }
+        pub fn based() -> i64 { Grid::<T>::HID }
+    }
+    pub fn secret() -> i64 { S::SECRET }
+
+    #[impl_macro(peek)]
+    pub @macro { () => { S::SECRET } }
+}
+
+use h::{Far, Grid, S};
+
+fn far<T: Far>() -> i64 { T::T }
+
+fn main() {
+    println(
+        f"{h::secret()} {S::SHARED} {S::OPEN} {S::T} {far::<S>()} {Grid { x: 1 }.hid()} \
+          {Grid::<str>::based()} {S::all():?} {S::read(S {})} {S {}.n} {peek!()}"
+    );
+}

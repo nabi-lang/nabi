@@ -296,6 +296,46 @@ fn meta_hygiene_renames_locals_only() {
 }
 
 #[test]
+fn last_block_of_a_mod_is_in_it() {
+    let src = "mod a { mod b { #[impl_macro(x)] @macro { () => { 1 } } } \
+               #[impl_macro(y)] @macro { () => { 2 } } }\n\
+               #[impl_macro(z)] @macro { () => { 3 } }";
+    let (tokens, _) = nabic_lexer::Lexer::new(src, "test").lex_all();
+    let at: Vec<_> = crate::collect_meta_blocks(&tokens, "test")
+        .into_iter()
+        .map(|d| (d.name, d.module))
+        .collect();
+    let want = [("x", "a::b"), ("y", "a"), ("z", "")];
+    assert_eq!(at, want.map(|(n, m)| (n.to_owned(), m.to_owned())));
+}
+
+#[test]
+fn hygiene_leaves_labels() {
+    // `n` is a local where it is a variable, not where it names a field,
+    // an argument or a parameter.
+    let (p, diags) = parse_meta(
+        "#[impl_macro(mk)] @macro { () => { fn f(p: P) -> i64 { let n = 2; \
+         let q = P { n: n, m: p.n }; let P { n } = q; g(n: n); \
+         if p.n == n { n } else { h(|x| x + n) } } fn k(n: i64) -> i64 { n } } }\n\
+         mk!();",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let text = nabic_ast::print::print_file(&p.attrs, &p.items, &[]);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "let n__mac = 2;",
+        "P { n: n__mac, m: p.n }",
+        "g(n: n__mac)",
+        "n: n__mac",
+        "p.n == n__mac",
+        "x__mac + n__mac",
+        "fn k(n: i64) -> i64 { n }",
+    ] {
+        assert!(flat.contains(want), "no `{want}` in {flat}");
+    }
+}
+
+#[test]
 fn macro_probe_multirule() {
     // Several rules; the first matching one is chosen by arity.
     let (_, d) = parse_meta(

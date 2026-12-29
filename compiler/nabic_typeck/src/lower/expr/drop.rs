@@ -805,14 +805,14 @@ pub(crate) fn check_direct_drop_path(ctx: &LowerCtx<'_>, p: &nabic_ast::Path) {
     let is_drop = ctx
         .env
         .names
-        .trait_key(&segs, &ctx.current_module, ctx.here())
+        .trait_key(&segs, &ctx.access_module(), ctx.here())
         == ctx.lang("drop_method")
         || {
             let ty = ctx.resolve_ast_ty(&nabic_ast::Ty {
                 kind: nabic_ast::TyKind::Path(nabic_ast::Path {
                     segments: prefix.to_vec(),
                     span: p.span,
-                    origin: None,
+                    origin: p.origin.clone(),
                 }),
                 span: p.span,
             });

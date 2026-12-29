@@ -1,0 +1,26 @@
+// nabic-arg: --extern edep=tests/cases/meta_def_site_enum/edep
+// expect-exit: 0
+// expect-stdout:
+// 11 33 44 11 22 7 0 7 9 32 i32
+// 11 33 44 11 22 7 0 7 9 32 i32
+// 1 12
+
+// A template names the variants of its package's `pub(pkg)` enums and its
+// module's private ones wherever it expands: as values, in patterns, with
+// type arguments, through an alias or a `use`; associated constants and a
+// `pub(pkg)` trait in `<T as Tr>` too.
+use edep::Mark;
+
+#[derive(edep::Mark)]
+struct S;
+
+mod deep {
+    #[derive(edep::Mark)]
+    pub struct T;
+}
+
+fn main() {
+    println(S::mark());
+    println(deep::T::mark());
+    println(edep::slot!(true), edep::slot!(false));
+}

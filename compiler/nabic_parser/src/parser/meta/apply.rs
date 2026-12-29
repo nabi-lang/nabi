@@ -83,6 +83,27 @@ pub(crate) fn use_leaves(t: &nabic_ast::UseTree, outer: &[String], out: &mut Vec
     }
 }
 
+/// The leaves `t` renames: the new name, the path and its span.
+fn use_renames(
+    t: &nabic_ast::UseTree,
+    outer: &[String],
+    out: &mut Vec<(String, Vec<String>, Span)>,
+) {
+    let mut path = outer.to_vec();
+    path.extend(t.prefix.segments.iter().map(|s| s.name.clone()));
+    match &t.kind {
+        nabic_ast::UseTreeKind::Simple(Some(new)) => {
+            out.push((new.clone(), path, t.prefix.span));
+        }
+        nabic_ast::UseTreeKind::Group(ts) => {
+            for c in ts {
+                use_renames(c, &path, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Parser<'_> {
     /// The package a meta qualifier names; `pkg` is this one.
     pub(crate) fn meta_package(&self, qual: &[String]) -> String {
@@ -120,7 +141,7 @@ impl Parser<'_> {
         let all: Vec<&MetaDef> = meta.find_all(kind, name).collect();
         if qual.is_empty() {
             if all.is_empty() {
-                return None;
+                return self.renamed_meta(kind, name);
             }
             // This package's block, then a `use`d one, then the standard
             // library's.
@@ -134,7 +155,10 @@ impl Parser<'_> {
                 .copied()
                 .collect();
             return Some(match used.as_slice() {
-                [d] => MetaUse::Def((*d).clone()),
+                [d] => {
+                    self.meta_names.push(name.to_owned());
+                    MetaUse::Def((*d).clone())
+                }
                 [_, _, ..] => self.ambiguous_meta(kind, name, &used, at),
                 [] => match all.iter().find(|d| is_std(&d.package)) {
                     Some(d) => MetaUse::Def((*d).clone()),
@@ -295,6 +319,30 @@ impl Parser<'_> {
         }
     }
 
+    /// `#[derive(J)]` after `use json::Json as J;`: an error at the
+    /// `use`, which renames an item but not a derive or attribute.
+    fn renamed_meta(&mut self, kind: MetaKind, name: &str) -> Option<MetaUse> {
+        let (_, path, at) = self.meta_renames.iter().find(|(new, ..)| new == name)?;
+        let (own, package) = path.split_last()?;
+        let package = package.join("::");
+        (self.meta.find_all(kind, own)).find(|d| d.package == package)?;
+        let d = meta_err(
+            Code::META_NAME,
+            *at,
+            format!("a `use` cannot rename the {} `{own}`", kind_word(kind)),
+        )
+        .with_file(self.file.clone())
+        .with_help(format!(
+            "write `use {package}::{own};` and {}, or {}",
+            meta_use(kind, "", own),
+            meta_use(kind, &package, own)
+        ));
+        if !self.diagnostics.contains(&d) {
+            self.diagnostics.push(d);
+        }
+        Some(MetaUse::Bad)
+    }
+
     /// Where `name` is written in the attribute at `at` (`#[name]`,
     /// `#[derive(dep::name)]`); `at` itself for a macro call.
     pub(crate) fn name_span(&self, at: Span, name: &str) -> Span {
@@ -316,6 +364,7 @@ impl Parser<'_> {
     /// the parse meets a meta name.
     pub(crate) fn scan_meta_imports(&mut self) {
         let mut out = Vec::new();
+        let mut renames = Vec::new();
         for (k, t) in self.tokens.iter().enumerate() {
             if t.kind != TokenKind::Use {
                 continue;
@@ -324,9 +373,11 @@ impl Parser<'_> {
             p.pos = k + 1;
             if let Some(tree) = p.parse_use_tree() {
                 use_leaves(&tree, &[], &mut out);
+                use_renames(&tree, &[], &mut renames);
             }
         }
         self.meta_imports = out;
+        self.meta_renames = renames;
     }
 
     /// Drop the macro imports (`use dep::name!;`) from `t`, checking
@@ -478,6 +529,7 @@ impl Parser<'_> {
         };
         self.pos = end + 1;
         self.unparsed.push(body_start..self.pos);
+        self.lint_cfgs(body_start..end);
         if starter != want {
             self.diagnostics.push(meta_err(
                 Code::INVALID_META_BLOCK,
@@ -562,9 +614,18 @@ impl Parser<'_> {
             if a.path == ["wit", "export"] {
                 continue;
             }
-            if let Some(MetaUse::Def(d)) = self.find_meta(MetaKind::Attribute, qual, name, a.span) {
-                found = Some((d, a.clone()));
-                break;
+            match self.find_meta(MetaKind::Attribute, qual, name, a.span) {
+                Some(MetaUse::Def(d)) => {
+                    found = Some((d, a.clone()));
+                    break;
+                }
+                // Reported at the `use` that renamed it: not unknown too.
+                Some(MetaUse::Bad) if self.meta.find(MetaKind::Attribute, name).is_none() => {
+                    let mut item = item.clone();
+                    item.attrs_mut().retain(|b| b.span != a.span);
+                    return Some(vec![item]);
+                }
+                _ => {}
             }
         }
         let (def, a) = found?;
@@ -929,10 +990,8 @@ impl Parser<'_> {
             out: Vec::new(),
             diags: Vec::new(),
             where_all: Vec::new(),
-            bound: Vec::new(),
-            bind_pos: HashSet::default(),
+            locals: Locals::scan(&def.body),
         };
-        ex.scan_binders();
         ex.expand(0, def.body.len(), Ctx::default());
         let (mut tokens, diags) = (ex.out, ex.diags);
         place_declared(&mut tokens);

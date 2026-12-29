@@ -118,6 +118,14 @@ pub const FIELDS: [&str; 32] = [
     "js",
 ];
 
+/// Words people write for a field: `(field, [synonyms])`.
+const FIELD_SYNONYMS: &[(&str, &[&str])] = &[
+    ("deps", &["dependencies"]),
+    ("dev_deps", &["dev_dependencies"]),
+    ("description", &["desc"]),
+    ("documentation", &["doc", "docs"]),
+];
+
 /// The build profiles `profile` may set.
 pub const PROFILES: [&str; 2] = ["debug", "release"];
 
@@ -850,6 +858,31 @@ mod tests {
         );
         assert_eq!(m.extra.len(), 1);
         assert_eq!(m.extra[0].0, "edtion");
+    }
+
+    #[test]
+    fn manifest_unknown_key_names_the_known_one() {
+        for (field, known) in [
+            ("dependencies", Some("deps")),
+            ("dev_dependencies", Some("dev_deps")),
+            ("dep", Some("deps")),
+            ("Deps", Some("deps")),
+            ("docs", Some("documentation")),
+            ("licence", Some("license")),
+            ("keyword", Some("keywords")),
+            ("nabi_versoin", Some("nabi_version")),
+            ("colour", None),
+        ] {
+            let m = parse(&format!("Package {{ {field}: {{}} }}"), "f").unwrap();
+            let near = known.map_or_default(|k| format!("; did you mean `{k}`?"));
+            assert_eq!(
+                m.warnings,
+                [format!(
+                    "f:1:{}: unknown field `{field}` is ignored{near}",
+                    13 + field.len()
+                )]
+            );
+        }
     }
 
     #[test]

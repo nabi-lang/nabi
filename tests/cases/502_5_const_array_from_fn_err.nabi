@@ -1,0 +1,8 @@
+// expect-error: E0079
+// expect-error: evaluation exceeds the step limit
+
+// The zeroed array `array::from_fn` starts from costs steps by its
+// length, so a huge one stops the evaluation before it takes memory.
+const HUGE: [u8; 2000000000] = array::from_fn(|i| i as u8);
+
+fn main() { println(HUGE[1]); }

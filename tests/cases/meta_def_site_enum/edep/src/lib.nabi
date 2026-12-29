@@ -1,0 +1,72 @@
+use pkg::inner::Deep::*;
+
+pub mod inner {
+    pub(pkg) enum Deep { Low, High(i32) }
+
+    pub(pkg) trait Named {
+        const N: i32;
+        fn name() -> str;
+    }
+
+    impl Named for i32 {
+        const N: i32 = 32;
+        fn name() -> str { "i32" }
+    }
+}
+
+pub(pkg) enum Slot { Empty, Full(i32), Wide { x: i32; } }
+
+impl Slot {
+    pub(pkg) const LIMIT: i32 = 9;
+}
+
+pub(pkg) enum Held<T> { Nothing, One(T) }
+
+pub(pkg) type Alias = Slot;
+
+enum Private { P, Q(i32) }
+
+pub(pkg) fn show(s: Slot) -> i32 {
+    match s { Slot::Empty => 1, Slot::Full(n) => n, Slot::Wide { x } => x }
+}
+
+pub trait Mark {
+    fn mark() -> str;
+}
+
+#[impl_derive(Mark)] pub @derive {
+    impl pkg::Mark for @Self {
+        fn mark() -> str {
+            let s: pkg::Slot = pkg::Slot::Empty;
+            let made = [s, pkg::Slot::Full(3), pkg::Slot::Wide { x: 4 }, pkg::Alias::Empty, pkg::Alias::Full(2)];
+            let out = "";
+            for m in made {
+                let n = match m {
+                    pkg::Slot::Empty => 1,
+                    pkg::Slot::Full(n) => n,
+                    pkg::Slot::Wide { x } => x,
+                };
+                out += f"{pkg::show(m)}{n} ";
+            }
+            // `edep`, a local, is no part of the package's root.
+            let edep: pkg::Held<i32> = pkg::Held::Nothing;
+            let h = pkg::Held::<i32>::Nothing;
+            if h is pkg::Held::Nothing { h = pkg::Held::One(7); }
+            if let pkg::Held::One(n) = h { out += f"{n} "; }
+            let (pkg::Held::One(n), _) = (h, edep) else { return ""; };
+            let p = [Private::P, Private::Q(n)];
+            for q in p { out += f"{match q { Private::P => 0, Private::Q(n) => n }} "; }
+            let d = Low;
+            let k = match d { Low => pkg::Slot::LIMIT, High(n) => n };
+            f"{out}{k} {<i32 as pkg::inner::Named>::N} {<i32 as pkg::inner::Named>::name()}"
+        }
+    }
+}
+
+#[impl_macro(slot)] pub @macro {
+    ( @e: expr ) => { pkg::show(if @e { pkg::Slot::Empty } else { pkg::Slot::Full(12) }) }
+}
+
+#[impl_macro(shown)] pub @macro {
+    ( @e: expr ) => { pkg::show(@e) }
+}

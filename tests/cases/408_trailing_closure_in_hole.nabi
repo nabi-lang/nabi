@@ -1,0 +1,27 @@
+// expect-exit: 0
+// expect-stdout: 11 11 [11] 00011 6 5 13
+// A macro whose template has a trailing closure is an expression like any
+// other in an f-string's hole or beside other arguments: only the closure
+// after the call fills the last parameter.
+#[impl_macro(one)]
+@macro { (@e: expr) => { apply |y| { y + @e } } }
+
+#[impl_macro(all)]
+@macro { (@e: expr) => { [1].iter().map |y| { y + @e }.collect::<List<i64>>() } }
+
+#[impl_macro(both)]
+@macro { (@e: expr) => { with(|a| a + @e, 2) |b| { b * 1000 } } }
+
+#[impl_macro(late)]
+@macro { (@e: expr) => { [with(|a| a + @e), apply |y| { y + 4 }][0] } }
+
+fn apply(f: fn(i64) -> i64) -> i64 { f(1) }
+fn with(f: fn(i64) -> i64, n: i64 = 1, g: fn(i64) -> i64 = |x| x) -> i64 { f(n) + g(0) }
+fn sum(a: i64, b: i64, c: i64 = 3) -> i64 { a + b + c }
+
+fn main() {
+    let x = 10;
+    println(f"{one!(x)} {Shown { n: one!(x) }.n} {all!(x):?} {one!(x):05} {both!(4)} {late!(4)} {sum(one!(x) - 1, 0)}");
+}
+
+struct Shown { n: i64; }

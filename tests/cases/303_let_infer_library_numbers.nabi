@@ -1,0 +1,240 @@
+// expect-exit: 0
+// expect-stdout:
+// 4 3 6 5
+// 11 6 40 -8
+// 1000000000000000000001 9223372036854775808
+// 7 2.5 3
+// 0 1 2
+// 10 12 -4
+// 5 9 7 none
+// [0.5, 1.0, 2.5] 4 [0, 4, 0]
+// 4 7 7 1 2 6
+//    42 2a small
+// 3 7 1000000000000000000001 2 4
+// 6 2 -2
+// 5
+// true true 9 -9
+// 1.5 0 2
+// 100000000000000000001 -340282366920938463463374607431768211457 1e400 18446744073709551616
+
+// An open `let` literal takes a number type of the library from its uses
+// too: `int`, `float`, `i128`, `u128` and the 16-bit floats. What was
+// written before the use that fixes it (`i += 1`) is of that type.
+
+struct P {
+    a: int;
+    b: float;
+}
+
+struct Box1<T> {
+    v: T;
+}
+
+trait Totals {
+    fn totals(self) -> str;
+}
+
+// One literal of the template has another type for each field.
+#[impl_derive(Totals)] pub @derive {
+    impl Totals for @Self {
+        fn totals(self) -> str {
+            let out = "";
+            @for_fields {
+                let n = 0;
+                n += 1;
+                n += self.@field;
+                out += f" {n}";
+            }
+            out.trim()
+        }
+    }
+}
+
+#[derive(Totals)]
+struct Fields {
+    a: int;
+    b: i32;
+    c: int;
+    d: u8;
+    e: u128;
+}
+
+fn take(n: int) -> int { n }
+fn take_float(n: float) -> float { n }
+fn take_half(n: f16) -> f16 { n }
+fn id<T>(x: T) -> T { x }
+fn sum<T: ops::Add<Output = T>>(a: T, b: T) -> T { a + b }
+fn add(a, b) { a + b }
+
+fn count(n: int) -> int {
+    let i = 0;
+    while i < n { i += 1; }
+    i
+}
+
+fn count_float(n: float) -> float {
+    let i = 0.0;
+    while n > i { i += 1.0; }
+    i
+}
+
+fn count_wide(n: u128) -> u128 {
+    let i = 0;
+    while i != n { i += 2; }
+    i
+}
+
+fn count_from(n: u128) -> u128 { n }
+
+fn count_signed(n: i128) -> i128 {
+    let i = -1;
+    loop {
+        i += 1;
+        if i >= n { break i; }
+    }
+}
+
+fn arithmetic(n: int) -> (int, int, int, int) {
+    let t = 0;
+    for _ in 0..10 { t += 1; }
+    let u = 1;
+    let v = u << 2;
+    let w = 5;
+    w <<= 3;
+    let x = 2;
+    let y = -x * 4;
+    (t + n, v + (u + n), w * n, y * n)
+}
+
+// The value grows past `i64` on the way.
+fn grow(n: int) -> (int, int) {
+    let a = 10;
+    let i = 0;
+    while i < 20 {
+        a *= 10;
+        i += 1;
+    }
+    let b = 9_223_372_036_854_775_807;
+    b += n;
+    (a + n, b)
+}
+
+yield fn up_to(n: int) -> int {
+    let i = 0;
+    while i < n { yield i; i += 1; }
+}
+
+async fn later(n: int) -> int {
+    let i = 0;
+    while i < n { i += 2; }
+    i
+}
+
+fn captured(n: int) -> (int, int, int) {
+    let c = 0;
+    let step = [ref c] |x: int| { c += x; };
+    step(n);
+    step(n);
+    let d = 2;
+    let f = |x: int| x + d;
+    let g = || d - 6;
+    (c, f(n * 2), g())
+}
+
+fn early(n: int) -> int | none {
+    let i = 7;
+    if n > 0 { return i; }
+    none
+}
+
+fn branches(b: bool, n: int) -> int {
+    let t = if b { 1 } else { 2 };
+    let m = match t { 0 => 7, 1..=9 => 5, _ => 6 };
+    m + (t - t) * n
+}
+
+fn assigned() -> int {
+    let a = 0;
+    let b = 9;
+    a = b;
+    a
+}
+
+fn floats(n: float) -> List<float> {
+    let xs = [0.5, 1, 2.5];
+    if n > 0.0 { xs } else { [] }
+}
+
+fn format(n: int) -> str {
+    let i = 42;
+    let size = if i < n { "small" } else { "big" };
+    f"{i:>5} {i:x} {size}"
+}
+
+fn inferred(n: int) {
+    let k = 1;
+    k += n;
+    k + 1
+}
+
+fn thrown(n: int) throws -> int {
+    let k = 0;
+    if n > 3 { throw "big"; }
+    k -= n;
+    return k;
+}
+
+const FIVE: int = {
+    let i = 0;
+    while i < 5 { i += 1; }
+    let n: int = i;
+    n
+};
+
+fn main() {
+    println(count(4), count_float(3.0), count_wide(6), count_signed(5));
+    let (t, u, w, y) = arithmetic(1);
+    println(t, u, w, y);
+    let (a, b) = grow(1);
+    println(a, b);
+    let (a, b) = (7, 2.5);
+    let c = 3;
+    let p = P { a, b };
+    println(p.a, p.b, take(c));
+    println(up_to(3).map(|x| f"{x}").collect::<List<str>>().join(" "));
+    let (c, d, e) = captured(5);
+    println(c, d, e);
+    println(branches(true, 3), assigned(), early(1) ?? 0, early(0));
+    let xs = [1, 2, 3];
+    xs.push(take(4));
+    let zeros = [0; 3];
+    zeros[1] = xs[3];
+    println(floats(1.0), xs.len(), zeros);
+    let x = 4;
+    let y = id(x);
+    let z = 3;
+    let held = Box1 { v: 7 };
+    let d = Dict::new();
+    d["a"] = 1;
+    let l = List::new();
+    l.push(2);
+    let q = 2;
+    println(take(y), sum(z, take(4)), take(held.v), take(d["a"]), take(l[0]), add(q, take(4)));
+    println(format(50));
+    println(Fields { a: 2, b: 6, c: 10 ** 21, d: 1, e: 3 }.totals());
+    println(task::block_on(later(5)), inferred(0), try! thrown(2));
+    println(FIVE);
+    let s = 10;
+    println(s == take(10), take(3) < s, s - take(1), take(1) - s);
+    let h = 1.5;
+    let ys = [1, 2];
+    let second = match ys.get(1) { y: int => y, none => 0 };
+    println(take_half(h), take_float(0), second);
+    // Past `i64` / `f64`, which only the default would be.
+    let past = 100000000000000000000;
+    past += 1;
+    let below = -340282366920938463463374607431768211456;
+    let far = 1e400;
+    let wide = 18446744073709551616;
+    println(take(past), take(below) - 1, take_float(far), count_from(wide));
+}

@@ -7,21 +7,22 @@
 //! Integers are `i128` tagged with their primitive and range-checked:
 //! overflow, division by zero, bad shifts and failed float-to-int casts are
 //! errors (only `wrapping_*` wraps). `STEP_LIMIT` / `DEPTH_LIMIT` bound
-//! loops and calls; a string or buffer costs steps by its size, so the
-//! step budget bounds memory too. `Bodies` decides which functions are
-//! entered: `const fn`s, and plain functions of the program where a
-//! constant is required.
+//! loops and calls; a string or buffer costs steps by its size and an
+//! `int` kernel by its work, so the step budget bounds memory too.
+//! `Bodies` decides which functions are entered: `const fn`s, and plain
+//! functions of the program where a constant is required.
 
 // `a` / `b` operands, `p` their primitive, `f` the frame, `v` a value.
 #![allow(clippy::many_single_char_names)]
 
 mod externs;
+mod nat;
 mod ops;
 #[cfg(test)]
 mod tests;
 
 pub use crate::externs::*;
-pub(crate) use crate::ops::{binop, cast, index_of, reinterpret, unop, zero};
+pub(crate) use crate::ops::{binop, cast, index_of, reinterpret, unop, zero, zero_len};
 
 use HirExprKind as K;
 use PrimOp as O;
@@ -29,6 +30,7 @@ use nabic_core::HashMap;
 use nabic_diagnostic::Span;
 use nabic_hir::{
     EnumId, HirBlock, HirExpr, HirExprKind, HirFunction, HirPattern, HirStmt, HirTy, StructId,
+    shown_fn,
 };
 use nabic_ir_common::{ConstVal, FunctionId, LocalId, PrimOp, PrimTy};
 use nabir_abi::float;
@@ -671,7 +673,8 @@ impl<'b> Interp<'b> {
                 };
                 let n = usize::try_from(n)
                     .map_err(|_| Stop::Fail(span, format!("buffer length {n} is out of range")))?;
-                self.steps += n as u64;
+                let cost = zero_len(elem).saturating_mul(n as u64);
+                self.steps = self.steps.saturating_add(cost);
                 self.step(span)?;
                 Ok(Value::Buf(Rc::new(RefCell::new(vec![zero(elem); n]))))
             }
@@ -760,6 +763,8 @@ impl<'b> Interp<'b> {
                 return Err(Stop::Fail(span, format!("panicked{msg}")));
             }
             Callee::Extern(name) if evaluable_extern(&name) => {
+                self.steps = self.steps.saturating_add(nat::steps(&name, &args));
+                self.step(span)?;
                 let v = run_extern(&name, &args).map_err(|e| match e {
                     Ext::Panic(m) => Stop::Fail(span, format!("panicked: {m}")),
                     Ext::No => Stop::Runtime(
@@ -790,7 +795,10 @@ impl<'b> Interp<'b> {
         let Some(body) = &func.body else {
             return Err(Stop::Runtime(
                 span,
-                format!("calls `{}`, whose body is not available", func.name),
+                format!(
+                    "calls `{}`, whose body is not available",
+                    shown_fn(&func.name)
+                ),
             ));
         };
         if self.depth >= DEPTH_LIMIT {
@@ -807,7 +815,7 @@ impl<'b> Interp<'b> {
         let r = self.block(body, &mut frame);
         self.depth -= 1;
         if !std && matches!(r, Err(Stop::Runtime(..) | Stop::Fail(..) | Stop::Limit(..))) {
-            self.chain.push(shown_name(&func.name));
+            self.chain.push(shown_fn(&func.name));
         }
         match r {
             Ok(v) | Err(Stop::Return(v)) => Ok(v),
@@ -945,6 +953,10 @@ impl<'b> Interp<'b> {
                 }
                 true
             }
+            (HirPattern::Int(p), _) => {
+                f.insert(p.whole, v.clone());
+                matches!(self.expr(&p.test, f)?, Value::Bool(true))
+            }
             _ => false,
         })
     }
@@ -973,13 +985,4 @@ pub(crate) fn bad_spec(spec: &str, why: &str) -> Ext {
 /// `a::b::c`'s last segment.
 fn leaf_name(name: &str) -> &str {
     name.rsplit_once("::").map_or(name, |(_, l)| l)
-}
-
-/// A function's name as written: no path, no instance suffix.
-pub fn shown_name(name: &str) -> String {
-    let leaf = leaf_name(name);
-    leaf.split(nabic_ir_common::MONO_MARK)
-        .next()
-        .unwrap_or(leaf)
-        .replace("__", "::")
 }

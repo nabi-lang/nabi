@@ -97,6 +97,28 @@ impl IntMag {
         }
     }
 
+    /// `self` vs the hex digits `hex`: -1, 0 or 1.
+    pub(pkg) const fn cmp_hex(self, hex: str) -> i32 {
+        unsafe {
+            let ds = hex.as_bytes();
+            let end = ds.len();
+            let n = (end + 7) / 8;
+            if self.n != n { return if self.n < n { -1 } else { 1 }; }
+            let i = n;
+            let at = 0usize;
+            while i > 0 {
+                i -= 1;
+                let limb = 0u32;
+                while at < end - i * 8 {
+                    limb = limb << 4u32 | digit_of(ds[at]);
+                    at += 1;
+                }
+                if self.d[i] != limb { return if self.d[i] < limb { -1 } else { 1 }; }
+            }
+            0
+        }
+    }
+
     pub(pkg) const fn plus(self, b: IntMag) -> IntMag {
         unsafe {
             if self.n < b.n { return b.plus(self); }
@@ -155,7 +177,7 @@ impl IntMag {
     }
 
     /// `self * b` (squares when `b` is `self`).
-    pub(pkg) fn times(self, b: IntMag) -> IntMag {
+    pub(pkg) const fn times(self, b: IntMag) -> IntMag {
         unsafe {
             if self.n == 0 || b.n == 0 { return IntMag::zero(); }
             let n = self.n + b.n;
@@ -192,7 +214,7 @@ impl IntMag {
     /// to Knuth D; otherwise the normalized dividend is divided in base
     /// B^n digits (`n` the divisor's limbs), each a Burnikel-Ziegler
     /// 2n/1n step over one plan of the divisor's levels.
-    pub(pkg) fn divmod(self, b: IntMag) -> (IntMag, IntMag) {
+    pub(pkg) const fn divmod(self, b: IntMag) -> (IntMag, IntMag) {
         unsafe {
             if self.cmp3(b) < 0 { return (IntMag::zero(), self); }
             if b.n < BZ || self.n < b.n + BZ { return self.divmod_knuth(b); }
@@ -230,7 +252,7 @@ impl IntMag {
     /// the divisor (`d`; off by 1 at most) by `inv = floor(B^(dl+k) /
     /// d)` (2 short at most); the remainder, a few `b` either way, comes
     /// from `q b` mod B^m - 1.
-    fn divmod_mu(self, b: IntMag) -> (IntMag, IntMag) {
+    const fn divmod_mu(self, b: IntMag) -> (IntMag, IntMag) {
         unsafe {
             let n = b.n;
             let qn = self.n - n;
@@ -302,7 +324,7 @@ impl IntMag {
     /// `(self / b, self % b)` for `self < b B^n`, `b` of `n` limbs with
     /// its top bit set (`plan[d]`; Burnikel-Ziegler 1998, algorithm 1):
     /// two 3n/2n steps on half-size digits.
-    fn div2n1n(self, plan: List<BzLevel>, d: usize, w: GcBuf<u32>, wn: usize) -> (IntMag, IntMag) {
+    const fn div2n1n(self, plan: List<BzLevel>, d: usize, w: GcBuf<u32>, wn: usize) -> (IntMag, IntMag) {
         let l = plan[d];
         if l.n < BZ || self.n < l.n + BZ { return self.divmod_knuth(l.b); }
         let a = if l.odd { self.shl(32u64) } else { self };
@@ -315,7 +337,7 @@ impl IntMag {
 
     /// `(a12 B^h + a3) / v` for `plan[d]`'s `v = v1 B^h + v2` (`a12 < v
     /// B^h`, `a3 < B^h`; algorithm 2).
-    fn div3n2n(a12: IntMag, a3: IntMag, plan: List<BzLevel>, d: usize, w: GcBuf<u32>, wn: usize) -> (IntMag, IntMag) {
+    const fn div3n2n(a12: IntMag, a3: IntMag, plan: List<BzLevel>, d: usize, w: GcBuf<u32>, wn: usize) -> (IntMag, IntMag) {
         let l = plan[d];
         let n = l.h;
         let sh = (n as u64) * 32u64;
@@ -338,7 +360,7 @@ impl IntMag {
     /// residue D = B^2n - x self is a few `self` at most, so it comes
     /// from a product mod B^m - 1 (`m >= n + 2`).
     #[must_use]
-    fn recip(self) -> IntMag {
+    const fn recip(self) -> IntMag {
         let one = IntMag::from_u64(1u64);
         let n = self.n;
         let x = self.recip_approx();
@@ -365,7 +387,7 @@ impl IntMag {
     /// floor(B^2N / up.p)): B^2n / self = self B^2N / up.p / B^e, `e = 2N
     /// - 2n`; `up.inv` without its low `e - n - 2` limbs changes that by
     /// less than 1.
-    fn recip_from(self, up: Pow) -> IntMag {
+    const fn recip_from(self, up: Pow) -> IntMag {
         let e = 2 * up.p.n - 2 * self.n;
         let j = e - self.n - 2;
         self.times(up.inv.slice(j, up.inv.n)).shr(((e - j) as u64) * 32u64)
@@ -377,7 +399,7 @@ impl IntMag {
     /// self R_h, so X' = X + R_h E / B^2h; the error squares. |E| is a
     /// few B^n at most, so it comes from a product mod B^m - 1 (`m >=
     /// n + 2`), and E below B^(h-1) changes R_h E / B^2h by less than 1.
-    fn recip_approx(self) -> IntMag {
+    const fn recip_approx(self) -> IntMag {
         let n = self.n;
         let one = IntMag::from_u64(1u64);
         if n < RECIP_SMALL {
@@ -408,7 +430,7 @@ impl IntMag {
     }
 
     /// `self * b mod (B^m - 1)` (`m` from `nabi_nat_mulmod_len`).
-    fn mulmod(self, b: IntMag, m: usize) -> IntMag {
+    const fn mulmod(self, b: IntMag, m: usize) -> IntMag {
         unsafe {
             if self.n == 0 || b.n == 0 { return IntMag::zero(); }
             let r: GcBuf<u32> = buf_new(m);
@@ -451,7 +473,7 @@ impl IntMag {
     /// `self * v` for `f` the transforms of `v` (`nabi_nat_ntt_prep` for
     /// length `len`, roots `w` of `wn`), mod B^len - 1 past `len` limbs;
     /// `len == 0` is a plain product.
-    fn times_prep(self, v: IntMag, f: GcBuf<u32>, len: usize, w: GcBuf<u32>, wn: usize) -> IntMag {
+    const fn times_prep(self, v: IntMag, f: GcBuf<u32>, len: usize, w: GcBuf<u32>, wn: usize) -> IntMag {
         unsafe {
             if len == 0 || self.n == 0 || v.n == 0 { return self.times(v); }
             let n = if self.n + v.n > len { len } else { self.n + v.n };
@@ -465,7 +487,7 @@ impl IntMag {
     /// `(self / p, self % p)` for `self < B^2n` (`n = p.n`), by `d.inv`,
     /// floor(B^2n / p) or up to 2 less (Barrett: the estimate is at most
     /// 4 short, so the remainder, below 5p, comes from `q p` mod B^m - 1).
-    fn barrett(self, d: Pow, w: GcBuf<u32>, wn: usize) -> (IntMag, IntMag) {
+    const fn barrett(self, d: Pow, w: GcBuf<u32>, wn: usize) -> (IntMag, IntMag) {
         let p = d.p;
         let n = p.n;
         let t = self.slice(n - 1, self.n).times_prep(d.inv, d.invf, d.len, w, wn);
@@ -480,7 +502,7 @@ impl IntMag {
     }
 
     /// Knuth TAOCP 4.3.1 algorithm D (a runtime kernel; `b != 0`).
-    fn divmod_knuth(self, b: IntMag) -> (IntMag, IntMag) {
+    const fn divmod_knuth(self, b: IntMag) -> (IntMag, IntMag) {
         unsafe {
             if self.cmp3(b) < 0 { return (IntMag::zero(), self); }
             if b.n == 1 {
@@ -539,7 +561,7 @@ struct BzLevel {
 /// The levels dividing by `b` takes (each next one divides by `v1`),
 /// with roots `w` of `wn` for their transforms: every quotient product
 /// of a level multiplies by the same `v2`.
-fn bz_plan(b: IntMag) -> (List<BzLevel>, GcBuf<u32>, usize) {
+const fn bz_plan(b: IntMag) -> (List<BzLevel>, GcBuf<u32>, usize) {
     unsafe {
         let none_buf: GcBuf<u32> = buf_new(0);
         let plan: List<BzLevel> = List::new();
@@ -599,7 +621,7 @@ struct PowTable {
 /// The table for writing `m` in base `radix`: powers up to the first
 /// whose square exceeds `m`, those below it with their reciprocals and
 /// transforms (every level but the top divides more than once).
-pub(pkg) fn str_levels(radix: u32, m: IntMag) -> PowTable {
+pub(pkg) const fn str_levels(radix: u32, m: IntMag) -> PowTable {
     unsafe {
         let none_buf: GcBuf<u32> = buf_new(0);
         let (chunk, _) = radix_chunk(radix);
@@ -644,7 +666,7 @@ pub(pkg) fn str_levels(radix: u32, m: IntMag) -> PowTable {
 /// splits at `pw[k - 1]` (`per 2^(k-1)` digits) into two `put_digits`
 /// on `k - 1`, down to a runtime kernel at `STR_SMALL` (<= 64) limbs.
 /// `w` (of `wn`) holds the transforms' roots.
-pub(pkg) fn put_digits(x: IntMag, pw: List<Pow>, w: GcBuf<u32>, wn: usize, k: usize, per: usize, out: GcBuf<u8>, end: usize, width: usize, radix: u32) -> usize {
+pub(pkg) const fn put_digits(x: IntMag, pw: List<Pow>, w: GcBuf<u32>, wn: usize, k: usize, per: usize, out: GcBuf<u8>, end: usize, width: usize, radix: u32) -> usize {
     if k == 0 || x.n <= STR_SMALL { return unsafe { nabi_nat_put_digits(out, end, x.d, x.n, width, radix) }; }
     let d = pw[k - 1];
     // A leading part may be short: no padding then.
@@ -692,7 +714,7 @@ const fn fold_digits(bs: Slice<u8>, lo: usize, hi: usize, radix: u32, per: u32) 
 
 /// `fold_digits` by halves: the low part is the largest `per 2^j`
 /// digits shorter than the run, its weight `pw[j]`.
-pub(pkg) fn parse_digits(bs: Slice<u8>, lo: usize, hi: usize, radix: u32, per: u32, pw: List<IntMag>) -> IntMag {
+pub(pkg) const fn parse_digits(bs: Slice<u8>, lo: usize, hi: usize, radix: u32, per: u32, pw: List<IntMag>) -> IntMag {
     let len = hi - lo;
     if len <= PARSE_SMALL { return fold_digits(bs, lo, hi, radix, per); }
     let j = 0usize;

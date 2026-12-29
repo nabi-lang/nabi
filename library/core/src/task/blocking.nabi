@@ -4,8 +4,9 @@ use core::collections::raw::{GcBuf, buf_new, buf_same};
 use core::sync::Mutex;
 use core::task::{Worker, current, finish, now_ns, set_current};
 
-/// Most lane threads at once (tokio's default); past it jobs queue.
-const BLOCKING_MAX_THREADS: usize = 512;
+/// Most lane threads at once (tokio's default); past it jobs queue. On a
+/// 32-bit target the stacks of so many do not fit the address space.
+const BLOCKING_MAX_THREADS: usize = if cfg!(target_pointer_width = "32") { 64 } else { 512 };
 
 /// A lane thread idle this long exits (tokio's default).
 const BLOCKING_KEEP_ALIVE_NS: i64 = 10_000_000_000;

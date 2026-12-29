@@ -24,7 +24,7 @@ pub(crate) fn const_block(ctx: &mut LowerCtx<'_>, b: &nabic_ast::Block, span: Sp
         return poison(span);
     }
     let expected = ctx.current_expected().cloned().unwrap_or(HirTy::Unknown);
-    let v = crate::lower::infer::scoped(ctx, |c| lower_expected(c, &e, expected));
+    let v = crate::lower::infer::scoped(ctx, |c| lower_expected(c, &e, expected.clone()));
     instance_value(ctx, "const block", v, true)
 }
 
@@ -130,7 +130,7 @@ fn instance_value(ctx: &mut LowerCtx<'_>, what: &str, v: HirExpr, heap: bool) ->
             format!(
                 "every instance of `{}` must pass it: call it with other arguments, or \
                  change the check",
-                shown(f)
+                nabic_hir::shown_fn(f)
             )
         } else {
             "it runs at compile time: change the values it reads".to_owned()
@@ -158,14 +158,6 @@ fn instance_value(ctx: &mut LowerCtx<'_>, what: &str, v: HirExpr, heap: bool) ->
     drop(sites);
     ctx.emit_diag(d);
     poison(v.span)
-}
-
-fn shown(f: &str) -> String {
-    let leaf = leaf_name(f);
-    leaf.split(nabic_ir_common::MONO_MARK)
-        .next()
-        .unwrap_or(leaf)
-        .replace("__", "::")
 }
 
 /// `chunk::<0>`: the generic fn `f` with this instance's arguments.
@@ -196,9 +188,9 @@ fn instance_name(ctx: &LowerCtx<'_>, f: &str) -> String {
         names.into_iter().filter_map(|n| arg(n)).collect()
     };
     if args.is_empty() {
-        return shown(f);
+        return nabic_hir::shown_fn(f);
     }
-    format!("{}::<{}>", shown(f), args.join(", "))
+    format!("{}::<{}>", nabic_hir::shown_fn(f), args.join(", "))
 }
 
 /// What to write for a length that asks for a layout (`[u8; T::size()]`).

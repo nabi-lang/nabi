@@ -190,6 +190,21 @@ pub(crate) fn enum_lacks_variant(ctx: &LowerCtx<'_>, segs: &[&str]) -> bool {
         .is_some_and(|d| d.variants.iter().all(|v| v.name != vname))
 }
 
+/// A variant declared with braces, `shown` as written, built without them.
+pub(crate) fn braces_needed(
+    ctx: &LowerCtx<'_>,
+    shown: &str,
+    v: &HirEnumVariant,
+    span: nabic_diagnostic::Span,
+) -> HirExpr {
+    let msg = if v.named_fields.is_empty() {
+        format!("`{shown}` is declared with braces - use `{shown} {{ }}`")
+    } else {
+        format!("`{shown}` has named fields - use `{shown} {{ ... }}`")
+    };
+    ctx.error_expr(Code::WRONG_ITEM_FORM, span, msg)
+}
+
 /// Payload slot types of a variant, one per constructor argument.
 pub(crate) fn variant_arg_tys(v: &HirEnumVariant) -> Vec<HirTy> {
     match (&v.payload_ty, v.arity) {

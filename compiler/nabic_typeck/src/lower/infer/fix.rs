@@ -31,23 +31,33 @@ pub(crate) fn open_scope(env: &Env<'_>, at: Span) -> Scope {
 
 /// End the scope: every type in `f`, its closures and `ret_tys` is
 /// resolved, the instances asked for over open types are made for the
-/// solved ones, and literals take their types.
+/// solved ones, and literals take their types. `Some`: `f` is to be
+/// lowered again with these literal types (`settle`).
 pub(crate) fn close_scope(
     ctx: &LowerCtx<'_>,
     s: Scope,
     f: &mut HirFunction,
     ret_tys: Option<&mut Vec<HirTy>>,
-) {
+) -> Option<LitTypes> {
     let sink = &ctx.env.sink;
+    let again = library_literals(ctx, s.lits);
     // A probe of a body over open arguments is undone; what it returns
     // may name them.
-    if sink.implicit_depth.get() == 0 {
+    if again.is_some() {
+        // Nothing of this lowering stays.
+    } else if sink.implicit_depth.get() == 0 {
         fix_body(ctx, &s, Root::Fn(f), ret_tys);
     } else if let Some(tys) = ret_tys {
         for t in tys.iter_mut() {
             *t = resolve(ctx, t);
         }
     }
+    end_scope(ctx.env, &s);
+    again
+}
+
+fn end_scope(env: &Env<'_>, s: &Scope) {
+    let sink = &env.sink;
     sink.lit_vars.borrow_mut().truncate(s.lits);
     sink.open_insts.borrow_mut().truncate(s.insts);
     sink.infer_depth.set(sink.infer_depth.get() - 1);
@@ -59,19 +69,18 @@ pub(crate) fn close_scope(
 /// evaluated.
 pub(crate) fn scoped(
     ctx: &mut LowerCtx<'_>,
-    lower: impl FnOnce(&mut LowerCtx<'_>) -> HirExpr,
+    mut lower: impl FnMut(&mut LowerCtx<'_>) -> HirExpr,
 ) -> HirExpr {
-    let s = open_scope(ctx.env, ctx.here());
-    let mut e = lower(ctx);
-    let sink = &ctx.env.sink;
-    if sink.implicit_depth.get() == 0 {
-        fix_body(ctx, &s, Root::Expr(&mut e), None);
-    }
-    sink.lit_vars.borrow_mut().truncate(s.lits);
-    sink.open_insts.borrow_mut().truncate(s.insts);
-    sink.infer_depth.set(sink.infer_depth.get() - 1);
-    sink.lit_open.set(s.outer);
-    e
+    settle(ctx, |ctx| {
+        let s = open_scope(ctx.env, ctx.here());
+        let mut e = lower(ctx);
+        let again = library_literals(ctx, s.lits);
+        if again.is_none() && ctx.env.sink.implicit_depth.get() == 0 {
+            fix_body(ctx, &s, Root::Expr(&mut e), None);
+        }
+        end_scope(ctx.env, &s);
+        (e, again)
+    })
 }
 
 /// What a scope lowered.
@@ -489,6 +498,7 @@ impl Fixer<'_, '_> {
                     self.pattern(p);
                 }
             }
+            HirPattern::Int(p) => self.expr(&mut p.test),
             HirPattern::Wildcard | HirPattern::Literal { .. } | HirPattern::Range { .. } => {}
         }
     }

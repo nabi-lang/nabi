@@ -92,7 +92,7 @@ impl Int {
     /// what an unsuffixed literal too big for `i64` in an `int` slot
     /// lowers to.
     #[internal("to make an `Int` from text, write `try s.parse::<Int>()`")]
-    pub fn from_literal(s: str) -> Int {
+    pub const fn from_literal(s: str) -> Int {
         let t = if s.contains("_") { s.replace("_", "") } else { s };
         let radix = 10u32;
         if t.len() > 2 && t.as_bytes()[0] == 48u8 {
@@ -114,7 +114,7 @@ impl Int {
     /// `FromStr` reads. Panics when `radix` is outside 2..=36.
     #[track_caller]
     #[must_use]
-    pub fn parse_radix(s: str, radix: u32) throws (ParseError) -> Int {
+    pub const fn parse_radix(s: str, radix: u32) throws (ParseError) -> Int {
         if radix < 2u32 || radix > 36u32 {
             panic(f"Int::parse_radix: radix {radix} is out of 2..=36");
         }
@@ -145,7 +145,7 @@ impl Int {
     /// negative.
     #[track_caller]
     #[must_use]
-    pub fn to_str_radix(self, radix: u32) -> str {
+    pub const fn to_str_radix(self, radix: u32) -> str {
         unsafe {
             if radix < 2u32 || radix > 36u32 { panic(f"Int::to_str_radix: radix {radix} is out of 2..=36"); }
             let (neg, m) = self.parts();
@@ -453,7 +453,7 @@ impl Int {
 
     /// `self^exp` (square and multiply).
     #[must_use]
-    pub fn pow(self, exp: u32) -> Int {
+    pub const fn pow(self, exp: u32) -> Int {
         let acc = Int::from_i64(1);
         let base = self;
         let e = exp;
@@ -470,7 +470,7 @@ impl Int {
     /// negative.
     #[track_caller]
     #[must_use]
-    pub fn modpow(self, exp: Int, m: Int) -> Int {
+    pub const fn modpow(self, exp: Int, m: Int) -> Int {
         unsafe {
             if m.is_zero() { panic("Int::modpow: the modulus is zero"); }
             if exp.is_negative() { panic("Int::modpow: the exponent is negative"); }
@@ -504,7 +504,7 @@ impl Int {
     /// after one division that brings the operands to about the same
     /// length.
     #[must_use]
-    pub fn gcd(self, other: Int) -> Int {
+    pub const fn gcd(self, other: Int) -> Int {
         unsafe {
             if self.big is none && other.big is none {
                 return Int::from_u64(gcd_u64(self.small.unsigned_abs(), other.small.unsigned_abs()));
@@ -532,7 +532,7 @@ impl Int {
 
     /// The least common multiple, never negative (`0` if either is).
     #[must_use]
-    pub fn lcm(self, other: Int) -> Int {
+    pub const fn lcm(self, other: Int) -> Int {
         if self.is_zero() || other.is_zero() { return Int::from_i64(0); }
         (self / self.gcd(other) * other).abs()
     }
@@ -541,7 +541,7 @@ impl Int {
     /// panics on zero.
     #[track_caller]
     #[must_use]
-    pub fn div_euclid(self, rhs: Int) -> Int {
+    pub const fn div_euclid(self, rhs: Int) -> Int {
         let (q, r) = self.div_rem(rhs);
         if !r.is_negative() { return q; }
         if rhs.is_positive() { q - Int::from_i64(1) } else { q + Int::from_i64(1) }
@@ -550,7 +550,7 @@ impl Int {
     /// The remainder in `0..rhs.abs()`; panics on zero.
     #[track_caller]
     #[must_use]
-    pub fn rem_euclid(self, rhs: Int) -> Int {
+    pub const fn rem_euclid(self, rhs: Int) -> Int {
         let r = self % rhs;
         if r.is_negative() { r + rhs.abs() } else { r }
     }
@@ -558,7 +558,7 @@ impl Int {
     /// floor(sqrt(self)); panics on a negative number.
     #[track_caller]
     #[must_use]
-    pub fn isqrt(self) -> Int {
+    pub const fn isqrt(self) -> Int {
         self.checked_isqrt() ?? panic("Int::isqrt: the number is negative; use `checked_isqrt` to get `none` instead")
     }
 
@@ -567,7 +567,7 @@ impl Int {
     /// each refines the root of the top `2d` bits from that of the top
     /// `2e` bits, `e = d / 2`.
     #[must_use]
-    pub fn checked_isqrt(self) -> Int | none {
+    pub const fn checked_isqrt(self) -> Int | none {
         if self.is_negative() { return none; }
         if self.big is none { return Int::from_i64(self.small.isqrt()); }
         let c = (self.bit_length() - 1u64) / 2u64;
@@ -587,7 +587,7 @@ impl Int {
     /// `/` and `%`); panics on zero.
     #[track_caller]
     #[must_use]
-    pub fn div_rem(self, rhs: Int) -> (Int, Int) {
+    pub const fn div_rem(self, rhs: Int) -> (Int, Int) {
         if rhs.is_zero() { panic("attempt to divide an int by zero"); }
         if self.big is none && rhs.big is none && !(self.small == -9223372036854775807 - 1 && rhs.small == -1) {
             return (Int::from_i64(self.small / rhs.small), Int::from_i64(self.small % rhs.small));
@@ -625,16 +625,35 @@ impl Int {
     }
 
     /// `self` vs `rhs`: -1, 0 or 1.
+    #[inline]
     pub(pkg) const fn cmp3(self, rhs: Int) -> i32 {
         if self.big is none && rhs.big is none {
             if self.small < rhs.small { return -1; }
             return if self.small > rhs.small { 1 } else { 0 };
         }
+        self.cmp_big(rhs)
+    }
+
+    /// `cmp3` when either is past `i64`: its own function, so the small
+    /// compare inlines.
+    const fn cmp_big(self, rhs: Int) -> i32 {
         let (an, am) = self.parts();
         let (bn, bm) = rhs.parts();
         if an != bn { return if an { -1 } else { 1 }; }
         let c = am.cmp3(bm);
         if an { -c } else { c }
+    }
+
+    /// `self` vs a pattern's literal past `i64`: sign `neg`, lower-case
+    /// hex digits `hex` without leading zeros. -1, 0 or 1.
+    pub(pkg) const fn cmp_hex(self, neg: bool, hex: str) -> i32 {
+        if let m: IntMag = self.big {
+            if self.neg == neg {
+                let c = m.cmp_hex(hex);
+                return if neg { -c } else { c };
+            }
+        }
+        if neg { 1 } else { -1 }
     }
 
     /// Two's complement limbs over `n` limbs (`n` past the magnitude).

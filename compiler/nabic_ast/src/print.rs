@@ -1138,6 +1138,7 @@ impl Printer {
             body,
             is_async: false,
             is_generator: false,
+            ..
         } = &c.kind
             && let (true, true, ExprKind::Block(b)) =
                 (captures.is_empty(), params.is_empty(), &body.kind)
@@ -1553,6 +1554,7 @@ impl Printer {
                 body,
                 is_async,
                 is_generator,
+                ..
             } => {
                 let label = self.closure_label.take();
                 if *is_async {

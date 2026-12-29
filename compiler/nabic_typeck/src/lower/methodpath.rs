@@ -49,7 +49,10 @@ pub(crate) fn method_path_value(
         Err(e) => return Some(e),
     };
     let display = match callee {
-        ExprKind::Path(path) => self_path_segs(ctx, path).join("::"),
+        ExprKind::Path(path) => {
+            let segs = self_path_segs(ctx, path);
+            ctx.shown_path(&segs.iter().map(String::as_str).collect::<Vec<_>>())
+        }
         ExprKind::QPath(q) => format!("<..>::{}", q.item),
         _ => String::new(),
     };
@@ -137,6 +140,7 @@ pub(crate) fn method_path_value(
             body: Box::new(body),
             is_async: false,
             is_generator: false,
+            trailing: false,
         },
         span,
     };
@@ -171,7 +175,7 @@ fn shape(
         kind: AstTyKind::Path(AstPath {
             segments: segments.to_vec(),
             span,
-            origin: None,
+            origin: ctx.origin(),
         }),
         span,
     };
@@ -214,10 +218,12 @@ fn qpath_shape(
         .iter()
         .map(|s| s.name.as_str())
         .collect();
-    let key = ctx
-        .env
-        .names
-        .trait_key(&segs, &ctx.current_module, ctx.here());
+    let module = q
+        .trait_path
+        .origin
+        .as_deref()
+        .unwrap_or(&ctx.current_module);
+    let key = ctx.env.names.trait_key(&segs, module, ctx.here());
     picked(ctx, &t, &q.item, Some(&key), &[], span)
 }
 

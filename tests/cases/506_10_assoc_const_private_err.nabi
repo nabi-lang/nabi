@@ -1,0 +1,48 @@
+// An inherent impl's const is private to its module unless it says
+// `pub`, like a method: read by its type, an instance, a base, an alias, in
+// a type's length, and by a module inside.
+// expect-error: associated const `h::S::SECRET` is private to module `h` and cannot be used from `h::sub` (add `pub(pkg)` to expose it)
+// expect-error: associated const `h::S::SECRET` is private to module `h` and cannot be used from `<root>` (add `pub(pkg)` to expose it)
+// expect-error: associated const `h::Grid<i64>::HID` is private
+// expect-error: associated const `h::Grid::HID` is private
+// expect-error: associated const `h::Grid<i64>::ONLY` is private
+// expect-error: associated const `h::S::SIZE` is private
+// expect-error: associated const `h::E::DEF` is private
+// expect-error: associated const `h::S::FAR` is private to module `h::far`
+// expect-error: `S::SECRET` is the const `h::S::SECRET`, not an enum variant
+// expect-error: no associated constant or function `ZZZZZZ` on `h::S`
+// expect-error: help: available constants: `OPEN`
+// forbid-error: help: available constants: `FAR`
+mod h {
+    pub struct S { pub n: i64; }
+    impl S {
+        const SECRET: i64 = 1;
+        const SIZE: usize = 2;
+        pub const OPEN: i64 = 3;
+    }
+    pub struct Grid<T> { pub x: T; }
+    impl<T> Grid<T> { const HID: i64 = 4; }
+    impl Grid<i64> { const ONLY: i64 = 5; }
+    pub enum E { A }
+    impl E { const DEF: E = E::A; }
+    pub mod sub { pub fn read() -> i64 { sup::S::SECRET } }
+    mod far {
+        impl sup::S { const FAR: i64 = 6; }
+    }
+}
+
+use h::{E, Grid, S};
+type Short = S;
+
+fn main() {
+    let a = S::SECRET;
+    let b = Grid::<i64>::HID;
+    let c = Grid::HID;
+    let d = Grid::<i64>::ONLY;
+    let e: [u8; S::SIZE] = [0, 0];
+    let f = E::DEF;
+    let g = Short::SECRET;
+    let i = S::FAR;
+    match a { S::SECRET => {}, _ => {} }
+    let j = S::ZZZZZZ;
+}

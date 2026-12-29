@@ -3,7 +3,8 @@
 use crate::{
     CKind, EnumId, FnBounds, HirBlock, HirEnumDef, HirEnumVariant, HirExpr, HirExprKind, HirField,
     HirFunction, HirLocal, HirMatchArm, HirParam, HirPattern, HirStaticDef, HirStmt, HirStructDef,
-    HirTy, HirUnionKind, NicheArg, NicheVal, Repr, SlicePattern, StructId, TraitRef, UnionStorage,
+    HirTy, HirUnionKind, IntPattern, NicheArg, NicheVal, Repr, SlicePattern, StructId, TraitRef,
+    UnionStorage,
 };
 use nabic_core::codec::{Codec, Dec, Enc, IdKind};
 use nabic_core::{codec_enum, codec_struct};
@@ -36,6 +37,7 @@ codec_struct!(HirEnumVariant {
     tag,
     payload_ty,
     named_fields,
+    named,
     arity
 });
 codec_struct!(HirStructDef {
@@ -300,6 +302,13 @@ codec_enum!(HirPattern {
         sub
     },
     Slice(x0),
+    Int(x0),
+});
+codec_struct!(IntPattern {
+    whole,
+    lo,
+    hi,
+    test
 });
 codec_struct!(SlicePattern {
     whole,

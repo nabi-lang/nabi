@@ -176,19 +176,19 @@ impl<T: Step> ExactSizeIterator for Range<T> {
 impl<T: Step> Iterator for RangeInclusive<T> {
     type Item = T;
     const fn next(ref self) -> T | none {
-        if self.exhausted || self.start > self.end {
-            return none;
-        }
+        if self.exhausted { return none; }
         let cur = self.start;
-        if self.start == self.end {
-            self.exhausted = true;
-        } else {
-            if let n: T = self.start.forward_checked(1) {
+        // One comparison a step until the last.
+        if cur < self.end {
+            if let n: T = cur.forward_checked(1) {
                 self.start = n;
             } else {
                 self.exhausted = true;
             }
+            return cur;
         }
+        if !(cur == self.end) { return none; }
+        self.exhausted = true;
         cur
     }
 
@@ -226,19 +226,18 @@ impl<T: Step> Iterator for RangeInclusive<T> {
 
 impl<T: Step> DoubleEndedIterator for RangeInclusive<T> {
     const fn next_back(ref self) -> T | none {
-        if self.exhausted || self.start > self.end {
-            return none;
-        }
+        if self.exhausted { return none; }
         let cur = self.end;
-        if self.start == self.end {
-            self.exhausted = true;
-        } else {
-            if let p: T = self.end.backward_checked(1) {
+        if self.start < cur {
+            if let p: T = cur.backward_checked(1) {
                 self.end = p;
             } else {
                 self.exhausted = true;
             }
+            return cur;
         }
+        if !(self.start == cur) { return none; }
+        self.exhausted = true;
         cur
     }
 }

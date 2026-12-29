@@ -496,13 +496,15 @@ fn foreign_package(root: &str, module: &str, known: &HashSet<String>) -> Option<
 ///
 /// A leaf names an item, variant, module or re-export; a path rooted at a
 /// bare name may also start with what a glob or the implicit core glob
-/// brings in (`use Result::*`).
+/// brings in (`use Result::*`). A leaf that names no item may be a derive
+/// or attribute in `metas`: it imports that alone.
 #[must_use]
 pub fn check_use_targets(
     raw: &[(String, Visibility, UseTree)],
     items: &[&nabic_ast::Item],
     table: &UseTable,
     reexports: &[ReExport],
+    metas: &[String],
     missing: Option<Missing<'_>>,
 ) -> (Vec<NabiDiagnostic>, Vec<(NabiDiagnostic, Span)>) {
     if raw.is_empty() {
@@ -602,6 +604,35 @@ pub fn check_use_targets(
                 UseEntry::Glob { prefix } | UseEntry::GlobDeep { prefix } => prefix,
             };
             if let UseEntry::Single { local, full } = &entry {
+                if !known.contains(full) && metas.contains(full) {
+                    let name = full.rsplit("::").next().unwrap_or(full);
+                    if local != name {
+                        diags.push(
+                            NabiDiagnostic::error(
+                                Code::META_NAME,
+                                span,
+                                format!("a `use` cannot rename the derive or attribute `{name}`"),
+                            )
+                            .with_help(format!(
+                                "write `use {full};`, or `{full}` where it is used"
+                            )),
+                        );
+                    } else if *use_vis != Visibility::Private {
+                        diags.push(
+                            NabiDiagnostic::error(
+                                Code::INVALID_REEXPORT,
+                                span,
+                                format!(
+                                    "`pub use` cannot re-export the derive or attribute `{name}`"
+                                ),
+                            )
+                            .with_help(format!(
+                                "write `use {full};`, or `{full}` where it is used"
+                            )),
+                        );
+                    }
+                    continue;
+                }
                 let me = qualified(module_path, local);
                 if let Some(hidden) =
                     shadowed_import(&names, &reexported, &me, local, full, span, &written)

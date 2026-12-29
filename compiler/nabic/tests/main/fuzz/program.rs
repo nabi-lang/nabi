@@ -313,7 +313,7 @@ impl Gen<'_> {
 
     fn integer(&mut self, t: Ty) -> String {
         let n = t.name();
-        match self.rng.below(20) {
+        match self.rng.below(21) {
             // Checked: may panic.
             0 => {
                 let op = *self.rng.pick(&["+", "-", "*", "/", "%"]);
@@ -371,13 +371,7 @@ impl Gen<'_> {
                     .pick(&["min", "max", "saturating_add", "saturating_sub"]);
                 format!("{}.{op}({})", self.expr(t), self.expr(t))
             }
-            // No literal pattern takes a 128-bit integer.
-            _ if t.bits() == 128 => format!(
-                "(match {} {{ x if x == 1{n} => {}, _ => {} }})",
-                self.expr(t),
-                self.expr(t),
-                self.expr(t)
-            ),
+            18 => self.on_int(t),
             _ => {
                 let v = self.expr(t);
                 let a = self.rng.range(0, 3);
@@ -391,6 +385,116 @@ impl Gen<'_> {
                 )
             }
         }
+    }
+
+    /// A `match` on an `int`, small or past 64 bits, or on a 128-bit
+    /// integer, whose arms are ranges that follow each other.
+    fn on_int(&mut self, t: Ty) -> String {
+        const EDGES: [i128; 8] = [
+            0,
+            i64::MIN as i128,
+            i64::MAX as i128,
+            1 << 64,
+            -(1 << 64),
+            100_000_000_000_000_000_000,
+            i128::MIN,
+            i128::MAX,
+        ];
+        let wide = *self.rng.pick(&[None, None, Some(Ty::I128), Some(Ty::U128)]);
+        let v = format!("int::from({})", self.expr(Ty::I64));
+        let v = match self.rng.below(6) {
+            0 => format!("({v} * 18446744073709551616)"),
+            1 => format!("({v} + {v})"),
+            2 => self.open_sum(&v),
+            3 => self.int_range(&v),
+            _ => v,
+        };
+        let mut cuts: Vec<i128> = (0..=self.rng.below(4))
+            .map(|_| {
+                let near = i128::from(self.rng.range(-3, 3));
+                self.rng.pick(&EDGES).saturating_add(near)
+            })
+            .filter(|c| *c >= 0 || wide != Some(Ty::U128))
+            .collect();
+        if cuts.is_empty() {
+            cuts.push(1);
+        }
+        let v = match wide {
+            Some(w) if self.rng.chance(60) => {
+                let near = self.small(w, 3);
+                format!(
+                    "({}{}).wrapping_add({near})",
+                    self.rng.pick(&cuts),
+                    w.name()
+                )
+            }
+            Some(w) => self.expr(w),
+            None => v,
+        };
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut pats = vec![format!("..{}", cuts[0])];
+        let mut rest = wide.is_some();
+        for (i, lo) in cuts.iter().enumerate() {
+            let hi = cuts.get(i + 1);
+            pats.push(match (self.rng.below(3), hi) {
+                (0, _) => {
+                    rest |= hi.is_none_or(|h| h - 1 != *lo);
+                    lo.to_string()
+                }
+                (1, Some(hi)) => format!("{lo}..={}", hi - 1),
+                (_, Some(hi)) => format!("{lo}..{hi}"),
+                (_, None) => format!("{lo}.."),
+            });
+        }
+        if self.rng.chance(30) {
+            pats.remove(0);
+            rest = true;
+        }
+        if rest {
+            pats.push("_".to_owned());
+        }
+        let arms: Vec<String> = pats
+            .iter()
+            .map(|p| format!("{p} => {}", self.expr(t)))
+            .collect();
+        format!("(match {v} {{ {} }})", arms.join(", "))
+    }
+
+    /// `v` and the items of an `int` range, small, past 64 bits or
+    /// across that edge.
+    fn int_range(&mut self, v: &str) -> String {
+        const EDGES: [i128; 4] = [0, i64::MIN as i128, i64::MAX as i128, 1 << 64];
+        let (a, i, n) = (self.fresh("a"), self.fresh("i"), self.fresh("n"));
+        let lo = *self.rng.pick(&EDGES) + i128::from(self.rng.range(-3, 3));
+        let len = self.rng.range(-1, 6);
+        let dots = *self.rng.pick(&["..", "..="]);
+        let to = format!("{n} + int::from({len} + ({} & 1i64))", self.leaf(Ty::I64));
+        let range = format!("{n}{dots}{to}");
+        let (range, stop) = match self.rng.below(5) {
+            0 => (format!("({range}).rev()"), String::new()),
+            1 => (
+                format!("({range}).step_by({})", self.rng.range(1, 3)),
+                String::new(),
+            ),
+            2 => (format!("{n}.."), format!("if {i} >= {to} {{ break; }} ")),
+            _ => (range, String::new()),
+        };
+        format!(
+            "{{ let {n}: int = {lo}; let {a} = {v}; \
+             for {i} in {range} {{ {stop}{a} = {a} * 3 + {i}; }} {a} }}"
+        )
+    }
+
+    /// `v` added up from literals whose uses make them `int`.
+    fn open_sum(&mut self, v: &str) -> String {
+        let (a, i) = (self.fresh("a"), self.fresh("i"));
+        let (from, by) = (self.rng.range(-3, 3), self.rng.range(1, 3));
+        let (x, n) = (self.leaf(Ty::I64), self.rng.range(0, 5));
+        format!(
+            "{{ let {a} = {from}; let {i} = 0; while {i} < int::from({n}i64) \
+             {{ {a} += int::from({x}); {i} += {by}; }} {a} * 3 - {v} }}"
+        )
     }
 
     fn float(&mut self, t: Ty) -> String {

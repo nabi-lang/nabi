@@ -278,6 +278,7 @@ pub(crate) fn generic_enum_variants(
                 tag: tag.into(),
                 payload_ty,
                 named_fields,
+                named: matches!(v.kind, nabic_ast::EnumVariantKind::Named(_)),
                 arity,
             }
         })

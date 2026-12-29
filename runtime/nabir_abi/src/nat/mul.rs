@@ -1,7 +1,7 @@
 //! Multiplication: schoolbook, Karatsuba, Toom-3 and the packed entry points.
 
 #[allow(clippy::wildcard_imports)]
-use crate::bignum::*;
+use crate::nat::*;
 
 /// `r[..a.len()] += a * x`; the carry limb.
 pub(crate) fn addmul_1(r: &mut [L], a: &[L], x: L) -> L {
@@ -372,40 +372,15 @@ pub(crate) fn unpack(dst: &mut [u32], src: &[L]) {
     };
 }
 
-/// `u32` limbs of scratch `nabi_nat_mul` needs for an `an` x `bn` product.
-#[unsafe(no_mangle)]
-pub const extern "C" fn nabi_nat_mul_scratch(an: usize, bn: usize) -> usize {
+/// Scratch `L`s `product` needs for `an` x `bn` limbs.
+pub const fn product_scratch(an: usize, bn: usize) -> usize {
     let (na, nb) = (packed(an), packed(bn));
-    (2 * (na + nb) + scratch_bound(na, nb)) * PER
-}
-
-/// `r[0..an + bn] = a * b`; `t` holds `nabi_nat_mul_scratch(an, bn)`
-/// limbs. `a` and `b` may be the same buffer (`an == bn` squares).
-///
-/// # Safety
-/// Live `GcBuf<u32>`s of at least those lengths; `r` and `t` distinct
-/// from each other and from `a` / `b`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_mul(
-    r: *mut u8,
-    a: *mut u8,
-    an: usize,
-    b: *mut u8,
-    bn: usize,
-    t: *mut u8,
-) {
-    let square = a == b && an == bn;
-    let tn = nabi_nat_mul_scratch(an, bn) / PER;
-    // SAFETY: caller contract; `a` / `b` only read; elements are 8-aligned.
-    let (a, b, r) = unsafe { (&*limbs(a, an), &*limbs(b, bn), limbs(r, an + bn)) };
-    // SAFETY: as above; `t` is its own buffer of `tn * PER` limbs.
-    let t = unsafe { slice::from_raw_parts_mut(t.add(HEADER_SIZE).cast::<L>(), tn) };
-    parked(an + bn, || nat_mul(r, a, b, square, t));
+    2 * (na + nb) + scratch_bound(na, nb)
 }
 
 /// `r = a * b` (`a` squared when `square`) on packed copies in `t`
-/// (`nabi_nat_mul_scratch` `u32`s).
-pub(crate) fn nat_mul(r: &mut [u32], a: &[u32], b: &[u32], square: bool, t: &mut [L]) {
+/// (`product_scratch`).
+pub fn product(r: &mut [u32], a: &[u32], b: &[u32], square: bool, t: &mut [L]) {
     let (na, nb) = (packed(a.len()), packed(b.len()));
     let (pa, t) = t.split_at_mut(na);
     let (pb, t) = t.split_at_mut(nb);

@@ -349,21 +349,34 @@ pub(crate) fn compile_unit_in(
     let holds = |file: &str, attrs: &[nabic_ast::Attribute]| {
         package_of(&pkgs, Path::new(file)).is_some_and(|(i, _)| cfg::attrs_pass(attrs, &cfgs[i]))
     };
-    let mut meta_table = MetaTable::default();
-    diags.extend(
-        metas
-            .metas
-            .into_iter()
-            .filter(|m| holds(&m.file, &m.cfg))
-            .filter_map(|m| meta_table.add(m)),
-    );
-    let meta_table = std::sync::Arc::new(meta_table);
     let kw_defs = metas
         .keywords
         .into_iter()
         .filter(|d| holds(&d.file, &d.cfg))
         .collect();
     let keywords = keyword_tables(kw_defs, path, &root_dir_kw, &roots, &mut diags);
+    let mut meta_table = MetaTable::default();
+    diags.extend(
+        metas
+            .metas
+            .into_iter()
+            .filter(|m| holds(&m.file, &m.cfg))
+            .filter_map(|mut m| {
+                // A template's names are its package's: `int` too.
+                let i = if m.package.is_empty() {
+                    Some(0)
+                } else {
+                    let at = roots.iter().position(|r| r.0.join("::") == m.package);
+                    at.map(|r| r + 1)
+                };
+                if let Some(kws) = i.and_then(|i| keywords.get(i)) {
+                    // Errors come from the block's own file.
+                    apply_keywords(&mut m.body, kws, &mut Vec::new());
+                }
+                meta_table.add(m)
+            }),
+    );
+    let meta_table = std::sync::Arc::new(meta_table);
     let lits = literal_tables(
         metas.literals,
         path,
@@ -655,6 +668,7 @@ pub(crate) fn compile_unit_in(
         library,
         stage: kept_stage.clone(),
         cfg_dropped: lib_dropped,
+        metas: metas[0].table.importable(),
         templates,
         plugin: config.plugin,
         hot: config.hot.as_ref().map(|h| {
@@ -668,6 +682,7 @@ pub(crate) fn compile_unit_in(
         items,
         stmts: Vec::new(),
         expanded: Vec::new(),
+        meta_names: Vec::new(),
         tops: Vec::new(),
     };
 

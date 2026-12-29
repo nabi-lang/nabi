@@ -225,6 +225,7 @@ pub(crate) fn prepass_tree(
         items: f.sum.skeleton.clone(),
         stmts: Vec::new(),
         expanded: Vec::new(),
+        meta_names: Vec::new(),
         tops: Vec::new(),
     };
     out.push(collect_prec_table(&skeleton, module));
@@ -947,6 +948,13 @@ pub(crate) fn settle(
     keep: bool,
 ) -> Parsed {
     attrs::check_cfg(&program.attrs, &program.items, &metas.table, &mut diags);
+    // Its levels (`#[allow]`) go with a dropped item.
+    let on_cfg = |d: &NabiDiagnostic| d.has_lint(nabic_core::lint::UNKNOWN_CFG);
+    let all_items = if keep && diags.iter().any(on_cfg) {
+        program.items.clone()
+    } else {
+        Vec::new()
+    };
     let items = cfg::filter_items(program.items, &metas.cfg);
     attrs::check(&program.attrs, &items, &metas.table, &mut diags);
     let no_implicit = program.attrs.iter().any(|a| a.path == ["no_implicit_nabi"]);
@@ -957,8 +965,10 @@ pub(crate) fn settle(
         module: Vec::new(),
         attrs: program.attrs,
         items: items.clone(),
+        all_items,
         stmts: program.stmts.clone(),
         expanded: program.expanded,
+        meta_names: program.meta_names,
         template_names: metas.table.names_in(&path.display().to_string()),
     });
     Parsed {

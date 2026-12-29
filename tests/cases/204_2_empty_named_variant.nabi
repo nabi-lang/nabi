@@ -1,0 +1,80 @@
+// expect-exit: 0
+// expect-stdout:
+// 1 2 3 7
+// b b2 other
+// B C { x: 7 } true false true Less
+// 2 some none 3
+// true true false
+// const 2
+// A B C
+
+// A variant with braces and no field is built and matched with them, like
+// a struct with no fields; derives and templates take it too.
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum E { A, B { }, C { x: i32; } }
+
+enum One { Only {} }
+
+enum Gen<T> { Nothing {}, Some { v: T; } }
+
+trait Names { fn names() -> str; fn remade(self) -> Self; }
+
+#[impl_derive(Names)] pub @derive {
+    impl Names for @Self {
+        fn names() -> str { [@for_variants { @variant.name.as_str(), }].join(" ") }
+        fn remade(self) -> Self {
+            match self {
+                @for_variants {
+                    @variant.pattern => {
+                        @for_variant_fields { let @field.binding = @field; }
+                        @variant.pattern
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Names, PartialEq)]
+enum T { A, B { }, C { x: i32; } }
+
+fn number(e: E) -> i32 {
+    match e {
+        E::A => 1,
+        E::B { } => 2,
+        E::C { x: 0 } => 3,
+        E::C { x } => x,
+    }
+}
+
+fn short(e: E) -> str {
+    if let B { } = e { return "b"; }
+    match e { E::B { .. } | E::A => "b2", _ => "other" }
+}
+
+fn held(g: Gen<i32>) -> str {
+    match g { Gen::Nothing { } => "none", Gen::Some { v: _ } => "some" }
+}
+
+const fn at_compile_time(e: E) -> i32 {
+    match e { E::B { } => 2, _ => 0 }
+}
+const TWO: i32 = at_compile_time(E::B { });
+
+fn main() {
+    println(number(E::A), number(E::B { }), number(E::C { x: 0 }), number(E::C { x: 7 }));
+    println(short(E::B {}), short(E::A), short(E::C { x: 1 }));
+    let b = E::B { };
+    let c = E::C { x: 7 };
+    println(f"{b.clone():?} {c:?} {b == E::B { }} {b == c} {b < c} {b.cmp(c):?}");
+    let set = Set::new();
+    for e in [E::B { }, E::A, E::B { }] { set.insert(e); }
+    let only: One = Only { };
+    let n = match only { One::Only { } => 3 };
+    println(set.len(), held(Gen::Some { v: 1 }), held(Gen::Nothing { }), n);
+    let (b, c) = (T::B { }.remade(), T::C { x: 1 }.remade());
+    println(b == (T::B { }), c == (T::C { x: 1 }), c == b);
+    println("const", TWO);
+    println(T::names());
+}

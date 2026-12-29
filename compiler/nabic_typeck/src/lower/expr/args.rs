@@ -3,32 +3,15 @@
 #[allow(clippy::wildcard_imports)]
 use crate::lower::expr::*;
 
-thread_local! {
-    /// Spans of trailing closures: they fill the last parameter, past
-    /// defaulted or named ones.
-    static TRAILING_CLOSURES: std::cell::RefCell<nabic_core::HashSet<(u32, u32)>> =
-        std::cell::RefCell::default();
-}
-
-/// The trailing closures seen so far, for another thread (`fork`).
-pub(crate) fn trailing_closures() -> nabic_core::HashSet<(u32, u32)> {
-    TRAILING_CLOSURES.with(|t| t.borrow().clone())
-}
-
-pub(crate) fn set_trailing_closures(spans: nabic_core::HashSet<(u32, u32)>) {
-    TRAILING_CLOSURES.with(|t| *t.borrow_mut() = spans);
-}
-
-pub(crate) fn is_trailing_closure(e: &Expr) -> bool {
-    TRAILING_CLOSURES.with(|t| t.borrow().contains(&(e.span.file, e.span.start)))
+pub(crate) const fn is_trailing_closure(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Closure { trailing: true, .. })
 }
 
 /// `args` plus the trailing closure as the last positional argument.
 pub(crate) fn with_trailing_closure(args: &[CallArg], tc: Option<&Expr>) -> Vec<CallArg> {
     let mut all = args.to_vec();
     if let Some(tc) = tc {
-        TRAILING_CLOSURES.with(|t| t.borrow_mut().insert((tc.span.file, tc.span.start)));
-        all.push(CallArg::Positional(tc.clone()));
+        all.push(CallArg::Positional(tc.clone().into_trailing()));
     }
     all
 }

@@ -34,6 +34,9 @@ pub(crate) enum Ctor {
     Single,
     /// An integer / `char` literal or range as `lo..=hi`. Ranges never make a
     /// match exhaustive but subsume each other for unreachable arms.
+    ///
+    /// On `int`, `i128` and `u128` the ends are places in `INT_EDGES`; on
+    /// `int`, which has no first or last value, ranges may cover the type.
     Int(i128, i128),
     /// A literal of another open domain (strings, floats): only equal
     /// spellings are the same constructor.
@@ -46,31 +49,59 @@ thread_local! {
     /// The lengths a `List` / `Slice` column splits into in the match
     /// at hand: `0 .. n` exactly, and `n` or more.
     static SEQ_SPLIT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The ends of the match's `Int` patterns, in order: the values from
+    /// one to the next are alike to every arm.
+    static INT_EDGES: std::cell::RefCell<Vec<crate::BigInt>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The edges of `arms`' `Int` patterns.
+fn int_edges(arms: &[HirMatchArm]) -> Vec<crate::BigInt> {
+    let mut out = Vec::new();
+    for a in arms {
+        each_sub(&a.pat, &mut |p| {
+            if let HirPattern::Int(p) = p {
+                out.extend(p.lo.iter().chain(&p.hi).cloned());
+            }
+        });
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// `p` and every pattern in it.
+fn each_sub(p: &HirPattern, f: &mut impl FnMut(&HirPattern)) {
+    f(p);
+    match p {
+        HirPattern::Slice(s) => s.items().for_each(|(_, p)| each_sub(p, f)),
+        HirPattern::At { sub, .. } | HirPattern::SumMember { sub, .. } => each_sub(sub, f),
+        HirPattern::Or(ps) | HirPattern::Tuple(ps) => ps.iter().for_each(|p| each_sub(p, f)),
+        HirPattern::EnumVariant { args, .. } => args.iter().for_each(|p| each_sub(p, f)),
+        HirPattern::Struct { fields, .. } => fields.iter().for_each(|(_, p)| each_sub(p, f)),
+        _ => {}
+    }
+}
+
+/// The place of an `Int` pattern's edge in the match's `INT_EDGES`.
+fn edge(v: &crate::BigInt) -> i128 {
+    INT_EDGES.with_borrow(|e| e.partition_point(|x| x < v) as i128)
 }
 
 /// The split of `arms`: past every fixed length, and no shorter than a
 /// `..` pattern's items.
 fn seq_split(arms: &[HirMatchArm]) -> u32 {
-    fn walk(p: &HirPattern, n: &mut u32) {
-        match p {
-            HirPattern::Slice(s) => {
-                *n = (*n).max(if s.rest.is_some() {
+    let mut n = 0;
+    for a in arms {
+        each_sub(&a.pat, &mut |p| {
+            if let HirPattern::Slice(s) = p {
+                n = n.max(if s.rest.is_some() {
                     s.min_len()
                 } else {
                     s.min_len() + 1
                 });
-                s.items().for_each(|(_, p)| walk(p, n));
             }
-            HirPattern::At { sub, .. } | HirPattern::SumMember { sub, .. } => walk(sub, n),
-            HirPattern::Or(ps) | HirPattern::Tuple(ps) => ps.iter().for_each(|p| walk(p, n)),
-            HirPattern::EnumVariant { args, .. } => args.iter().for_each(|p| walk(p, n)),
-            HirPattern::Struct { fields, .. } => fields.iter().for_each(|(_, p)| walk(p, n)),
-            _ => {}
-        }
-    }
-    let mut n = 0;
-    for a in arms {
-        walk(&a.pat, &mut n);
+        });
     }
     n
 }
@@ -138,6 +169,11 @@ pub(crate) fn simplify(ctx: &LowerCtx<'_>, p: &HirPattern) -> Pat {
                 }
             };
             Pat::C(c, Vec::new())
+        }
+        HirPattern::Int(p) => {
+            let lo = p.lo.as_ref().map_or(i128::MIN, edge);
+            let hi = p.hi.as_ref().map_or(i128::MAX, |h| edge(h) - 1);
+            Pat::C(Ctor::Int(lo, hi), Vec::new())
         }
         HirPattern::Or(alts) => Pat::Or(alts.iter().map(|a| simplify(ctx, a)).collect()),
         HirPattern::Tuple(parts) => Pat::C(
@@ -224,6 +260,7 @@ pub(crate) fn ctors_of(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<Vec<(Ctor, Vec<
             (Ctor::Bool(true), Vec::new()),
         ],
         HirTy::Tuple(ts) => vec![(Ctor::Single, ts.clone())],
+        HirTy::Struct(_) if crate::lower::wide::wide_of(ctx, ty).is_some() => return None,
         HirTy::Struct(id) => vec![(
             Ctor::Single,
             ctx.struct_def(*id)
@@ -306,6 +343,47 @@ pub(crate) fn specialize(rows: &[Vec<Pat>], c: &Ctor, arity: usize) -> Vec<Vec<P
         .collect()
 }
 
+/// The first column is an `int` that some row takes a range of.
+fn on_int(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], ty: &HirTy) -> bool {
+    rows.iter()
+        .any(|r| matches!(r[0], Pat::C(Ctor::Int(..), _)))
+        && is_int(ctx, ty)
+}
+
+/// `lo..=hi` split at every row interval's edge, as the rows that match
+/// each piece without their first column: a piece is inside or outside
+/// each row, so it specializes exactly.
+fn pieces(rows: &[Vec<Pat>], lo: i128, hi: i128) -> impl Iterator<Item = Vec<Vec<Pat>>> {
+    let mut cuts = vec![lo];
+    for r in rows {
+        let Some(&Pat::C(Ctor::Int(a, b), _)) = r.first() else {
+            continue;
+        };
+        if a > b {
+            continue;
+        }
+        if lo < a && a <= hi {
+            cuts.push(a);
+        }
+        if lo <= b && b < hi {
+            cuts.push(b + 1);
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    (0..cuts.len()).filter(move |_| lo <= hi).map(move |i| {
+        let (from, to) = (cuts[i], cuts.get(i + 1).map_or(hi, |n| n - 1));
+        rows.iter()
+            .filter(|r| match r.first() {
+                Some(Pat::Wild) => true,
+                Some(&Pat::C(Ctor::Int(a, b), _)) => a <= from && to <= b,
+                _ => false,
+            })
+            .map(|r| r[1..].to_vec())
+            .collect()
+    })
+}
+
 /// Is there a value matched by `q` and by no row?
 pub(crate) fn useful(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], q: &[Pat], tys: &[HirTy]) -> bool {
     let Some(head) = q.first() else {
@@ -328,43 +406,14 @@ pub(crate) fn useful(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], q: &[Pat], tys: &[Hi
             useful(ctx, &rows, &q2, tys)
         }),
         Pat::C(Ctor::Int(lo, hi), _) => {
-            // Split `lo..=hi` at every row interval's edge; each piece is
-            // inside or outside each row, so it specializes exactly.
-            let heads: Vec<(i128, i128)> = rows
-                .iter()
-                .filter_map(|r| match r.first() {
-                    Some(&Pat::C(Ctor::Int(a, b), _)) if a <= b => Some((a, b)),
-                    _ => None,
-                })
-                .collect();
-            let mut cuts = vec![*lo];
-            for &(a, b) in &heads {
-                if *lo < a && a <= *hi {
-                    cuts.push(a);
-                }
-                if *lo <= b && b < *hi {
-                    cuts.push(b + 1);
-                }
-            }
-            cuts.sort_unstable();
-            cuts.dedup();
-            (0..cuts.len()).filter(|_| lo <= hi).any(|i| {
-                let (p, q_hi) = (cuts[i], cuts.get(i + 1).map_or(*hi, |n| n - 1));
-                let sub: Vec<Vec<Pat>> = rows
-                    .iter()
-                    .filter(|r| match r.first() {
-                        Some(Pat::Wild) => true,
-                        Some(&Pat::C(Ctor::Int(a, b), _)) => a <= p && q_hi <= b,
-                        _ => false,
-                    })
-                    .map(|r| r[1..].to_vec())
-                    .collect();
-                useful(ctx, &sub, &q[1..], rest_tys)
-            })
+            pieces(&rows, *lo, *hi).any(|sub| useful(ctx, &sub, &q[1..], rest_tys))
         }
         Pat::C(c, args) => {
             let (q2, t2) = with(args.clone(), sub_tys(ctx, &ty, c, args.len()));
             useful(ctx, &specialize(&rows, c, args.len()), &q2, &t2)
+        }
+        Pat::Wild if on_int(ctx, &rows, &ty) => {
+            pieces(&rows, i128::MIN, i128::MAX).any(|sub| useful(ctx, &sub, &q[1..], rest_tys))
         }
         Pat::Wild => {
             let used: Vec<&Ctor> = rows
@@ -403,6 +452,16 @@ pub(crate) fn witness(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], tys: &[HirTy]) -> O
     };
     let rows = expand_rows(rows);
     let rest = &tys[1..];
+    if is_int(ctx, ty) {
+        let mut w = if on_int(ctx, &rows, ty) {
+            pieces(&rows, i128::MIN, i128::MAX).find_map(|sub| witness(ctx, &sub, rest))?
+        } else {
+            let sub: Vec<Vec<Pat>> = rows.iter().map(|r| r[1..].to_vec()).collect();
+            witness(ctx, &sub, rest)?
+        };
+        w.insert(0, "_".to_owned());
+        return Some(w);
+    }
     let used: Vec<&Ctor> = rows
         .iter()
         .filter_map(|r| match &r[0] {
@@ -494,6 +553,7 @@ pub(crate) fn check_match_arms(
 ) {
     let tys = [scrut_ty.clone()];
     SEQ_SPLIT.set(seq_split(arms));
+    INT_EDGES.set(int_edges(arms));
     let mut rows: Vec<Vec<Pat>> = Vec::new();
     // The catch-all a foreign `#[non_exhaustive]` type requires is never
     // unreachable.
@@ -612,7 +672,7 @@ pub(crate) fn check_match_exhaustiveness(
                 .map(|(_, v)| format!("`{}`", ctx.ty_name(v)))
                 .collect()
         }
-        HirTy::Tuple(_) | HirTy::Struct(_) => Vec::new(),
+        HirTy::Tuple(_) | HirTy::Struct(_) if lib_int(ctx, scrut_ty).is_none() => Vec::new(),
         other => vec![format!("other `{}` values", ctx.ty_name(other))],
     };
     if missing.is_empty() {
@@ -686,7 +746,7 @@ pub(crate) fn missing_arms(
                     .filter(|(i, _)| open(*i))
                     .map(|(_, v)| {
                         let n = crate::lower::expr::variant_arg_tys(v).len();
-                        if !v.named_fields.is_empty() {
+                        if v.named {
                             format!("{base}::{} {{ .. }}", v.name)
                         } else if n > 0 {
                             format!("{base}::{}({})", v.name, vec!["_"; n].join(", "))

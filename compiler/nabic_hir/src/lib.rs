@@ -8,9 +8,11 @@ pub mod walk;
 
 mod codec;
 mod dropped;
+mod int;
 mod print;
 
 pub use dropped::{CfgDropped, cfg_dropped, cfg_preds, note_dropped, use_names};
+pub use int::BigInt;
 pub use print::{instance, print_hir};
 
 use nabic_core::DefId;
@@ -121,6 +123,8 @@ pub struct HirEnumVariant {
     /// Field names of a named-form variant (`Move { x: i32; y: i32; }`),
     /// by payload tuple index. Empty for unit and tuple-form variants.
     pub named_fields: Vec<String>,
+    /// Declared with braces, which may hold no field (`V { }`).
+    pub named: bool,
     /// Constructor argument count (0 = unit). `V(T)` and `V(A, B)` both
     /// store one `payload_ty`, so a tuple payload is otherwise ambiguous.
     pub arity: usize,
@@ -615,6 +619,21 @@ pub enum HirPattern {
     },
     /// `[a, ..rest, z]` on a list, slice or fixed array.
     Slice(Box<SlicePattern>),
+    /// A literal or range on `int`, `i128` or `u128`.
+    Int(Box<IntPattern>),
+}
+
+/// A literal or range pattern on an integer of the library: the values from `lo` up to but not
+/// including `hi`, an open end `None`.
+///
+/// `whole` takes the scrutinee; it matches when `test` (over `whole`) is
+/// `true`.
+#[derive(Clone, Debug)]
+pub struct IntPattern {
+    pub whole: LocalId,
+    pub lo: Option<BigInt>,
+    pub hi: Option<BigInt>,
+    pub test: HirExpr,
 }
 
 /// A slice pattern.
@@ -671,13 +690,14 @@ impl HirPattern {
             }
             Self::Literal { .. }
             | Self::Range { .. }
+            | Self::Int(_)
             | Self::EnumVariant { .. }
             | Self::SumVariant { .. }
             | Self::SumMember { .. } => false,
         }
     }
 
-    /// The expressions a slice pattern reads with, in order.
+    /// The expressions slice and `Int` patterns read with, in order.
     pub fn each_expr<'a>(&'a self, f: &mut impl FnMut(&'a HirExpr)) {
         match self {
             Self::Slice(s) => {
@@ -687,6 +707,7 @@ impl HirPattern {
                     p.each_expr(f);
                 }
             }
+            Self::Int(p) => f(&p.test),
             Self::At { sub, .. } | Self::SumMember { sub, .. } => sub.each_expr(f),
             Self::Or(ps) | Self::Tuple(ps) | Self::EnumVariant { args: ps, .. } => {
                 for p in ps {
@@ -709,6 +730,7 @@ impl HirPattern {
                     p.each_expr_mut(f);
                 }
             }
+            Self::Int(p) => f(&mut p.test),
             Self::At { sub, .. } | Self::SumMember { sub, .. } => sub.each_expr_mut(f),
             Self::Or(ps) | Self::Tuple(ps) | Self::EnumVariant { args: ps, .. } => {
                 for p in ps.iter_mut() {
@@ -745,6 +767,7 @@ impl HirPattern {
                 out(s.len);
                 s.items().for_each(|(_, p)| p.each_binding(out));
             }
+            Self::Int(p) => out(p.whole),
             _ => {}
         }
     }
@@ -816,6 +839,36 @@ pub fn type_name(enum_: bool, id: u32) -> Option<String> {
             .filter(|s| !s.is_empty())
             .cloned()
     })
+}
+
+/// A function's name as a message shows it: `Point::sum` for the method
+/// `a::Struct12__sum`, `first` for the instance `a::first__mono__..`.
+#[must_use]
+pub fn shown_fn(name: &str) -> String {
+    let path = name
+        .split(nabic_ir_common::MONO_MARK)
+        .next()
+        .unwrap_or(name);
+    let leaf = path.rsplit("::").next().unwrap_or(path);
+    let Some((ty, method)) = leaf.split_once("__") else {
+        return leaf.replace('.', "::");
+    };
+    // `Struct<id>` / `Enum<id>`: a type of this build.
+    let id = |kind: &str| ty.strip_prefix(kind)?.parse::<u32>().ok();
+    let named = id("Struct")
+        .and_then(|i| type_name(false, i))
+        .or_else(|| id("Enum").and_then(|i| type_name(true, i)));
+    if let Some(full) = named {
+        let ty = full.split('<').next().unwrap_or(&full);
+        let ty = ty.rsplit("::").next().unwrap_or(ty);
+        return format!("{}::{method}", enum_base_name(ty));
+    }
+    // A free function may have `__` in its own name.
+    if ty.starts_with(char::is_uppercase) {
+        format!("{ty}::{method}")
+    } else {
+        leaf.to_owned()
+    }
 }
 
 /// A type name without its instance suffix (from the first `__` on).

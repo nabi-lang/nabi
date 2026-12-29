@@ -172,14 +172,15 @@ impl DepBuild<'_> {
         s.set_target(self.target);
         s.set_remap(self.opts.remap.clone());
         let r = s.compile_file(root);
-        // Its uses of its own deprecated items are for its author.
+        // Its uses of its own deprecated items and its cfg tests are for
+        // its author.
         let warnings: String = r
             .warnings
             .iter()
             .filter(|w| {
-                !w.lint
-                    .as_deref()
-                    .is_some_and(|l| l.starts_with("deprecated"))
+                !w.lint.as_deref().is_some_and(|l| {
+                    l.starts_with("deprecated") || l == nabic_core::lint::UNKNOWN_CFG
+                })
             })
             .map(|w| r.render(w))
             .collect();

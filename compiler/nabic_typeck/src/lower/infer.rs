@@ -18,11 +18,15 @@
 //! instances are dropped at the end (`drop_var_instances`).
 
 mod fix;
+mod library;
 mod literals;
 
 pub(crate) use crate::lower::infer::fix::*;
+pub(crate) use crate::lower::infer::library::*;
 pub use crate::lower::infer::literals::*;
 
+use crate::lower::bignum::big_of;
+use crate::lower::wide::{Wide, wide_of};
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
 use PrimTy as P;
@@ -93,17 +97,24 @@ pub fn fallback(ctx: &LowerCtx<'_>, d: HirTy, origin: String) -> HirTy {
 /// `a op b` during an inference: an open side takes the other's type, and
 /// both are seen through their variables. Returns the open type, for an
 /// arithmetic result to carry on (`let d = c + 1; f_i64(d);`).
-pub(crate) fn meet(ctx: &LowerCtx<'_>, l: &mut HirExpr, r: &mut HirExpr) -> Option<HirTy> {
+pub(crate) fn meet(
+    ctx: &LowerCtx<'_>,
+    op: &str,
+    l: &mut HirExpr,
+    r: &mut HirExpr,
+) -> Option<HirTy> {
     if !active(ctx) || !(has_var(ctx, &l.ty) || has_var(ctx, &r.ty)) {
         return None;
     }
     // Only numbers meet: a literal tested for membership in `s` (U+2208)
     // is left to `s.contains`.
-    let number = |t: &HirTy| {
-        matches!(t, HirTy::Var(_))
-            || matches!(zonk(ctx, t), HirTy::Prim(p) if p.is_int() || p.is_float())
-    };
+    let number =
+        |t: &HirTy| matches!(t, HirTy::Var(_)) || number_kind(ctx, &zonk(ctx, t)).is_some();
     if !(number(&l.ty) && number(&r.ty)) {
+        return None;
+    }
+    // An `int` shifts by a `u32`.
+    if matches!(op, "<<" | ">>") && big_of(ctx, &zonk(ctx, &l.ty)).is_some() {
         return None;
     }
     let open = if has_var(ctx, &l.ty) {
@@ -331,12 +342,11 @@ pub(crate) fn unify_value(ctx: &LowerCtx<'_>, slot: &HirTy, value: &mut HirExpr)
         // `x = i` into an `i32 | none`: the one number member of its kind.
         HirTy::Sum(ms) => {
             if let Some(d) = literal_default(ctx, &value.ty) {
-                let mut hits = ms.iter().filter(|m| same_kind(m, &d));
-                match (hits.next(), hits.next()) {
-                    (Some(m), None) => {
+                match number_member(ctx, ms, &d) {
+                    Some(m) => {
                         unify_weak(ctx, m, &value.ty, false);
                     }
-                    _ => {
+                    None => {
                         force_default(ctx, &value.ty);
                     }
                 }
@@ -374,8 +384,7 @@ pub(crate) fn unify_value(ctx: &LowerCtx<'_>, slot: &HirTy, value: &mut HirExpr)
 /// An open literal `t` goes into sum `ms` (`unify_value`): as its one
 /// number member of the literal's kind, else as its default.
 pub(crate) fn literal_member(ctx: &LowerCtx<'_>, ms: &[HirTy], t: &HirTy) -> bool {
-    literal_default(ctx, t)
-        .is_some_and(|d| ms.iter().filter(|m| same_kind(m, &d)).count() == 1 || ms.contains(&d))
+    literal_default(ctx, t).is_some_and(|d| number_member(ctx, ms, &d).is_some() || ms.contains(&d))
 }
 
 /// A generic type instantiated over open literals (`B { v: 3 }`): its
@@ -532,13 +541,9 @@ fn root(ctx: &LowerCtx<'_>, mut v: usize) -> usize {
 }
 
 /// Both integers / both floats.
-fn same_kind(a: &HirTy, b: &HirTy) -> bool {
-    let kind = |t: &HirTy| match t {
-        HirTy::Prim(p) if p.is_int() => Some(true),
-        HirTy::Prim(p) if p.is_float() => Some(false),
-        _ => None,
-    };
-    kind(a).is_some() && kind(a) == kind(b)
+fn same_kind(ctx: &LowerCtx<'_>, a: &HirTy, b: &HirTy) -> bool {
+    let kind = number_kind(ctx, a);
+    kind.is_some() && kind == number_kind(ctx, b)
 }
 
 /// Two variables meet: one holding a literal's default follows the
@@ -556,7 +561,7 @@ fn bind_vars(ctx: &LowerCtx<'_>, v: usize, w: usize, weak: bool) -> Option<bool>
             vars[w].weak,
         )
     };
-    if !same_kind(&bv, &bw) {
+    if !same_kind(ctx, &bv, &bw) {
         return Some(unify_weak(ctx, &bv, &bw, weak));
     }
     // A declared default one side took goes with the link.
@@ -617,8 +622,9 @@ fn bind(ctx: &LowerCtx<'_>, v: usize, t: &HirTy, weak: bool) -> bool {
         }
         Some(b) => {
             let was_weak = ctx.env.sink.infer_vars.borrow()[v].weak;
-            let same_kind = same_kind(&b, t);
-            let unsigned = matches!(t, HirTy::Prim(p) if p.is_int() && !p.is_signed_int());
+            let same_kind = same_kind(ctx, &b, t);
+            let unsigned = matches!(t, HirTy::Prim(p) if p.is_int() && !p.is_signed_int())
+                || wide_of(ctx, t) == Some(Wide::U128);
             if was_weak && ctx.env.sink.infer_vars.borrow()[v].neg && unsigned {
                 // `let i = -1; xs[i]`: the slot decides (an index from the end).
                 true
@@ -955,8 +961,8 @@ pub(crate) fn let_literal_conflict(
         let vars = ctx.env.sink.infer_vars.borrow();
         (vars[r].ty.clone()?, vars[r].weak, vars[r].fixed)
     };
-    let number = |t: &HirTy| matches!(t, HirTy::Prim(p) if p.is_int() || p.is_float());
-    let float = |t: &HirTy| matches!(t, HirTy::Prim(p) if p.is_float());
+    let number = |t: &HirTy| number_kind(ctx, t).is_some();
+    let float = |t: &HirTy| number_kind(ctx, t) == Some(Kind::Float);
     let used_ty = zonk(ctx, slot);
     if !(number(&used_ty) && number(&have)) || used_ty == have {
         return None;

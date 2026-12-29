@@ -554,6 +554,7 @@ impl Parser<'_> {
                                 body: Box::new(body),
                                 is_async: false,
                                 is_generator: false,
+                                trailing: false,
                             },
                         };
                         let path_span = start;
@@ -1402,18 +1403,21 @@ impl Parser<'_> {
     }
 
     /// If a literal pattern is followed by `..` or `..=`, extend it into
-    /// a range pattern. The end is optional: `0..` is open-ended.
+    /// a range pattern. The end is optional: `0..` is open-ended, as
+    /// `..0` is.
     pub(crate) fn maybe_extend_range(&mut self, span: Span, start: Literal) -> Pattern {
-        let inclusive = match self.peek() {
-            TokenKind::DotDotEq => true,
-            TokenKind::DotDot => false,
-            _ => {
-                return Pattern {
-                    kind: PatternKind::Literal(start),
-                    span,
-                };
-            }
-        };
+        if !matches!(self.peek(), TokenKind::DotDot | TokenKind::DotDotEq) {
+            return Pattern {
+                kind: PatternKind::Literal(start),
+                span,
+            };
+        }
+        self.range_from(span, Some(start))
+    }
+
+    /// The range pattern from `start`, at its `..` or `..=`.
+    pub(crate) fn range_from(&mut self, span: Span, start: Option<Literal>) -> Pattern {
+        let inclusive = matches!(self.peek(), TokenKind::DotDotEq);
         self.bump();
         let end = match self.peek().clone() {
             TokenKind::IntLit(s) => {
@@ -1454,7 +1458,7 @@ impl Parser<'_> {
         };
         Pattern {
             kind: PatternKind::Range {
-                start: Some(start),
+                start,
                 end,
                 inclusive,
             },

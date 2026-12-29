@@ -1,0 +1,30 @@
+// expect-error: 20:16: conflicting uses of `x`: `i32` here, but `int` fixed at 19:14
+// expect-error: 23:14: conflicting uses of `y`: `int` here, but `i32` fixed at 22:16
+// expect-error: 25:20: `z` is used as `float` here, but it holds an integer (`i64`) from `1` at 24:13
+// expect-error: help: Nabi never converts numbers implicitly; make it a float at the declaration: `let z = 1.0;` (or `let z: float = 1;`)
+// expect-error: 27:14: mismatched types: argument `n` of `take` expects `int`, found `f64`
+// expect-error: 29:19: mismatched types: argument `n` of `take_wide` expects `u128`, found `i64`
+
+// A use as an `int` or `float` fixes an open literal like any other: a
+// second use must agree, an integer never becomes a float, and a negative
+// one never an unsigned integer.
+
+fn take(n: int) -> int { n }
+fn take32(n: i32) -> i32 { n }
+fn take_float(n: float) -> float { n }
+fn take_wide(n: u128) -> u128 { n }
+
+fn main() {
+    let x = 0;
+    _ = take(x);
+    _ = take32(x);
+    let y = 0;
+    _ = take32(y);
+    _ = take(y);
+    let z = 1;
+    _ = take_float(z);
+    let f = 1.5;
+    _ = take(f);
+    let g = -1;
+    _ = take_wide(g);
+}

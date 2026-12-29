@@ -125,9 +125,15 @@ impl Parser<'_> {
 
     pub(crate) fn parse_outer_attrs(&mut self) -> Vec<Attribute> {
         let mut attrs = Vec::new();
+        let before = self.diagnostics.len();
         loop {
             self.doc_attrs(false, &mut attrs);
             if !matches!(self.peek(), TokenKind::HashLBracket) {
+                if self.diagnostics.len() > before && crate::cfg::known::allowed(&attrs) {
+                    let mut new = self.diagnostics.split_off(before);
+                    new.retain(|d| !d.has_lint(nabic_core::lint::UNKNOWN_CFG));
+                    self.diagnostics.append(&mut new);
+                }
                 return attrs;
             }
             if let Some(attr) = self.parse_attr(false) {
@@ -241,6 +247,7 @@ impl Parser<'_> {
     pub(crate) fn parse_attr(&mut self, inner: bool) -> Option<Attribute> {
         let start = self.peek_span();
         self.bump(); // `#[` or `#![`
+        let from = self.pos;
         let path = self.parse_attr_path()?;
         let errors = self.diagnostics.len();
         let body = if path == ["literal"] && matches!(self.peek(), TokenKind::LParen) {
@@ -272,12 +279,50 @@ impl Parser<'_> {
                 self.bump();
             }
         }
+        if path == ["cfg"] || path == ["cfg_attr"] {
+            self.lint_cfg(from);
+        }
         Some(Attribute {
             path,
             body,
             inner,
             span: start,
         })
+    }
+
+    /// Warn of the cfg tests in the tokens since `from` that never hold.
+    /// An expansion's are the template's and the call's (`lint_cfgs`).
+    pub(crate) fn lint_cfg(&mut self, from: usize) {
+        if self.meta_stack.is_empty() {
+            self.lint_cfg_in(from..self.pos);
+        }
+    }
+
+    /// As `lint_cfg`, for each `cfg` in tokens the parser does not read
+    /// as code: a template or a macro call's arguments.
+    pub(crate) fn lint_cfgs(&mut self, range: std::ops::Range<usize>) {
+        if !self.meta_stack.is_empty() {
+            return;
+        }
+        for i in range.clone() {
+            let named = |n: &str| matches!(&self.tokens[i].kind, TokenKind::Ident(x) if x == n);
+            let attr = || matches!(self.tokens[i - 1].kind, TokenKind::HashLBracket);
+            let bang = || matches!(self.tokens[i + 1].kind, TokenKind::Bang);
+            if named("cfg") && (attr() || bang()) || named("cfg_attr") && attr() {
+                self.lint_cfg_in(i..range.end);
+            }
+        }
+    }
+
+    fn lint_cfg_in(&mut self, range: std::ops::Range<usize>) {
+        let Some(env) = &self.cfg else {
+            return;
+        };
+        let mut out = Vec::new();
+        crate::cfg::known::unknown(env, &self.tokens[range], &mut out);
+        let file = self.file.clone();
+        self.diagnostics
+            .extend(out.into_iter().map(|d| d.with_file(file.clone())));
     }
 
     /// Path inside an attribute body: `name` or `a::b::c`.

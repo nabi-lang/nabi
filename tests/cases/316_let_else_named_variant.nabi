@@ -1,0 +1,114 @@
+// expect-exit: 0
+// expect-stdout:
+// 1 -1 3 -1 2 -1 12 -1 7 -1 8 9
+// 7 7 1 -1 3 4 -1
+// 3 2 8 6 12 34
+// 12 -1 10 2 7 -1
+// 1 2 3
+
+// `let .. else` takes the pattern of a variant with named fields and any
+// struct pattern, as `match` and `if let` do. An `if .. else` as the value
+// is no `else` of the `let`.
+
+enum E {
+    A { x: i32; y: i32; },
+    B(i32),
+    N { s: S; },
+    Z { },
+}
+
+struct S {
+    x: i32;
+    y: i32;
+}
+
+struct W {
+    s: S;
+    k: i32;
+}
+
+struct G<T> {
+    v: T | none;
+    w: i32;
+}
+
+fn one(u: E) -> i32 {
+    let E::A { x, .. } = u else { return -1; };
+    x
+}
+
+fn both(u: E) -> i32 {
+    let E::A { x, y: z } = u else { return -1; };
+    x + z
+}
+
+fn test(u: E) -> i32 {
+    let E::A { x: 1, y } = u else { return -1; };
+    y
+}
+
+fn nested(u: E) -> i32 {
+    let E::N { s: S { x, y } } = u else { return -1; };
+    x * y
+}
+
+fn empty(u: E) -> i32 {
+    let E::Z { } = u else { return -1; };
+    7
+}
+
+fn either(u: E) -> i32 {
+    let E::A { y: x, .. } | E::B(x) = u else { return -1; };
+    x + 1
+}
+
+fn typed(u: E) -> i32 {
+    let E::A { x, y: _ }: E = u else { return -1; };
+    x
+}
+
+fn in_struct(w: W) -> i32 {
+    let W { s: S { x, y: 2 }, k } = w else { return -1; };
+    x + k
+}
+
+fn sum_field(g: G<i32>) -> i32 {
+    let G { v: v: i32, w } = g else { return -1; };
+    v + w
+}
+
+fn from_if(c: bool) -> i32 {
+    let E::A { x, y } = if c { E::A { x: 1, y: 2 } } else { E::B(1) } else { return -1; };
+    x * 10 + y
+}
+
+fn plain(c: bool) -> i32 {
+    let S { x, y } = if c { S { x: 1, y: 2 } } else { S { x: 3, y: 4 } };
+    x * 10 + y
+}
+
+fn total(us: List<E>) -> i32 {
+    let t = 0;
+    for u in us {
+        let E::A { x, y } = u else { continue; };
+        t += x + y;
+    }
+    t
+}
+
+fn main() {
+    let a = E::A { x: 1, y: 2 };
+    let b = E::B(7);
+    let n = E::N { s: S { x: 3, y: 4 } };
+    println(one(a), one(b), both(a), both(b), test(a), test(E::A { x: 2, y: 2 }), nested(n), nested(a), empty(E::Z { }), empty(n), either(b), either(E::A { x: 0, y: 8 }));
+    let w = W { s: S { x: 1, y: 2 }, k: 6 };
+    println(in_struct(w), sum_field(G { v: 3, w: 4 }), typed(a), typed(b), total([a, b, n]), total([a, b, a]) - 2, sum_field(G { v: none, w: 4 }));
+    let W { s: S { x, y }, k } = w;
+    let S { x: q, .. } = w.s;
+    println(x + y, y, k + y, k, plain(true), plain(false));
+    println(from_if(true), from_if(false), x * 10, { let S { y, .. } = w.s; y }, either(E::A { x: 0, y: 6 }), typed(n));
+    // The `else` in a later statement is not this one's.
+    let S { x, y } = w.s;
+    let z = if x == q { 3 } else { 4 };
+    println(x, y, z);
+}

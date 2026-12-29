@@ -21,9 +21,11 @@
 )]
 
 mod apply;
+mod hygiene;
 mod template;
 
 pub(crate) use crate::parser::meta::apply::*;
+pub(crate) use crate::parser::meta::hygiene::*;
 pub(crate) use crate::parser::meta::template::*;
 
 use crate::parser::Parser;
@@ -200,6 +202,21 @@ impl MetaTable {
         self.defs
             .iter()
             .any(|d| d.name == name && d.kind != MetaKind::Macro)
+    }
+
+    /// The `pub` derives and attributes other packages can `use`, as
+    /// `package::name`.
+    #[must_use]
+    pub fn importable(&self) -> Vec<String> {
+        self.defs
+            .iter()
+            .filter(|d| {
+                d.public
+                    && !d.package.is_empty()
+                    && matches!(d.kind, MetaKind::Derive | MetaKind::Attribute)
+            })
+            .map(|d| format!("{}::{}", d.package, d.name))
+            .collect()
     }
 
     /// Every name the templates of the blocks in `file` write: their
@@ -401,12 +418,12 @@ fn meta_blocks(tokens: &[Token], file: &str) -> Vec<MetaDef> {
             mods.push(m);
             continue;
         }
+        let at = p.pos;
         match p.meta_block() {
             Some(Some(mut d)) => {
                 d.cfg
                     .extend(mods.iter().flat_map(|(_, c)| c.iter().cloned()));
                 d.imports.clone_from(&imports);
-                let at = p.pos;
                 d.module = inline
                     .iter()
                     .filter(|(open, close, _)| *open < at && at < *close)
@@ -542,27 +559,6 @@ fn enclosing_close(toks: &[Token], at: usize, braces: bool) -> usize {
         }
     }
     toks.len()
-}
-
-/// Index of the token closing the first `{..}` at or after `from` outside
-/// any other group (a `for` loop's body after its `in`).
-fn block_after(toks: &[Token], from: usize) -> Option<usize> {
-    let mut depth = 0u32;
-    for (k, t) in toks.iter().enumerate().skip(from) {
-        match t.kind {
-            TokenKind::LBrace if depth == 0 => return close_of(toks, k),
-            TokenKind::LParen
-            | TokenKind::LBracket
-            | TokenKind::LBrace
-            | TokenKind::HashLBracket
-            | TokenKind::HashBangLBracket => depth += 1,
-            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                depth = depth.checked_sub(1)?;
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// First token at or after `from` written at `span`.

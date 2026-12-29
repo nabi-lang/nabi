@@ -1,8 +1,10 @@
 //! `match`, patterns and exhaustiveness.
 
 mod exhaust;
+mod int;
 
 pub(crate) use crate::lower::pattern::exhaust::*;
+pub(crate) use crate::lower::pattern::int::*;
 
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
@@ -514,18 +516,30 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
             let HirTy::Sum(vs) = scrut_ty else {
                 unreachable!()
             };
-            let fits = |v: &HirTy| match &pat.kind {
-                AstPatternKind::Literal(lit) => literal_to_const(ctx, lit, v).is_some(),
-                AstPatternKind::Range { start, end, .. } => {
-                    matches!(v, HirTy::Prim(p) if p.is_int())
-                        && [start, end].iter().all(|b| {
-                            b.as_ref()
-                                .is_none_or(|l| literal_to_const(ctx, l, v).is_some())
-                        })
+            let fits = |v: &HirTy| match (&pat.kind, lib_int(ctx, v)) {
+                (AstPatternKind::Literal(lit), Some(n)) => lib_int_takes(n, lit),
+                (AstPatternKind::Literal(lit), None) => literal_to_const(ctx, lit, v).is_some(),
+                (AstPatternKind::Range { start, end, .. }, n) => {
+                    let mut ends = [start, end].into_iter().flatten();
+                    match (n, v) {
+                        (Some(n), _) => ends.all(|l| lib_int_takes(n, l)),
+                        (None, HirTy::Prim(p)) if p.is_int() => {
+                            ends.all(|l| literal_to_const(ctx, l, v).is_some())
+                        }
+                        _ => false,
+                    }
                 }
                 _ => false,
             };
-            let Some(i) = vs.iter().position(fits) else {
+            // A primitive member takes a literal before `int` does, and `int`
+            // before a 128-bit one, as a value's literal goes.
+            let rank = |v: &HirTy| match lib_int(ctx, v) {
+                None => 0,
+                Some(LibInt::Any) => 1,
+                Some(LibInt::Wide(_)) => 2,
+            };
+            let first = |r: u8| vs.iter().position(|v| rank(v) == r && fits(v));
+            let Some(i) = (0..3).find_map(first) else {
                 return mismatch(ctx, "this literal pattern".to_owned());
             };
             let member = vs[i].clone();
@@ -562,21 +576,19 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
         // On an open literal, as the type it holds; the body's end
         // retypes it with the scrutinee (`infer::Fixer`).
         AstPatternKind::Literal(lit) => {
-            match literal_to_const(ctx, lit, &crate::lower::infer::zonk(ctx, scrut_ty)) {
+            let ty = crate::lower::infer::zonk(ctx, scrut_ty);
+            if let Some(n) = lib_int(ctx, &ty)
+                && let Some(p) = int_literal(ctx, n, lit, &ty, pat.span)
+            {
+                return p;
+            }
+            match literal_to_const(ctx, lit, &ty) {
                 Some((value, prim)) => HirPattern::Literal { value, prim },
                 None if crate::lower::half::half_of(ctx, scrut_ty).is_some() => {
                     let p = mismatch(ctx, "this literal pattern".to_owned());
                     let text = ctx.src(pat.span).unwrap_or("1.0").to_owned();
                     ctx.help_last(Some(format!(
                         "a 16-bit float matches no literal; compare in a guard: `x if x == {text} =>`"
-                    )));
-                    p
-                }
-                None if crate::lower::wide::wide_of(ctx, scrut_ty).is_some() => {
-                    let p = mismatch(ctx, "this literal pattern".to_owned());
-                    let text = ctx.src(pat.span).unwrap_or("1").to_owned();
-                    ctx.help_last(Some(format!(
-                        "a 128-bit integer matches no literal; compare in a guard: `x if x == {text} =>`"
                     )));
                     p
                 }
@@ -620,7 +632,7 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     // `x: i32` on `#lit | none` (`xs.get(0)` of `[1, 2]`): the
                     // literal takes the pattern's type (spec 1.6.3).
                     if matches!(one, HirTy::Var(_))
-                        && matches!(&target_ty, HirTy::Prim(p) if p.is_int() || p.is_float())
+                        && crate::lower::infer::number_kind(ctx, &target_ty).is_some()
                     {
                         crate::lower::infer::unify(ctx, one, &target_ty);
                     } else {
@@ -936,6 +948,11 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
             inclusive,
         } => {
             let scrut_ty = &crate::lower::infer::zonk(ctx, scrut_ty);
+            if let Some(n) = lib_int(ctx, scrut_ty) {
+                let ends = (start.as_ref(), end.as_ref());
+                return int_range(ctx, n, ends, *inclusive, scrut_ty, pat.span)
+                    .unwrap_or_else(|| mismatch(ctx, "this range pattern".to_owned()));
+            }
             let prim = match scrut_ty {
                 HirTy::Prim(p) if p.is_int() => *p,
                 _ => return mismatch(ctx, "a range pattern".to_owned()),

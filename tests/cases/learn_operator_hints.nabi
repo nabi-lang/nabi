@@ -27,7 +27,7 @@ fn f(o: i32 | none) -> i32 {
     o + 1
 }
 let a: int = 10;
-let b = 5;
+let b: i64 = 5;
 let c = a + b;
 let n = 3;
 let msg = "count: " + n;

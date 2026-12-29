@@ -356,7 +356,7 @@ pub(crate) fn lower_infix(
         }
     }
     let open_tys = (lhs_h.ty.clone(), rhs_h.ty.clone());
-    let open = crate::lower::infer::meet(ctx, &mut lhs_h, &mut rhs_h);
+    let open = crate::lower::infer::meet(ctx, op, &mut lhs_h, &mut rhs_h);
     let since = ctx.env.sink.diagnostics.borrow().len();
     let tys = (lhs_h.ty.clone(), rhs_h.ty.clone());
     let mut e = lower_infix_typed(ctx, op, lhs_h, rhs_h, rhs, span);
@@ -1173,9 +1173,7 @@ pub(crate) fn lower_prefix(
     if op == "-"
         && let ExprKind::Literal(lit @ (AstLit::Int(_) | AstLit::Float(_))) = &operand.kind
     {
-        return crate::lower::half::literal(ctx, lit, true, span)
-            .or_else(|| crate::lower::wide::literal(ctx, lit, true, span))
-            .or_else(|| crate::lower::bignum::literal(ctx, lit, true, span))
+        return crate::lower::infer::library_literal(ctx, lit, true, span)
             .unwrap_or_else(|| lower_literal(ctx, lit, true, span));
     }
     let mut operand_h = lower_expr(ctx, operand);

@@ -1,7 +1,7 @@
 //! Three-prime NTT products and products mod B^n - 1.
 
 #[allow(clippy::wildcard_imports)]
-use crate::bignum::*;
+use crate::nat::*;
 
 // NTT multiplication. The `u32` digits of both operands are
 // coefficients; their cyclic convolution is computed modulo three
@@ -282,7 +282,8 @@ pub(crate) fn wrap_in(r: &mut [u32], mut c: u128) {
 /// Root tables for transforms up to length `n`: per prime `rt` then
 /// `irt`, `n` each. `rt[h + j]` depends on `h` only, so a table serves
 /// every shorter transform.
-pub(crate) fn ntt_roots(w: &mut [u32], n: usize) {
+pub fn ntt_roots(w: &mut [u32], n: usize) {
+    assert!(n.is_power_of_two() && n <= NTT_MAX);
     let (w1, rest) = w.split_at_mut(2 * n);
     let (w2, w3) = rest.split_at_mut(2 * n);
     let (a, b) = w1.split_at_mut(n);
@@ -295,7 +296,8 @@ pub(crate) fn ntt_roots(w: &mut [u32], n: usize) {
 
 /// The forward transforms of `d` into `f` (`n` per prime), roots `w`
 /// (`ntt_roots` for at least `n`, of `wn`).
-pub(crate) fn ntt_forward(f: &mut [u32], n: usize, d: &[u32], w: &[u32], wn: usize) {
+pub fn ntt_forward(f: &mut [u32], n: usize, d: &[u32], w: &[u32], wn: usize) {
+    assert!(n.is_power_of_two() && d.len() <= n && n <= wn);
     let (f1, rest) = f.split_at_mut(n);
     let (f2, f3) = rest.split_at_mut(n);
     Mont::<P1>::load(f1, d);
@@ -484,183 +486,109 @@ pub(crate) fn ntt_mul(r: &mut [L], a: &[L], b: &[L], t: &mut [L]) {
     debug_assert_eq!(c, 0);
 }
 
-/// The transform length `nabi_nat_mul` takes for an `an` x `bn` product
-/// (`u32` limbs), 0 when it does not use the NTT.
-#[unsafe(no_mangle)]
-pub const extern "C" fn nabi_nat_ntt_len(an: usize, bn: usize) -> usize {
+/// The transform length `product` takes for `an` x `bn` limbs, 0 when it
+/// does not use the NTT.
+pub const fn product_ntt_len(an: usize, bn: usize) -> usize {
     let (na, nb) = (packed(an), packed(bn));
     let lo = if na < nb { na } else { nb };
     let n = ntt_len(na, nb);
     if lo >= NTT && n <= NTT_MAX { n } else { 0 }
 }
 
-/// `w[0..6 n]` = root tables for transforms up to length `n` (a power of
-/// two, at most what `nabi_nat_ntt_len` returns).
-///
-/// # Safety
-/// A live `GcBuf<u32>` of at least `6 n` elements.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_ntt_roots(w: *mut u8, n: usize) {
-    assert!(n.is_power_of_two() && n <= NTT_MAX);
-    // SAFETY: caller contract.
-    let w = unsafe { limbs(w, 6 * n) };
-    parked(n, || ntt_roots(w, n));
-}
-
-/// `f[0..3 n]` = the transforms of `b[0..bn]` for products of up to `n`
-/// limbs, roots `w` from `nabi_nat_ntt_roots(w, wn)`, `wn >= n`.
-///
-/// # Safety
-/// Live `GcBuf<u32>`s of at least those lengths; `f` distinct from the
-/// others.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_ntt_prep(
-    f: *mut u8,
-    b: *mut u8,
-    bn: usize,
-    n: usize,
-    w: *mut u8,
-    wn: usize,
-) {
-    assert!(n.is_power_of_two() && bn <= n && n <= wn);
-    // SAFETY: caller contract; `b` and `w` only read.
-    let (f, b, w) = unsafe { (limbs(f, 3 * n), &*limbs(b, bn), &*limbs(w, 6 * wn)) };
-    parked(n, || ntt_forward(f, n, b, w, wn));
-}
-
 /// `r = a * b mod (B^n - 1)` in `min(an + bn, n)` limbs (`B = 2^32`;
-/// the exact product when `an + bn <= n`) for `b` prepared in `f`
-/// (`nabi_nat_ntt_prep`, length `n >= an, bn`, roots `w` of `wn`); `t`
-/// holds `3 n` limbs.
-///
-/// # Safety
-/// Live `GcBuf<u32>`s of at least those lengths; `r` and `t` distinct
-/// from each other and from the rest.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_ntt_mul(
-    r: *mut u8,
-    a: *mut u8,
-    an: usize,
-    f: *mut u8,
+/// the exact product when `an + bn <= n`) for `b` of `bn` prepared in
+/// `f` (`ntt_forward`, length `n >= an, bn`, roots `w` of `wn`); `t` of
+/// `3 n`.
+#[allow(clippy::too_many_arguments)]
+pub fn ntt_product(
+    r: &mut [u32],
+    a: &[u32],
+    f: &[u32],
     bn: usize,
     n: usize,
-    w: *mut u8,
+    w: &[u32],
     wn: usize,
-    t: *mut u8,
+    t: &mut [u32],
 ) {
-    assert!(an <= n && bn <= n && n <= wn);
-    let wrap = an + bn > n;
-    // SAFETY: caller contract; `a`, `f` and `w` only read.
-    let (r, a, f, w, t) = unsafe {
-        (
-            limbs(r, if wrap { n } else { an + bn }),
-            &*limbs(a, an),
-            &*limbs(f, 3 * n),
-            &*limbs(w, 6 * wn),
-            limbs(t, 3 * n),
-        )
-    };
-    parked(n, || {
-        ntt_forward(t, n, a, w, wn);
-        let s = ntt_finish(t, n, f, w, wn);
-        let c = garner(r, t, n, s, false);
-        if wrap {
-            wrap_in(r, c as u128);
-        }
-        debug_assert!(wrap || c == 0);
-    });
+    assert!(a.len() <= n && bn <= n && n <= wn);
+    ntt_forward(t, n, a, w, wn);
+    let s = ntt_finish(t, n, f, w, wn);
+    let c = garner(r, t, n, s, false);
+    let wrap = a.len() + bn > n;
+    if wrap {
+        wrap_in(r, c as u128);
+    }
+    debug_assert!(wrap || c == 0);
 }
 
-/// Whether `nabi_nat_mulmod` takes an `an` x `bn` product mod `B^m - 1`
+/// Whether `mulmod` takes an `an` x `bn` product mod `B^m - 1`
 /// as one cyclic transform of length `m`.
 pub(crate) const fn wrap_ntt(an: usize, bn: usize, m: usize) -> bool {
     let lo = if an < bn { an } else { bn };
     m.is_power_of_two() && m <= NTT_MAX && an <= m && bn <= m && packed(lo) >= NTT / 2
 }
 
-/// The modulus length `m >= n` (`B^m - 1`) `nabi_nat_mulmod` serves best
-/// for an `an` x `bn` product: a transform length, or `n` itself.
-#[unsafe(no_mangle)]
-pub const extern "C" fn nabi_nat_mulmod_len(an: usize, bn: usize, n: usize) -> usize {
+/// The modulus length `m >= n` (`B^m - 1`) `mulmod` serves best for an
+/// `an` x `bn` product: a transform length, or `n` itself.
+pub const fn mulmod_len(an: usize, bn: usize, n: usize) -> usize {
     let m = n.next_power_of_two();
     if wrap_ntt(an, bn, m) { m } else { n }
 }
 
-/// `u32` limbs of scratch `nabi_nat_mulmod` needs.
-#[unsafe(no_mangle)]
-pub const extern "C" fn nabi_nat_mulmod_scratch(an: usize, bn: usize, m: usize) -> usize {
+/// Scratch `L`s `mulmod` needs.
+pub const fn mulmod_scratch(an: usize, bn: usize, m: usize) -> usize {
     if wrap_ntt(an, bn, m) {
-        6 * m
+        6 * m / PER
     } else {
-        packed(an + bn) * PER + nabi_nat_mul_scratch(an, bn)
+        packed(an + bn) + product_scratch(an, bn)
     }
 }
 
-/// `r[0..m] = a * b mod (B^m - 1)` (`B = 2^32`): a cyclic convolution
-/// when `m` is from `nabi_nat_mulmod_len`, else the product folded; `t`
-/// holds `nabi_nat_mulmod_scratch(an, bn, m)` limbs. `a` and `b` may be
-/// the same buffer (`an == bn` squares).
-///
-/// # Safety
-/// Live `GcBuf<u32>`s of at least those lengths; `r` and `t` distinct
-/// from each other and from `a` / `b`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nabi_nat_mulmod(
-    r: *mut u8,
-    a: *mut u8,
-    an: usize,
-    b: *mut u8,
-    bn: usize,
-    m: usize,
-    t: *mut u8,
-) {
-    let square = a == b && an == bn;
-    let tn = nabi_nat_mulmod_scratch(an, bn, m);
-    // SAFETY: caller contract; `a` / `b` only read; `t` is 8-aligned.
-    let (a, b, r, t) = unsafe { (&*limbs(a, an), &*limbs(b, bn), limbs(r, m), limbs(t, tn)) };
-    parked(an + bn, || {
-        if wrap_ntt(an, bn, m) {
-            let (res, rest) = t.split_at_mut(3 * m);
-            let (fb, rest) = rest.split_at_mut(m);
-            let (rt, irt) = rest.split_at_mut(m);
-            let db = if square { &[][..] } else { b };
-            let (r1, rest) = res.split_at_mut(m);
-            let (r2, r3) = rest.split_at_mut(m);
-            convolve::<P1>(G[0], r1, fb, rt, irt, a, db);
-            convolve::<P2>(G[1], r2, fb, rt, irt, a, db);
-            convolve::<P3>(G[2], r3, fb, rt, irt, a, db);
-            let s = [
-                Mont::<P1>::scale(m),
-                Mont::<P2>::scale(m),
-                Mont::<P3>::scale(m),
-            ];
-            let c = garner(r, res, m, s, false);
-            wrap_in(r, c as u128);
-        } else {
-            let (p, t) = t.split_at_mut(packed(an + bn) * PER);
-            let p = &mut p[..an + bn];
-            // SAFETY: `t` starts on an `L` boundary.
-            let t = unsafe { slice::from_raw_parts_mut(t.as_mut_ptr().cast::<L>(), t.len() / PER) };
-            nat_mul(p, a, b, square, t);
-            r.fill(0);
-            for chunk in p.chunks(m) {
-                let mut c = 0u64;
-                for (x, &v) in r.iter_mut().zip(chunk) {
-                    let s = u64::from(*x) + u64::from(v) + c;
-                    *x = s as u32;
-                    c = s >> 32;
-                }
-                for x in &mut r[chunk.len()..] {
-                    if c == 0 {
-                        break;
-                    }
-                    let s = u64::from(*x) + c;
-                    *x = s as u32;
-                    c = s >> 32;
-                }
-                wrap_in(r, u128::from(c));
-            }
-            wrap_in(r, 0);
+/// `r = a * b mod (B^m - 1)` (`m = r.len()`, `B = 2^32`; `a` squared
+/// when `square`): a cyclic convolution when `m` is from `mulmod_len`,
+/// else the product folded; `t` of `mulmod_scratch(an, bn, m)`.
+pub fn mulmod(r: &mut [u32], a: &[u32], b: &[u32], square: bool, t: &mut [L]) {
+    let (m, n) = (r.len(), a.len() + b.len());
+    if wrap_ntt(a.len(), b.len(), m) {
+        let (res, rest) = digits32_mut(t).split_at_mut(3 * m);
+        let (fb, rest) = rest.split_at_mut(m);
+        let (rt, irt) = rest.split_at_mut(m);
+        let irt = &mut irt[..m];
+        let db = if square { &[][..] } else { b };
+        let (r1, rest) = res.split_at_mut(m);
+        let (r2, r3) = rest.split_at_mut(m);
+        convolve::<P1>(G[0], r1, fb, rt, irt, a, db);
+        convolve::<P2>(G[1], r2, fb, rt, irt, a, db);
+        convolve::<P3>(G[2], r3, fb, rt, irt, a, db);
+        let s = [
+            Mont::<P1>::scale(m),
+            Mont::<P2>::scale(m),
+            Mont::<P3>::scale(m),
+        ];
+        let c = garner(r, res, m, s, false);
+        wrap_in(r, c as u128);
+        return;
+    }
+    let (p, t) = t.split_at_mut(packed(n));
+    let p = &mut digits32_mut(p)[..n];
+    product(p, a, b, square, t);
+    r.fill(0);
+    for chunk in p.chunks(m) {
+        let mut c = 0u64;
+        for (x, &v) in r.iter_mut().zip(chunk) {
+            let s = u64::from(*x) + u64::from(v) + c;
+            *x = s as u32;
+            c = s >> 32;
         }
-    });
+        for x in &mut r[chunk.len()..] {
+            if c == 0 {
+                break;
+            }
+            let s = u64::from(*x) + c;
+            *x = s as u32;
+            c = s >> 32;
+        }
+        wrap_in(r, u128::from(c));
+    }
+    wrap_in(r, 0);
 }

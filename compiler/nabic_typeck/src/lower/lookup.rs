@@ -168,8 +168,8 @@ impl LowerCtx<'_> {
         if ty.is_empty() {
             let key = self.env.names.canon_variant(
                 segments,
-                &self.current_module,
-                &self.local_uses,
+                &self.access_module(),
+                self.reach_uses(),
                 self.here(),
             )?;
             let (e, v) = key.rsplit_once("::")?;
@@ -368,7 +368,20 @@ impl LowerCtx<'_> {
             );
             return false;
         }
-        if self.is_visible(&def_module, vis) {
+        self.check_visible_in(full, what, &def_module, vis)
+    }
+
+    /// Report use of an inherent impl's const `shown` (`S::N`), written
+    /// in `module` with `vis`, where it cannot be seen.
+    pub(crate) fn check_assoc_visible(&self, shown: &str, module: &str, vis: Visibility) -> bool {
+        self.harness_main || self.check_visible_in(shown, "associated const", module, vis)
+    }
+
+    /// Whether `full` of module `def_module` is visible here; the error
+    /// when not.
+    fn check_visible_in(&self, full: &str, what: &str, def_module: &str, vis: Visibility) -> bool {
+        let from = self.access_module();
+        if self.is_visible(def_module, vis) {
             return true;
         }
         if vis == Visibility::Pkg {
@@ -377,12 +390,12 @@ impl LowerCtx<'_> {
                 format!(
                     "{what} `{full}` is `pub(pkg)`: visible only inside its package \
                      `{}`",
-                    module_display(package_of(&def_module))
+                    module_display(package_of(def_module))
                 ),
             );
-            let pkg = module_display(package_of(&def_module));
-            let help = resolve::own_library_privacy(&def_module).unwrap_or_else(|| {
-                if is_toolchain_module(&def_module) {
+            let pkg = module_display(package_of(def_module));
+            let help = resolve::own_library_privacy(def_module).unwrap_or_else(|| {
+                if is_toolchain_module(def_module) {
                     format!(
                         "it is a helper of `{pkg}`, not part of its API: use a `pub` item instead"
                     )
@@ -402,7 +415,7 @@ impl LowerCtx<'_> {
                 format!(
                     "{what} `{full}` is `pub(sub)`: visible only in module `{}` and its \
                      descendants, not from `{}`",
-                    module_display(&def_module),
+                    module_display(def_module),
                     module_display(&from)
                 ),
             );
@@ -412,17 +425,17 @@ impl LowerCtx<'_> {
             )));
             return false;
         }
-        let (vis, _) = resolve::needed_vis(&from, &def_module);
+        let (vis, _) = resolve::needed_vis(&from, def_module);
         self.emit_error(
             Code::PRIVATE_ITEM,
             format!(
                 "{what} `{full}` is private to module `{}` and cannot be used from `{}` \
                  (add `{vis}` to expose it)",
-                module_display(&def_module),
+                module_display(def_module),
                 module_display(&from)
             ),
         );
-        self.help_last(resolve::own_library_privacy(&def_module));
+        self.help_last(resolve::own_library_privacy(def_module));
         false
     }
 

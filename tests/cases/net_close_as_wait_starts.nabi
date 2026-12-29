@@ -1,0 +1,45 @@
+// needs: net threads
+// expect-exit: 0
+// expect-stdout:
+// 300 reads and 300 accepts, all ended by the close
+
+// A socket is closed the moment another task is seen to wait for it: the
+// close meets what is left of that wait's start (on macOS, a `kevent` on
+// the same fd at that moment never returns, nor does the close).
+use core::io::IoError;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use core::marker::share;
+
+async fn waits(before: usize) {
+    while task::registrations() <= before { await task::yield_now(); }
+}
+
+async fn main() throws {
+    let any = try "127.0.0.1:0".parse::<SocketAddr>();
+    let l = try TcpListener::bind(any);
+    let at = try l.local_addr();
+    let reads = 0;
+    let accepts = 0;
+    for _ in 0..300 {
+        let c = try TcpStream::connect(at);
+        let (s, _) = try l.accept();
+        let before = task::registrations();
+        let near = unsafe { share(s) };
+        let r = task::spawn(async { try { _ = await near.read_async(List::filled(1, 0u8)); 0 } catch _: IoError { 1 } });
+        await waits(before);
+        try s.close();
+        reads += await r;
+        try c.close();
+
+        let own = try TcpListener::bind(any);
+        let seen = unsafe { share(own) };
+        before = task::registrations();
+        let a = task::spawn(async { try { let (x, _) = await seen.accept_async(); try x.close(); 0 } catch _: IoError { 1 } });
+        await waits(before);
+        try seen.close();
+        accepts += await a;
+        try own.close();
+    }
+    try l.close();
+    println(f"{reads} reads and {accepts} accepts, all ended by the close");
+}

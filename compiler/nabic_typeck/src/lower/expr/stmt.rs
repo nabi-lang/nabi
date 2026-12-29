@@ -447,14 +447,20 @@ pub(crate) fn lower_let_struct(
         }
         (HirTy::Struct(sid), None) if path.segments.is_empty() => *sid,
         _ => {
-            ctx.emit_error(
-                Code::PATTERN_TYPE,
-                format!(
-                    "struct pattern `{}` does not match the value's type `{}`",
-                    segs.join("::"),
-                    ctx.ty_name(&init_ty)
-                ),
-            );
+            if matches!(init_ty, HirTy::Enum(_)) && named.is_none() {
+                ctx.at_span(path.span, |ctx| {
+                    crate::lower::desugar::refutable(ctx, &init_ty, path.span, init.span);
+                });
+            } else {
+                ctx.emit_error(
+                    Code::PATTERN_TYPE,
+                    format!(
+                        "struct pattern `{}` does not match the value's type `{}`",
+                        segs.join("::"),
+                        ctx.ty_name(&init_ty)
+                    ),
+                );
+            }
             for (_, bind) in fields {
                 ctx.declare(Some(bind.clone()), HirTy::Unknown);
             }

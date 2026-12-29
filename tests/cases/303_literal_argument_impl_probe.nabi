@@ -1,0 +1,39 @@
+// expect-exit: 0
+// expect-stdout: 3 3
+
+// `B: Rhs<f64>` with `B` a `Buf<_, 1>` of an open literal reads the impls'
+// `One<T>`, whose `1` is a literal of the question, not of the body.
+
+struct Buf<T, const N: usize> {
+    v: List<T>;
+}
+
+type One<T> = Buf<T, 1>;
+
+trait Rhs<T> {
+    fn first(self) -> T;
+}
+
+impl<T: Copy> Rhs<T> for One<T> {
+    fn first(self) -> T { self.v[0] }
+}
+
+struct Lu<T> {
+    d: T;
+}
+
+impl Lu<f64> {
+    fn solve<B: Rhs<f64>>(self, b: B) -> f64 { self.d * b.first() }
+}
+
+fn buf<T, const N: usize>(v: List<T>, _n: [usize; N]) -> Buf<T, N> { Buf { v: v } }
+
+fn main() {
+    let n: int = 3;
+    let k = 0;
+    while k < n { k += 1; }
+    print(k, "");
+    let lu = Lu { d: 2.0 };
+    let w: usize = 1;
+    println(lu.solve(buf(List::filled(2, 1.5), [w])));
+}

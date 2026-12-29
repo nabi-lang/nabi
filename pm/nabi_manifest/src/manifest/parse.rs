@@ -36,8 +36,7 @@ pub fn parse(text: &str, file: &str) -> Result<Manifest, String> {
     let mut extra = Vec::new();
     for k in pkg.known(&FIELDS) {
         let Some(d) = pkg.get(k) else { continue };
-        let near = nabic_core::suggest::suggest(k, FIELDS.iter().copied())
-            .map_or_default(|n| format!("; did you mean `{n}`?"));
+        let near = nabic_core::cli::did_you_mean(k, FIELDS, FIELD_SYNONYMS);
         warn(d, &format!("unknown field `{k}` is ignored{near}"));
         extra.push((k.to_owned(), d.value().clone()));
     }

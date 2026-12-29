@@ -1,0 +1,24 @@
+// expect-error: this literal pattern can't match a value of type `int`
+// expect-error: this range pattern can't match a value of type `int`
+
+// A suffixed literal has a type of its own, and `int` takes neither a
+// float nor a char.
+fn f(x: int) -> i32 {
+    match x {
+        5i64 => 1,
+        1.5 => 2,
+        'a' => 3,
+        _ => 0,
+    }
+}
+
+fn g(x: int) -> i32 {
+    match x {
+        1..='z' => 1,
+        _ => 0,
+    }
+}
+
+fn main() {
+    println(f(1), g(1));
+}

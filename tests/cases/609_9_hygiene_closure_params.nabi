@@ -1,0 +1,83 @@
+// expect-exit: 0
+// expect-stdout: 101 101 111 303 101 106 101 103 104 101 7 101 201
+// The parameters of every closure a template writes are its own: before a
+// block after a callee, with types, tuples or a capture list, and in a
+// derive; a `|` that is an operator binds nothing.
+#[impl_macro(trailing)]
+@macro { (@e: expr) => { [1].iter().map |x| { x + @e }.collect::<List<i64>>()[0] } }
+
+#[impl_macro(inside)]
+@macro { (@e: expr) => { [1].iter().map(|x| x + @e).collect::<List<i64>>()[0] } }
+
+#[impl_macro(called)]
+@macro { (@e: expr) => { [1].iter().fold(10) |acc: i64, x: i64| -> i64 { acc + x + @e } } }
+
+#[impl_macro(pairs)]
+@macro { (@e: expr) => { [(1, 2)].iter().map |(x, y)| { x + y + 3 * @e }.sum() } }
+
+#[impl_macro(bare)]
+@macro { (@e: expr) => { apply |x| { x + @e } } }
+
+#[impl_macro(captured)]
+@macro { (@e: expr) => { { let n = 5; let f = [n] |x: i64| x + n + @e; f(1) } } }
+
+#[impl_macro(generic)]
+@macro { (@e: expr) => { { let f = |x: Dict<str, i64>| x["a"] + @e; f({"a": 1}) } } }
+
+#[impl_macro(nested)]
+@macro { (@e: expr) => { [1].iter().map |x| { [2].iter().map |y| { x + y + @e }.sum() }.sum() } }
+
+// The first closure's body ends at its comma: `x` after it is the arm's.
+#[impl_macro(ended)]
+@macro { (@e: expr) => { @e + match 2 { x => both(|x| x + 1, x) } } }
+
+#[impl_macro(bits)]
+@macro { (@e: expr) => { { let a = 1; let n = 2; a | n | (4) } } }
+
+#[impl_macro(field)]
+@macro { (@e: expr) => { { let h = Holder { f: |x| x + @e }; (h.f)(1) } } }
+
+struct Holder { f: fn(i64) -> i64; }
+
+fn apply(f: fn(i64) -> i64) -> i64 { f(1) }
+fn both(f: fn(i64) -> i64, n: i64) -> i64 { f(1) + n }
+
+trait Sums { fn sums(self) -> i64; }
+
+#[impl_derive(Sums)]
+@derive {
+    impl Sums for @Self {
+        fn sums(self) -> i64 {
+            let t = 0;
+            @for_fields { t += [1].iter().map |v| { v + self.@field.name }.sum(); }
+            t
+        }
+    }
+}
+
+#[impl_attribute(wrapped)]
+@attribute {
+    fn @item.name(@item.params) -> @item.return_type {
+        apply |v| { v + (@item.body) }
+    }
+}
+
+#[derive(Sums)]
+struct P { v: i64; }
+
+#[wrapped]
+fn double(v: i64) -> i64 { v * 2 }
+
+fn main() {
+    let a = { let x = 100; trailing!(x) };
+    let b = { let x = 100; inside!(x) };
+    let c = { let x = 100; called!(x) };
+    let d = { let x = 100; pairs!(x) };
+    let e = { let x = 100; bare!(x) };
+    let f = { let x = 100; captured!(x) };
+    let g = { let x = 100; generic!(x) };
+    let h = { let y = 100; nested!(y) };
+    let i = { let x = 100; ended!(x) };
+    let j = { let x = 100; field!(x) };
+    println(f"{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {bits!(0)} {P { v: 100 }.sums()} {double(100)}");
+}

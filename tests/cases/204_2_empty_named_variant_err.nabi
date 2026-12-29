@@ -1,0 +1,19 @@
+// expect-error: 13:13: `E::B` is declared with braces - use `E::B { }`
+// expect-error: 14:13: `E::B` is declared with braces - use `E::B { }`
+// expect-error: 15:13: `E::C` has named fields - use `E::C { ... }`
+// expect-error: 16:13: `E::A` is not a struct-like enum variant
+// expect-error: 17:13: enum variant `E::B` has no field `y`
+// expect-error: 18:5: non-exhaustive match on `E`: `E::B` not covered
+// expect-error: help: add `E::B { .. } => ..`
+
+// A variant is built in the form it was declared in.
+enum E { A, B { }, C { x: i32; } }
+
+fn main() {
+    let b = E::B;
+    let c = E::B();
+    let d = E::C;
+    let e = E::A { };
+    let f = E::B { y: 1 };
+    match f { E::A => {}, E::C { .. } => {} }
+}

@@ -505,7 +505,7 @@ fn instance_site(
     let (Some((outer, at, _)), Some((inner, _, _))) = (sites.first(), sites.last()) else {
         return diag;
     };
-    let shown = |f: &str| leaf_name(f).replace("__", "::");
+    let shown = nabic_hir::shown_fn;
     let with = consts
         .iter()
         .map(|(name, v)| format!("`{name} = {v}`"))
@@ -1059,7 +1059,7 @@ pub(crate) fn lower_path_call(
     let self_segs = self_path_segs(ctx, p);
     let segs: Vec<&str> = self_segs.iter().map(String::as_str).collect();
     let hook = segs.first().is_some_and(|s| lang_slot(s).is_some());
-    let display = segs[usize::from(hook)..].join("::");
+    let display = ctx.shown_path(&segs[usize::from(hook)..]);
 
     let errors = ctx.env.sink.diagnostics.borrow().len();
     let concrete = ctx.resolve_fn_name(&segs);
@@ -1131,7 +1131,7 @@ pub(crate) fn lower_path_call(
                     kind: AstTyKind::Path(nabic_ast::Path {
                         segments: p.segments[..n - 1].to_vec(),
                         span: p.span,
-                        origin: None,
+                        origin: ctx.origin(),
                     }),
                     span: p.span,
                 })
@@ -1288,12 +1288,8 @@ pub(crate) fn lower_path_call(
         EnumRes::Found(enum_id, idx) => {
             let variant = ctx.enum_def(enum_id).variants[idx].clone();
             let slots = variant_arg_tys(&variant);
-            if !variant.named_fields.is_empty() {
-                return ctx.error_expr(
-                    Code::WRONG_ITEM_FORM,
-                    span,
-                    format!("`{display}` has named fields - use `{display} {{ ... }}`"),
-                );
+            if variant.named {
+                return braces_needed(ctx, &display, &variant, span);
             }
             let mut lets = Vec::new();
             let args_h = if let Some(pre) = pre_args {
@@ -1425,7 +1421,7 @@ pub(crate) fn lower_path_call(
                     span,
                     format!(
                         "no associated function `{method}` on `{}`",
-                        ctx.env.names.visible_path(&full)
+                        ctx.owner_name(&full)
                     ),
                 );
                 crate::lower::suggest::no_assoc_help(ctx, &full, &method, &display, span);
@@ -1622,7 +1618,7 @@ pub(crate) fn named_type_call(
             kind: AstTyKind::Path(AstPath {
                 segments: ty_segs.to_vec(),
                 span,
-                origin: None,
+                origin: ctx.origin(),
             }),
             span,
         })

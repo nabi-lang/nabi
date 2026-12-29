@@ -73,6 +73,7 @@ pub(crate) fn collect<'a>(
         stdcall_fns: base_stdcall,
         sink,
         item_visibility,
+        mut assoc_home,
         field_vis,
         impls,
         unsafe_fns,
@@ -150,6 +151,7 @@ pub(crate) fn collect<'a>(
         &all_items,
         uses,
         &reexports,
+        &input.metas,
         input.lib.is_none().then_some(missing),
     );
     early.extend(use_diags);
@@ -594,8 +596,8 @@ pub(crate) fn collect<'a>(
     for (idx, item) in program.items.iter().enumerate() {
         // An impl's `const` is `Type::NAME`; a trait impl also gets
         // the trait's defaults.
-        let item_consts: Vec<(String, Ty, Expr)> = match item {
-            Item::Const(c) => vec![(c.name.clone(), c.ty.clone(), c.value.clone())],
+        let item_consts: Vec<AssocConst> = match item {
+            Item::Const(c) => vec![(c.name.clone(), c.ty.clone(), c.value.clone(), c.vis)],
             Item::Impl(i) => {
                 let (keyed, all) =
                     impl_consts(i, program, &base_trait_defs, &names, &mut pre_diags);
@@ -619,7 +621,7 @@ pub(crate) fn collect<'a>(
                 .collect(),
             _ => vec![item.span()],
         };
-        for (n, (key, ty, value)) in item_consts.into_iter().enumerate() {
+        for (n, (key, ty, value, vis)) in item_consts.into_iter().enumerate() {
             let here = spans.get(n).copied().unwrap_or_else(|| item.span());
             if trait_impl {
                 if !inherent_keys.contains(&key) {
@@ -643,6 +645,9 @@ pub(crate) fn collect<'a>(
                     value_spans.insert(key.clone(), (here, "const"));
                 }
                 const_spans.insert(key.clone(), here);
+                if let Item::Impl(i) = item {
+                    assoc_home.insert(key.clone(), (impl_module(i), vis));
+                }
                 consts.insert(key, (ty, value));
             } else {
                 pre_diags.push(nabic_diagnostic::duplicate(
@@ -1360,6 +1365,7 @@ pub(crate) fn collect<'a>(
             stdcall_fns: base_stdcall,
             sink,
             item_visibility,
+            assoc_home,
             field_vis,
             impls,
             unsafe_fns: nabic_core::HashSet::default(),

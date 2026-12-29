@@ -1,0 +1,38 @@
+// expect-exit: 0
+// expect-stdout: 2 1 2 2 3
+// A literal of constants whose handler reaches a function that is not a
+// `const fn` (the key's `hash` or `eq`) is built at run time; the
+// compile-time run of its handler is a shortcut.
+use core::hash::Hasher;
+
+#[derive(Clone, Copy, Debug)]
+struct Key { x: i64; }
+impl PartialEq for Key { fn eq(self, other: Key) -> bool { seen(); self.x == other.x } }
+impl Eq for Key {}
+impl Hash for Key { fn hash<H: Hasher>(self, ref h: H) { h.write_i64(self.x); } }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side { Left, Right }
+impl Hash for Side {
+    fn hash<H: Hasher>(self, ref h: H) {
+        seen();
+        h.write_u8(if self == Side::Left { 0 } else { 1 });
+    }
+}
+
+static CALLS: Atomic<i64> = Atomic::new(0);
+fn seen() { _ = CALLS.fetch_add(1); }
+
+const A: Key = Key { x: 1 };
+
+fn main() {
+    let set: Set<Key> = {A, Key { x: 2 }, A};
+    let dict: Dict<Key, str> = {A: "a"};
+    let ints: List<Set<int>> = [{1, 4}, {2, 3}];
+    let sides = {Side::Left: 1, Side::Right: 2};
+    let wide: Set<int> = {1 << 40, 100_000_000_000_000_000_000, 7};
+    println(f"{set.len()} {dict.len()} {ints.len()} {sides.len()} {wide.len()}");
+    assert(set.contains(A) && dict[A] == "a" && sides[Side::Right] == 2);
+    assert(wide.contains(100_000_000_000_000_000_000));
+    assert(CALLS.load() > 0);
+}

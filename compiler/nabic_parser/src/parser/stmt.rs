@@ -373,10 +373,11 @@ impl Parser<'_> {
                     TokenKind::LBracket => true,
                     _ => false,
                 } || (self.peek_path_then_lbrace()
-                    && self.backtracks(|p| {
-                        p.parse_let_struct_fields()
-                            .filter(|_| matches!(p.peek(), TokenKind::Colon | TokenKind::Eq))
-                    }));
+                    && (self.stmt_has_else()
+                        || self.backtracks(|p| {
+                            p.parse_let_struct_fields()
+                                .filter(|_| matches!(p.peek(), TokenKind::Colon | TokenKind::Eq))
+                        })));
                 if general {
                     let pat = self.with_struct_expr(true, Self::parse_pattern)?;
                     let ty = if self.eat(&TokenKind::Colon) {

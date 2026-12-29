@@ -1,0 +1,83 @@
+// `int` constants past `i64`: the operators, literals, radix text and
+// number theory are evaluated at compile time and equal what the same
+// expression gives at run time. So is a `float` literal past `f64`.
+// expect-exit: 0
+// expect-stdout: 9223372036854775808 1180591620717411303424 123456789012345678901234567890 -170141183460469231731687303715884105728 33804
+const A: int = int::from(9_223_372_036_854_775_807i64) + int::from(1i64);
+const B: int = int::from(1i64) << 70;
+const LIT: int = 123_456_789_012_345_678_901_234_567_890;
+const HEX: int = 0xFFFF_FFFF_FFFF_FFFF_FFFF;
+const NEG: int = -170_141_183_460_469_231_731_687_303_715_884_105_728;
+const FACT: int = fact(60);
+const POW: int = 3 ** 500;
+const QUOT: int = POW / FACT;
+const MODULO: int = NEG %% LIT;
+const PAIR: (int, int) = (NEG - 1).div_rem(1_000_000_007);
+const GCD: int = (FACT * 101).gcd(FACT * 303);
+const ROOT: int = (LIT * LIT + 1).isqrt();
+const MODPOW: int = LIT.modpow(HEX, FACT + 1);
+const BITS: int = ((LIT & HEX) ^ (NEG | 5)) + ~B - (NEG >> 3);
+const TEXT: str = LIT.to_str_radix(36);
+const PARSED: int = try! int::parse_radix("-ZZzzzzzzzzzzzz1", 36);
+const ORDER: bool = LIT < HEX * HEX && B == 1_180_591_620_717_411_303_424 && NEG < -B;
+// Long enough for the recursive products, divisions and conversions.
+const LONG: int = 7 ** 40000;
+const LONG_QUOT: int = LONG / (7 ** 15000 + 1);
+const DIGITS: usize = LONG.to_str_radix(10).len();
+const LIST: List<int> = [1 << 64, -5, 1 << 65];
+const COUNT: usize = (B >> 68) as usize;
+
+const HUGE: float = 1.5e400;
+const TINY: float = 2.5e-4_00;
+
+struct Limits {
+    top: int = 1 << 100;
+}
+
+static LAST: int = (1 << 90) - 1;
+
+const fn fact(n: i64) -> int {
+    let r: int = 1;
+    for i in 1..=n { r *= int::from(i); }
+    r
+}
+
+#[inline(never)]
+fn hide(x: int) -> int { x }
+
+fn main() {
+    println(f"{A} {B} {LIT} {NEG} {DIGITS}");
+    let (lit, hex, neg) = (hide(LIT), hide(HEX), hide(NEG));
+    assert(A == hide(9_223_372_036_854_775_807) + 1);
+    assert(B == hide(1) << 70);
+    assert(lit == try! "123456789012345678901234567890".parse::<int>());
+    assert(hex == (hide(1) << 80) - 1);
+    assert(neg == -(hide(1) << 127));
+    let f = hide(1);
+    for i in 1..=60 { f *= int::from(i); }
+    assert(FACT == f);
+    assert(POW == hide(3) ** 500);
+    assert(QUOT == hide(POW) / f);
+    assert(MODULO == neg %% lit);
+    assert(PAIR == (neg - 1).div_rem(hide(1_000_000_007)));
+    assert(GCD == f * 101);
+    assert(ROOT == lit);
+    assert(MODPOW == lit.modpow(hex, f + 1));
+    assert(BITS == ((lit & hex) ^ (neg | 5)) + ~hide(B) - (neg >> 3));
+    assert(TEXT == lit.to_str_radix(36));
+    assert(PARSED == -(hide(36) ** 15) + 35);
+    assert(ORDER);
+    let long = hide(7) ** 40000;
+    assert(LONG == long);
+    assert(LONG_QUOT == long / (hide(7) ** 15000 + 1));
+    assert(LIST == [hide(1) << 64, -5, hide(1) << 65]);
+    let buf: [u8; COUNT] = [0; 4];
+    assert(buf.len() == 4);
+    assert(Limits {}.top == hide(1) << 100);
+    assert(LAST == (hide(1) << 90) - 1);
+    // A constant used twice is two values with one meaning.
+    assert(LONG - LONG == 0);
+    assert({LIT: 1, B: 2}[hide(LIT)] == 1);
+    assert(HUGE == try! "1.5e400".parse::<float>());
+    assert(TINY == try! "2.5e-400".parse::<float>());
+}

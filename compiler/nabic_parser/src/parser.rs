@@ -94,6 +94,8 @@ pub struct Parser<'a> {
     meta_stack: Vec<String>,
     /// Source text of the meta expansions so far (`Program::expanded`).
     expanded: Vec<String>,
+    /// `Program::meta_names`.
+    meta_names: Vec<String>,
     /// `#[literal]` registrations, gathered by the pre-pass.
     literals: std::sync::Arc<literal::LiteralTable>,
     /// The last `parse_item` consumed an item that expanded to nothing.
@@ -157,6 +159,9 @@ pub struct Parser<'a> {
     /// Paths the file's `use`s import (a glob ends in `*`): where a
     /// bare meta name may come from.
     meta_imports: Vec<Vec<String>>,
+    /// Those renamed (`use json::Json as J;`): the new name, the path and
+    /// where it is written.
+    meta_renames: Vec<(String, Vec<String>, Span)>,
 }
 
 /// A closure or fn body being parsed.
@@ -356,6 +361,7 @@ impl<'a> Parser<'a> {
             cfg: None,
             meta_stack: Vec::new(),
             expanded: Vec::new(),
+            meta_names: Vec::new(),
             literals: std::sync::Arc::default(),
             vanished: false,
             lifted: Vec::new(),
@@ -377,6 +383,7 @@ impl<'a> Parser<'a> {
             closure_returns: nabic_core::HashMap::default(),
             package: String::new(),
             meta_imports: Vec::new(),
+            meta_renames: Vec::new(),
         }
     }
 
@@ -874,6 +881,7 @@ impl Parser<'_> {
             items,
             stmts,
             expanded: std::mem::take(&mut self.expanded),
+            meta_names: std::mem::take(&mut self.meta_names),
             tops,
         }
     }

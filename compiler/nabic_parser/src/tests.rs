@@ -671,6 +671,23 @@ fn open_ranges() {
 }
 
 #[test]
+fn open_range_patterns() {
+    for pat in [
+        "..0",
+        "..=-5",
+        "..='z'",
+        "1..",
+        "(..0, _)",
+        "[..1, ..]",
+        "(..rest, 0)",
+    ] {
+        let p = parse(&format!("fn t() {{ return match x {{ {pat} => 1 }}; }}"));
+        let shown = nabic_ast::print::print_expr(return_expr(&p));
+        assert!(shown.contains(&format!("{pat} =>")), "{shown}");
+    }
+}
+
+#[test]
 // Nabi source: its f-string holes are Nabi's, not Rust's.
 #[allow(clippy::literal_string_with_formatting_args)]
 fn unsafe_raw_strings_and_unsupported_forms() {

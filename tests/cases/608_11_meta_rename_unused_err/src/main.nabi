@@ -1,0 +1,9 @@
+// nabic-arg: --extern jdep=tests/cases/608_11_meta_derive_import/jdep
+// expect-error: a `use` cannot rename the derive or attribute `Json`
+// expect-error: help: write `use jdep::Json;`, or `jdep::Json` where it is used
+// An item keeps the right to a new name; a derive with no item of its name
+// has none to give.
+use jdep::Json as J;
+use jdep::Value as V;
+
+fn main() { println(jdep::show(V::Num(1))); }

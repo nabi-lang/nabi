@@ -500,22 +500,7 @@ fn shown_fn(c: &Checker<'_>, f: &HirFunction) -> String {
         f = p;
     }
     let path = f.facts.path(&f.name);
-    let path = path.split("__by_").next().unwrap_or(path);
-    let leaf = path.rsplit("::").next().unwrap_or(path);
-    // A method of a struct of this build: `Struct<id>__name`.
-    if let Some((id, m)) = leaf
-        .strip_prefix("Struct")
-        .and_then(|r| r.split_once("__"))
-        .filter(|(id, _)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-    {
-        let structs = c.env.structs();
-        if let Some(s) = id.parse::<usize>().ok().and_then(|i| structs.get(i)) {
-            let ty = s.name.split(['<', '_']).next().unwrap_or(&s.name);
-            let ty = ty.rsplit("::").next().unwrap_or(ty);
-            return format!("{ty}::{m}");
-        }
-    }
-    leaf.replace('.', "::").replace("__", "::")
+    nabic_hir::shown_fn(path.split("__by_").next().unwrap_or(path))
 }
 
 /// `f` (or the function it is a closure of) is the standard library's.
