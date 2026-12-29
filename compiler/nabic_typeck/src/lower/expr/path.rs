@@ -225,7 +225,11 @@ pub(crate) fn lower_assoc_const(
         ));
     }
     let (imp, subst) = hits.into_iter().next()?;
-    let (_, cty, value) = imp.consts.iter().find(|(n, ..)| n == name)?;
+    let (_, cty, value, vis) = imp.consts.iter().find(|(n, ..)| n == name)?;
+    if imp.trait_key.is_empty() {
+        let shown = format!("{}::{name}", ctx.ty_name(ty));
+        ctx.check_assoc_visible(&shown, &imp.module, *vis);
+    }
     let sc = Scope {
         names: &env.names,
         module: &imp.module,
@@ -572,7 +576,11 @@ pub(crate) fn lower_path(
     if let Some(full) = assoc.or_else(|| ctx.resolve_in(&segs, false)) {
         let written = full.clone();
         let full = ctx.env.names.value_reexport(&full).cloned().unwrap_or(full);
-        ctx.check_reached_visible(&written, &full, "const");
+        if let Some((module, vis)) = ctx.env.assoc_home(&full) {
+            ctx.check_assoc_visible(ctx.env.names.visible_path(&full), module, *vis);
+        } else {
+            ctx.check_reached_visible(&written, &full, "const");
+        }
         item_marked(ctx, "constant", &full, span);
         let (ty, value) = ctx.env.konst(&full).expect("a const").clone();
         // An impl const `m::T::N` resolves its type and value in `m`.

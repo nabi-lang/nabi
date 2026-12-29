@@ -242,6 +242,7 @@ impl Incr<'_> {
             }
             Read::Const(k) => {
                 f.add(&env.consts.get(k).cloned());
+                f.add(&env.assoc_home.get(k).cloned());
             }
             Read::ConstLeaf(k) => {
                 let mut v = env.value_leaf(false, k);

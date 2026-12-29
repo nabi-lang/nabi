@@ -29,8 +29,9 @@ pub(crate) struct GenericMethod {
     pub(crate) info: MethodInfo,
 }
 
-/// An associated const `(NAME, type, value)`.
-pub(crate) type AssocConst = (String, Ty, Expr);
+/// An associated const `(NAME, type, value, visibility)`; a trait
+/// impl's is as visible as the trait.
+pub(crate) type AssocConst = (String, Ty, Expr, Visibility);
 
 /// One `impl`, inherent or trait, concrete or generic (a bare
 /// `T` target is a blanket impl).

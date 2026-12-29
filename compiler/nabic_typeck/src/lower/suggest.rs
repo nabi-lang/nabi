@@ -320,8 +320,9 @@ pub(crate) fn no_assoc_item(ctx: &LowerCtx<'_>, segs: &[&str], span: Span) -> Op
     let mut consts: Vec<String> = (ctx.env.consts.keys())
         .filter_map(|k| {
             let n = k.strip_prefix(&prefix).filter(|n| !n.contains("::"))?;
-            let vis = ctx.env.item_vis(k).unwrap_or(Visibility::Pub);
-            crate::lower::visible_from(&from, &module_of(&full), vis).then(|| n.to_owned())
+            let visible = (ctx.env.assoc_home(k))
+                .is_none_or(|(m, vis)| crate::lower::visible_from(&from, m, *vis));
+            visible.then(|| n.to_owned())
         })
         .collect();
     consts.sort();

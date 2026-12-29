@@ -553,6 +553,7 @@ fn enc_plain(c: &Collected<'_>, e: &mut Enc) {
     t.stdcall_fns.enc(e);
     t.sink.enc(e);
     t.item_visibility.enc(e);
+    t.assoc_home.enc(e);
     t.field_vis.enc(e);
     t.unsafe_fns.enc(e);
     t.neg_auto.enc(e);
@@ -615,6 +616,7 @@ fn dec_plain(d: &mut Dec<'_>) -> Option<Collected<'static>> {
     t.stdcall_fns = Codec::dec(d)?;
     t.sink = Codec::dec(d)?;
     t.item_visibility = Codec::dec(d)?;
+    t.assoc_home = Codec::dec(d)?;
     t.field_vis = Codec::dec(d)?;
     t.unsafe_fns = Codec::dec(d)?;
     t.neg_auto = Codec::dec(d)?;

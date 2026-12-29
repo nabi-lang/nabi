@@ -92,6 +92,9 @@ pub struct Tables<'a> {
     pub sink: ClosureSink,
     /// Visibility of every value-namespace item, keyed by full name.
     pub(crate) item_visibility: HashMap<String, Visibility>,
+    /// An inherent impl's const (`m::S::N`): the module of the impl and
+    /// its visibility.
+    pub(crate) assoc_home: HashMap<String, (String, Visibility)>,
     /// Struct name -> field name -> visibility.
     pub(crate) field_vis: HashMap<String, HashMap<String, Visibility>>,
     /// Every impl (bounds, dispatch, projections, associated consts).
@@ -290,6 +293,11 @@ impl<'a> Env<'a> {
         self.consts.get(key)
     }
 
+    pub(crate) fn assoc_home(&self, key: &str) -> Option<&(String, Visibility)> {
+        incr::read(|| incr::Read::Const(key.to_owned()));
+        self.assoc_home.get(key)
+    }
+
     pub(crate) fn static_ty(&self, key: &str) -> Option<&HirTy> {
         incr::read(|| incr::Read::Static(key.to_owned()));
         self.statics.get(key)
@@ -410,6 +418,7 @@ impl Tables<'_> {
             stdcall_fns: nabic_core::HashSet::default(),
             sink: ClosureSink::new(),
             item_visibility: HashMap::default(),
+            assoc_home: HashMap::default(),
             field_vis: HashMap::default(),
             impls: Impls::default(),
             unsafe_fns: nabic_core::HashSet::default(),
