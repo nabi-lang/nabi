@@ -313,7 +313,7 @@ impl Gen<'_> {
 
     fn integer(&mut self, t: Ty) -> String {
         let n = t.name();
-        match self.rng.below(20) {
+        match self.rng.below(21) {
             // Checked: may panic.
             0 => {
                 let op = *self.rng.pick(&["+", "-", "*", "/", "%"]);
@@ -371,6 +371,7 @@ impl Gen<'_> {
                     .pick(&["min", "max", "saturating_add", "saturating_sub"]);
                 format!("{}.{op}({})", self.expr(t), self.expr(t))
             }
+            18 => self.on_int(t),
             // No literal pattern takes a 128-bit integer.
             _ if t.bits() == 128 => format!(
                 "(match {} {{ x if x == 1{n} => {}, _ => {} }})",
@@ -391,6 +392,59 @@ impl Gen<'_> {
                 )
             }
         }
+    }
+
+    /// A `match` on an `int`, small or past 64 bits, whose arms are
+    /// ranges that follow each other.
+    fn on_int(&mut self, t: Ty) -> String {
+        const EDGES: [i128; 6] = [
+            0,
+            i64::MIN as i128,
+            i64::MAX as i128,
+            1 << 64,
+            -(1 << 64),
+            100_000_000_000_000_000_000,
+        ];
+        let v = format!("int::from({})", self.expr(Ty::I64));
+        let v = match self.rng.below(4) {
+            0 => format!("({v} * 18446744073709551616)"),
+            1 => format!("({v} + {v})"),
+            _ => v,
+        };
+        let mut cuts: Vec<i128> = (0..=self.rng.below(4))
+            .map(|_| {
+                let near = i128::from(self.rng.range(-3, 3));
+                *self.rng.pick(&EDGES) + near
+            })
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut pats = vec![format!("..{}", cuts[0])];
+        let mut rest = false;
+        for (i, lo) in cuts.iter().enumerate() {
+            let hi = cuts.get(i + 1);
+            pats.push(match (self.rng.below(3), hi) {
+                (0, _) => {
+                    rest |= hi != Some(&(lo + 1));
+                    lo.to_string()
+                }
+                (1, Some(hi)) => format!("{lo}..={}", hi - 1),
+                (_, Some(hi)) => format!("{lo}..{hi}"),
+                (_, None) => format!("{lo}.."),
+            });
+        }
+        if self.rng.chance(30) {
+            pats.remove(0);
+            rest = true;
+        }
+        if rest {
+            pats.push("_".to_owned());
+        }
+        let arms: Vec<String> = pats
+            .iter()
+            .map(|p| format!("{p} => {}", self.expr(t)))
+            .collect();
+        format!("(match {v} {{ {} }})", arms.join(", "))
     }
 
     fn float(&mut self, t: Ty) -> String {

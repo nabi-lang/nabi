@@ -1,0 +1,36 @@
+// expect-exit: 0
+// expect-stdout:
+// neg zero pos
+// lower -128 other
+// 1 2 3
+// first rest 2
+
+// `..hi` and `..=hi`: a range without a lower end. `..name` and a bare
+// `..` stay the rest of a tuple or slice.
+
+fn sign(x: i32) -> str {
+    match x { ..0 => "neg", 0 => "zero", _ => "pos" }
+}
+
+fn letter(c: char) -> str {
+    match c { ..='z' => "lower", _ => "other" }
+}
+
+fn byte(x: i8) -> str {
+    match x { ..=-128 => "-128", _ => "other" }
+}
+
+fn tuple(t: (i32, i32)) -> i32 {
+    match t { (..0, _) => 1, (_, ..=5) => 2, (..) => 3 }
+}
+
+fn slice(xs: List<i32>) -> str {
+    match xs { [..0, ..] => "first", [0.., ..rest] => f"rest {rest.len()}", [] => "none", _ => "?" }
+}
+
+fn main() {
+    println(sign(-1), sign(0), sign(1));
+    println(letter('q'), byte(-128), byte(0));
+    println(tuple((-1, 9)), tuple((0, 5)), tuple((0, 6)));
+    println(slice([-1, 2]), slice([1, 2, 3]));
+}

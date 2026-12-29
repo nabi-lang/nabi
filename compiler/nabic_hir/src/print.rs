@@ -544,6 +544,16 @@ fn print_pattern(out: &mut String, p: &HirPattern) {
                 print_const(out, e);
             }
         }
+        HirPattern::Int(p) => {
+            out.push_str("(int)");
+            if let Some(lo) = &p.lo {
+                let _ = write!(out, "{lo}");
+            }
+            out.push_str("..");
+            if let Some(hi) = &p.hi {
+                let _ = write!(out, "{hi}");
+            }
+        }
         HirPattern::Struct { struct_id, fields } => {
             let _ = write!(out, "Struct#{} {{ ", struct_id.0);
             for (i, (idx, sub)) in fields.iter().enumerate() {

@@ -8,9 +8,11 @@ pub mod walk;
 
 mod codec;
 mod dropped;
+mod int;
 mod print;
 
 pub use dropped::{CfgDropped, cfg_dropped, cfg_preds, note_dropped, use_names};
+pub use int::BigInt;
 pub use print::{instance, print_hir};
 
 use nabic_core::DefId;
@@ -615,6 +617,21 @@ pub enum HirPattern {
     },
     /// `[a, ..rest, z]` on a list, slice or fixed array.
     Slice(Box<SlicePattern>),
+    /// A literal or range on `int`.
+    Int(Box<IntPattern>),
+}
+
+/// An `int` literal or range pattern: the values from `lo` up to but not
+/// including `hi`, an open end `None`.
+///
+/// `whole` takes the scrutinee; it matches when `test` (over `whole`) is
+/// `true`.
+#[derive(Clone, Debug)]
+pub struct IntPattern {
+    pub whole: LocalId,
+    pub lo: Option<BigInt>,
+    pub hi: Option<BigInt>,
+    pub test: HirExpr,
 }
 
 /// A slice pattern.
@@ -671,13 +688,14 @@ impl HirPattern {
             }
             Self::Literal { .. }
             | Self::Range { .. }
+            | Self::Int(_)
             | Self::EnumVariant { .. }
             | Self::SumVariant { .. }
             | Self::SumMember { .. } => false,
         }
     }
 
-    /// The expressions a slice pattern reads with, in order.
+    /// The expressions slice and `int` patterns read with, in order.
     pub fn each_expr<'a>(&'a self, f: &mut impl FnMut(&'a HirExpr)) {
         match self {
             Self::Slice(s) => {
@@ -687,6 +705,7 @@ impl HirPattern {
                     p.each_expr(f);
                 }
             }
+            Self::Int(p) => f(&p.test),
             Self::At { sub, .. } | Self::SumMember { sub, .. } => sub.each_expr(f),
             Self::Or(ps) | Self::Tuple(ps) | Self::EnumVariant { args: ps, .. } => {
                 for p in ps {
@@ -709,6 +728,7 @@ impl HirPattern {
                     p.each_expr_mut(f);
                 }
             }
+            Self::Int(p) => f(&mut p.test),
             Self::At { sub, .. } | Self::SumMember { sub, .. } => sub.each_expr_mut(f),
             Self::Or(ps) | Self::Tuple(ps) | Self::EnumVariant { args: ps, .. } => {
                 for p in ps.iter_mut() {
@@ -745,6 +765,7 @@ impl HirPattern {
                 out(s.len);
                 s.items().for_each(|(_, p)| p.each_binding(out));
             }
+            Self::Int(p) => out(p.whole),
             _ => {}
         }
     }

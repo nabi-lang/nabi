@@ -1,0 +1,59 @@
+// expect-error: E0098
+// expect-error: non-exhaustive match on `int`: other `int` values not covered
+// expect-error: add `_ => ..`
+// expect-error: `(_, false)` not covered
+// expect-error: `P { b: false, .. }` not covered
+// expect-error: non-exhaustive match on `i64`: other `i64` values not covered
+
+// `int` has no first or last value: only ranges open at both ends, without
+// a gap, cover it. A fixed-width integer always needs a catch-all.
+
+struct P {
+    a: int;
+    b: bool;
+}
+
+fn gap(x: int) -> i32 {
+    match x {
+        ..0 => 1,
+        1.. => 2,
+    }
+}
+
+fn closed(x: int) -> i32 {
+    match x {
+        -9223372036854775808..=9223372036854775807 => 1,
+    }
+}
+
+fn guarded(x: int) -> i32 {
+    match x {
+        ..5 if x > 2 => 1,
+        5.. => 2,
+    }
+}
+
+fn pair(p: (int, bool)) -> i32 {
+    match p {
+        (..0, _) => 1,
+        (0.., true) => 2,
+    }
+}
+
+fn field(p: P) -> i32 {
+    match p {
+        P { a: ..0, .. } => 1,
+        P { a: 0.., b: true } => 2,
+    }
+}
+
+fn fixed(x: i64) -> i32 {
+    match x {
+        ..0 => 1,
+        0.. => 2,
+    }
+}
+
+fn main() {
+    println(gap(0), closed(0), guarded(0), pair((0, true)), field(P { a: 0, b: true }), fixed(0));
+}

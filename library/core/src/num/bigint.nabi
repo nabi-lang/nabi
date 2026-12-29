@@ -637,6 +637,18 @@ impl Int {
         if an { -c } else { c }
     }
 
+    /// `self` vs a pattern's literal past `i64`: sign `neg`, lower-case
+    /// hex digits `hex` without leading zeros. -1, 0 or 1.
+    pub(pkg) const fn cmp_hex(self, neg: bool, hex: str) -> i32 {
+        if let m: IntMag = self.big {
+            if self.neg == neg {
+                let c = m.cmp_hex(hex);
+                return if neg { -c } else { c };
+            }
+        }
+        if neg { 1 } else { -1 }
+    }
+
     /// Two's complement limbs over `n` limbs (`n` past the magnitude).
     const fn twos(self, n: usize) -> GcBuf<u32> {
         unsafe {

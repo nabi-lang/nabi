@@ -230,6 +230,20 @@ impl FnBuilder<'_> {
                 }
             }
             HirPattern::Slice(s) => self.slice_test(s, scrut_local, arm_body_bb, next_bb),
+            HirPattern::Int(p) => {
+                self.push_stmt(Statement::Assign {
+                    target: p.whole,
+                    rvalue: RValue::Use(Operand::Copy(scrut_local)),
+                });
+                let cond = self.lower_expr_to_operand(&p.test);
+                self.terminate(Terminator::If {
+                    cond,
+                    then_bb: arm_body_bb,
+                    then_args: Vec::new(),
+                    else_bb: next_bb,
+                    else_args: Vec::new(),
+                });
+            }
             HirPattern::SumMember {
                 sum_ty,
                 variant_index,
@@ -646,6 +660,7 @@ impl FnBuilder<'_> {
                         HirPattern::Wildcard
                             | HirPattern::Literal { .. }
                             | HirPattern::Range { .. }
+                            | HirPattern::Int(_)
                     ) {
                         continue;
                     }
@@ -672,6 +687,7 @@ impl FnBuilder<'_> {
                         HirPattern::Wildcard
                             | HirPattern::Literal { .. }
                             | HirPattern::Range { .. }
+                            | HirPattern::Int(_)
                     ) {
                         continue;
                     }
@@ -705,6 +721,7 @@ impl FnBuilder<'_> {
             HirPattern::Wildcard
             | HirPattern::Literal { .. }
             | HirPattern::Range { .. }
+            | HirPattern::Int(_)
             | HirPattern::Or(_) => {}
         }
     }

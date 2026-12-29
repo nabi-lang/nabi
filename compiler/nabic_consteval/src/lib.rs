@@ -946,6 +946,10 @@ impl<'b> Interp<'b> {
                 }
                 true
             }
+            (HirPattern::Int(p), _) => {
+                f.insert(p.whole, v.clone());
+                matches!(self.expr(&p.test, f)?, Value::Bool(true))
+            }
             _ => false,
         })
     }

@@ -255,7 +255,7 @@ impl Parser<'_> {
     /// An item of a tuple or slice pattern: `..`, `..name` (the items
     /// between, bound as one value) or a pattern.
     pub(crate) fn parse_rest_or_pattern(&mut self) -> Option<Pattern> {
-        if !matches!(self.peek(), TokenKind::DotDot) {
+        if !matches!(self.peek(), TokenKind::DotDot) || self.at_range_to() {
             return self.parse_pattern();
         }
         let span = self.peek_span();
@@ -275,6 +275,26 @@ impl Parser<'_> {
             kind: PatternKind::Rest(name),
             span,
         })
+    }
+
+    /// At `..5` or `..='z'`: a range open below, not a rest.
+    fn at_range_to(&self) -> bool {
+        let next = |n: usize| self.tokens.get(self.pos + n).map(|t| &t.kind);
+        let end = match next(1) {
+            Some(TokenKind::Minus) => next(2),
+            k => k,
+        };
+        matches!(self.peek(), TokenKind::DotDot | TokenKind::DotDotEq)
+            && matches!(
+                end,
+                Some(
+                    TokenKind::IntLit(_)
+                        | TokenKind::FloatLit(_)
+                        | TokenKind::CharLit(_)
+                        | TokenKind::CCharLit(_)
+                        | TokenKind::ByteCharLit(_)
+                )
+            )
     }
 
     /// The items of `[a, ..rest, z]` after its `[`: patterns, and `..` or
@@ -391,6 +411,9 @@ impl Parser<'_> {
                 ),
             );
             return None;
+        }
+        if self.at_range_to() {
+            return Some(self.range_from(span, None));
         }
         // Negative numeric literal: `-NUM`.
         if matches!(self.peek(), TokenKind::Minus) {

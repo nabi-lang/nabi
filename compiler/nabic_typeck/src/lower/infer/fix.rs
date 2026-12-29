@@ -489,6 +489,7 @@ impl Fixer<'_, '_> {
                     self.pattern(p);
                 }
             }
+            HirPattern::Int(p) => self.expr(&mut p.test),
             HirPattern::Wildcard | HirPattern::Literal { .. } | HirPattern::Range { .. } => {}
         }
     }
