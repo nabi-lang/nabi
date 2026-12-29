@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.2.17 (2026-12-29)
+
+<!-- begin summary -->
+Summary: Garbage collection pauses on large heaps are several times shorter, a heap profiler shows what uses memory, tests can take generated inputs, and 128-bit integers are in.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- Garbage collection pauses are shorter on large heaps: with 1 GB live, the longest went from 79 to 12 ms on a machine with several cores (#460)
+- `nabi run --heap-profile` records what uses the heap and what keeps it alive, and `nabi inspect` prints it (#459)
+- A `#[test]` function may take parameters: `nabi test` runs it on generated inputs and shows the smallest that fails (#459)
+- `i128` and `u128`, `**` on `int`, and calling a method that every term of a sum type has (#457)
+- A program whose dependencies store values into `any`, such as `log` next to `http`, could fail to build depending on their order; it no longer does (#458)
+<!-- end highlights -->
+
+### Added
+
+- `i128` and `u128`, the 128-bit integers (#457)
+- `**` and `**=` on `int` (#457)
+- A method that every term of a sum type has can be called on the sum value (#457)
+- `nabi run --heap-profile`, `nabi build --heap-profile`, `NABIR_HEAP_PROFILE` and `bare::gc::heap_profile()` show what uses the heap and what keeps it alive; `nabi inspect` prints a profile (#459)
+- A `#[test]` function may take parameters: `nabi test` runs it on generated inputs and shows the smallest that fails (`--runs`, `--seed`, `std::test::Generate`, `#[derive(Generate)]`) (#459)
+
+### Changed
+
+- A child started with `std::process` does not inherit `NABIR_HEAP_PROFILE` (#459)
+- Nabi-mir format 0.2, so an LLVM component must be of the same version (#459)
+- Shorter garbage collection pauses on large heaps: with 1 GB live, the longest went from 79 to 12 ms on a machine with several cores (#460)
+
+### Fixed
+
+- `a < (b >> (c))` was read as generic arguments and did not compile (#456)
+- A program whose dependencies include one that stores values into `any` could fail to build, depending on their order (`log` before `http`) (#458)
+- A cancelled or timed-out TLS handshake left its socket open (#458)
+- `impl Trait for int` and `for float` did not compile (#458)
+- A list literal holding a `freeze()` did not compile (#458)
+- A false thread-safety error for a value with an optional field (#458)
+- A throwing future whose value must be closed could not be handed to a task (#458)
+- The error for a method missing from one term of a sum named the wrong term (#457)
+- A program built with `-C gc-load-barrier` could write to a stale address while the collector moved objects (#463)
+- Threads contending for a lock could overflow the stack of one of them once a task had waited for a lock (#459)
+
+<!-- silent: #455 #461 #462 #464 #465 -->
+
 ## 0.2.16 (2026-12-27)
 
 <!-- begin summary -->
