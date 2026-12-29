@@ -478,6 +478,7 @@ impl Parser<'_> {
         };
         self.pos = end + 1;
         self.unparsed.push(body_start..self.pos);
+        self.lint_cfgs(body_start..end);
         if starter != want {
             self.diagnostics.push(meta_err(
                 Code::INVALID_META_BLOCK,

@@ -1681,6 +1681,13 @@ mod tests {
             ["needless_return", "missing_docs", "too_many_params"]
         );
         assert!(!expand("warnings").unwrap().contains(&"too_many_params"));
+        // The parser reads an item's own levels of this one.
+        let cfg = nabic_core::lint::UNKNOWN_CFG;
+        for g in names.iter().filter(|g| **g != cfg) {
+            let has = expand(g).unwrap().contains(&cfg);
+            let said = nabic_core::lint::UNKNOWN_CFG_GROUPS.contains(g);
+            assert_eq!(has, said, "{g}");
+        }
         let list = list();
         assert!(
             list.contains("pedantic (allow): stricter checks")

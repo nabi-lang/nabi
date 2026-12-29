@@ -90,12 +90,16 @@ pub(crate) fn file_regions(
         end: u32::MAX,
         levels: levels_of(&attrs, out),
     }];
-    let spans: Vec<(u32, &[Attribute])> = f
-        .items
+    let items = if f.all_items.is_empty() {
+        &f.items
+    } else {
+        &f.all_items
+    };
+    let spans: Vec<(u32, &[Attribute])> = items
         .iter()
         .map(|i| (item_start(i.attrs(), i.span()), i.attrs().as_slice()))
         .collect();
-    item_regions(f.file_id, &f.items, &spans, u32::MAX, &mut regions, out);
+    item_regions(f.file_id, items, &spans, u32::MAX, &mut regions, out);
     regions
 }
 

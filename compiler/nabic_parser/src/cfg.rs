@@ -2,8 +2,13 @@
 //! shared by item filtering (driver), `#[cfg_attr]` and `cfg!(..)`
 //! (parser).
 
+pub(crate) mod known;
+
+pub use crate::cfg::known::Known;
+
 use nabic_ast::{AttrArg, AttrBody, Attribute, Literal};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Bare flags (`test`, `debug_assertions`) and `key = "value"` pairs
 /// (`target_os = "macos"`).
@@ -11,6 +16,9 @@ use std::collections::BTreeSet;
 pub struct CfgEnv {
     flags: BTreeSet<String>,
     pairs: BTreeSet<(String, String)>,
+    /// What the targets have: the parser warns of tests nothing can make
+    /// true (`unknown_cfg`).
+    known: Option<Arc<Known>>,
 }
 
 impl CfgEnv {
@@ -31,6 +39,10 @@ impl CfgEnv {
 
     pub fn add_pair(&mut self, key: &str, value: &str) {
         self.pairs.insert((key.to_owned(), value.to_owned()));
+    }
+
+    pub fn set_known(&mut self, known: Arc<Known>) {
+        self.known = Some(known);
     }
 
     #[must_use]

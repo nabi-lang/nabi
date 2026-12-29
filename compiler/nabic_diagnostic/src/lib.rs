@@ -533,6 +533,11 @@ impl NabiDiagnostic {
         self
     }
 
+    #[must_use]
+    pub fn has_lint(&self, name: &str) -> bool {
+        self.lint.as_deref().is_some_and(|l| l == name)
+    }
+
     /// A finding of lint `name`: it takes the lint code, wherever it
     /// was raised.
     #[must_use]

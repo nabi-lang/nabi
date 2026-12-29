@@ -167,6 +167,10 @@ pub fn cfg_env(config: &CompilerConfig) -> CfgEnv {
 fn package_cfg(config: &CompilerConfig, features: Option<&[String]>) -> CfgEnv {
     let mut env = CfgEnv::new();
     cfg::add_target(&mut env, &config.target);
+    // A dependency's own build warns.
+    if features.is_none() || config.check_library {
+        env.set_known(cfg::known());
+    }
     for f in &config.cfg_flags {
         if features.is_none() || cfg::feature_of(f).is_none() {
             env.add(f);
@@ -222,6 +226,9 @@ pub struct SourceFile {
     /// Inner (`#![..]`) attributes.
     pub attrs: Vec<nabic_ast::Attribute>,
     pub items: Vec<nabic_ast::Item>,
+    /// `items` with those `#[cfg]` dropped, when a lint found something
+    /// in the file's cfg tests; else empty.
+    pub all_items: Vec<nabic_ast::Item>,
     /// Top-level statements (the entry file's implicit `main`).
     pub stmts: Vec<nabic_ast::Stmt>,
     /// Its meta expansions as source text (`--emit=expansions`).

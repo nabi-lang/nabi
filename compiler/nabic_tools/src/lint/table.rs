@@ -176,6 +176,12 @@ pub const LINTS: &[Lint] = &[
         "`for x in xs` whose body pushes to or removes from `xs`: the loop sees the new length",
     ),
     lint(
+        Group::Suspicious,
+        nabic_core::lint::UNKNOWN_CFG,
+        "a `cfg` test that never holds: a `target_*` key or value no target has, or a misspelt flag or key",
+    )
+    .since("0.2.18"),
+    lint(
         Group::Complexity,
         "unused_variables",
         "a local or parameter that is never read",

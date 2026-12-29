@@ -16,9 +16,11 @@ impl Parser<'_> {
         {
             return None;
         }
+        let from = self.pos;
         self.bump();
         self.bump();
         let body = self.parse_attr_body();
+        self.lint_cfg(from);
         let value = match &body {
             AttrBody::Args(args) if args.len() == 1 => {
                 if let Some(why) = crate::cfg::check_pred(&args[0]) {
@@ -156,6 +158,7 @@ impl Parser<'_> {
             MetaUse::Bad => None,
         };
         let call = self.tokens[open + 1..close].to_vec();
+        self.lint_cfgs(open + 1..close);
         self.pos = close + 1 + usize::from(semi);
         Some((def, name, start, call))
     }

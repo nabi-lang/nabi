@@ -10,6 +10,8 @@
 pub use nabic_parser::CfgEnv;
 
 use nabic_ast::{AttrArg, AttrBody, Attribute, ExternBlock, ImplItem, Item};
+use nabic_parser::cfg::Known;
+use std::sync::{Arc, LazyLock};
 
 /// The value of a `--cfg feature=<f>` flag (quotes optional).
 #[must_use]
@@ -34,6 +36,17 @@ pub fn add_target(env: &mut CfgEnv, target: &nabic_mir::Target) {
             env.add_pair(k, v);
         }
     }
+}
+
+/// The `target_*` keys and values of the built-in targets, for the
+/// `unknown_cfg` warning.
+pub fn known() -> Arc<Known> {
+    static KNOWN: LazyLock<Arc<Known>> = LazyLock::new(|| {
+        let specs = nabic_target::BUILTIN.iter();
+        let specs = specs.filter_map(|n| nabic_target::TargetSpec::builtin(n));
+        Arc::new(Known::new(specs.map(|s| target_env(&s, &[]))))
+    });
+    Arc::clone(&KNOWN)
 }
 
 /// The cfg of a build for `spec`: its target keys and the `--cfg`

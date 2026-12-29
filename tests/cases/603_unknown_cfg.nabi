@@ -1,0 +1,125 @@
+// expect-exit: 0
+// expect-lint: 31:7 no target has a cfg key `target_vendor`, so `target_vendor = "apple"` never holds
+// expect-lint: 34:23 no target has the cfg `target_os = "darwin"`, so it never holds
+// expect-lint: 34:51 no target has the cfg `target_arch = "arm64"`, so it never holds
+// expect-lint: 37:23 no target has the cfg `target_os = "maccos"`, so it never holds
+// expect-lint: 40:7 this build does not set the cfg `debug_assertion`, a name close to the flag `debug_assertions`
+// expect-lint: 43:12 this build does not set the cfg `featur = "tls"`, a name close to the key `feature`
+// expect-lint: 47:35 no target has the cfg `target_env = "glibc"`, so it never holds
+// expect-lint: 50:7 the cfg key `target_os` is tested without a value, which never holds
+// expect-lint: 53:7 the cfg key `feature` is tested without a value, which never holds
+// expect-lint: 56:7 the cfg flag `test` is tested with a value, which never holds
+// expect-lint: 58:11 no target has a cfg key `target_oss`, so `target_oss = "linux"` never holds
+// expect-lint: 59:46 no target has the cfg `target_abi = "device"`, so it never holds
+// expect-lint: 64:34 no target has the cfg `target_pointer_width = "128"`, so it never holds
+// expect-lint: 70:11 this build does not set the cfg `tests`, a name close to the flag `test`
+// expect-lint: 76:11 no target has a cfg key `target_vendor`, so `target_vendor = "pc"` never holds
+// expect-lint: 80:12 no target has a cfg key `target_vendor`, so `target_vendor = "param"` never holds
+// expect-lint: 81:11 no target has a cfg key `target_vendor`, so `target_vendor = "stmt"` never holds
+// expect-lint: 83:29 no target has a cfg key `target_vendor`, so `target_vendor = "field"` never holds
+// expect-lint: 85:15 no target has a cfg key `target_vendor`, so `target_vendor = "arm"` never holds
+// expect-lint: 93:34 no target has a cfg key `target_vendor`, so `target_vendor = "macro"` never holds
+// expect-lint: 103:7 no target has a cfg key `target_vendor`, so `target_vendor = "after"` never holds
+// expect-lint: 124:77 no target has a cfg key `target_vendor`, so `target_vendor = "text"` never holds
+// expect-stdout: 1 2 3 9 5 false
+
+// `unknown_cfg`: a cfg test nothing can make true: a `target_*` key or
+// value no target has, a name one slip from a flag or key. It is found in
+// every position, in dropped code too, once where it is written. Another
+// flag or key may come from `--cfg`.
+
+#[cfg(target_vendor = "apple")]
+fn vendor() {}
+
+#[cfg(any(target_os = "darwin", not(target_arch = "arm64")))]
+fn kept() -> i32 { 1 }
+
+#[cfg(all(target_os = "maccos", target_family = "unix", target_endian = "little"))]
+use std::fs;
+
+#[cfg(debug_assertion)]
+fn flag() {}
+
+#[cfg_attr(featur = "tls", inline)]
+fn key() -> i32 { 2 }
+
+// Only the test of a `cfg_attr` and the `cfg` in it.
+#[cfg_attr(test, cfg(target_env = "glibc"), allow(target_vendor))]
+struct Attr;
+
+#[cfg(target_os)]
+mod missing;
+
+#[cfg(feature)]
+static F: i32 = 1;
+
+#[cfg(test = "yes")]
+mod tests {
+    #[cfg(target_oss = "linux")]
+    fn dropped() { println(cfg!(target_abi = "device")); }
+}
+
+#[derive(Clone)]
+struct S {
+    #[cfg(target_pointer_width = "128")]
+    wide: i64;
+    n: i32;
+}
+
+enum E {
+    #[cfg(tests)]
+    A,
+    B,
+}
+
+impl S {
+    #[cfg(target_vendor = "pc")]
+    fn m(self) {}
+}
+
+fn f(#[cfg(target_vendor = "param")] x: i32, n: i32) -> i32 {
+    #[cfg(target_vendor = "stmt")]
+    println(1);
+    let s = S { n: n, #[cfg(target_vendor = "field")] wide: 2 };
+    match s.n {
+        #[cfg(target_vendor = "arm")]
+        1 => 1,
+        k => k,
+    }
+}
+
+// Where the template says it, not where it expands.
+#[impl_macro(pick)]
+@macro { (@a: expr) => { if cfg!(target_vendor = "macro") { 0 } else { @a } } }
+
+// Not these: any flag or key of one's own, the levels of the item itself.
+#[cfg(any(unix, text, future, vendor = "x", backend = "native", feature = "anything"))]
+fn own() {}
+
+#[allow(unknown_cfg)]
+#[cfg(target_vendor = "allowed")]
+fn allowed() {}
+
+#[cfg(target_vendor = "after")]
+fn after_allowed() {}
+
+#[cfg(mine)]
+#[allow(suspicious)]
+mod dropped {
+    #[cfg(target_vendor = "allowed")]
+    fn inner() {}
+}
+
+struct T {
+    #[allow(unknown_cfg)]
+    #[cfg(target_vendor = "allowed")]
+    a: i32;
+    b: i32;
+}
+
+fn main() {
+    let e = E::B;
+    let n = match e { E::B => 3 };
+    _ = Attr;
+    println(kept(), key(), f(n), pick!(4) + pick!(5), T { b: 5 }.b, f"{cfg!(target_vendor = "text")}");
+}

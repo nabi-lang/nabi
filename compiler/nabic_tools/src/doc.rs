@@ -419,6 +419,7 @@ mod tests {
                         .collect(),
                     attrs: p.attrs,
                     items: p.items,
+                    all_items: Vec::new(),
                     stmts: Vec::new(),
                     expanded: Vec::new(),
                     template_names: Vec::new(),
