@@ -89,8 +89,8 @@ pub(pkg) const X25519_GROUP: u16 = 0x001du16;
 
 pub(pkg) const HYBRID_GROUP: u16 = 0x11ecu16;
 
-// Curves named only so a TLS 1.2 server may use an ECDSA certificate on
-// them (RFC 8422 5.1); never for key exchange.
+// For peers without X25519. A TLS 1.2 server also takes the groups as
+// the curves its ECDSA certificate may be on (RFC 8422 5.1).
 pub(pkg) const SECP256R1_GROUP: u16 = 0x0017u16;
 
 pub(pkg) const SECP384R1_GROUP: u16 = 0x0018u16;

@@ -39,11 +39,26 @@ fn fe_hex(s: str) -> Fe {
 }
 
 /// Big-endian bytes; `none` if the value needs more than `n` limbs.
+/// Secret scalars come through here: no heap copy.
 const fn fe_from_be(b: Slice<u8>, n: usize) -> Fe | none {
-    let l: List<u32> = Nat::from_be(b, n) else { return none; };
     let r = fe_zero();
-    for i in 0..n { r[i] = l[i]; }
+    let over = 0u8;
+    for i in 0..b.len() {
+        let k = b.len() - 1 - i;
+        if k / 4 < n { r[k / 4] |= (b[i] as u32) << (8 * (k % 4)) as u32; } else { over |= b[i]; }
+    }
+    if over != 0u8 { return none; }
     r
+}
+
+/// `fe_to_be` in secret storage.
+fn fe_secret(a: Fe, len: usize) -> Secret {
+    let out = Secret::zeroed(len);
+    for i in 0..len {
+        let k = len - 1 - i;
+        out[i] = (a[k / 4] >> (8 * (k % 4)) as u32) as u8;
+    }
+    out
 }
 
 /// The low `len` bytes, big-endian.
@@ -428,10 +443,10 @@ impl Curve {
         r
     }
 
-    /// `k G` for a secret `k`: 4-bit windows, each table entry read with
+    /// `k P` for a secret `k`: 4-bit windows, each table entry read with
     /// a masked scan.
-    fn mul_base(self, k: Fe) -> Point {
-        let t = self.table(self.g);
+    fn mul(self, k: Fe, p: Point) -> Point {
+        let t = self.table(p);
         let r = self.identity();
         let w = 8 * self.fp.n;
         while w > 0 {
@@ -563,13 +578,13 @@ impl SigningKey {
     pub fn from_bytes<B: AsBytes>(curve: EcCurve, bytes: B) throws (ValueError) -> SigningKey {
         let c = curve_of(curve);
         let d = try c.scalar(bytes);
-        let (x, y) = c.affine(c.mul_base(d)) ?? (fe_zero(), fe_zero());
+        let (x, y) = c.affine(c.mul(d, c.g)) ?? (fe_zero(), fe_zero());
         let p: [u8; 97] = [0u8; 97];
         p[0] = 0x04u8;
         let at = 1usize;
         for v in fe_to_be(x, c.size) { p[at] = v; at += 1; }
         for v in fe_to_be(y, c.size) { p[at] = v; at += 1; }
-        SigningKey { d: Secret::new(fe_to_be(d, c.size)), public: VerifyingKey { curve, p } }
+        SigningKey { d: fe_secret(d, c.size), public: VerifyingKey { curve, p } }
     }
 
     /// The key's curve.
@@ -581,6 +596,19 @@ impl SigningKey {
     /// Overwrite the scalar with zeros now (every copy shares it);
     /// `sign` is meaningless afterwards.
     pub fn wipe(self) { self.d.wipe(); }
+
+    /// `ecdh`: the x coordinate of `d Q`, for `peer` on the same curve.
+    /// Its point was checked when it was read and the group has prime
+    /// order, so the product is never the identity.
+    pub(pkg) fn agree(self, peer: VerifyingKey) -> Secret {
+        let c = curve_of(self.public.curve);
+        let size = c.size;
+        let q: (Fe, Fe) = sec1_point(c, peer.p[0:1 + 2 * size]) else { panic("ECDH peer off the curve") };
+        let (x, y) = q;
+        let d = fe_from_be(self.d[0:size], c.fp.n) ?? fe_zero();
+        let (sx, _) = c.affine(c.mul(d, Point { x, y, z: c.fp.one })) ?? (fe_zero(), fe_zero());
+        fe_secret(sx, size)
+    }
 
     /// A DER signature of `msg`, hashed with `hash`; the nonce is
     /// derived per RFC 6979 (HMAC-DRBG with `hash`).
@@ -620,7 +648,7 @@ impl SigningKey {
             // reveals only that a candidate was out of range.
             let k = fe_from_be(t[0:size], n) ?? fe_zero();
             if !fe_is_zero(k) && fe_lt(k, q.m, n) {
-                let pt: (Fe, Fe) | none = c.affine(c.mul_base(k));
+                let pt: (Fe, Fe) | none = c.affine(c.mul(k, c.g));
                 match pt {
                     xy: (Fe, Fe) => {
                         let (x, _) = xy;

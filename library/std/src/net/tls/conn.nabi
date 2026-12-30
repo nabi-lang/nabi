@@ -4,15 +4,16 @@
 // not block (`nb`, the `*_async` methods) can stop when input runs out
 // and resume when more arrived.
 //
-// TLS 1.3: the three cipher suites, X25519 and the X25519MLKEM768
-// hybrid, HelloRetryRequest (both sides), ALPN, SNI, KeyUpdate,
+// TLS 1.3: the three cipher suites, X25519, the X25519MLKEM768 hybrid,
+// P-256 and P-384 key exchange, HelloRetryRequest (both sides), ALPN, SNI, KeyUpdate,
 // close_notify, certificate authentication of the server and optionally
 // the client with the signature schemes `x509` verifies (signing with
 // Ed25519, ECDSA P-256 / P-384 or RSA-PSS), stapled OCSP, resumption
 // from tickets with psk_dhe_ke and 0-RTT data. Not supported: psk_ke,
 // external PSKs, post-handshake client authentication.
 //
-// TLS 1.2, when configured: ECDHE over X25519 with the AEAD suites, the
+// TLS 1.2, when configured: ECDHE over the same curves (not the hybrid)
+// with the AEAD suites, the
 // extended master secret (RFC 7627) and secure renegotiation's empty
 // renegotiation_info (RFC 5746) required, renegotiation refused with a
 // no_renegotiation warning, ALPN, SNI, stapled OCSP (CertificateStatus),
@@ -29,13 +30,13 @@ use core::crypto::aead::Aead;
 use core::crypto::hkdf;
 use core::crypto::hmac::Hmac;
 use core::crypto::sha2::Digest;
-use core::crypto::{Secret, constant_time_eq, x25519};
+use core::crypto::{Secret, constant_time_eq};
 use core::io::IoError;
 use core::time::Instant;
 use std::net::tls::anchors as anchors_of;
 use std::net::tls::conn::keys::{Dir, aad12, derive_secret, dir_of, dirs12, expand_label, nonce, nonce_with, plain_dir, prf, seq_bytes, zeros};
-use std::net::tls::conn::messages::{C12_CERT, C12_DONE, C12_FIN, C12_SHD, C12_SKE, C12_STATUS, C_CERT, C_CERT2, C_CV, C_EE, C_FIN, C_HELLO, C_HELLO2, ClientHelloInfo, DONE, Hello, Hs, S12_CERT, S12_CKE, S12_CV, S12_FIN, S_CCERT, S_CCV, S_EARLY, S_FIN, S_HELLO, S_HELLO2, Shares, bind, cert_candidates, cert_entries, cert_list12, cert_request12, cert_verify, cert_verify12, certificate_status, check_cert_verify, check_cert_verify12, choose_group, client_hello, client_key_exchange, new_hs, parse_cert_request12, parse_certificate12, parse_certificate_msg, parse_certificate_status, parse_client_hello, parse_client_key_exchange, parse_server_hello, parse_server_key_exchange, pick_offered, pick_scheme, pick_scheme12, pick_suite, server_hello, server_hello12, server_key_exchange, server_share, suite_code, suite_fits, u16_list, verify_input};
-use std::net::tls::conn::wire::{AGE_TOLERANCE_MS, ALERT, ALERT_BAD_RECORD_MAC, ALERT_CERTIFICATE_REQUIRED, ALERT_CLOSE_NOTIFY, ALERT_DECODE_ERROR, ALERT_DECRYPT_ERROR, ALERT_HANDSHAKE_FAILURE, ALERT_ILLEGAL_PARAMETER, ALERT_INTERNAL_ERROR, ALERT_MISSING_EXTENSION, ALERT_NO_APPLICATION_PROTOCOL, ALERT_NO_RENEGOTIATION, ALERT_PROTOCOL_VERSION, ALERT_RECORD_OVERFLOW, ALERT_UNEXPECTED_MESSAGE, APPLICATION_DATA, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_STATUS, CERTIFICATE_VERIFY, CHANGE_CIPHER_SPEC, CLIENT_HELLO, CLIENT_KEY_EXCHANGE, DOWNGRADE_11, DOWNGRADE_12, ENCRYPTED_EXTENSIONS, END_OF_EARLY_DATA, EXT_ALPN, EXT_EARLY_DATA, EXT_SERVER_NAME, EXT_SIGNATURE_ALGORITHMS, EXT_STATUS_REQUEST, EXT_SUPPORTED_GROUPS, FINISHED, HANDSHAKE, HELLO_REQUEST, HRR_RANDOM, HYBRID_GROUP, KEY_UPDATE, MAX_PLAINTEXT, MESSAGE_HASH, NEW_SESSION_TICKET, Rd, SERVER_HELLO, SERVER_HELLO_DONE, SERVER_KEY_EXCHANGE, UPDATE_AFTER, X25519_GROUP, decode_err, ext, extensions, find_ext, message, only_exts, proto, put, put_list, put_u16, put_u24, put_u32, sig_schemes, vec16, vec8};
+use std::net::tls::conn::messages::{C12_CERT, C12_DONE, C12_FIN, C12_SHD, C12_SKE, C12_STATUS, C_CERT, C_CERT2, C_CV, C_EE, C_FIN, C_HELLO, C_HELLO2, ClientHelloInfo, DONE, Hello, Hs, Kx, S12_CERT, S12_CKE, S12_CV, S12_FIN, S_CCERT, S_CCV, S_EARLY, S_FIN, S_HELLO, S_HELLO2, Shares, bind, cert_candidates, cert_entries, cert_list12, cert_request12, cert_verify, cert_verify12, certificate_status, check_cert_verify, check_cert_verify12, choose_group, classic_group, client_hello, client_key_exchange, new_hs, parse_cert_request12, parse_certificate12, parse_certificate_msg, parse_certificate_status, parse_client_hello, parse_client_key_exchange, parse_server_hello, parse_server_key_exchange, pick_offered, pick_scheme, pick_scheme12, pick_suite, server_hello, server_hello12, server_key_exchange, server_share, suite_code, suite_fits, u16_list, verify_input};
+use std::net::tls::conn::wire::{AGE_TOLERANCE_MS, ALERT, ALERT_BAD_RECORD_MAC, ALERT_CERTIFICATE_REQUIRED, ALERT_CLOSE_NOTIFY, ALERT_DECODE_ERROR, ALERT_DECRYPT_ERROR, ALERT_HANDSHAKE_FAILURE, ALERT_ILLEGAL_PARAMETER, ALERT_INTERNAL_ERROR, ALERT_MISSING_EXTENSION, ALERT_NO_APPLICATION_PROTOCOL, ALERT_NO_RENEGOTIATION, ALERT_PROTOCOL_VERSION, ALERT_RECORD_OVERFLOW, ALERT_UNEXPECTED_MESSAGE, APPLICATION_DATA, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_STATUS, CERTIFICATE_VERIFY, CHANGE_CIPHER_SPEC, CLIENT_HELLO, CLIENT_KEY_EXCHANGE, DOWNGRADE_11, DOWNGRADE_12, ENCRYPTED_EXTENSIONS, END_OF_EARLY_DATA, EXT_ALPN, EXT_EARLY_DATA, EXT_SERVER_NAME, EXT_SIGNATURE_ALGORITHMS, EXT_STATUS_REQUEST, EXT_SUPPORTED_GROUPS, FINISHED, HANDSHAKE, HELLO_REQUEST, HRR_RANDOM, HYBRID_GROUP, KEY_UPDATE, MAX_PLAINTEXT, MESSAGE_HASH, NEW_SESSION_TICKET, Rd, SECP256R1_GROUP, SECP384R1_GROUP, SERVER_HELLO, SERVER_HELLO_DONE, SERVER_KEY_EXCHANGE, UPDATE_AFTER, X25519_GROUP, decode_err, ext, extensions, find_ext, message, only_exts, proto, put, put_list, put_u16, put_u24, put_u32, sig_schemes, vec16, vec8};
 use std::net::tls::ocsp;
 use std::net::tls::stream::Stream;
 use std::net::tls::x509;
@@ -581,10 +582,14 @@ impl Conn {
         x.early_data = cfg.early_data;
         x.random32 = random::bytes(32);
         x.session_id = random::bytes(32);
-        x.groups = if cfg.enable_post_quantum { [HYBRID_GROUP, X25519_GROUP] } else { [X25519_GROUP] };
-        // Key shares: the first group's (and X25519's, so a server
-        // without the hybrid needs no HelloRetryRequest).
-        x.shares = Shares::new(x.groups);
+        // Key shares: the hybrid's, and X25519's so a server without the
+        // hybrid needs no HelloRetryRequest. The NIST curves go without:
+        // a server that has nothing else asks for one.
+        let first = if cfg.enable_post_quantum { [HYBRID_GROUP, X25519_GROUP] } else { [X25519_GROUP] };
+        x.shares = Shares::new(first);
+        x.groups = first.clone();
+        x.groups.push(SECP256R1_GROUP);
+        x.groups.push(SECP384R1_GROUP);
         self.host = host;
         self.cache = cfg.session_cache;
         if let c: SessionCache = cfg.session_cache {
@@ -1149,7 +1154,9 @@ impl Conn {
             if x.ocsp.len() == 0 && x.infos[0].must_staple {
                 throw TlsError { kind: TlsErrorKind::Certificate, msg: "certificate requires a stapled OCSP response", alert: ocsp::ALERT_BAD_CERTIFICATE_STATUS };
             }
-            x.peer_kx = try parse_server_key_exchange(body, x.infos[0].key, x.c_random, x.s_random);
+            let (group, point) = try parse_server_key_exchange(body, x.infos[0].key, x.c_random, x.s_random);
+            x.group = group;
+            x.peer_kx = point;
             x.state = C12_DONE;
         } else if x.state == C12_DONE && t == CERTIFICATE_REQUEST {
             x.peer_schemes = try parse_cert_request12(body);
@@ -1202,8 +1209,13 @@ impl Conn {
             put_list(x.msgs, cm);
             put_list(flight, cm);
         }
-        let shared = try shares.finish(X25519_GROUP, x.peer_kx);
-        let cke = client_key_exchange(shares.x25519_public());
+        if !shares.has(x.group) {
+            shares.wipe();
+            shares = Shares::new([x.group]);
+            x.shares = shares;
+        }
+        let shared = try shares.finish(x.group, x.peer_kx);
+        let cke = client_key_exchange(shares.kx.share());
         put_list(x.msgs, cke);
         put_list(flight, cke);
         x.ms = prf(h, shared, "extended master secret", h.digest(x.msgs), 48);
@@ -1233,7 +1245,8 @@ impl Conn {
         if !hello.ems { throw proto("client lacks the extended master secret", ALERT_HANDSHAKE_FAILURE); }
         if !hello.reneg { throw proto("client lacks secure renegotiation", ALERT_HANDSHAKE_FAILURE); }
         if !hello.has_sig_algs { throw proto("ClientHello without signature_algorithms", ALERT_MISSING_EXTENSION); }
-        if !hello.groups.contains(X25519_GROUP) { throw proto("no common key exchange group", ALERT_HANDSHAKE_FAILURE); }
+        x.group = classic_group(hello);
+        if x.group == 0u16 { throw proto("no common key exchange group", ALERT_HANDSHAKE_FAILURE); }
         self.v12 = true;
         self.sni = hello.sni;
         // The chain for the client's name, then the first suite (ours
@@ -1270,11 +1283,9 @@ impl Conn {
         put_list(flight, server_hello12(random32, suite, hello, alpn, staple));
         put_list(flight, message(CERTIFICATE, cert_list12(ck.cert_chain)));
         if staple { put_list(flight, certificate_status(ck.ocsp_response)); }
-        let xs = random::secret(32);
-        let kx = try x25519::PrivateKey::from_bytes(xs) catch _ { panic("X25519 key length") };
-        xs.wipe();
+        let kx = Kx::new(x.group);
         x.kx = kx;
-        put_list(flight, server_key_exchange(ck.private_key, scheme, x.c_random, x.s_random, kx.public_key().to_bytes()[0:32].to_list()));
+        put_list(flight, server_key_exchange(ck.private_key, scheme, x.c_random, x.s_random, kx));
         let ask = x.roots.len() > 0;
         if ask { put_list(flight, cert_request12()); }
         put_list(flight, message(SERVER_HELLO_DONE, []));
@@ -1307,9 +1318,8 @@ impl Conn {
         } else if x.state == S12_CKE {
             if t != CLIENT_KEY_EXCHANGE { throw proto(f"expected ClientKeyExchange, got handshake message {t}", ALERT_UNEXPECTED_MESSAGE); }
             let point = try parse_client_key_exchange(body);
-            let kx: x25519::PrivateKey = x.kx else { throw proto("no key exchange", ALERT_INTERNAL_ERROR); };
-            let peer = try x25519::PublicKey::from_bytes(point) catch _ { throw proto("bad X25519 share", ALERT_ILLEGAL_PARAMETER); };
-            let shared: Secret = kx.diffie_hellman(peer) else { throw proto("bad X25519 share", ALERT_ILLEGAL_PARAMETER); };
+            let kx: Kx = x.kx else { throw proto("no key exchange", ALERT_INTERNAL_ERROR); };
+            let shared = try kx.finish(point[0:point.len()]);
             kx.wipe();
             x.kx = none;
             put_list(x.msgs, all);

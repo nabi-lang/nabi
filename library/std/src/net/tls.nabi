@@ -10,7 +10,8 @@
 //! default the OS trust store: the macOS keychain anchors, the Windows
 //! ROOT store, the Linux CA bundle files, iOS's own judgement; none on
 //! wasm). Key exchange is
-//! X25519, or the X25519MLKEM768 hybrid when `enable_post_quantum` is on.
+//! X25519, or the X25519MLKEM768 hybrid when `enable_post_quantum` is on;
+//! P-256 or P-384 with a peer that has neither.
 //! Either side signs with Ed25519, ECDSA P-256 / P-384 or RSA-PSS; the
 //! server may ask for a client certificate. Sessions resume from
 //! single-use tickets (psk_dhe_ke), optionally with 0-RTT data. A server
@@ -20,7 +21,7 @@
 //! once.
 //!
 //! TLS 1.2 (RFC 5246) is off until `min_version` allows it: ECDHE over
-//! X25519 with AES-GCM or ChaCha20-Poly1305 only (no CBC, no RSA key
+//! X25519, P-256 or P-384 with AES-GCM or ChaCha20-Poly1305 only (no CBC, no RSA key
 //! exchange, no compression), the extended master secret (RFC 7627) and
 //! the renegotiation_info extension (RFC 5746) required of the peer,
 //! renegotiation refused, no session resumption. A side that allows both

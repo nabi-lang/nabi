@@ -337,6 +337,8 @@ pub(crate) fn vs_s_client(
             "echo:ping",
             "Reused,",
             "Negotiated TLS1.3 group: X25519MLKEM768",
+            "ECDH, prime256v1, 256 bits",
+            "ECDH, secp384r1, 384 bits",
             "TLSv1.2, Cipher is ECDHE-ECDSA-AES128-GCM-SHA256",
             "TLSv1.2, Cipher is ECDHE-ECDSA-AES256-GCM-SHA384",
             "TLSv1.2, Cipher is ECDHE-ECDSA-CHACHA20-POLY1305",
@@ -393,7 +395,11 @@ fn tls_interop_openssl() {
 
     let ok = "conn 0: resumed false early false reply gnip\n";
     let group = if hybrid { "X25519MLKEM768" } else { "X25519" };
-    let cells: [(&str, String, &str); 6] = [
+    let cells: [(&str, String, &str); 8] = [
+        // What PostgreSQL 17 and older have: the server asks for its
+        // curve with a HelloRetryRequest.
+        ("p256 only", "-groups P-256".into(), "pq=0"),
+        ("p384 only", "-groups P-384".into(), ""),
         (
             "aes128 x25519",
             "-ciphersuites TLS_AES_128_GCM_SHA256 -groups X25519".into(),
@@ -466,6 +472,15 @@ fn tls_interop_openssl() {
             report, "srv 0: resumed false early  peer certs 0\n",
             "{suite}"
         );
+    }
+    for (groups, used) in [
+        ("P-256", " | ECDH, prime256v1, 256 bits"),
+        ("P-384", " | ECDH, secp384r1, 384 bits"),
+        // The client's first choice, but the server's order counts.
+        ("P-256:X25519", ""),
+    ] {
+        let (seen, _) = vs_s_client(&o, &probe, &dir, "", &format!("-groups {groups}"), 1, false);
+        assert_eq!(seen, [format!("{echo}{used}")], "{groups}");
     }
     if hybrid {
         // s_client's first share is X25519's; the server asks for the hybrid.
@@ -556,6 +571,41 @@ fn tls12_interop(o: &Path, probe: &Path, dir: &Path) {
         assert_eq!(
             report, "srv 0: resumed false early  peer certs 0\n",
             "1.2 server {suite}"
+        );
+    }
+
+    for (group, used) in [
+        ("P-256", "ECDH, prime256v1, 256 bits"),
+        ("P-384", "ECDH, secp384r1, 384 bits"),
+    ] {
+        let got = vs_s_server(
+            o,
+            probe,
+            dir,
+            &format!("-tls1_2 -groups {group}"),
+            "v=12",
+            false,
+        );
+        assert_eq!(
+            got, "conn 0: resumed false early false reply gnip Tls12 EcdheEcdsaAes128GcmSha256\n",
+            "1.2 client {group}"
+        );
+        // RSA: the curve of an EC certificate must be among the groups too.
+        let (seen, _) = vs_s_client(
+            o,
+            probe,
+            dir,
+            "v=12 suite=r128 extra=rsa",
+            &format!("-tls1_2 -groups {group}"),
+            1,
+            false,
+        );
+        assert_eq!(
+            seen,
+            [format!(
+                "exit 0 echo:ping | {used} | TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256"
+            )],
+            "1.2 server {group}"
         );
     }
 

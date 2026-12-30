@@ -19,6 +19,7 @@
 // HRR for a group already sent: Protocol alert 47: HelloRetryRequest for an unusable group
 // 16 MiB post-handshake message: read: tls: handshake message too long
 // failed handshake: record 21 alert 50, then closed: true
+// P-256 share: on the curve ServerHello, off it alert 47, short alert 47
 // mutated server flights: 24, forged CertificateVerify / Finished accepted: 0, under 10 s each: true
 // mutated client flights: 24, forged CertificateVerify / Finished accepted: 0, under 10 s each: true
 // mutated ClientHellos: 48, under 10 s each: true
@@ -29,7 +30,7 @@
 // A hang shows as an exchange that waited out its 10 s read timeout; a
 // tighter bound fails under emulation on a loaded host.
 use core::convert::AsBytes;
-use std::net::{tcp_listen, tcp_connect, TcpStream, Shutdown};
+use std::net::{tcp_listen, tcp_connect, TcpListener, TcpStream, Shutdown};
 use std::net::tls::{Client, Server, ClientConfig, ServerConfig, Certificate, PrivateKey, CipherSuite};
 use std::thread;
 use core::time::{Duration, Instant};
@@ -37,7 +38,7 @@ use core::crypto::HashAlgorithm;
 use core::crypto::hmac::Hmac;
 use core::crypto::hkdf;
 use core::crypto::aead::{Aead, AeadAlgorithm};
-use core::crypto::{x25519, ed25519};
+use core::crypto::{EcCurve, ecdh, x25519, ed25519};
 use core::crypto::Secret;
 
 const CA: str = "-----BEGIN CERTIFICATE-----
@@ -859,9 +860,42 @@ fn closes_after_alert() {
     println(f"failed handshake: record {got[0]} alert {got[got.len() - 1]}, then closed: {closed}");
 }
 
+/// What `Server` answers to a TLS 1.3 ClientHello whose only group is
+/// P-256, with key share `share`.
+fn answer_to_share(l: TcpListener, port: u16, share: List<u8>) -> str {
+    let t = thread::spawn(|| {
+        let (s, _) = try! l.accept();
+        s.set_read_timeout(Duration::secs(10));
+        if let v: Server = try? Server::new(s, server_cfg()) { try v.close() catch _ {}; }
+    });
+    let s = try! tcp_connect(f"127.0.0.1:{port}");
+    s.set_read_timeout(Duration::secs(10));
+    let r = Rng { s: 5u64 };
+    let exts = cat(cat(ext(43, [2u8, 3u8, 4u8]), ext(10, [0u8, 2u8, 0u8, 0x17u8])), cat(ext(13, [0u8, 4u8, 8u8, 7u8, 4u8, 3u8]), ext(51, v16(cat([0u8, 0x17u8], v16(share))))));
+    let ch = msg(1u8, cat(cat(cat([3u8, 3u8], rand_bytes(ref r, 32)), v8([])), cat(cat(v16([0x13u8, 1u8]), [1u8, 0u8]), v16(exts))));
+    try! s.write_all(cat(cat([22u8, 3u8, 1u8], u16b(ch.len())), ch));
+    let got = read_some(s);
+    try! s.close();
+    try! t.join();
+    if got.len() > 5 && got[0] == 22u8 && got[5] == 2u8 { return "ServerHello"; }
+    if got.len() >= 7 && got[0] == 21u8 { return f"alert {got[6]}"; }
+    f"{got.len()} bytes"
+}
+
+fn nist_shares() {
+    let l = try! tcp_listen("127.0.0.1:0");
+    let port = (try! l.local_addr()).port();
+    let good = (try! ecdh::PrivateKey::from_bytes(EcCurve::P256, [7u8])).public_key().to_sec1();
+    let off = good.clone();
+    off[64] ^= 1u8;
+    println(f"P-256 share: on the curve {answer_to_share(l, port, good)}, off it {answer_to_share(l, port, off)}, short {answer_to_share(l, port, good[0:33].to_list())}");
+    try! l.close();
+}
+
 fn main() {
     targeted();
     closes_after_alert();
+    nist_shares();
     fuzz_evil_server(24);
     fuzz_evil_client(24);
     let (hello, flight) = capture();

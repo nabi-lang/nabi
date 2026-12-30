@@ -6,11 +6,14 @@
 // sends: 0 left
 // selects: the heap does not grow with the rounds: true
 // a sleep polled often: the heap does not grow with the polls: true
+// polled 1000 times: a receive parks 1, a lock 1, a permit 1, then 0 left
 
 // A task that lives on (a server's connection) makes channels and sets
 // time limits for each request: what a wait registered goes when the
 // wait ends, not when the task does.
 use bare::gc;
+use core::future::AsyncFuture;
+use core::sync::Semaphore;
 use core::time::Duration;
 
 fn left(before: usize) -> usize {
@@ -62,6 +65,35 @@ async fn main() {
     small = live();
     await polls(20000, long);
     println(f"a sleep polled often: the heap does not grow with the polls: {live() < small + 500_000}");
+
+    // One entry for a wait polled again and again: with more, one stays
+    // when a value comes between two looks of the same poll.
+    before = task::registrations();
+    let (tx, rx) = channel::<i64>();
+    let m = Mutex::new(0);
+    let sem = Semaphore::new(0);
+    let n = await parked(next(rx), before);
+    let k = 0;
+    using g = m.lock() { k = await parked(locked(m), before); }
+    let p = await parked(permit(sem), before);
+    try! tx.send(1);
+    sem.add_permits(1);
+    println(f"polled 1000 times: a receive parks {n}, a lock {k}, a permit {p}, then {left(before)} left");
+}
+
+async fn locked(m: Mutex<i32>) -> i64 { using _g = await m.lock_async() { -1 } }
+
+async fn permit(s: Semaphore) -> i64 { using _p = await s.acquire_async() { -1 } }
+
+async fn held(before: usize) -> i64 {
+    _ = await yields(1000);
+    left(before) as i64
+}
+
+/// How often `wait`, which never ends, is parked after 1000 polls.
+async fn parked(wait: AsyncFuture<i64>, before: usize) -> i64 {
+    let (_, n) = await task::select([wait, held(before)]);
+    n
 }
 
 async fn selects(rounds: i64, long: Duration) {

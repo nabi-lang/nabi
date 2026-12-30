@@ -8,7 +8,7 @@ use core::crypto::hkdf;
 use core::crypto::hmac::Hmac;
 use core::crypto::mlkem::EncapsulationKey768;
 use core::crypto::sha2::Digest;
-use core::crypto::{mlkem, x25519};
+use core::crypto::{EcCurve, ecdh, mlkem, x25519};
 use std::net::tls::conn::keys::{Dir, derive_secret, expand_label, joined, plain_dir, suite_hash, zeros};
 use std::net::tls::conn::wire::{ALERT_BAD_CERTIFICATE, ALERT_DECRYPT_ERROR, ALERT_HANDSHAKE_FAILURE, ALERT_ILLEGAL_PARAMETER, ALERT_MISSING_EXTENSION, ALERT_PROTOCOL_VERSION, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_STATUS, CERTIFICATE_VERIFY, CLIENT_HELLO, CLIENT_KEY_EXCHANGE, ECDSA_P256_SHA256, ECDSA_P384_SHA384, ED25519_SCHEME, EXT_ALPN, EXT_COOKIE, EXT_EARLY_DATA, EXT_EC_POINT_FORMATS, EXT_EXTENDED_MASTER_SECRET, EXT_KEY_SHARE, EXT_PRE_SHARED_KEY, EXT_PSK_MODES, EXT_RENEGOTIATION_INFO, EXT_SERVER_NAME, EXT_SIGNATURE_ALGORITHMS, EXT_STATUS_REQUEST, EXT_SUPPORTED_GROUPS, EXT_SUPPORTED_VERSIONS, HRR_RANDOM, HYBRID_GROUP, RENEGOTIATION_SCSV, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RSA_PSS_PSS_SHA256, RSA_PSS_PSS_SHA384, RSA_PSS_PSS_SHA512, RSA_PSS_SHA256, RSA_PSS_SHA384, RSA_PSS_SHA512, Rd, SECP256R1_GROUP, SECP384R1_GROUP, SERVER_HELLO, SERVER_KEY_EXCHANGE, TLS12, TLS13, X25519_GROUP, decode_err, ext, extensions, find_ext, message, only_exts, proto, put, put_list, put_u16, put_u24, put_u32, sig_schemes, vec16, vec8};
 use std::net::tls::x509;
@@ -123,7 +123,7 @@ pub(pkg) struct Hs {
     pub(pkg) c_random: List<u8>;
     pub(pkg) s_random: List<u8>;
     pub(pkg) ms: Secret;
-    pub(pkg) kx: x25519::PrivateKey | none;
+    pub(pkg) kx: Kx | none;
     pub(pkg) peer_kx: List<u8>;
     pub(pkg) status_ack: bool;
     pub(pkg) path: List<CertInfo>;
@@ -190,7 +190,7 @@ impl Hs {
     pub(pkg) fn wipe(self) {
         for k in [self.hs_secret, self.c_hs, self.s_hs, self.c_ap, self.c_early, self.master, self.ms] { k.wipe(); }
         if let s: Shares = self.shares { s.wipe(); }
-        if let k: x25519::PrivateKey = self.kx { k.wipe(); }
+        if let k: Kx = self.kx { k.wipe(); }
         self.early_dir.wipe();
     }
 
@@ -238,43 +238,97 @@ pub(pkg) const fn pick_suite(suites: List<CipherSuite>, offered: List<u16>) thro
     throw proto("no common cipher suite", ALERT_HANDSHAKE_FAILURE);
 }
 
+/// Our half of a Diffie-Hellman exchange in one named group: X25519 (the
+/// hybrid's too) or a NIST curve.
+pub(pkg) struct Kx {
+    pub(pkg) group: u16;
+    key: x25519::PrivateKey | ecdh::PrivateKey;
+}
+
+/// The curve of a NIST group.
+const fn nist_curve(group: u16) -> EcCurve | none {
+    if group == SECP256R1_GROUP { return EcCurve::P256; }
+    if group == SECP384R1_GROUP { return EcCurve::P384; }
+    none
+}
+
+impl Kx {
+    /// A fresh key for `group`.
+    pub(pkg) fn new(group: u16) -> Kx {
+        let c: EcCurve = nist_curve(group) else {
+            let xs = random::secret(32);
+            let key = try x25519::PrivateKey::from_bytes(xs) catch _ { panic("X25519 key length") };
+            xs.wipe();
+            return Kx { group, key };
+        };
+        loop {
+            // Out of range (at most 2^-32): draw again.
+            let ds = random::secret(if c == EcCurve::P256 { 32 } else { 48 });
+            let key: ecdh::PrivateKey | none = try ecdh::PrivateKey::from_bytes(c, ds) catch _ { none };
+            ds.wipe();
+            if let k: ecdh::PrivateKey = key { return Kx { group, key: k }; }
+        }
+    }
+
+    /// Our share: 32 bytes, or an uncompressed point.
+    pub(pkg) fn share(self) -> List<u8> {
+        match self.key {
+            k: x25519::PrivateKey => k.public_key().to_bytes()[0:32].to_list(),
+            k: ecdh::PrivateKey => k.public_key().to_sec1(),
+        }
+    }
+
+    /// The shared secret with the peer's `share`.
+    pub(pkg) fn finish(self, share: Slice<u8>) throws (TlsError) -> Secret {
+        let bad = proto("bad key share", ALERT_ILLEGAL_PARAMETER);
+        match self.key {
+            k: x25519::PrivateKey => {
+                let peer = try x25519::PublicKey::from_bytes(share) catch _ { throw bad; };
+                let s: Secret = k.diffie_hellman(peer) else { throw bad; };
+                s
+            },
+            k: ecdh::PrivateKey => {
+                let peer = try ecdh::PublicKey::from_sec1(k.curve(), share) catch _ { throw bad; };
+                try k.diffie_hellman(peer) catch _ { throw bad; }
+            },
+        }
+    }
+
+    pub(pkg) fn wipe(self) {
+        match self.key {
+            k: x25519::PrivateKey => k.wipe(),
+            k: ecdh::PrivateKey => k.wipe(),
+        }
+    }
+}
+
 /// The client's key-exchange secrets for the groups it offers shares of.
 pub(pkg) struct Shares {
-    x: x25519::PrivateKey;
+    pub(pkg) kx: Kx;
     mlkem_dk: mlkem::DecapsulationKey768 | none;
     mlkem_ek: List<u8>;
     groups: List<u16>;
 }
 
 impl Shares {
-    /// Shares for `groups` (the hybrid's X25519 half reuses the X25519
-    /// secret).
+    /// Shares for `groups`: one NIST curve alone, or X25519 and the
+    /// hybrid (whose X25519 half reuses the X25519 secret).
     pub(pkg) fn new(groups: List<u16>) -> Shares {
-        let xs = random::secret(32);
-        let x = try x25519::PrivateKey::from_bytes(xs) catch _ { panic("X25519 key length") };
-        xs.wipe();
-        let s = Shares { x, mlkem_dk: none, mlkem_ek: [], groups: [] };
-        for g in groups {
-            if g == HYBRID_GROUP {
-                let seed = random::secret(64);
-                let dk = try mlkem::DecapsulationKey768::from_seed(seed[0:32], seed[32:64]) catch _ { panic("ML-KEM seed length") };
-                seed.wipe();
-                s.mlkem_dk = dk;
-                s.mlkem_ek = dk.encapsulation_key().to_bytes();
-                s.groups.push(HYBRID_GROUP);
-            }
+        let s = Shares { kx: Kx::new(groups[groups.len() - 1]), mlkem_dk: none, mlkem_ek: [], groups };
+        if groups.contains(HYBRID_GROUP) {
+            let seed = random::secret(64);
+            let dk = try mlkem::DecapsulationKey768::from_seed(seed[0:32], seed[32:64]) catch _ { panic("ML-KEM seed length") };
+            seed.wipe();
+            s.mlkem_dk = dk;
+            s.mlkem_ek = dk.encapsulation_key().to_bytes();
         }
-        if groups.contains(X25519_GROUP) { s.groups.push(X25519_GROUP); }
         s
     }
 
     pub(pkg) const fn has(self, g: u16) -> bool { self.groups.contains(g) }
 
-    /// The X25519 public key (TLS 1.2's ClientKeyExchange).
-    pub(pkg) fn x25519_public(self) -> List<u8> { self.x.public_key().to_bytes()[0:32].to_list() }
-
     pub(pkg) fn wipe(self) {
-        self.x.wipe();
+        self.kx.wipe();
         if let k: mlkem::DecapsulationKey768 = self.mlkem_dk { k.wipe(); }
     }
 
@@ -284,7 +338,7 @@ impl Shares {
         for g in self.groups {
             let k: List<u8> = [];
             if g == HYBRID_GROUP { put_list(k, self.mlkem_ek); }
-            put(k, self.x.public_key().to_bytes()[0:32]);
+            put_list(k, self.kx.share());
             put_u16(all, g as usize);
             vec16(all, k);
         }
@@ -296,28 +350,17 @@ impl Shares {
     /// The shared secret from the server's share for `group`.
     pub(pkg) fn finish(self, group: u16, share: List<u8>) throws (TlsError) -> Secret {
         if !self.has(group) { throw proto("server chose a key share not offered", ALERT_ILLEGAL_PARAMETER); }
+        if group != HYBRID_GROUP { return try self.kx.finish(share[0:share.len()]); }
         let bad = proto("bad key share", ALERT_ILLEGAL_PARAMETER);
-        if group == HYBRID_GROUP {
-            let ct = EncapsulationKey768::CIPHERTEXT_LEN;
-            if share.len() != ct + 32 { throw bad; }
-            let dk: mlkem::DecapsulationKey768 = self.mlkem_dk else { throw bad; };
-            let ss = try dk.decapsulate(share[0:ct]) catch _ { throw bad; };
-            let peer = try x25519::PublicKey::from_bytes(share[ct:share.len()]) catch _ { throw bad; };
-            match self.x.diffie_hellman(peer) {
-                v: Secret => {
-                    let j = joined(ss, v);
-                    ss.wipe();
-                    v.wipe();
-                    return j;
-                },
-                none => throw bad,
-            }
-        }
-        let peer = try x25519::PublicKey::from_bytes(share) catch _ { throw bad; };
-        match self.x.diffie_hellman(peer) {
-            v: Secret => v,
-            none => throw bad,
-        }
+        let ct = EncapsulationKey768::CIPHERTEXT_LEN;
+        if share.len() != ct + 32 { throw bad; }
+        let dk: mlkem::DecapsulationKey768 = self.mlkem_dk else { throw bad; };
+        let ss = try dk.decapsulate(share[0:ct]) catch _ { throw bad; };
+        let v = try self.kx.finish(share[ct:share.len()]);
+        let j = joined(ss, v);
+        ss.wipe();
+        v.wipe();
+        j
     }
 }
 
@@ -355,12 +398,6 @@ pub(pkg) fn client_hello(x: Hs, cookie: List<u8> | none) -> List<u8> {
     ext(exts, EXT_STATUS_REQUEST, [1u8, 0u8, 0u8, 0u8, 0u8]);
     let g: List<u8> = [];
     for v in x.groups { put_u16(g, v as usize); }
-    if x.allow12 {
-        // Last, without shares: a TLS 1.2 server takes the groups as the
-        // curves its ECDSA certificate may be on too.
-        put_u16(g, SECP256R1_GROUP as usize);
-        put_u16(g, SECP384R1_GROUP as usize);
-    }
     let gl: List<u8> = [];
     vec16(gl, g);
     ext(exts, EXT_SUPPORTED_GROUPS, gl);
@@ -837,46 +874,38 @@ pub(pkg) const fn parse_client_hello(body: List<u8>) throws (TlsError) -> Client
     info
 }
 
-/// The group to use: the hybrid if the client supports it, else X25519;
-/// 0 if neither.
+/// The group to use, our order: the hybrid, X25519, then the NIST
+/// curves for clients that have nothing else; 0 if none fits.
 pub(pkg) const fn choose_group(c: ClientHelloInfo) -> u16 {
     if c.groups.contains(HYBRID_GROUP) { return HYBRID_GROUP; }
-    if c.groups.contains(X25519_GROUP) { return X25519_GROUP; }
+    classic_group(c)
+}
+
+/// `choose_group` without the hybrid (TLS 1.2).
+pub(pkg) const fn classic_group(c: ClientHelloInfo) -> u16 {
+    for g in [X25519_GROUP, SECP256R1_GROUP, SECP384R1_GROUP] {
+        if c.groups.contains(g) { return g; }
+    }
     0u16
 }
 
 /// The server's share for `group` given the client's: `(reply, shared)`.
 pub(pkg) fn server_share(group: u16, client: Slice<u8>) throws (TlsError) -> (List<u8>, Secret) {
+    let kx = Kx::new(group);
+    if group != HYBRID_GROUP { return (kx.share(), try kx.finish(client)); }
     let bad = proto("bad client key share", ALERT_ILLEGAL_PARAMETER);
-    let xs = random::secret(32);
-    using secret = try x25519::PrivateKey::from_bytes(xs) catch _ { panic("X25519 key length") } {
-        xs.wipe();
-        let public_key = secret.public_key().to_bytes();
-        if group == HYBRID_GROUP {
-            let ek_len = EncapsulationKey768::LEN;
-            if client.len() != ek_len + 32 { throw bad; }
-            let ek = try EncapsulationKey768::from_bytes(client[0:ek_len]) catch _ { throw bad; };
-            let m = random::secret(32);
-            let (ss, ct) = try ek.encapsulate(m) catch _ { throw bad; };
-            m.wipe();
-            let peer = try x25519::PublicKey::from_bytes(client[ek_len:client.len()]) catch _ { throw bad; };
-            match secret.diffie_hellman(peer) {
-                v: Secret => {
-                    let j = joined(ss, v);
-                    ss.wipe();
-                    v.wipe();
-                    put(ct, public_key[0:32]);
-                    return (ct, j);
-                },
-                none => throw bad,
-            }
-        }
-        let peer = try x25519::PublicKey::from_bytes(client) catch _ { throw bad; };
-        match secret.diffie_hellman(peer) {
-            v: Secret => (public_key[0:32].to_list(), v),
-            none => throw bad,
-        }
-    }
+    let ek_len = EncapsulationKey768::LEN;
+    if client.len() != ek_len + 32 { throw bad; }
+    let ek = try EncapsulationKey768::from_bytes(client[0:ek_len]) catch _ { throw bad; };
+    let m = random::secret(32);
+    let (ss, ct) = try ek.encapsulate(m) catch _ { throw bad; };
+    m.wipe();
+    let v = try kx.finish(client[ek_len:client.len()]);
+    let j = joined(ss, v);
+    ss.wipe();
+    v.wipe();
+    put_list(ct, kx.share());
+    (ct, j)
 }
 
 /// A ServerHello (`share` none: a HelloRetryRequest naming `group`),
@@ -1021,19 +1050,19 @@ pub(pkg) const fn parse_cert_request12(body: List<u8>) throws (TlsError) -> List
     out
 }
 
-/// The X25519 ECParameters and point of a ServerKeyExchange (RFC 8422
-/// 5.4): named_curve, x25519, the 32-byte share.
-pub(pkg) const fn ske_params(public_key: List<u8>) -> List<u8> {
+/// The ECParameters and point of a ServerKeyExchange (RFC 8422 5.4):
+/// named_curve, the group, the share.
+pub(pkg) const fn ske_params(group: u16, share: List<u8>) -> List<u8> {
     let p: List<u8> = [3u8];
-    put_u16(p, X25519_GROUP as usize);
-    vec8(p, public_key);
+    put_u16(p, group as usize);
+    vec8(p, share);
     p
 }
 
-/// A ServerKeyExchange for the X25519 share `public_key`: the
-/// parameters signed with `key` under `scheme` over both randoms.
-pub(pkg) fn server_key_exchange(key: PrivateKey, scheme: u16, c_random: List<u8>, s_random: List<u8>, public_key: List<u8>) -> List<u8> {
-    let params = ske_params(public_key);
+/// A ServerKeyExchange for the public half of `kx`: the parameters
+/// signed with `key` under `scheme` over both randoms.
+pub(pkg) fn server_key_exchange(key: PrivateKey, scheme: u16, c_random: List<u8>, s_random: List<u8>, kx: Kx) -> List<u8> {
+    let params = ske_params(kx.group, kx.share());
     let signed: List<u8> = [];
     put_list(signed, c_random);
     put_list(signed, s_random);
@@ -1044,28 +1073,23 @@ pub(pkg) fn server_key_exchange(key: PrivateKey, scheme: u16, c_random: List<u8>
     message(SERVER_KEY_EXCHANGE, b)
 }
 
-/// The server's X25519 share from a ServerKeyExchange, its signature
-/// checked against `key` (the leaf's).
-pub(pkg) fn parse_server_key_exchange(body: List<u8>, key: PubKey, c_random: List<u8>, s_random: List<u8>) throws (TlsError) -> List<u8> {
+/// The group and the server's share from a ServerKeyExchange, its
+/// signature checked against `key` (the leaf's).
+pub(pkg) fn parse_server_key_exchange(body: List<u8>, key: PubKey, c_random: List<u8>, s_random: List<u8>) throws (TlsError) -> (u16, List<u8>) {
     let r = Rd::new(body[0:body.len()], "ServerKeyExchange");
     if (try r.u8()) != 3u8 { throw proto("ServerKeyExchange without a named curve", ALERT_ILLEGAL_PARAMETER); }
     let group = (try r.u16()) as u16;
-    if group == SECP256R1_GROUP || group == SECP384R1_GROUP {
-        // Offered for certificates only.
-        throw proto("server chose a key exchange curve other than X25519", ALERT_HANDSHAKE_FAILURE);
-    }
-    if group != X25519_GROUP { throw proto("server chose a curve not offered", ALERT_ILLEGAL_PARAMETER); }
+    if group != X25519_GROUP && nist_curve(group) is none { throw proto("server chose a curve not offered", ALERT_ILLEGAL_PARAMETER); }
     let point = (try r.vec8()).to_list();
-    if point.len() != 32 { throw proto("bad X25519 share", ALERT_ILLEGAL_PARAMETER); }
     let scheme = (try r.u16()) as u16;
     let sig = try r.vec16();
     try r.end();
     let signed: List<u8> = [];
     put_list(signed, c_random);
     put_list(signed, s_random);
-    put_list(signed, ske_params(point));
+    put_list(signed, ske_params(group, point));
     try check_sig12(scheme, key, signed, sig);
-    point
+    (group, point)
 }
 
 /// A TLS 1.2 ServerHello: our random, no session (no resumption), the
@@ -1109,19 +1133,18 @@ pub(pkg) fn cert_candidates(certs: List<CertifiedKey>, default: CertifiedKey, na
     first
 }
 
-/// A ClientKeyExchange with X25519 share `public_key` (RFC 8422 5.7).
-pub(pkg) const fn client_key_exchange(public_key: List<u8>) -> List<u8> {
+/// A ClientKeyExchange with our `share` (RFC 8422 5.7).
+pub(pkg) const fn client_key_exchange(share: List<u8>) -> List<u8> {
     let b: List<u8> = [];
-    vec8(b, public_key);
+    vec8(b, share);
     message(CLIENT_KEY_EXCHANGE, b)
 }
 
-/// The X25519 share of a ClientKeyExchange.
+/// The client's share from a ClientKeyExchange.
 pub(pkg) const fn parse_client_key_exchange(body: List<u8>) throws (TlsError) -> List<u8> {
     let r = Rd::new(body[0:body.len()], "ClientKeyExchange");
     let p = (try r.vec8()).to_list();
     try r.end();
-    if p.len() != 32 { throw proto("bad X25519 share", ALERT_ILLEGAL_PARAMETER); }
     p
 }
 
