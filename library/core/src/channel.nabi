@@ -649,13 +649,13 @@ impl<T> core::stream::Stream for Receiver<T> {
         if !(ready is none) { return core::future::Poll::Ready(ready); }
         // Park and count before looking, so a send after the look
         // unparks us (single consumer: the count is a flag).
-        core::task::park(ch.recv_key(), ctx.waker());
+        let made = core::task::park(ch.recv_key(), ctx.waker());
         atomic_xchg(ch.rx, SUSPENDED, 1, SeqCst);
         let closed = ch.senders() == 0;
         let v = ch.take();
         if closed || !(v is none) {
             atomic_xchg(ch.rx, SUSPENDED, 0, SeqCst);
-            core::task::unpark_mine(ch.recv_key(), ctx.waker());
+            core::task::unpark_mine(ch.recv_key(), ctx.waker(), made);
             return core::future::Poll::Ready(v);
         }
         core::future::Poll::Pending
@@ -702,7 +702,7 @@ impl<T> SendFuture<T> {
         }
         // Park and count before looking, so a receive after the look
         // unparks us.
-        core::task::park(ch.send_key(), ctx.waker());
+        let made = core::task::park(ch.send_key(), ctx.waker());
         if !self.counted {
             atomic_add(ch.tx, SUSPENDED, 1, SeqCst);
             self.counted = true;
@@ -710,6 +710,7 @@ impl<T> SendFuture<T> {
         if !self.pushed {
             if !atomic_load(self.open, 0, SeqCst) {
                 self.uncount();
+                core::task::unpark_mine(ch.send_key(), ctx.waker(), made);
                 throw SendError::Closed(self.value);
             }
             if !self.handed {
@@ -730,7 +731,7 @@ impl<T> SendFuture<T> {
             return core::future::Poll::Pending;
         }
         self.uncount();
-        core::task::unpark_mine(ch.send_key(), ctx.waker());
+        core::task::unpark_mine(ch.send_key(), ctx.waker(), made);
         core::future::Poll::Ready(())
     }
 }
