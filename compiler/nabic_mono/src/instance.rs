@@ -15,6 +15,11 @@ use nabic_diagnostic::Code;
 use nabic_hir::{HirExpr, HirExprKind, HirFunction, HirTy, TraitRef};
 use nabic_ir_common::{ConstVal, FunctionId, PrimTy};
 
+/// Whether `p` names one of the type parameters `names`.
+fn is_param(p: &nabic_ast::Path, names: &nabic_core::HashSet<String>) -> bool {
+    p.param().is_some_and(|n| names.contains(n))
+}
+
 /// Match an AST parameter type against an argument's `HirTy` to bind
 /// generic parameters (`[T; N]` against `[i32; 4]` binds `T -> i32`).
 pub(crate) fn unify_param_ty_with(
@@ -27,10 +32,9 @@ pub(crate) fn unify_param_ty_with(
     let mut rec = |p: &nabic_ast::Ty, a: &HirTy| {
         unify_param_ty_with(p, a, generic_names, subst, ctx);
     };
+    let is_bare = |p: &nabic_ast::Ty| matches!(&p.kind, nabic_ast::TyKind::Path(p) if is_param(p, generic_names));
     match (&param_ty.kind, arg_ty) {
-        (nabic_ast::TyKind::Path(p), _)
-            if p.segments.len() == 1 && generic_names.contains(&p.segments[0].name) =>
-        {
+        (nabic_ast::TyKind::Path(p), _) if is_param(p, generic_names) => {
             // First binding wins; a conflict surfaces as an argument
             // mismatch. `!` fits any `T`, so a later argument rebinds it.
             let b = subst
@@ -58,16 +62,12 @@ pub(crate) fn unify_param_ty_with(
         (nabic_ast::TyKind::Array(elem, len), HirTy::Array(arg_elem, n)) => {
             // `[T; N]` against `[i32; 3]` binds the const parameter `N`.
             let len_name = match len {
-                nabic_ast::ConstExpr::Path(p) if p.segments.len() == 1 => {
-                    Some(p.segments[0].name.clone())
-                }
+                nabic_ast::ConstExpr::Path(p) => p.param().map(str::to_owned),
                 nabic_ast::ConstExpr::Expr(e) => match &e.kind {
-                    nabic_ast::ExprKind::Path(p) if p.segments.len() == 1 => {
-                        Some(p.segments[0].name.clone())
-                    }
+                    nabic_ast::ExprKind::Path(p) => p.param().map(str::to_owned),
                     _ => None,
                 },
-                _ => None,
+                nabic_ast::ConstExpr::Literal(_) => None,
             };
             if let Some(name) = len_name.filter(|n| generic_names.contains(n)) {
                 subst
@@ -102,15 +102,11 @@ pub(crate) fn unify_param_ty_with(
         // lone parameter takes the rest (`T | none` against
         // `i32 | str | none` binds `T = i32 | str`).
         (nabic_ast::TyKind::Sum(parts), HirTy::Sum(arg_parts)) => {
-            let is_param = |p: &nabic_ast::Ty| {
-                matches!(&p.kind, nabic_ast::TyKind::Path(path)
-                    if path.segments.len() == 1 && generic_names.contains(&path.segments[0].name))
-            };
             // `T?` is `Nest(T) | none`.
             let parts: Vec<&nabic_ast::Ty> =
                 parts.iter().map(|p| p.nest_inner().unwrap_or(p)).collect();
             let (params, fixed): (Vec<&nabic_ast::Ty>, Vec<&nabic_ast::Ty>) =
-                parts.iter().partition(|p| is_param(p));
+                parts.iter().partition(|p| is_bare(p));
             let fixed: Vec<HirTy> = fixed
                 .iter()
                 .map(|p| match &p.kind {
@@ -135,11 +131,7 @@ pub(crate) fn unify_param_ty_with(
             let parts: Vec<&nabic_ast::Ty> =
                 parts.iter().map(|p| p.nest_inner().unwrap_or(p)).collect();
             let (params, fixed): (Vec<&nabic_ast::Ty>, Vec<&nabic_ast::Ty>) =
-                parts.iter().partition(|p| {
-                    matches!(&p.kind, nabic_ast::TyKind::Path(path)
-                        if path.segments.len() == 1
-                            && generic_names.contains(&path.segments[0].name))
-                });
+                parts.iter().partition(|p| is_bare(p));
             let named = fixed.iter().any(|p| match &p.kind {
                 nabic_ast::TyKind::None => false,
                 _ => ctx.resolve_ast_ty(p) == *a,
@@ -258,10 +250,7 @@ struct AssocBinding<'a> {
 /// bare parameter or `Self`.
 fn assoc_bindings(fn_def: &FnDef) -> Vec<AssocBinding<'_>> {
     let bare = |t: &Ty| match &t.kind {
-        nabic_ast::TyKind::Path(p) => match p.segments.as_slice() {
-            [s] if s.generics.is_empty() => Some(s.name.clone()),
-            _ => None,
-        },
+        nabic_ast::TyKind::Path(p) => p.param().map(str::to_owned),
         nabic_ast::TyKind::SelfUpper => Some("Self".to_owned()),
         _ => None,
     };
@@ -492,7 +481,7 @@ fn omitted_self_defaults(
     let Some(full) = ctx
         .env
         .names
-        .canon(&segs, p.origin.as_deref().unwrap_or(&module), &[], at)
+        .canon(&segs, p.home().unwrap_or(&module), &[], at)
     else {
         return;
     };
@@ -521,9 +510,7 @@ fn omitted_self_defaults(
             nabic_ast::GenericParam::Const { name, .. } => (name, None),
         };
         let bare = match &arg.kind {
-            nabic_ast::TyKind::Path(ap) if ap.segments.len() == 1 => {
-                Some(ap.segments[0].name.as_str()).filter(|n| own.contains(n))
-            }
+            nabic_ast::TyKind::Path(ap) => ap.param().filter(|n| own.contains(n)),
             _ => None,
         };
         let open = bare.filter(|n| !subst.contains_key(*n));

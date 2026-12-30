@@ -4,7 +4,7 @@
 //! `meta.rs`, but matched against caller input, not a type's shape.
 
 use crate::MetaDef;
-use crate::parser::meta::{Locals, fresh};
+use crate::parser::Parser;
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
 use nabic_lexer::{DocLine, Origin, Token, TokenKind};
 use std::ops::Range;
@@ -444,16 +444,26 @@ const fn is_literal(k: &TokenKind) -> bool {
 /// source, for tooling (e.g. the language server's "expand in place");
 /// `None` if no rule matches.
 pub fn expand_to_text(def: &MetaDef, call: &[Token], at: Span) -> Option<String> {
-    let (out, _) = expand_macro(def, call, at);
-    out.map(|t| crate::parser::meta::render(&t))
+    let (out, _) = expand_macro(def, call, at, 2, true);
+    let mut toks = vec![tok(TokenKind::LBrace, at)];
+    toks.extend(out?);
+    toks.push(tok(TokenKind::RBrace, at));
+    // Parsed for the names it binds.
+    let mut p = Parser::new(&toks, "");
+    p.parse_block_stmts();
+    let shown = p.shown(&toks);
+    Some(crate::parser::meta::render(&shown[1..shown.len() - 1]))
 }
 
-/// Expand `def` on the `call` token tree; the output tokens (to re-parse)
-/// or diagnostics.
+/// Expand `def` on the `call` token tree as expansion `mark`, of
+/// statements when `in_block`; the output tokens (to re-parse) or
+/// diagnostics.
 pub(crate) fn expand_macro(
     def: &MetaDef,
     call: &[Token],
     at: Span,
+    mark: u32,
+    in_block: bool,
 ) -> (Option<Vec<Token>>, Vec<NabiDiagnostic>) {
     let rules = match parse_rules(&def.body, def.span) {
         Ok(r) => r,
@@ -462,8 +472,13 @@ pub(crate) fn expand_macro(
     for rule in &rules {
         let mut binds = Bindings::default();
         if match_items(&rule.matcher, call, &mut binds, None) {
-            let (mut out, errs) = transcribe(&rule.template, &binds, at, &def.origin());
-            crate::parser::meta::place_declared(&mut out);
+            let site = Site {
+                at,
+                origin: &def.origin(),
+                mark,
+            };
+            let (mut out, errs) = transcribe(&rule.template, &binds, &site);
+            crate::parser::meta::place_declared(&mut out, mark, in_block);
             return (Some(out), errs);
         }
     }
@@ -478,29 +493,19 @@ pub(crate) fn expand_macro(
 }
 
 /// Transcribe a template with the bindings, remapping spans to the call
-/// and stamping the template's own tokens with `origin` (captures keep
-/// theirs); the tokens and any diagnostics (an unknown `@token` in the
+/// and stamping the template's own tokens with their origin and mark
+/// (captures keep theirs); the tokens and any diagnostics (an unknown `@token` in the
 /// template).
 fn transcribe(
     template: &[Token],
     binds: &Bindings,
-    at: Span,
-    origin: &Arc<Origin>,
+    site: &Site<'_>,
 ) -> (Vec<Token>, Vec<NabiDiagnostic>) {
     let mut out = Vec::new();
     let mut errs = Vec::new();
-    let site = Site {
-        at,
-        origin,
-        locals: Locals::scan(template),
-    };
     let all = 0..template.len();
-    emit(template, all, binds, None, &site, &mut out, &mut errs);
+    emit(template, all, binds, None, site, &mut out, &mut errs);
     (out, errs)
-}
-
-fn hygienic(name: &str) -> String {
-    format!("{name}__mac")
 }
 
 /// Replace `@name` in a string / f-string with the bound metavariable's
@@ -526,12 +531,12 @@ fn interp(s: &str, binds: &Bindings, rep: Option<&Bindings>) -> String {
     out
 }
 
-/// Where a transcription lands: the call, and the definition its
-/// template tokens come from, with the names that template binds.
+/// Where a transcription lands: the call, the definition its template
+/// tokens come from, and the expansion's mark.
 struct Site<'a> {
     at: Span,
     origin: &'a Arc<Origin>,
-    locals: Locals,
+    mark: u32,
 }
 
 impl Site<'_> {
@@ -539,6 +544,7 @@ impl Site<'_> {
     fn template(&self, kind: TokenKind, had: Option<&Arc<Origin>>) -> Token {
         let mut t = tok(kind, self.at);
         t.origin = Some(Arc::clone(had.unwrap_or(self.origin)));
+        t.mark = self.mark;
         t
     }
 
@@ -546,12 +552,13 @@ impl Site<'_> {
     fn passed(&self, s: Token) -> Token {
         let mut t = tok(s.kind, self.at);
         t.origin = s.origin;
+        t.mark = s.mark;
         t
     }
 }
 
 /// Emit `template[range]`, substituting metavariables and `@for` /
-/// `@concat`, renaming template-bound locals. `rep`: the current `@for`
+/// `@concat`. `rep`: the current `@for`
 /// element's bindings.
 fn emit(
     template: &[Token],
@@ -613,6 +620,14 @@ fn emit(
                     k += 2;
                     continue;
                 }
+                if names_return(template, k) {
+                    out.extend(
+                        (template[k..k + 2].iter())
+                            .map(|t| site.template(t.kind.clone(), t.origin.as_ref())),
+                    );
+                    k += 2;
+                    continue;
+                }
                 // Not a metavariable, `@for` or `@concat`: the shape tokens
                 // (`@Self`, `@field`, `@apply_if`, ..) belong to the
                 // type-driven forms, not a macro.
@@ -628,7 +643,6 @@ fn emit(
                 continue;
             }
         }
-        // A plain token: rename a template-bound local, else emit as is.
         let kind = match &t.kind {
             // `@name` inside a string / f-string interpolates the binding.
             TokenKind::StrLit(s) => TokenKind::StrLit(interp(s, binds, rep)),
@@ -645,9 +659,18 @@ fn emit(
                 ..d.clone()
             })
             .collect();
-        out.extend(fresh(t2, site.locals.name(template, k), hygienic));
+        out.push(t2);
         k += 1;
     }
+}
+
+/// Whether the `@` at `k` is that of a `return@name`.
+pub(crate) fn names_return(template: &[Token], k: usize) -> bool {
+    k.checked_sub(1).is_some_and(|i| {
+        let t = &template[i];
+        t.kind == TokenKind::Return
+            && (t.span.end == template[k].span.start || t.span == template[k].span)
+    })
 }
 
 /// `@use_site(path)`: the path, looked up where the macro is called.
@@ -753,8 +776,8 @@ fn emit_concat(
     site: &Site<'_>,
     out: &mut Vec<Token>,
 ) -> usize {
-    // The template's name only if every piece is the template's.
-    let mut passed = false;
+    // A name of the caller's if any piece is one.
+    let mut passed: Option<&Token> = None;
     let lp = at_tok + 2;
     let Some(TokenKind::LParen) = template.get(lp).map(|t| &t.kind) else {
         return lp;
@@ -768,13 +791,17 @@ fn emit_concat(
             TokenKind::Comma => {}
             TokenKind::At => {
                 if let Some(TokenKind::Ident(n)) = inner.get(k + 1).map(|t| &t.kind) {
-                    let toks = rep.and_then(|r| r.get(n)).or_else(|| binds.get(n)).cloned();
+                    let toks = rep.and_then(|r| r.get(n)).or_else(|| binds.get(n));
                     if let Some(Binding::One(ts)) = toks {
-                        passed |= ts.iter().any(|s| s.origin.is_none());
-                        for s in &ts {
+                        for s in ts {
+                            if passed.is_none_or(|p| p.origin.is_some()) {
+                                passed = Some(s);
+                            }
                             match &s.kind {
                                 // `r#match` pastes as `match`.
-                                TokenKind::Ident(n) => name.push_str(n),
+                                TokenKind::Ident(n) => {
+                                    name.push_str(&nabic_core::mark::written(n));
+                                }
                                 k => name.push_str(&k.text()),
                             }
                         }
@@ -789,10 +816,10 @@ fn emit_concat(
         }
         k += 1;
     }
-    out.push(if passed {
-        tok(TokenKind::Ident(name), site.at)
-    } else {
-        site.template(TokenKind::Ident(name), None)
+    let kind = TokenKind::Ident(name);
+    out.push(match passed {
+        Some(s) => site.passed(Token { kind, ..s.clone() }),
+        None => site.template(kind, None),
     });
     rp + 1
 }

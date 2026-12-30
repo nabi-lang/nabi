@@ -3,12 +3,39 @@
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
 
+/// Where a field, method or associated const is visible.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Reach {
+    /// From the module of its type.
+    pub(crate) vis: Visibility,
+    /// The module of the template that declared it: to its templates the
+    /// member is their own.
+    pub(crate) by: Option<String>,
+}
+
+nabic_core::codec_struct!(Reach { vis, by });
+
+impl Reach {
+    pub(crate) const PUB: Self = Self {
+        vis: Visibility::Pub,
+        by: None,
+    };
+
+    /// That of a member with `vis` and `attrs`.
+    pub(crate) fn of(vis: Visibility, attrs: &[nabic_ast::Attribute]) -> Self {
+        Self {
+            vis,
+            by: nabic_ast::template_of(attrs).map(str::to_owned),
+        }
+    }
+}
+
 /// Per-method facts for call sites: privacy module, visibility, and the
 /// implemented trait (operators need a trait impl).
 #[derive(Clone)]
 pub(crate) struct MethodInfo {
     pub(crate) module: String,
-    pub(crate) vis: Visibility,
+    pub(crate) vis: Reach,
     pub(crate) trait_name: Option<String>,
     /// The trait's arguments of a concrete impl (`Convert<f64>`: `[f64]`),
     /// defaults filled; empty for a template.
@@ -29,9 +56,9 @@ pub(crate) struct GenericMethod {
     pub(crate) info: MethodInfo,
 }
 
-/// An associated const `(NAME, type, value, visibility)`; a trait
+/// An associated const `(NAME, type, value, reach)`; a trait
 /// impl's is as visible as the trait.
-pub(crate) type AssocConst = (String, Ty, Expr, Visibility);
+pub(crate) type AssocConst = (String, Ty, Expr, Reach);
 
 /// One `impl`, inherent or trait, concrete or generic (a bare
 /// `T` target is a blanket impl).

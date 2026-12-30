@@ -1,0 +1,29 @@
+// A derive's own private members.
+pub trait Code { fn code(self) -> i64; }
+#[impl_derive(Code)] pub @derive {
+    impl @Self {
+        const SCALE: i64 = 100;
+        fn hidden(self) -> i64 { 8 }
+        fn many<U>(self, _t: U) -> i64 { 9 }
+        fn fixed() -> i64 { 7 }
+    }
+    impl pkg::Code for @Self {
+        fn code(self) -> i64 {
+            self.hidden() + self.many("a") * 10 + Self::SCALE * 2 + Self::fixed() * 1000
+        }
+    }
+}
+#[impl_macro(hidden)] pub @macro { (@e: expr) => { @e.hidden() } }
+
+// A type one template declares and another opens.
+#[impl_macro(declare)] pub @macro {
+    (@n: ident) => {
+        struct @n { a: i64; b: i64; }
+        impl @n { fn start() -> @n { @n { a: 1, b: 2 } } }
+    }
+}
+#[impl_macro(use_it)] pub @macro {
+    (@n: ident) => {
+        { let v = @n::start(); let @n { a, b } = @n { a: 4, ..v }; a + b + v.a * 10 }
+    }
+}

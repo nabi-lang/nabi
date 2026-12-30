@@ -71,6 +71,7 @@ impl Parser<'_> {
     /// (`outer/name/2` on repeats), leaving a marker statement.
     pub(crate) fn parse_nested_fn(&mut self) -> Option<Stmt> {
         let start = self.peek_span();
+        let from = self.pos;
         if self.parse_visibility() != Visibility::Private {
             self.error(
                 Code::MISPLACED_VISIBILITY,
@@ -80,7 +81,12 @@ impl Parser<'_> {
         }
         let mut def = self.parse_fn(Visibility::Private, Vec::new())?;
         let lifted = self.lift_name(&def.name);
-        let marker = nested_marker(&def, &lifted, false);
+        let mut marker = nested_marker(&def, &lifted, false);
+        // Its uses are renamed (`rename_local_items`).
+        if let Some(name) = self.declared_as(&def.name, from) {
+            marker.name.clone_from(&name);
+            self.declared.insert(lifted.clone(), name);
+        }
         def.name = lifted;
         self.lifted.push(Item::Fn(def));
         Some(Stmt {
@@ -111,6 +117,15 @@ impl Parser<'_> {
         lifted
     }
 
+    /// The name the block item `name`, parsed from token `from` on, goes by
+    /// in its block when a template declares it.
+    fn declared_as(&self, name: &str, from: usize) -> Option<String> {
+        let t = self.tokens[from..self.pos.min(self.tokens.len())]
+            .iter()
+            .find(|t| matches!(&t.kind, TokenKind::Ident(n) if n == name))?;
+        Some(t.bound(name)).filter(|n| n != name)
+    }
+
     /// Does a block-local item start here?
     pub(crate) fn at_local_item(&mut self) -> bool {
         let save = self.pos;
@@ -139,12 +154,13 @@ impl Parser<'_> {
     /// `None` after an error; empty when cfg drops it.
     pub(crate) fn parse_local_item(&mut self) -> Option<Vec<Stmt>> {
         let start = self.peek_span();
+        let from = self.pos;
         let (pending, lifted) = (self.pending_items.len(), self.lifted.len());
         let first = self.parse_item_lifting();
         if first.is_none() && !std::mem::take(&mut self.vanished) {
             return None;
         }
-        let items: Vec<Item> = first
+        let mut items: Vec<Item> = first
             .into_iter()
             .chain(self.pending_items.drain(pending..))
             .collect();
@@ -152,8 +168,22 @@ impl Parser<'_> {
         if self.cfg_drops(attrs, (self.pending_stmts.len(), lifted)) {
             return Some(Vec::new());
         }
+        let declared = (items.first().and_then(Item::name).map(str::to_owned))
+            .and_then(|n| Some((self.declared_as(&n, from)?, n)));
+        // What derives made for a template's item names it plainly.
+        if let Some((to, name)) = &declared {
+            let mut r = nabic_ast::rename::Renames::default();
+            r.types.insert(name.clone(), to.clone());
+            r.values.insert(name.clone(), to.clone());
+            items.iter_mut().skip(1).for_each(|i| r.item(i));
+        }
         let mut stmts = Vec::new();
-        for mut item in items {
+        for (k, mut item) in items.into_iter().enumerate() {
+            // From a body inside an expansion: its uses have its name.
+            if item.is_local() || item.name().is_some_and(|n| n.contains('/')) {
+                self.lifted.push(item);
+                continue;
+            }
             let span = item.span();
             let (vis, name) = match &mut item {
                 Item::Struct(x) => (x.vis, Some(&mut x.name)),
@@ -185,6 +215,9 @@ impl Parser<'_> {
             }
             if let Some(name) = name {
                 *name = self.lift_name(name);
+                if let Some((to, _)) = declared.as_ref().filter(|_| k == 0) {
+                    self.declared.insert(name.clone(), to.clone());
+                }
             }
             item.attrs_mut().push(Attribute {
                 path: vec![nabic_ast::LOCAL_ITEM_ATTR.to_owned()],
@@ -221,7 +254,8 @@ impl Parser<'_> {
                 }
                 _ => (false, true),
             };
-            let source = nabic_core::local::leaf(name).into_owned();
+            let source = (self.declared.get(name).cloned())
+                .unwrap_or_else(|| nabic_core::local::leaf(name).into_owned());
             let twice = ty && r.types.insert(source.clone(), name.to_owned()).is_some()
                 || value && r.values.insert(source.clone(), name.to_owned()).is_some();
             let ns: [bool; 2] = (ty, value).into();
@@ -248,6 +282,14 @@ impl Parser<'_> {
                 }
             }
         }
+        for s in &block.stmts {
+            if let StmtKind::Item(Item::Fn(f)) = &s.kind
+                && let Some((lifted, _)) = nabic_ast::nested_marker_of(f)
+                && self.declared.contains_key(lifted)
+            {
+                r.values.insert(f.name.clone(), lifted.to_owned());
+            }
+        }
         // An item and a `use` of its name in one block.
         let nested: Vec<&str> = block
             .stmts
@@ -266,7 +308,10 @@ impl Parser<'_> {
             let mut used = Vec::new();
             nabic_ast::rename::use_names(&u.tree, &mut used);
             for n in used {
-                if r.types.contains_key(n) || r.values.contains_key(n) || nested.contains(&n) {
+                if r.types.contains_key(&n)
+                    || r.values.contains_key(&n)
+                    || nested.contains(&n.as_str())
+                {
                     self.error_help(
                         Code::IMPORT_CONFLICT,
                         s.span,
@@ -297,7 +342,11 @@ impl Parser<'_> {
             let (mut named, mut globs) = (Vec::new(), Vec::new());
             nabic_ast::rename::use_paths(&u.tree, &[], &mut named, &mut globs);
             // `use E::*` of a local enum: its variants.
-            for mut prefix in globs {
+            for (mut prefix, by) in globs {
+                let bound = |n: &str| match &by {
+                    Some(o) => nabic_core::mark::marked(n, o.mark, &o.module),
+                    None => n.to_owned(),
+                };
                 let variants = block.stmts.iter().find_map(|s| match &s.kind {
                     StmtKind::Item(Item::Enum(e)) if prefix == [e.name.clone()] => Some(
                         e.variants
@@ -310,18 +359,22 @@ impl Parser<'_> {
                 if let Some(vs) = variants {
                     named.extend(
                         vs.into_iter()
-                            .map(|v| (v.clone(), vec![prefix[0].clone(), v])),
+                            .map(|v| (bound(&v), vec![prefix[0].clone(), v])),
                     );
                     continue;
                 }
-                if let Some(head) = prefix.first().and_then(|h| uses.paths.get(h)) {
+                if let Some(head) = prefix.first().and_then(|h| uses.paths.get(&bound(h))) {
                     prefix.splice(0..1, head.clone());
                 }
-                module_globs.push(prefix.join("::"));
+                module_globs.push(bound(&prefix.join("::")));
             }
             for (name, mut path) in named {
                 // `use a::b; use b::c;`
-                if let Some(head) = uses.paths.get(&path[0]).cloned() {
+                if let Some(head) = uses
+                    .paths
+                    .get(&nabic_core::mark::like(&path[0], &name))
+                    .cloned()
+                {
                     path.splice(0..1, head);
                 }
                 uses.paths.insert(name, path);

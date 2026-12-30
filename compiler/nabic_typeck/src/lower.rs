@@ -101,7 +101,7 @@ use throws::{
 /// `LowerCtx::access_module`: the current module, or a definition's.
 enum AccessModule<'a> {
     Here(&'a str),
-    Def(std::rc::Rc<str>),
+    Def(std::rc::Rc<nabic_ast::Origin>),
 }
 
 impl std::ops::Deref for AccessModule<'_> {
@@ -109,7 +109,7 @@ impl std::ops::Deref for AccessModule<'_> {
     fn deref(&self) -> &str {
         match self {
             Self::Here(m) => m,
-            Self::Def(m) => m,
+            Self::Def(o) => &o.module,
         }
     }
 }
@@ -628,10 +628,10 @@ pub struct LowerCtx<'a> {
     pub current_module: String,
     /// While a name a meta template or the compiler wrote is resolved:
     /// the module of its definition, whose scope and access it has.
-    access: std::cell::RefCell<Option<std::rc::Rc<str>>>,
+    access: std::cell::RefCell<Option<std::rc::Rc<nabic_ast::Origin>>>,
     /// Block-scoped `use`s, one level per `push_scope`, searched before
     /// module uses.
-    local_uses: Vec<Vec<crate::uses::UseEntry>>,
+    local_uses: crate::uses::LocalUses,
     /// Per scope: nested fns by name -> lifted fn key.
     nested_fns: Vec<HashMap<String, String>>,
     /// Or-pattern binders: name -> preset local, so every alternative binds
@@ -884,7 +884,7 @@ impl<'a> LowerCtx<'a> {
             expected_ty_stack: Vec::new(),
             current_module: String::new(),
             access: std::cell::RefCell::new(None),
-            local_uses: vec![Vec::new()],
+            local_uses: crate::uses::LocalUses::default(),
             nested_fns: vec![HashMap::default()],
             or_pattern_binders: Vec::new(),
             explicit_generics: HashMap::default(),
@@ -946,36 +946,58 @@ impl<'a> LowerCtx<'a> {
     /// definition's for a name from a meta template, else the current one.
     fn access_module(&self) -> AccessModule<'_> {
         match self.access.borrow().as_ref() {
-            Some(m) => AccessModule::Def(std::rc::Rc::clone(m)),
+            Some(o) => AccessModule::Def(std::rc::Rc::clone(o)),
             None => AccessModule::Here(&self.current_module),
         }
     }
 
     /// Where the name being resolved was written, for a path made of its
     /// segments (`AstPath::origin`).
-    fn origin(&self) -> Option<String> {
-        self.access.borrow().as_deref().map(str::to_owned)
+    fn origin(&self) -> Option<nabic_ast::Origin> {
+        self.access.borrow().as_deref().cloned()
     }
 
-    /// Block `use`s in reach: none for a name from a definition.
-    fn reach_uses(&self) -> &[Vec<crate::uses::UseEntry>] {
-        if self.access.borrow().is_some() {
-            &[]
-        } else {
-            &self.local_uses
+    /// Block `use`s in reach: those the writer of the name being resolved
+    /// wrote.
+    fn reach_uses(&self) -> std::borrow::Cow<'_, [Vec<crate::uses::UseEntry>]> {
+        (self.local_uses).of(self.access.borrow().as_ref().map(|o| o.mark))
+    }
+
+    /// Resolve names from `origin` (where a path was written; `None`:
+    /// the current module) until the returned value is put back.
+    fn set_access(
+        &self,
+        origin: Option<&nabic_ast::Origin>,
+    ) -> Option<std::rc::Rc<nabic_ast::Origin>> {
+        // An operand mostly has its head's origin.
+        if self.access.borrow().as_deref() == origin {
+            return self.access.borrow().clone();
         }
+        (self.access).replace(origin.cloned().map(std::rc::Rc::new))
     }
 
-    /// Resolve names from `origin` (a path's definition module; `None`:
-    /// the current one) until the returned value is put back.
-    fn set_access(&self, origin: Option<&str>) -> Option<std::rc::Rc<str>> {
-        self.access.replace(origin.map(std::rc::Rc::from))
+    /// `f` with the access of what wrote a member.
+    fn with_access<R>(&self, origin: Option<&nabic_ast::Origin>, f: impl FnOnce(&Self) -> R) -> R {
+        let outer = self.set_access(origin);
+        let r = f(self);
+        self.access.replace(outer);
+        r
+    }
+
+    /// `f` with the name a pattern binds as written, looked up where its
+    /// template is defined when an expansion bound it.
+    fn at_home<R>(&self, name: &str, f: impl FnOnce(&Self, &str) -> R) -> R {
+        let Some(origin) = nabic_ast::Origin::of(name) else {
+            return f(self, name);
+        };
+        self.with_access(Some(&origin), |ctx| {
+            f(ctx, &nabic_core::mark::written(name))
+        })
     }
 
     /// The source text under `span`, for help that quotes the user's code.
     pub fn src(&self, span: Span) -> Option<&str> {
-        let (_, text) = self.env.sources.file(span.file)?;
-        text.get(span.start as usize..span.end as usize)
+        self.env.sources.code(span)
     }
 
     /// Bytes `from..to` of `outer`'s text as a span of their own.

@@ -94,7 +94,7 @@ pub(crate) fn receiver_write(
     match &root.kind {
         ExprKind::Path(p) if p.segments.len() == 1 => {
             let name = p.segments[0].name.as_str();
-            if ctx.lookup(name).is_some() {
+            if p.local().is_some_and(|n| ctx.lookup(&n).is_some()) {
                 return;
             }
             if let Some(full) = ctx.resolve_in(&[name], false) {
@@ -1494,15 +1494,15 @@ pub(crate) fn check_method_info_visible(ctx: &LowerCtx<'_>, info: &MethodInfo, m
     if ctx.harness_main {
         return;
     }
-    if !ctx.is_visible(&info.module, info.vis) {
+    if !ctx.reaches(&info.module, &info.vis) {
         ctx.emit_error(
             Code::PRIVATE_ITEM,
             format!(
                 "method `{method}` is private to module `{}` and cannot be called from `{}` \
                  (add `{}` to expose it)",
                 module_display(&info.module),
-                module_display(&ctx.current_module),
-                crate::lower::resolve::needed_vis(&ctx.current_module, &info.module).0
+                module_display(&ctx.access_module()),
+                crate::lower::resolve::needed_vis(&ctx.access_module(), &info.module).0
             ),
         );
     }

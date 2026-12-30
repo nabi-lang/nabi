@@ -7,8 +7,8 @@
 //! ...) and parsing the result, to a fixpoint. Tokens keep their origin's
 //! spans; errors point at the template with a label at the use.
 //!
-//! Hygiene: template locals are renamed `x__meta` so they neither
-//! capture nor shadow the item's names; enum payloads get generated names.
+//! Hygiene: a template's tokens carry its expansion's mark (`marks`);
+//! enum payloads get generated names.
 
 // Slice indexing and one flat template match; `meta_block` tells "not a
 // block" from "a malformed block".
@@ -21,11 +21,9 @@
 )]
 
 mod apply;
-mod hygiene;
 mod template;
 
 pub(crate) use crate::parser::meta::apply::*;
-pub(crate) use crate::parser::meta::hygiene::*;
 pub(crate) use crate::parser::meta::template::*;
 
 use crate::parser::Parser;
@@ -34,6 +32,7 @@ use nabic_ast::{AttrArg, AttrBody, Attribute, EnumVariantKind, GenericParam, Ite
 use nabic_core::{HashSet, Visibility};
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
 use nabic_lexer::{Token, TokenKind};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -532,35 +531,6 @@ fn close_of(toks: &[Token], open: usize) -> Option<usize> {
     None
 }
 
-/// Index of the token closing the innermost group around `at` (a `{..}`
-/// only, with `braces`); the end of `toks` when there is none.
-fn enclosing_close(toks: &[Token], at: usize, braces: bool) -> usize {
-    let mut depth = 0u32;
-    for k in (0..at).rev() {
-        match toks[k].kind {
-            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth += 1,
-            TokenKind::LBrace if depth == 0 => return close_of(toks, k).unwrap_or(toks.len()),
-            TokenKind::LParen
-            | TokenKind::LBracket
-            | TokenKind::HashLBracket
-            | TokenKind::HashBangLBracket
-                if depth == 0 =>
-            {
-                if !braces {
-                    return close_of(toks, k).unwrap_or(toks.len());
-                }
-            }
-            TokenKind::LParen
-            | TokenKind::LBracket
-            | TokenKind::LBrace
-            | TokenKind::HashLBracket
-            | TokenKind::HashBangLBracket => depth -= 1,
-            _ => {}
-        }
-    }
-    toks.len()
-}
-
 /// First token at or after `from` written at `span`.
 fn find_span(toks: &[Token], from: usize, span: Span) -> Option<usize> {
     (from..toks.len()).find(|&k| toks[k].span == span)
@@ -709,6 +679,12 @@ pub(crate) fn render(tokens: &[Token]) -> String {
                 let package = &w[PKG_ROOT.len()..];
                 out.push_str(if package.is_empty() { "pkg" } else { package });
             }
+            K::Ident(w) => match nabic_core::mark::generated_of(w) {
+                Some((name, id)) => {
+                    let _ = write!(out, "{name}__meta{id}");
+                }
+                None => out.push_str(w),
+            },
             _ => out.push_str(&k.text()),
         }
         if *k == K::LBrace {

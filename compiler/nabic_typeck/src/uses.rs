@@ -4,6 +4,66 @@
 use nabic_ast::{EnumVariantKind, ExternItem, ImplItem, Item, StructKind, UseTree, UseTreeKind};
 use nabic_core::{HashMap, HashSet, Visibility};
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
+use std::borrow::Cow;
+
+/// The `use`s of the open blocks, innermost last.
+#[derive(Clone, Debug)]
+pub struct LocalUses {
+    source: Vec<Vec<UseEntry>>,
+    /// Those a template wrote: the depth of the block and the expansion,
+    /// the only one that sees them.
+    template: Vec<(usize, u32, UseEntry)>,
+}
+
+impl Default for LocalUses {
+    fn default() -> Self {
+        Self {
+            source: vec![Vec::new()],
+            template: Vec::new(),
+        }
+    }
+}
+
+impl LocalUses {
+    pub fn push_scope(&mut self) {
+        self.source.push(Vec::new());
+    }
+
+    pub fn pop_scope(&mut self) {
+        self.source.pop();
+        let depth = self.source.len();
+        self.template.retain(|(d, ..)| *d <= depth);
+    }
+
+    /// Add an entry written by expansion `mark` (0: the source).
+    pub fn add(&mut self, mark: u32, entry: UseEntry) {
+        if mark != 0 {
+            self.template.push((self.source.len(), mark, entry));
+        } else if let Some(top) = self.source.last_mut() {
+            top.push(entry);
+        }
+    }
+
+    /// The entries that expansion `by` sees (`None`: the source).
+    #[must_use]
+    pub fn of(&self, by: Option<u32>) -> Cow<'_, [Vec<UseEntry>]> {
+        let Some(by) = by else {
+            return Cow::Borrowed(&self.source);
+        };
+        let mut out: Vec<Vec<UseEntry>> = Vec::new();
+        let mut last = 0;
+        for (depth, _, e) in self.template.iter().filter(|(_, m, _)| *m == by) {
+            if *depth != last {
+                out.push(Vec::new());
+                last = *depth;
+            }
+            if let Some(top) = out.last_mut() {
+                top.push(e.clone());
+            }
+        }
+        Cow::Owned(out)
+    }
+}
 
 /// One resolved `use` entry. Paths are fully qualified (no `pkg::` /
 /// `sup::` left), so lookup is plain concatenation.
@@ -1047,7 +1107,6 @@ impl GlobNames {
         module: &str,
         table: &UseTable,
     ) -> HashMap<String, Vec<String>> {
-        let earlier = table.get(module).map_or(&[][..], Vec::as_slice);
         let end = |k: &str| {
             let mut k = k.to_owned();
             for _ in 0..8 {
@@ -1060,37 +1119,46 @@ impl GlobNames {
         };
         let mut out: HashMap<String, Vec<String>> = HashMap::default();
         for globs in blocks {
-            let mut here: HashMap<&str, (String, Vec<String>)> = HashMap::default();
+            let mut here: HashMap<String, (String, Vec<String>)> = HashMap::default();
             let mut ambiguous = HashSet::default();
             for written in globs {
-                let segs: Vec<String> = written.split("::").map(str::to_owned).collect();
+                // A template's glob: from its module, for its own names.
+                let by = nabic_core::mark::origin(written);
+                let module = by.map_or(module, |(_, m)| m);
+                let earlier = table.get(module).map_or(&[][..], Vec::as_slice);
+                let segs: Vec<String> = (nabic_core::mark::bare(written).split("::"))
+                    .map(str::to_owned)
+                    .collect();
                 let prefix = resolve_root(&segs, module, earlier).join("::");
                 for (k, (vis, from, _)) in &self.0 {
                     let Some((parent, name)) = k.rsplit_once("::") else {
                         continue;
                     };
-                    if parent != prefix
-                        || !crate::lower::visible_from(module, from, *vis)
-                        || out.contains_key(name)
+                    if parent != prefix {
+                        continue;
+                    }
+                    let bound = nabic_core::mark::like(name, written);
+                    if !crate::lower::visible_from(module, from, *vis)
+                        || out.contains_key(&bound)
                         || self.0.contains_key(&qualified(module, name))
                     {
                         continue;
                     }
                     let target = end(k);
-                    match here.get(name) {
-                        Some((t, _)) if *t != target => drop(ambiguous.insert(name)),
+                    match here.get(&bound) {
+                        Some((t, _)) if *t != target => drop(ambiguous.insert(bound)),
                         Some(_) => {}
                         None => {
                             let mut path = segs.clone();
                             path.push(name.to_owned());
-                            here.insert(name, (target, path));
+                            here.insert(bound, (target, path));
                         }
                     }
                 }
             }
             for (name, (_, path)) in here {
-                if !ambiguous.contains(name) {
-                    out.insert(name.to_owned(), path);
+                if !ambiguous.contains(&name) {
+                    out.insert(name, path);
                 }
             }
         }
@@ -1109,10 +1177,42 @@ fn through_module(reexported: &HashMap<String, &str>, known: &HashSet<String>, p
 }
 
 /// `flatten_tree` for a function-local `use`, against the function's module.
-pub fn flatten_tree_for_local(tree: &UseTree, module_path: &str, out: &mut Vec<UseEntry>) {
-    let mut leaves = Vec::new();
-    flatten_tree(tree, None, module_path, &[], &mut leaves);
-    out.extend(leaves.into_iter().map(|(e, _)| e));
+pub fn flatten_tree_for_local(tree: &UseTree, module_path: &str, out: &mut Vec<(u32, UseEntry)>) {
+    fn walk(t: &UseTree, parent: Option<&[String]>, module: &str, out: &mut Vec<(u32, UseEntry)>) {
+        // A template's path starts where the template is.
+        let home = t.prefix.home().unwrap_or(module);
+        if let UseTreeKind::Group(children) = &t.kind {
+            let prefix = prefix_of(t, parent, home, &[]);
+            for c in children {
+                walk(c, Some(&prefix), module, out);
+            }
+            return;
+        }
+        let mut leaves = Vec::new();
+        flatten_tree(t, parent, home, &[], &mut leaves);
+        let mark = t.by.as_ref().map_or(0, |o| o.mark);
+        out.extend(leaves.into_iter().map(|(e, _)| (mark, e)));
+    }
+    walk(tree, None, module_path, out);
+}
+
+/// The path before a tree's names, absolute.
+fn prefix_of(
+    tree: &UseTree,
+    parent: Option<&[String]>,
+    module_path: &str,
+    earlier: &[UseEntry],
+) -> Vec<String> {
+    let segs: Vec<String> = (tree.prefix.segments.iter())
+        .map(|s| s.name.clone())
+        .collect();
+    // Only the path's first segment is a root; group members extend their
+    // prefix. A resolved parent may be empty (`pkg::{..}` at the root), so
+    // presence decides, not length.
+    match parent {
+        None => resolve_root(&segs, module_path, earlier),
+        Some(p) => p.iter().cloned().chain(segs).collect(),
+    }
 }
 
 /// One `UseEntry` per leaf; `module_path` resolves `pkg::` / `sup::`
@@ -1126,19 +1226,7 @@ fn flatten_tree(
     out: &mut Vec<(UseEntry, Span)>,
 ) {
     let span = tree.prefix.span;
-    let raw_segs: Vec<String> = tree
-        .prefix
-        .segments
-        .iter()
-        .map(|s| s.name.clone())
-        .collect();
-    // Only the path's first segment is a root; group members extend their
-    // prefix. A resolved parent may be empty (`pkg::{..}` at the root), so
-    // presence decides, not length.
-    let prefix_segs: Vec<String> = match parent {
-        None => resolve_root(&raw_segs, module_path, earlier),
-        Some(p) => p.iter().cloned().chain(raw_segs).collect(),
-    };
+    let prefix_segs = prefix_of(tree, parent, module_path, earlier);
 
     match &tree.kind {
         UseTreeKind::Simple(alias) => {

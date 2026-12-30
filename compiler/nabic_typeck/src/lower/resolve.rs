@@ -900,11 +900,12 @@ pub(crate) fn resolve_ty_with_structs(
             // From the module the path comes from; `rec`
             // keeps the outer one for its arguments.
             let sc = Scope {
-                module: p.origin.as_deref().unwrap_or(sc.module),
+                module: p.home().unwrap_or(sc.module),
                 ..sc
             };
             if let ([seg], Some(params)) = (p.segments.as_slice(), params)
-                && let Some(t) = params.get(&seg.name).filter(|_| seg.generics.is_empty())
+                && let Some(t) = (params.get(&seg.name))
+                    .filter(|_| seg.generics.is_empty() && !p.from_template())
             {
                 return t.clone();
             }
@@ -1121,7 +1122,7 @@ pub(crate) fn trait_ref(
     let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
     let generics = p.segments.last().map_or(&[][..], |s| s.generics.as_slice());
     let (args, binds) = trait_args(generics, rec);
-    let module = p.origin.as_deref().unwrap_or(module);
+    let module = p.home().unwrap_or(module);
     TraitRef::new(names.trait_key(&segs, module, at), args, binds)
 }
 

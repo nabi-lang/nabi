@@ -24,7 +24,7 @@ pub(crate) fn method_names(ctx: &LowerCtx<'_>, ty: &HirTy) -> Vec<String> {
                     .type_vis(t)
                     .is_none_or(|v| ctx.is_visible(&module_of(t), v))
         });
-        info.is_none_or(|i| ctx.is_visible(&i.module, i.vis))
+        info.is_none_or(|i| ctx.reaches(&i.module, &i.vis))
             && callable
             && !hidden_decl
             && def.is_none_or(|d| {
@@ -316,12 +316,10 @@ pub(crate) fn no_assoc_item(ctx: &LowerCtx<'_>, segs: &[&str], span: Span) -> Op
         None,
     );
     let prefix = format!("{full}::");
-    let from = ctx.access_module();
     let mut consts: Vec<String> = (ctx.env.consts.keys())
         .filter_map(|k| {
             let n = k.strip_prefix(&prefix).filter(|n| !n.contains("::"))?;
-            let visible = (ctx.env.assoc_home(k))
-                .is_none_or(|(m, vis)| crate::lower::visible_from(&from, m, *vis));
+            let visible = (ctx.env.assoc_home(k)).is_none_or(|(m, vis)| ctx.reaches(m, vis));
             visible.then(|| n.to_owned())
         })
         .collect();
@@ -345,7 +343,7 @@ fn assoc_fns(ctx: &LowerCtx<'_>, full: &str) -> Vec<String> {
         .or_else(|| crate::ty::prim_named(full).map(HirTy::Prim));
     let target = ty.as_ref().and_then(resolve::method_target_for);
     let user = |info: Option<&MethodInfo>, attrs: &[nabic_ast::Attribute]| {
-        info.is_none_or(|i| ctx.is_visible(&i.module, i.vis)) && !nabic_ast::doc_hidden(attrs)
+        info.is_none_or(|i| ctx.reaches(&i.module, &i.vis)) && !nabic_ast::doc_hidden(attrs)
     };
     let attrs = |id: FunctionId| {
         ctx.env.decl(id).map_or_default(|d| match d {

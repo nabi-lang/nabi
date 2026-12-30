@@ -58,28 +58,6 @@ pub(crate) struct Finding {
     fix: Option<Box<Fix>>,
 }
 
-/// A macro or meta template renames its own locals with a hygiene suffix
-/// (`x__mac` / `x__meta`); the user never wrote it, so strip it before a name
-/// reaches a diagnostic.
-fn demangle(name: &str) -> &str {
-    for suf in ["__mac", "__meta"] {
-        if let Some(base) = name.strip_suffix(suf)
-            && !base.is_empty()
-        {
-            return base;
-        }
-    }
-    name
-}
-
-/// A name a meta template generated (`@variant.pattern` binds payload
-/// field `n` of `V` as `V__meta<n>`): nobody wrote it, so no lint names it.
-fn generated(name: &str) -> bool {
-    name.rsplit_once("__meta").is_some_and(|(base, n)| {
-        !base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
-    })
-}
-
 /// Lint a front-end result (`Session::set_keep_ast`).
 ///
 /// `levels` are the manifest's and the command line's `-A/-W/-D`.
@@ -251,6 +229,7 @@ pub fn run(result: &CompileResult, levels: &Levels) -> Vec<NabiDiagnostic> {
             (None, Some(from)) => d.with_note(from),
             (None, None) => d.with_note(format!("`#[{}({})]` on by default", level.name(), f.lint)),
         };
+        d.as_written();
         out.push(d);
     }
     out
@@ -346,7 +325,7 @@ struct Cx<'a> {
     /// span: one variable, used if any is.
     or_peers: HashMap<(u32, u32), u32>,
     /// Plain-assignment targets (`x = ..`): not reads.
-    assign_targets: HashSet<(u32, u32)>,
+    assign_targets: HashSet<((u32, u32), String)>,
     /// Spans of `ref` parameters.
     ref_params: HashSet<(u32, u32)>,
     /// Names mentioned in the current file / any user file.
@@ -1145,7 +1124,7 @@ fn pat_binds(p: &Pattern, out: &mut Vec<(String, Span)>) {
             for f in fields {
                 match &f.pat {
                     Some(x) => pat_binds(x, out),
-                    None => out.push((f.name.clone(), p.span)),
+                    None => out.push((f.name.name.clone(), p.span)),
                 }
             }
         }
@@ -1204,7 +1183,7 @@ impl AstVisitor for Cx<'_> {
                 continue;
             }
             if !b.used {
-                let name = demangle(&b.name);
+                let name = &*nabic_core::mark::written(&b.name);
                 let named = name_span(self.texts, b.span, name);
                 let span = named.unwrap_or(b.span);
                 // Only a `let` name found as written: a hygiene-renamed or
@@ -1238,8 +1217,9 @@ impl AstVisitor for Cx<'_> {
     fn bind_at(&mut self, name: &str, at: Span) {
         if name == "self"
             || name.starts_with('_')
-            || generated(name)
-            || self.variants.contains(name)
+            // Nobody wrote it (`@field.binding`).
+            || nabic_core::mark::generated_of(name).is_some()
+            || self.variants.contains(&*nabic_core::mark::written(name))
             || self.type_arms.contains(&key(at))
         {
             return;
@@ -1270,19 +1250,22 @@ impl AstVisitor for Cx<'_> {
         match &s.kind {
             StmtKind::Assign(target, value) => {
                 if let ExprKind::Path(p) = &target.kind
-                    && let [seg] = p.segments.as_slice()
+                    && let Some(name) = p.local()
                 {
-                    self.assign_targets.insert(key(target.span));
-                    self.mark_written(&seg.name);
+                    self.mark_written(&name);
                     if matches!(&value.kind, ExprKind::Path(q)
-                            if q.segments.len() == 1 && q.segments[0].name == seg.name)
+                            if q.local().is_some_and(|n| n == name))
                     {
                         self.hit(
                             "self_assignment",
                             s.span,
-                            format!("`{0}` is assigned to itself", seg.name),
+                            format!("`{name}` is assigned to itself"),
                         );
                     }
+                    // What a macro writes is all at its call: the name
+                    // tells apart, and the first is the target.
+                    let at = (key(target.span), name.into_owned());
+                    self.assign_targets.insert(at);
                 }
             }
             StmtKind::Expr(e) => {
@@ -1299,8 +1282,10 @@ impl AstVisitor for Cx<'_> {
                     .extend(path.segments.iter().map(|s| s.name.clone()));
             }
             StmtKind::Item(i) => {
+                // The caller of a macro cannot move the template's.
                 if let Item::Use(u) = i
                     && self.in_fn > 0
+                    && !u.tree.prefix.from_template()
                 {
                     self.findings.push(Finding {
                         lint: "local_use",
@@ -1330,11 +1315,11 @@ impl AstVisitor for Cx<'_> {
             ExprKind::Path(p) => {
                 self.file_names
                     .extend(p.segments.iter().map(|s| s.name.clone()));
-                if let [seg] = p.segments.as_slice()
-                    && !self.assign_targets.contains(&key(e.span))
-                {
-                    let n = seg.name.clone();
-                    self.mark_used(&n);
+                if let Some(n) = p.local().map(std::borrow::Cow::into_owned) {
+                    let at = (key(e.span), n);
+                    if !self.assign_targets.remove(&at) {
+                        self.mark_used(&at.1);
+                    }
                 }
             }
             ExprKind::MethodCall {
@@ -1477,15 +1462,6 @@ mod tests {
     use crate::lint::naming::{is_camel, is_snake, is_upper, to_camel, to_snake};
 
     #[test]
-    fn demangle_hides_hygiene_suffix() {
-        assert_eq!(demangle("count__mac"), "count");
-        assert_eq!(demangle("Field__meta"), "Field");
-        assert_eq!(demangle("plain"), "plain");
-        // A lone suffix is not a hygiene name: left as it is.
-        assert_eq!(demangle("__mac"), "__mac");
-    }
-
-    #[test]
     fn names_and_levels() {
         assert!(is_snake("σ²") && is_snake("a_b1") && !is_snake("aB"));
         assert!(is_camel("Foo") && is_camel("HTTP") && !is_camel("foo") && !is_camel("Foo_Bar"));
@@ -1516,7 +1492,11 @@ mod tests {
         )
         .unwrap();
         let root = dir.join("src/main.nabi");
-        let main = format!("{main}pub fn k() -> i32 {{ 1 }}\n");
+        // The caller of `t!` cannot move the `use` of its template.
+        let main = format!(
+            "{main}pub fn k() -> i32 {{ t!() }}\n\n\
+             #[impl_macro(t)]\n@macro {{ () => {{ {{ use a::f; f() }} }} }}\n"
+        );
         std::fs::write(&root, &main).unwrap();
         let mut s = nabic_interface::Session::new();
         s.add_bootstrap_file(lib.join("core/src/lib.nabi"));

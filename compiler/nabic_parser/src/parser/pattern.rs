@@ -76,14 +76,7 @@ impl Parser<'_> {
                     );
                     return None;
                 }
-                let name = match self.peek().clone() {
-                    TokenKind::Ident(n) => {
-                        self.bump();
-                        Some(n)
-                    }
-                    _ => None,
-                };
-                rest = Some((names.len(), name));
+                rest = Some((names.len(), self.bind_name()));
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -127,10 +120,7 @@ impl Parser<'_> {
                     span: outer_span,
                 });
             } else {
-                let n = if let TokenKind::Ident(n) = self.peek().clone() {
-                    self.bump();
-                    n
-                } else {
+                let Some(n) = self.bind_name() else {
                     let s = self.peek_span();
                     self.expected_name(s, "binding name");
                     return None;
@@ -182,10 +172,10 @@ impl Parser<'_> {
     #[allow(clippy::type_complexity)]
     pub(crate) fn parse_let_struct_fields(
         &mut self,
-    ) -> Option<(Path, Vec<(String, String)>, bool)> {
+    ) -> Option<(Path, Vec<(nabic_ast::Member, String)>, bool)> {
         let path = self.parse_path()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
-        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut fields = Vec::new();
         let mut rest = false;
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
             if matches!(self.peek(), TokenKind::DotDot) {
@@ -193,6 +183,7 @@ impl Parser<'_> {
                 rest = true;
                 break;
             }
+            let at = self.pos;
             let field_name = if let Some(n) = self.peek_name() {
                 self.bump_name();
                 n
@@ -202,18 +193,17 @@ impl Parser<'_> {
                 return None;
             };
             let bind_name = if self.eat(&TokenKind::Colon) {
-                if let TokenKind::Ident(n) = self.peek().clone() {
-                    self.bump();
-                    n
-                } else {
+                let Some(n) = self.bind_name() else {
                     let s = self.peek_span();
                     self.expected_name(s, "rebind name");
                     return None;
-                }
+                };
+                n
             } else {
-                field_name.clone()
+                self.bind_short(at, &field_name)
+                    .unwrap_or_else(|| field_name.clone())
             };
-            fields.push((field_name, bind_name));
+            fields.push((self.member(field_name, at), bind_name));
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -260,17 +250,7 @@ impl Parser<'_> {
         }
         let span = self.peek_span();
         self.bump();
-        let name = match self.peek().clone() {
-            TokenKind::Ident(n) if n != "_" => {
-                self.bump();
-                Some(n)
-            }
-            TokenKind::Ident(_) => {
-                self.bump();
-                None
-            }
-            _ => None,
-        };
+        let name = self.bind_name().filter(|n| n != "_");
         Some(Pattern {
             kind: PatternKind::Rest(name),
             span,
@@ -320,6 +300,7 @@ impl Parser<'_> {
                 rest = true;
                 break;
             }
+            let at = self.pos;
             let name = if let Some(n) = self.peek_name() {
                 self.bump_name();
                 n
@@ -332,9 +313,16 @@ impl Parser<'_> {
             let pat = if self.eat(&TokenKind::Colon) {
                 Some(self.parse_pattern()?)
             } else {
-                None
+                let span = self.prev_span().unwrap_or(Span::DUMMY);
+                self.bind_short(at, &name).map(|name| Pattern {
+                    kind: PatternKind::Binding { name, sub: None },
+                    span,
+                })
             };
-            fields.push(FieldPattern { name, pat });
+            fields.push(FieldPattern {
+                name: self.member(name, at),
+                pat,
+            });
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -545,21 +533,12 @@ impl Parser<'_> {
                     self.parse_struct_pattern_body(path)?
                 } else if matches!(self.peek_next(), Some(TokenKind::Colon)) {
                     // `name: T` - type-narrow pattern (sum-type slot).
-                    let TokenKind::Ident(name) = self.peek().clone() else {
-                        unreachable!()
-                    };
-                    self.bump(); // ident
+                    let binder = self.bind_name();
                     self.bump(); // ':'
                     let ty = self.parse_type()?;
-                    PatternKind::TypeCheck {
-                        binder: Some(name),
-                        ty,
-                    }
+                    PatternKind::TypeCheck { binder, ty }
                 } else {
-                    let TokenKind::Ident(name) = self.peek().clone() else {
-                        unreachable!()
-                    };
-                    self.bump();
+                    let name = self.bind_name()?;
                     self.parse_binding_rest(name)?
                 }
             }

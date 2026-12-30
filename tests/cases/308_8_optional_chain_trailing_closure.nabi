@@ -1,0 +1,49 @@
+// expect-exit: 0
+// expect-stdout:
+// 8 9 0
+// 21 51 6 21
+// each 1
+// block 1
+// 4 5 6 6 6
+// 3
+
+// A trailing closure follows an optional call as it does a plain one, with
+// or without `()`; the closure ends at its `}`, so `??` takes the call.
+struct C { n: i64; }
+
+impl C {
+    fn zero(self, f: fn() -> i64) -> i64 { f() + self.n }
+    fn one(self, x: i64, f: fn(i64) -> i64) -> i64 { f(x) + self.n }
+    fn dflt(self, x: i64 = 5, f: fn(i64) -> i64) -> i64 { f(x) + self.n }
+    fn each(self, f: fn(i64)) { f(self.n); }
+    fn me(self) -> C { self }
+    fn opt(self) -> C | none { self }
+    fn id<T>(self, x: T) -> T { x }
+}
+
+fn pick(b: bool) -> C | none { if b { C { n: 1 } } else { none } }
+
+fn main() {
+    let o = pick(true);
+    let z = pick(false);
+    println(o?.zero() { 7 } ?? 0, o?.zero { 8 } ?? 0, z?.zero() { 9 } ?? 0);
+    println(
+        o?.one(2) |x| { x * 10 } ?? 0,
+        o?.dflt |x| { x * 10 } ?? 0,
+        o?.dflt() |x| { x } ?? 0,
+        o?.one(2) |x| -> i64 { x * 10 } ?? 0,
+    );
+    // Block-bodied, it needs no `;`.
+    o?.each() |x| { println("each", x); }
+    o?.each |x| { if x > 1 { return@each; } println("block", x); }
+    z?.each |x| { println("never", x); }
+    println(
+        o?.me().one(3) |x| { x } ?? 0,
+        o?.me().zero { 4 } ?? 0,
+        o?.opt()?.zero { 5 } ?? 0,
+        o?.zero { 5 }.to_str() ?? "none",
+        o?.id::<i64>(6) ?? 0,
+    );
+    // In a head `{` is the body.
+    if o?.me() is C { println(3); }
+}

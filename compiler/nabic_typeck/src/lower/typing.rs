@@ -60,8 +60,8 @@ impl LowerCtx<'_> {
             }
             nabic_ast::ConstExpr::Literal(_) => return Err(not_int()),
             nabic_ast::ConstExpr::Path(p) => {
-                if let [seg] = p.segments.as_slice()
-                    && let Some((v, p)) = self.ty_subst.get(&seg.name).and_then(HirTy::as_const)
+                if let Some(n) = p.param()
+                    && let Some((v, p)) = self.ty_subst.get(n).and_then(HirTy::as_const)
                 {
                     return Ok((v, p.filter(|p| matches!(p, PrimTy::Char | PrimTy::Bool))));
                 }
@@ -137,7 +137,7 @@ impl LowerCtx<'_> {
         // A type path names what the module it comes from sees;
         // its arguments carry their own origins.
         let origin = match &ty.kind {
-            AstTyKind::Path(p) => p.origin.as_deref(),
+            AstTyKind::Path(p) => p.origin.as_ref(),
             _ => None,
         };
         let outer = self.set_access(origin);
@@ -194,8 +194,8 @@ impl LowerCtx<'_> {
             }
             AstTyKind::Path(p) => {
                 // Depth-capped: a cyclic alias is reported by the alias pass.
-                let param =
-                    matches!(p.segments.as_slice(), [s] if self.ty_subst.contains_key(&s.name));
+                let param = matches!(p.segments.as_slice(), [s] if !p.from_template()
+                    && self.ty_subst.contains_key(&s.name));
                 let names = &self.env.names;
                 if !param
                     && !names.some_types.is_empty()
@@ -222,11 +222,15 @@ impl LowerCtx<'_> {
                 if let [seg] = p.segments.as_slice()
                     && seg.generics.is_empty()
                 {
-                    if let Some(t) = self.ty_subst.get(&seg.name) {
+                    if let Some(t) = p.param().and_then(|n| self.ty_subst.get(n)) {
                         return t.clone();
                     }
-                    // `X` in a trait / impl body is `Self::X`.
-                    if self.self_ty.is_some() && self.assoc_names.contains(&seg.name) {
+                    // `X` in a trait / impl body is `Self::X`; in a template,
+                    // what its module calls `X` first.
+                    if self.self_ty.is_some()
+                        && self.assoc_names.contains(&seg.name)
+                        && (!p.from_template() || self.canon_type(&[&seg.name]).is_none())
+                    {
                         let mut sp = p.clone();
                         sp.segments.insert(
                             0,
@@ -351,7 +355,7 @@ impl LowerCtx<'_> {
         let base = self.resolve_ty_inner(&q.self_ty);
         let tp = &q.trait_path;
         let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
-        let module = tp.origin.as_deref().unwrap_or(&self.current_module);
+        let module = tp.home().unwrap_or(&self.current_module);
         let key = self.env.names.trait_key(&segs, module, self.here());
         if !self.env.names.is_trait(&key) {
             self.emit_error(
@@ -389,7 +393,10 @@ impl LowerCtx<'_> {
         let pre: Vec<&str> = prefix.iter().map(|s| s.name.as_str()).collect();
         let base = match pre.as_slice() {
             ["Self"] => self.self_ty.clone()?,
-            [n] if self.ty_subst.contains_key(*n) && prefix[0].generics.is_empty() => {
+            [n] if self.ty_subst.contains_key(*n)
+                && prefix[0].generics.is_empty()
+                && !p.from_template() =>
+            {
                 self.ty_subst[*n].clone()
             }
             _ => {
@@ -643,9 +650,9 @@ impl LowerCtx<'_> {
         }
         for w in where_clause {
             if let AstTyKind::Path(p) = &w.ty.kind
-                && let [seg] = p.segments.as_slice()
+                && let Some(name) = p.param()
             {
-                add(&seg.name, &w.bounds);
+                add(name, &w.bounds);
             }
         }
     }

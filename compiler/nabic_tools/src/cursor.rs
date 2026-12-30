@@ -149,6 +149,7 @@ impl Locals {
         self.scopes
             .iter()
             .flatten()
+            .filter(|(n, _)| !nabic_core::mark::is_marked(n))
             .map(|(n, _)| n.clone())
             .collect()
     }
@@ -186,7 +187,7 @@ impl AstVisitor for Locals {
             self.around = self.in_scope();
         }
         if let ExprKind::Path(p) = &e.kind
-            && let [seg] = p.segments.as_slice()
+            && let Some(name) = p.local()
             && (e.span.start as usize..=e.span.end as usize).contains(&self.off)
         {
             let hit = self
@@ -194,7 +195,7 @@ impl AstVisitor for Locals {
                 .iter()
                 .rev()
                 .flat_map(|s| s.iter().rev())
-                .find(|(n, _)| *n == seg.name);
+                .find(|(n, _)| *n == name);
             if let Some((_, span)) = hit {
                 self.found = Some(*span);
             }

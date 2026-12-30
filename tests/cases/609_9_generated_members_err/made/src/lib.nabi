@@ -1,0 +1,7 @@
+#[impl_derive(Own)] pub @derive {
+    impl @Self {
+        fn hidden(self) -> i64 { 8 }
+        const SCALE: i64 = 2;
+    }
+}
+#[impl_macro(same)] pub @macro { (@e: expr) => { @e } }

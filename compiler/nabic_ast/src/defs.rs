@@ -4,6 +4,7 @@
 use crate::{AttrArg, AttrBody, Attribute, Item, Literal};
 use nabic_core::Visibility;
 use nabic_diagnostic::Span;
+use std::borrow::Cow;
 
 #[derive(Clone, Debug)]
 pub struct FnDef {
@@ -103,6 +104,22 @@ pub fn inline_wanted(attrs: &[crate::Attribute]) -> bool {
 /// named by the string (`outer/f`); a second `true` marks a sibling
 /// visible from an enclosing block.
 pub const NESTED_FN_ATTR: &str = "#nested_fn";
+
+/// Marks a field, method or constant a template declares without `pub`;
+/// the string is the template's module, whose templates may use it.
+pub const TEMPLATE_ATTR: &str = "#template";
+
+/// The module of the template that declares the member with attributes
+/// `attrs`.
+#[must_use]
+pub fn template_of(attrs: &[crate::Attribute]) -> Option<&str> {
+    attrs.iter().find_map(|a| match &a.body {
+        crate::AttrBody::Value(crate::Literal::Str(m)) if a.path == [TEMPLATE_ATTR] => {
+            Some(m.as_str())
+        }
+        _ => None,
+    })
+}
 
 /// Marks an item lifted from a block; the string is the
 /// enclosing fn's lifted path. Uses in scope are renamed to
@@ -266,7 +283,7 @@ pub enum StmtKind {
     /// pairs; `rest` for a trailing `..`.
     LetStruct {
         path: Path,
-        fields: Vec<(String, String)>,
+        fields: Vec<(Member, String)>,
         rest: bool,
         ty: Option<Ty>,
         init: Expr,
@@ -348,6 +365,24 @@ impl Expr {
             *trailing = true;
         }
         self
+    }
+
+    /// The closure written after the call this is, outside its `(..)`.
+    #[must_use]
+    pub fn trailing_closure(&self) -> Option<&Self> {
+        match &self.kind {
+            ExprKind::Call {
+                trailing_closure, ..
+            }
+            | ExprKind::MethodCall {
+                trailing_closure, ..
+            } => trailing_closure.as_deref(),
+            ExprKind::QuestionDot(_, tails) => match tails.last()? {
+                AccessTail::Method { args, .. } => split_trailing(args).1,
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 
@@ -454,9 +489,9 @@ pub enum ExprKind {
     Cast(Box<Expr>, Ty),
     Is(Box<Expr>, Pattern),
     /// `expr.field`.
-    Field(Box<Expr>, String),
+    Field(Box<Expr>, Member),
     /// Tuple field access: `expr.0`, `expr.1` ...
-    TupleField(Box<Expr>, u32),
+    TupleField(Box<Expr>, Member<u32>),
     /// `expr.method(args...)`
     MethodCall {
         receiver: Box<Expr>,
@@ -466,7 +501,7 @@ pub enum ExprKind {
         trailing_closure: Option<Box<Expr>>,
         /// As `Path::origin`, for the method name: its traits are those
         /// in scope there.
-        origin: Option<String>,
+        origin: Option<Origin>,
         /// Written in the source (not made by the compiler): only the
         /// traits in scope give the method.
         written: bool,
@@ -525,7 +560,7 @@ pub enum ExprKind {
     AsyncYieldBlock(Block),
     StructInit {
         path: Path,
-        fields: Vec<(String, Expr)>,
+        fields: Vec<(Member, Expr)>,
         spread: Option<Box<Expr>>,
     },
     /// `f.(a, b)`: `f` applied to each element of the
@@ -565,14 +600,33 @@ pub enum SpecPiece {
 
 #[derive(Clone, Debug)]
 pub enum AccessTail {
-    Field(String),
-    TupleField(u32),
+    Field(Member),
+    TupleField(Member<u32>),
     Method {
         method: String,
         type_args: Vec<Ty>,
         args: Vec<CallArg>,
+        /// As `ExprKind::MethodCall`'s.
+        origin: Option<Origin>,
     },
     Index(Box<Expr>),
+}
+
+/// `args` without the closure written after them, and that closure.
+#[must_use]
+pub const fn split_trailing(args: &[CallArg]) -> (&[CallArg], Option<&Expr>) {
+    match args {
+        [
+            rest @ ..,
+            CallArg::Positional(
+                c @ Expr {
+                    kind: ExprKind::Closure { trailing: true, .. },
+                    ..
+                },
+            ),
+        ] => (rest, Some(c)),
+        _ => (args, None),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -663,7 +717,7 @@ pub enum PatternKind {
 
 #[derive(Clone, Debug)]
 pub struct FieldPattern {
-    pub name: String,
+    pub name: Member,
     pub pat: Option<Pattern>,
 }
 
@@ -671,10 +725,71 @@ pub struct FieldPattern {
 pub struct Path {
     pub segments: Vec<PathSegment>,
     pub span: Span,
-    /// The module a meta template (or the compiler) that wrote the first
-    /// segment is defined in: the path resolves and is access-checked
-    /// there. `None`: where it is written.
-    pub origin: Option<String>,
+    /// The meta template (or the compiler) that wrote the first segment.
+    /// `None`: the path resolves where it is written.
+    pub origin: Option<Origin>,
+}
+
+/// Where a path no source at its place holds comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// The template's module: the path resolves and is access-checked
+    /// there.
+    pub module: String,
+    /// The expansion the template wrote it in (`Token::mark`); 0: the
+    /// compiler's own path.
+    pub mark: u32,
+}
+
+/// A field's name or index where it is used, and the template that wrote it
+/// there: that one's module is what may see the field.
+#[derive(Clone, Debug)]
+pub struct Member<T = String> {
+    pub name: T,
+    pub origin: Option<Origin>,
+}
+
+impl<T> std::ops::Deref for Member<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.name
+    }
+}
+
+impl<T> From<T> for Member<T> {
+    fn from(name: T) -> Self {
+        Self { name, origin: None }
+    }
+}
+
+impl<T: std::fmt::Display> std::fmt::Display for Member<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)
+    }
+}
+
+impl Origin {
+    /// What bound `name`, when an expansion did.
+    #[must_use]
+    pub fn of(name: &str) -> Option<Self> {
+        let (mark, module) = nabic_core::mark::origin(name)?;
+        Some(Self {
+            module: module.to_owned(),
+            mark,
+        })
+    }
+}
+
+impl From<&str> for Origin {
+    fn from(module: &str) -> Self {
+        module.to_owned().into()
+    }
+}
+
+impl From<String> for Origin {
+    fn from(module: String) -> Self {
+        Self { module, mark: 0 }
+    }
 }
 
 impl Path {
@@ -685,6 +800,49 @@ impl Path {
             segments,
             span,
             origin: None,
+        }
+    }
+
+    /// The module it resolves in, when that is not where it is written.
+    #[must_use]
+    pub fn home(&self) -> Option<&str> {
+        self.origin.as_ref().map(|o| o.module.as_str())
+    }
+
+    /// Whether a template wrote it, to name what its module sees or what
+    /// the template itself binds: never something of the caller's scope.
+    #[must_use]
+    pub fn from_template(&self) -> bool {
+        self.origin.as_ref().is_some_and(|o| o.mark != 0)
+    }
+
+    /// The first segment as a name in scope at this place would be called
+    /// (`nabic_core::mark`); `None`: the compiler's path, to an item.
+    #[must_use]
+    pub fn head(&self) -> Option<Cow<'_, str>> {
+        let name = &self.segments.first()?.name;
+        match &self.origin {
+            None => Some(Cow::Borrowed(name)),
+            Some(o) if o.mark != 0 => Some(Cow::Owned(nabic_core::mark::marked(
+                name, o.mark, &o.module,
+            ))),
+            Some(_) => None,
+        }
+    }
+
+    /// The local variable a lone name is, if there is one.
+    #[must_use]
+    pub fn local(&self) -> Option<Cow<'_, str>> {
+        (self.segments.len() == 1).then(|| self.head()).flatten()
+    }
+
+    /// The type parameter a lone name is, if there is one. A template's
+    /// own are unmarked once its item is parsed.
+    #[must_use]
+    pub fn param(&self) -> Option<&str> {
+        match self.segments.as_slice() {
+            [s] if s.generics.is_empty() && !self.from_template() => Some(&s.name),
+            _ => None,
         }
     }
 }
@@ -965,6 +1123,9 @@ pub struct UseDef {
 #[derive(Clone, Debug)]
 pub struct UseTree {
     pub prefix: Path,
+    /// The template that wrote the name it binds, or its `*`: only what
+    /// that expansion wrote sees it.
+    pub by: Option<Origin>,
     /// One span per prefix segment, for diagnostics that name one.
     pub spans: Vec<Span>,
     pub kind: UseTreeKind,

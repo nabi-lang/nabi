@@ -185,7 +185,7 @@ impl LowerCtx<'_> {
             return None;
         }
         let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
-        let module = p.origin.as_deref().unwrap_or(module);
+        let module = p.home().unwrap_or(module);
         self.env
             .names
             .canon(&segs, module, &[], self.here())
@@ -231,7 +231,7 @@ impl LowerCtx<'_> {
 
     pub(crate) fn push_scope(&mut self) {
         self.scopes.push(HashMap::default());
-        self.local_uses.push(Vec::new());
+        self.local_uses.push_scope();
         self.nested_fns.push(HashMap::default());
     }
 
@@ -252,14 +252,8 @@ impl LowerCtx<'_> {
             );
         }
         self.scopes.pop();
-        self.local_uses.pop();
+        self.local_uses.pop_scope();
         self.nested_fns.pop();
-    }
-
-    pub(crate) fn add_local_use(&mut self, entry: crate::uses::UseEntry) {
-        if let Some(top) = self.local_uses.last_mut() {
-            top.push(entry);
-        }
     }
 
     pub(crate) fn declare(&mut self, name: Option<String>, ty: HirTy) -> LocalId {

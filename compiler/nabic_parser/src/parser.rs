@@ -17,6 +17,7 @@ mod impls;
 mod imports;
 mod item;
 mod macros;
+mod marks;
 mod pattern;
 mod primary;
 mod stmt;
@@ -113,6 +114,13 @@ pub struct Parser<'a> {
     cfg_off: Vec<Attribute>,
     /// Lifted names given out so far.
     lifted_names: nabic_core::HashSet<String>,
+    /// The name each block-local item a template declares goes by in its
+    /// block (`nabic_core::mark`), by its lifted name.
+    declared: nabic_core::HashMap<String, String>,
+    /// Expansions numbered so far (`next_mark`).
+    marks: u32,
+    /// The variables among the tokens, for an expansion's text.
+    names: marks::Names,
     /// The next primary starts a statement: if it is block-like, `(` / `[`
     /// after it begin a new statement (`while c {} (a, b)`), not a call.
     stmt_head: bool,
@@ -369,6 +377,9 @@ impl<'a> Parser<'a> {
             fn_owner: None,
             cfg_off: Vec::new(),
             lifted_names: nabic_core::HashSet::default(),
+            declared: nabic_core::HashMap::default(),
+            marks: 0,
+            names: marks::Names::default(),
             docs_used: nabic_core::HashSet::default(),
             docs_dropped: nabic_core::HashMap::default(),
             unparsed: Vec::new(),
@@ -792,18 +803,9 @@ impl Parser<'_> {
 
     /// The code of the tokens inside `span`, spaced as written.
     fn text_in(&self, span: Span) -> String {
-        let mut out = String::new();
-        let mut end = None;
-        for t in self.tokens.iter().filter(|t| {
+        tokens_text(self.tokens.iter().filter(|t| {
             t.span.file == span.file && t.span.start >= span.start && t.span.end <= span.end
-        }) {
-            if end.is_some_and(|e| e < t.span.start) {
-                out.push(' ');
-            }
-            out.push_str(&t.kind.text());
-            end = Some(t.span.end);
-        }
-        out
+        }))
     }
 
     fn error_help(
@@ -887,6 +889,20 @@ impl Parser<'_> {
     }
 }
 
+/// `tokens` on one line, spaced as in the source.
+fn tokens_text<'t>(tokens: impl IntoIterator<Item = &'t Token>) -> String {
+    let mut out = String::new();
+    let mut end = None;
+    for t in tokens {
+        if end.is_some_and(|e| e < t.span.start) {
+            out.push(' ');
+        }
+        out.push_str(&t.kind.text());
+        end = Some(t.span.end);
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recover {
     /// Program level: a stray `}` is consumed.
@@ -917,16 +933,8 @@ const fn starts_item(k: &TokenKind) -> bool {
 /// May omit its `;`: a block-like expression or a call with a
 /// block-bodied trailing closure (`with_lock(m) { .. }`); the
 /// value is discarded.
-const fn ends_stmt(e: &Expr) -> bool {
-    let (ExprKind::Call {
-        trailing_closure: Some(c),
-        ..
-    }
-    | ExprKind::MethodCall {
-        trailing_closure: Some(c),
-        ..
-    }) = &e.kind
-    else {
+fn ends_stmt(e: &Expr) -> bool {
+    let Some(c) = e.trailing_closure() else {
         return is_block_like(e);
     };
     matches!(&c.kind, ExprKind::Closure { body, .. } if matches!(body.kind, ExprKind::Block(_)))
@@ -938,8 +946,21 @@ fn callee_name(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Call { callee, .. } => path_name(callee),
         ExprKind::MethodCall { method, .. } => Some(method.clone()),
+        ExprKind::QuestionDot(_, tails) => match tails.last()? {
+            AccessTail::Method { method, .. } => Some(method.clone()),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// What `return@name` names in the trailing closure of a call to `p`.
+fn path_label(p: &Path) -> Option<String> {
+    let name = &p.segments.last()?.name;
+    Some(match &p.origin {
+        Some(o) if o.mark != 0 => nabic_core::mark::marked(name, o.mark, &o.module),
+        _ => name.clone(),
+    })
 }
 
 /// A path expression's last segment.

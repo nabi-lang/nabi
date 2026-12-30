@@ -647,6 +647,10 @@ pub(crate) fn sole_names(body: &nabic_ast::Block) -> nabic_core::HashSet<String>
     }
     impl crate::walk::AstVisitor for Count {
         fn path(&mut self, p: &nabic_ast::Path) {
+            if let Some(name) = p.local() {
+                *self.paths.entry(name.into_owned()).or_default() += 1;
+                return;
+            }
             for seg in &p.segments {
                 *self.paths.entry(seg.name.clone()).or_default() += 1;
             }

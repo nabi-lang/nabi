@@ -1,0 +1,24 @@
+// nabic-arg: --extern made=tests/cases/609_9_generated_members/made
+// expect-exit: 0
+// expect-stdout:
+// 7298 8 11 7298
+// 16
+
+// A private member a template declares is its own to use from another
+// package, and stays the caller's module's.
+use made::Code;
+
+#[derive(made::Code)]
+struct S { v: i64; }
+impl S { fn both(self) -> i64 { self.hidden() + self.v + 2 } }
+
+#[derive(made::Code)]
+enum Pick<T> { No, One(T) }
+
+made::declare!(Q);
+
+fn main() {
+    let s = S { v: 1 };
+    println(s.code(), made::hidden!(s), s.both(), Pick::One("a").code());
+    println(made::use_it!(Q));
+}

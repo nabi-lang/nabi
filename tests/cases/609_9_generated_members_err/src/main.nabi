@@ -1,0 +1,18 @@
+// nabic-arg: --extern made=tests/cases/609_9_generated_members_err/made
+// expect-error: 15:13: method `hidden` is private to module `m`
+// expect-error: 16:13: associated const `m::S::SCALE` is private to module `m`
+// expect-error: 17:13: method `hidden` is private to module `m`
+
+// What a derive keeps private is no more open to the caller's own code,
+// passed to a macro of that package or not.
+mod m {
+    #[derive(made::Own)]
+    pub struct S { pub v: i64; }
+}
+
+fn main() {
+    let s = m::S { v: 1 };
+    let _ = s.hidden();
+    let _ = m::S::SCALE;
+    let _ = made::same!(s.hidden());
+}

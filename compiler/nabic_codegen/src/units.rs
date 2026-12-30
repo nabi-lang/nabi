@@ -336,7 +336,8 @@ pub fn plan(module: &MirModule, opts: &PlanOptions<'_>) -> Plan {
         .iter()
         .filter_map(|s| {
             let init = s.init_fn.and_then(|i| symbols.get(&i)).cloned();
-            let init = init.or_else(|| link.in_prebuilt(&s.name).then(String::new));
+            let init = init
+                .or_else(|| (s.init_fn.is_some() && link.in_prebuilt(&s.name)).then(String::new));
             Some((s.name.clone(), init?))
         })
         .collect();

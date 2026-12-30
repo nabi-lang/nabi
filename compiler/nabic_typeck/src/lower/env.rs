@@ -94,9 +94,9 @@ pub struct Tables<'a> {
     pub(crate) item_visibility: HashMap<String, Visibility>,
     /// An inherent impl's const (`m::S::N`): the module of the impl and
     /// its visibility.
-    pub(crate) assoc_home: HashMap<String, (String, Visibility)>,
+    pub(crate) assoc_home: HashMap<String, (String, Reach)>,
     /// Struct name -> field name -> visibility.
-    pub(crate) field_vis: HashMap<String, HashMap<String, Visibility>>,
+    pub(crate) field_vis: HashMap<String, HashMap<String, Reach>>,
     /// Every impl (bounds, dispatch, projections, associated consts).
     pub(crate) impls: Impls,
     /// `unsafe fn`s and C functions: calls need an unsafe scope.
@@ -283,7 +283,7 @@ impl<'a> Env<'a> {
         self.item_visibility.get(key).copied()
     }
 
-    pub(crate) fn fields_vis(&self, ty: &str) -> Option<&HashMap<String, Visibility>> {
+    pub(crate) fn fields_vis(&self, ty: &str) -> Option<&HashMap<String, Reach>> {
         incr::read(|| incr::Read::FieldVis(ty.to_owned()));
         self.field_vis.get(ty)
     }
@@ -293,7 +293,7 @@ impl<'a> Env<'a> {
         self.consts.get(key)
     }
 
-    pub(crate) fn assoc_home(&self, key: &str) -> Option<&(String, Visibility)> {
+    pub(crate) fn assoc_home(&self, key: &str) -> Option<&(String, Reach)> {
         incr::read(|| incr::Read::Const(key.to_owned()));
         self.assoc_home.get(key)
     }

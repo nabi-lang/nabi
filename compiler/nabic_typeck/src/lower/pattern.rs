@@ -218,7 +218,7 @@ fn some_pattern(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy) -> O
     else {
         return None;
     };
-    if name == "_" || ctx.enum_path(&[name.as_str()]).is_some() {
+    if name == "_" || is_variant(ctx, name) {
         return None;
     }
     let none = vs.iter().position(|v| *v == HirTy::None)?;
@@ -284,10 +284,7 @@ fn inner_layer_binding(
         return None;
     };
     // `_`, a variant, or a bare type name (`str =>`, a type pattern).
-    if name == "_"
-        || ctx.enum_path(&[name.as_str()]).is_some()
-        || bare_type_patterns(ctx, pat, scrut_ty).is_some()
-    {
+    if name == "_" || is_variant(ctx, name) || bare_type_patterns(ctx, pat, scrut_ty).is_some() {
         return None;
     }
     let mut covered = Vec::new();
@@ -304,6 +301,23 @@ fn inner_layer_binding(
         return None;
     }
     Some(narrow_to(ctx, name, scrut_ty, &rest, pat.span))
+}
+
+/// Whether the bare name `name` in a pattern is an imported variant.
+fn is_variant(ctx: &LowerCtx<'_>, name: &str) -> bool {
+    ctx.at_home(name, |ctx, n| ctx.enum_path(&[n]).is_some())
+}
+
+/// The bare name `name` in a pattern as a path to an item.
+fn bare_path(name: &str, span: nabic_diagnostic::Span) -> nabic_ast::Path {
+    nabic_ast::Path {
+        segments: vec![nabic_ast::PathSegment {
+            name: nabic_core::mark::written(name).into_owned(),
+            generics: Vec::new(),
+        }],
+        span,
+        origin: nabic_core::mark::module(name).map(Into::into),
+    }
 }
 
 /// Matches every value of its type (no refutable sub-pattern).
@@ -345,18 +359,11 @@ fn bare_type_patterns(
         let AstPatternKind::Binding { name, sub: None } = &p.kind else {
             return None;
         };
-        if ctx.enum_path(&[name.as_str()]).is_some() {
+        if is_variant(ctx, name) {
             return None;
         }
         let ty = nabic_ast::Ty {
-            kind: nabic_ast::TyKind::Path(nabic_ast::Path {
-                segments: vec![nabic_ast::PathSegment {
-                    name: name.clone(),
-                    generics: Vec::new(),
-                }],
-                span: p.span,
-                origin: None,
-            }),
+            kind: nabic_ast::TyKind::Path(bare_path(name, p.span)),
             span: p.span,
         };
         let resolved = ctx.resolve_ast_ty(&ty);
@@ -391,7 +398,7 @@ pub(crate) fn lower_pattern_inner(
     // sub-patterns set their own.
     let origin = match &pat.kind {
         AstPatternKind::Struct { path, .. } | AstPatternKind::EnumVariant { path, .. } => {
-            path.origin.as_deref()
+            path.origin.as_ref()
         }
         _ => None,
     };
@@ -436,18 +443,8 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
         AstPatternKind::Binding { name, sub: None } if name == "_" => HirPattern::Wildcard,
         // A bare name that is an imported variant (`use E::*` then
         // `A =>`) matches the variant rather than binding.
-        AstPatternKind::Binding { name, sub: None }
-            if ctx.enum_path(&[name.as_str()]).is_some() =>
-        {
-            let segments = vec![nabic_ast::PathSegment {
-                name: name.clone(),
-                generics: Vec::new(),
-            }];
-            let path = nabic_ast::Path {
-                segments,
-                span: pat.span,
-                origin: None,
-            };
+        AstPatternKind::Binding { name, sub: None } if is_variant(ctx, name) => {
+            let path = bare_path(name, pat.span);
             let variant = AstPattern {
                 kind: AstPatternKind::EnumVariant {
                     path,
@@ -490,7 +487,7 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     sub: Box::new(lower_pattern(ctx, p, scrut_ty)),
                 },
             };
-            binds_const(ctx, name, scrut_ty, pat.span);
+            ctx.at_home(name, |ctx, n| binds_const(ctx, n, scrut_ty, pat.span));
             let local = ctx.declare_bound(name, scrut_ty.clone(), pat.span);
             at(ctx, local)
         }
@@ -791,9 +788,8 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
             // Every alternative binds the same names: one shared local per name,
             // typed by the first alternative.
             // A bare name that is a variant (`A | B`) binds nothing, as alone.
-            let variant = |n: &String| {
-                ctx.enum_path(&[n.as_str()]).is_some() || variant_named(ctx, scrut_ty, n).is_some()
-            };
+            let variant =
+                |n: &String| is_variant(ctx, n) || variant_named(ctx, scrut_ty, n).is_some();
             let name_sets: Vec<std::collections::BTreeSet<String>> = alts
                 .iter()
                 .map(|a| {
@@ -985,7 +981,7 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     let field_tys = variant_arg_tys(&variant);
                     let mut args = vec![HirPattern::Wildcard; variant.named_fields.len()];
                     for fp in fields {
-                        let Some(i) = variant.named_fields.iter().position(|n| *n == fp.name)
+                        let Some(i) = variant.named_fields.iter().position(|n| *n == *fp.name)
                         else {
                             ctx.emit_error(
                                 Code::NO_FIELD,
@@ -1038,11 +1034,11 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
             let def = ctx.struct_def(struct_id);
             let mut lowered: Vec<(u32, HirPattern)> = Vec::new();
             for fp in fields {
-                let Some(idx) = def.fields.iter().position(|f| f.name == fp.name) else {
+                let Some(idx) = def.fields.iter().position(|f| f.name == *fp.name) else {
                     ctx.no_field(struct_id, &fp.name, pat.span);
                     continue;
                 };
-                ctx.check_field_visible(struct_id, &fp.name);
+                ctx.check_member(struct_id, &fp.name, ctx.here());
                 let field_ty = def.fields[idx].ty.clone();
                 let sub = if let Some(p) = &fp.pat {
                     lower_pattern(ctx, p, &field_ty)
@@ -1645,6 +1641,7 @@ fn variant_named(
     let HirTy::Enum(id) = scrut_ty else {
         return None;
     };
-    let (id, idx) = crate::lower::expr::target_variant(ctx, name, &HirTy::Enum(*id))?;
+    let name = nabic_core::mark::written(name);
+    let (id, idx) = crate::lower::expr::target_variant(ctx, &name, &HirTy::Enum(*id))?;
     Some((id, idx, enum_base_name(&ctx.enum_name(id)).to_owned()))
 }

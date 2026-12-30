@@ -254,6 +254,7 @@ fn nabihir_seeds() -> Vec<Vec<u8>> {
         )],
         summaries: vec![("area".into(), "keeps none".into())],
         facts: Vec::new(),
+        fixed: vec!["geom::UNIT".into()],
     };
     vec![h.encode(), Nabihir::default().encode()]
 }

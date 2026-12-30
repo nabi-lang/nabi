@@ -11,18 +11,26 @@
 
 use crate::{
     AccessTail, Block, CallArg, CaptureSpec, ConstExpr, EnumVariantKind, Expr, ExprKind,
-    FStringPart, FnDef, GenericParam, Generics, ImplItem, Item, LitArg, Param, Path, Pattern,
-    PatternKind, QPath, SpecPiece, Stmt, StmtKind, StructKind, TraitItem, Ty, TyKind, UseTree,
-    UseTreeKind, WherePred,
+    FStringPart, FnDef, GenericParam, Generics, ImplItem, Item, LitArg, Origin, Param, Path,
+    Pattern, PatternKind, QPath, SpecPiece, Stmt, StmtKind, StructKind, TraitItem, Ty, TyKind,
+    UseTree, UseTreeKind, WherePred,
 };
 use nabic_core::HashMap;
 
+/// `name`, which `t` binds, as a use of it is called (`Path::head`).
+fn bound(name: &str, t: &UseTree) -> String {
+    match &t.by {
+        Some(o) if o.mark != 0 => nabic_core::mark::marked(name, o.mark, &o.module),
+        _ => name.to_owned(),
+    }
+}
+
 /// The names a `use` tree binds (a glob's are unknown here).
-pub fn use_names<'a>(t: &'a UseTree, out: &mut Vec<&'a str>) {
+pub fn use_names(t: &UseTree, out: &mut Vec<String>) {
     match &t.kind {
         UseTreeKind::Simple(alias) => {
             let last = t.prefix.segments.last().map(|s| s.name.as_str());
-            out.extend(alias.as_deref().or(last));
+            out.extend(alias.as_deref().or(last).map(|n| bound(n, t)));
         }
         UseTreeKind::Group(ts) => ts.iter().for_each(|t| use_names(t, out)),
         UseTreeKind::Glob | UseTreeKind::GlobRecursive => {}
@@ -30,23 +38,23 @@ pub fn use_names<'a>(t: &'a UseTree, out: &mut Vec<&'a str>) {
 }
 
 /// The `(name, path)` pairs a `use` tree binds under `parent`, and the
-/// prefixes of its globs.
+/// prefixes of its globs, with the template that wrote each.
 pub fn use_paths(
     t: &UseTree,
     parent: &[String],
     out: &mut Vec<(String, Vec<String>)>,
-    globs: &mut Vec<Vec<String>>,
+    globs: &mut Vec<(Vec<String>, Option<Origin>)>,
 ) {
     let mut path = parent.to_vec();
     path.extend(t.prefix.segments.iter().map(|s| s.name.clone()));
     match &t.kind {
         UseTreeKind::Simple(alias) => {
-            if let Some(name) = alias.clone().or_else(|| path.last().cloned()) {
-                out.push((name, path));
+            if let Some(name) = alias.as_ref().or_else(|| path.last()) {
+                out.push((bound(name, t), path));
             }
         }
         UseTreeKind::Group(ts) => ts.iter().for_each(|t| use_paths(t, &path, out, globs)),
-        UseTreeKind::Glob => globs.push(path),
+        UseTreeKind::Glob => globs.push((path, t.by.clone().filter(|o| o.mark != 0))),
         UseTreeKind::GlobRecursive => {}
     }
 }
@@ -89,7 +97,7 @@ impl Renames {
 
     /// A path's first segment `first` replaced by its `use` path.
     fn put_path(&self, p: &mut Path) {
-        let Some(path) = p.segments.first().and_then(|s| self.paths.get(&s.name)) else {
+        let Some(path) = p.head().and_then(|n| self.paths.get(&*n)) else {
             return;
         };
         let first = p.segments.remove(0);
@@ -111,6 +119,15 @@ impl Renames {
         if let Some(to) = self.types.get(n.as_str()) {
             n.clone_from(to);
         }
+    }
+
+    /// The first segment of `p` by `names`: the name then says it all.
+    fn put(names: &HashMap<String, String>, p: &mut Path) {
+        let Some(to) = p.head().and_then(|n| names.get(&*n)) else {
+            return;
+        };
+        p.segments[0].name.clone_from(to);
+        p.origin = None;
     }
 
     fn value(&self, n: &mut String) {
@@ -242,11 +259,7 @@ impl Renames {
                 self.ty_(&mut a.ty);
             }
             // `use E::A` of a local `enum E`.
-            Item::Use(u) => {
-                if let Some(first) = u.tree.prefix.segments.first_mut() {
-                    self.ty(&mut first.name);
-                }
-            }
+            Item::Use(u) => Self::put(&self.types, &mut u.tree.prefix),
             Item::Mod(_) | Item::Extern(_) => {}
         }
     }
@@ -292,7 +305,7 @@ impl Renames {
         Some(inner)
     }
 
-    fn fn_def(&self, f: &mut FnDef) {
+    pub fn fn_def(&self, f: &mut FnDef) {
         // A nested fn's marker names the lifted fn; it holds nothing else.
         if crate::nested_marker_of(f).is_some() {
             return;
@@ -334,7 +347,7 @@ impl Renames {
                 use_names(&u.tree, &mut used);
             }
         }
-        if let Some(inner) = self.without(used) {
+        if let Some(inner) = self.without(used.iter().map(String::as_str)) {
             return inner.block(b);
         }
         b.stmts.iter_mut().for_each(|s| self.stmt(s));
@@ -414,9 +427,7 @@ impl Renames {
     /// A path in the type namespace: its first segment, and its generic
     /// arguments.
     fn ty_path(&self, p: &mut Path) {
-        if let Some(first) = p.segments.first_mut() {
-            self.ty(&mut first.name);
-        }
+        Self::put(&self.types, p);
         self.put_path(p);
         self.path_args(p);
     }
@@ -454,11 +465,8 @@ impl Renames {
     /// A path in an expression: a lone name is a value, a longer path
     /// starts with a type (`S::new`, `E::A`).
     fn value_path(&self, p: &mut Path) {
-        match p.segments.as_mut_slice() {
-            [one] => self.value(&mut one.name),
-            [first, ..] => self.ty(&mut first.name),
-            [] => {}
-        }
+        let lone = p.segments.len() == 1;
+        Self::put(if lone { &self.values } else { &self.types }, p);
         self.put_path(p);
         self.path_args(p);
     }
@@ -725,8 +733,8 @@ impl Renames {
                     match &mut f.pat {
                         Some(x) => self.pat(x),
                         // `S { x }` binds `x`: spelled out when renamed.
-                        None if self.values.contains_key(&f.name) => {
-                            let mut name = f.name.clone();
+                        None if self.values.contains_key(&*f.name) => {
+                            let mut name = f.name.name.clone();
                             self.value(&mut name);
                             f.pat = Some(Pattern {
                                 kind: PatternKind::Binding { name, sub: None },

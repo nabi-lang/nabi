@@ -102,7 +102,7 @@ impl AstVisitor for FieldInits<'_> {
         if path.segments.last().is_none_or(|s| s.name != self.owner) {
             return;
         }
-        for (n, value) in fields.iter().filter(|(n, _)| n == self.name) {
+        for (n, value) in fields.iter().filter(|(n, _)| ***n == *self.name) {
             // The name is the last one before the value (`x: v`), or the
             // value itself (`P { x }`).
             let end = (value.span.end as usize).min(self.text.len());

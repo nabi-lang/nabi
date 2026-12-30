@@ -786,7 +786,7 @@ pub(crate) fn lower_shape(
                 // Called as if from the handler's own module.
                 origin: h.name.rsplit_once("::").map(|(m, _)| {
                     let m = if m == "pkg" { "" } else { m };
-                    m.strip_prefix("pkg::").unwrap_or(m).to_owned()
+                    m.strip_prefix("pkg::").unwrap_or(m).into()
                 }),
             },
             args: args.clone(),

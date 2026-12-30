@@ -103,6 +103,7 @@ impl Parser<'_> {
         // misordered or repeated one is reported and kept.
         const MODS: [&str; 3] = ["unsafe", "async", "yield"];
         let start = self.peek_span();
+        let from = self.pos;
         let mut seen: Vec<(usize, Span)> = Vec::new();
         loop {
             let rank = match self.peek() {
@@ -139,6 +140,7 @@ impl Parser<'_> {
         let is_async = seen.iter().any(|m| m.0 == 1);
         let is_generator = seen.iter().any(|m| m.0 == 2);
         self.expect(&TokenKind::Fn, "`fn`")?;
+        let at = self.pos;
         let name = self.fn_name()?;
         // Optional generic parameters.
         let generics = if matches!(self.peek(), TokenKind::Lt) {
@@ -151,6 +153,9 @@ impl Parser<'_> {
         let pats_mark = self.param_pats.len();
         let mut params = Vec::new();
         let mut attrs = attrs;
+        if self.fn_owner.is_some() {
+            self.declared_by(at, vis, &mut attrs);
+        }
         while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
             if self.eat_c_variadic(&mut attrs) {
                 break;
@@ -225,7 +230,7 @@ impl Parser<'_> {
             None
         };
 
-        Some(FnDef {
+        let mut def = FnDef {
             vis,
             attrs,
             name,
@@ -239,7 +244,9 @@ impl Parser<'_> {
             throws,
             where_clause,
             span: start,
-        })
+        };
+        self.settle_fn(&mut def, from);
+        Some(def)
     }
 
     /// `fn printf(fmt: str, ...)`: C variadic marker, kept as
@@ -331,7 +338,7 @@ impl Parser<'_> {
                     self.error(Code::SYNTAX, s, "const-generic name expected");
                     break;
                 };
-                self.bump();
+                let name = self.bind_name().unwrap_or(name);
                 self.expect(&TokenKind::Colon, "`:`");
                 if let Some(ty) = self.parse_type() {
                     if !const_param_ty(&ty) {
@@ -358,7 +365,7 @@ impl Parser<'_> {
                     self.expected_name(s, "generic param name");
                     break;
                 };
-                self.bump();
+                let name = self.bind_name().unwrap_or(name);
                 let bounds = if self.eat(&TokenKind::Colon) {
                     self.parse_bounds()
                 } else {
@@ -561,6 +568,7 @@ impl Parser<'_> {
                     Some(TokenKind::LBrace | TokenKind::ColonColon)
                 );
         let name = if pattern_start {
+            let from = self.pos;
             let pat = self.with_struct_expr(true, Self::parse_pattern_atom)?;
             if by_ref {
                 self.error_help(
@@ -570,11 +578,11 @@ impl Parser<'_> {
                     "write `ref p: T` and destructure `p` in the body",
                 );
             }
-            let name = self.fresh_destructure_temp();
+            let text = tokens_text(&self.tokens[from..self.pos]);
+            let name = nabic_core::mark::standing_for(&self.fresh_destructure_temp(), &text);
             self.param_pats.push((name.clone(), pat));
             name
-        } else if let TokenKind::Ident(n) = self.peek().clone() {
-            self.bump();
+        } else if let Some(n) = self.bind_name() {
             n
         } else {
             let s = self.peek_span();

@@ -1,0 +1,27 @@
+// nabic-arg: --extern capd=tests/cases/meta_def_site_capture/capd
+// expect-exit: 0
+// expect-stdout:
+// 14 6 3 9 12 3
+// 32 3 6 1 242 803
+// 3 step=1 double=2 total=3 out=4 16
+// 1 1 1 1 5 5 100 4 7 8 9 6 o 0
+
+// Another package's macros and derives never take a local of the caller
+// for a name of their own, also where its item is one the caller can't name.
+use capd::{Describe, Total};
+
+fn main() {
+    let LIMIT = 1; let step = 1; let Num = 1; let Point = 1; let Line = 5; let Dot = 5;
+    let double = |x: i64| x * 100; let origin = 4;
+    let x = 7; let y = 8; let n = 9; let p = 6; let out = "o"; let total = 0;
+    #[derive(capd::Describe, capd::Total)]
+    struct Pair { step: i64; double: i64; total: i64; out: i64; }
+    println(
+        capd::consts!(step), capd::calls!(step + 2), capd::types!(step), capd::paths!(n),
+        capd::bare!(n), capd::bare!(0),
+    );
+    println(capd::recv!(), capd::text!(step), capd::nested!(x), capd::shorthand!(y));
+    let v = Pair { step: 1, double: 2, total: 3, out: 4 };
+    println(v.describe(), v.total());
+    println(LIMIT, step, Num, Point, Line, Dot, double(1), origin, x, y, n, p, out, total);
+}

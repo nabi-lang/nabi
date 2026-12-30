@@ -289,10 +289,15 @@ fn meta_hygiene_renames_locals_only() {
          #[derive(Tr)] struct S { a: i32; }",
     );
     assert!(diags.is_empty(), "{diags:?}");
-    let text = format!("{:?}", p.items[1]);
-    assert!(text.contains("\"x__meta\"") && text.contains("\"i__meta\""));
-    assert!(text.contains("\"Other\"") && text.contains("\"len\""));
-    assert!(!text.contains("Other__meta") && !text.contains("len__meta"));
+    let text = nabic_ast::print::print_file(&p.attrs, &p.items, &[]);
+    for want in [
+        "let x__meta = 1;",
+        "for i__meta in 0..x__meta",
+        "x__meta = i__meta.len();",
+        "impl Tr for Other",
+    ] {
+        assert!(text.contains(want), "no `{want}` in {text}");
+    }
 }
 
 #[test]

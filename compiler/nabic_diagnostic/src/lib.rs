@@ -139,6 +139,17 @@ impl SourceMap {
         }
     }
 
+    /// The code `span` covers; `None` where an expansion put other code: at
+    /// a macro's name (`m!(..)`) or a template's `@` token.
+    #[must_use]
+    pub fn code(&self, span: Span) -> Option<&str> {
+        let (_, text) = self.file(span.file)?;
+        let code = text.get(span.start as usize..span.end as usize)?;
+        let call = (text[span.end as usize..].strip_prefix('!'))
+            .is_some_and(|t| t.starts_with(['(', '{', '[']));
+        (!call && !code.starts_with('@')).then_some(code)
+    }
+
     /// Path prefixes `from` shown as `to` in what the build writes
     /// (panic locations, debug info); diagnostics keep the real paths.
     pub fn set_remap(&mut self, rules: Vec<(PathBuf, String)>) {
@@ -470,6 +481,31 @@ pub struct NabiDiagnostic {
 }
 
 impl NabiDiagnostic {
+    /// Pass every text it shows through `f`.
+    pub fn each_text(&mut self, f: &mut dyn FnMut(&mut String)) {
+        f(&mut self.message);
+        self.notes.iter_mut().for_each(&mut *f);
+        for l in (self.primary.as_deref_mut().into_iter()).chain(&mut self.secondary) {
+            f(&mut l.message);
+        }
+        for x in self.fixes.iter_mut() {
+            f(&mut x.text);
+            f(&mut x.title);
+        }
+        for d in self.more.iter_mut().flat_map(|m| m.iter_mut()) {
+            d.each_text(f);
+        }
+    }
+
+    /// Show the names an expansion binds as the source writes them.
+    pub fn as_written(&mut self) {
+        self.each_text(&mut |s| {
+            if nabic_core::mark::is_marked(s) {
+                *s = nabic_core::mark::written(s).into_owned();
+            }
+        });
+    }
+
     /// An error at `here` (`Span::DUMMY`: no location).
     #[must_use]
     pub fn error(code: Code, here: Span, message: impl Into<String>) -> Self {

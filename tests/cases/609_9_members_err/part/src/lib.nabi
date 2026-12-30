@@ -1,0 +1,7 @@
+pub struct P { x: i64; }
+impl P { fn get(self) -> i64 { self.x } }
+pub fn make(x: i64) -> P { P { x: x } }
+#[impl_macro(same)] pub @macro { (@e: expr) => { @e } }
+#[impl_macro(field)] pub @macro { (@p: expr, @f: ident) => { @p.@f } }
+#[impl_macro(value)] pub @macro { (@p: expr) => { @p.v } }
+#[impl_macro(call)] pub @macro { (@p: expr) => { @p.quiet() } }

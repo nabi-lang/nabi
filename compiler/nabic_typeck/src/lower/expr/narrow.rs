@@ -14,11 +14,9 @@ pub(crate) fn optional_local(ctx: &LowerCtx<'_>, e: &Expr) -> Option<String> {
     let ExprKind::Path(p) = &e.kind else {
         return None;
     };
-    let [seg] = p.segments.as_slice() else {
-        return None;
-    };
-    let l = ctx.lookup(&seg.name)?;
-    matches!(ctx.var_ty(l), HirTy::Sum(vs) if vs.contains(&HirTy::None)).then(|| seg.name.clone())
+    let name = p.local()?;
+    let l = ctx.lookup(&name)?;
+    matches!(ctx.var_ty(l), HirTy::Sum(vs) if vs.contains(&HirTy::None)).then(|| name.into_owned())
 }
 
 /// The one-segment names `e` reads.
@@ -27,9 +25,9 @@ pub(crate) fn mentioned(e: &Expr) -> nabic_core::HashSet<String> {
     impl nabic_hir::walk::AstVisitor for Names {
         fn expr(&mut self, e: &Expr) {
             if let ExprKind::Path(p) = &e.kind
-                && let [seg] = p.segments.as_slice()
+                && let Some(name) = p.local()
             {
-                self.0.insert(seg.name.clone());
+                self.0.insert(name.into_owned());
             }
         }
     }
@@ -89,16 +87,18 @@ pub(crate) fn narrowings(ctx: &LowerCtx<'_>, cond: &Expr) -> Vec<(String, Narrow
         }
         ExprKind::Is(operand, pat) => match (&operand.kind, &pat.kind) {
             (ExprKind::Path(p), AstPatternKind::TypeCheck { binder: None, ty })
-                if p.segments.len() == 1
-                    && ctx.lookup(&p.segments[0].name).is_some_and(|l| {
-                        // An enum's `x is E::V` is a variant test: no narrowing.
-                        // A plain member of the target sum stays as it is.
-                        let lt = ctx.var_ty(l);
-                        !matches!(lt, HirTy::Enum(_))
-                            && !matches!(ctx.resolve_ast_ty(ty), HirTy::Sum(ws) if ws.contains(&lt))
-                    }) =>
+                if p.local().and_then(|n| ctx.lookup(&n)).is_some_and(|l| {
+                    // An enum's `x is E::V` is a variant test: no narrowing.
+                    // A plain member of the target sum stays as it is.
+                    let lt = ctx.var_ty(l);
+                    !matches!(lt, HirTy::Enum(_))
+                        && !matches!(ctx.resolve_ast_ty(ty), HirTy::Sum(ws) if ws.contains(&lt))
+                }) =>
             {
-                vec![(p.segments[0].name.clone(), Narrow::Ty(ty.clone()))]
+                p.local()
+                    .map(|n| (n.into_owned(), Narrow::Ty(ty.clone())))
+                    .into_iter()
+                    .collect()
             }
             _ => Vec::new(),
         },

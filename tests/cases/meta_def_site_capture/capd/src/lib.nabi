@@ -1,0 +1,52 @@
+const LIMIT: i64 = 10;
+const step: i64 = 3;
+type Num = i64;
+struct Point { pub x: i64; pub y: i64; }
+enum Shape { Dot, Line(i64) }
+use Shape::*;
+
+pub trait Describe { fn describe(self) -> str; }
+pub trait Total { fn total(self) -> i64; }
+
+fn double(x: i64) -> i64 { x * 2 }
+fn origin() -> Point { Point { x: 1, y: 2 } }
+
+#[impl_macro(consts)] pub @macro { (@e: expr) => { LIMIT + step + @e } }
+#[impl_macro(calls)] pub @macro { (@e: expr) => { double(@e) } }
+#[impl_macro(types)] pub @macro {
+    (@e: expr) => { { let n: Num = @e; let p: Point = Point { x: n, y: step }; p.x * p.y } }
+}
+#[impl_macro(paths)] pub @macro {
+    (@e: expr) => { match Shape::Line(@e) { Shape::Line(n) => n, Shape::Dot => step } }
+}
+#[impl_macro(bare)] pub @macro {
+    (@e: expr) => { match (if @e > 0 { Line(@e) } else { Dot }) { Dot => step, Line(n) => n + step } }
+}
+#[impl_macro(recv)] pub @macro { () => { step.to_str() + origin().y.to_str() } }
+#[impl_macro(text)] pub @macro { (@e: expr) => { f"{step} {double(step)} {@e}" } }
+#[impl_macro(nested)] pub @macro {
+    (@e: expr) => { { let x = 100; calls!(x + @e) + x + consts!(@e - x) + LIMIT - step + 1 } }
+}
+#[impl_macro(shorthand)] pub @macro {
+    (@e: expr) => { { let x = @e; let y = step; let p = Point { x, y }; let Point { x, y } = p; x * 100 + y } }
+}
+
+#[impl_derive(Describe)] pub @derive {
+    impl pkg::Describe for @Self {
+        fn describe(self) -> str {
+            let out = f"{step}";
+            @for_fields { out += f" {@field.name.as_str()}={self.@field}"; }
+            out
+        }
+    }
+}
+
+#[impl_derive(Total)] pub @derive {
+    impl pkg::Total for @Self {
+        fn total(self) -> i64 {
+            let total = double(step);
+            @for_fields { total += self.@field; }
+            total
+        }
+    }
+}

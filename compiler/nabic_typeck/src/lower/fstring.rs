@@ -383,12 +383,10 @@ fn callee_fn(ctx: &LowerCtx<'_>, callee: &Expr) -> Option<String> {
         return None;
     };
     // A compiler-written call is the function itself.
-    if p.origin.is_some() {
+    if p.home().is_some() && !p.from_template() {
         return None;
     }
-    if let [s] = p.segments.as_slice()
-        && ctx.lookup(&s.name).is_some()
-    {
+    if p.local().is_some_and(|n| ctx.lookup(&n).is_some()) {
         return None;
     }
     let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
@@ -428,7 +426,7 @@ pub(crate) fn lower_dbg(
     let line = lower_fstring(ctx, &parts, at);
     let t = bind_hir(ctx, &mut stmts, "#p", line, at);
     let mut callee = path(&["eprintln"], callee.span);
-    callee.origin = Some("core::print".to_owned());
+    callee.origin = Some("core::print".into());
     let write = mk(
         ExprKind::Call {
             callee: Box::new(mk(ExprKind::Path(callee), at)),
@@ -539,7 +537,7 @@ pub(crate) fn lower_print(
     let t = bind_hir(ctx, &mut stmts, "#p", text, at);
     // The user's name for it: hover and go-to find the function.
     let mut callee = path(&[f], callee_at);
-    callee.origin = Some("core::print".to_owned());
+    callee.origin = Some("core::print".into());
     let write = mk(
         ExprKind::Call {
             callee: Box::new(mk(ExprKind::Path(callee), callee_at)),
@@ -647,7 +645,7 @@ fn write_hole(ctx: &mut LowerCtx<'_>, stmts: &mut Vec<HirStmt>, t: &Expr, h: Hol
             );
             let packed = lower_expr(ctx, &hook("fstr_pack", vec![text.clone(), text_only], at));
             let p = bind_hir(ctx, stmts, "#sp", packed, at);
-            let field = |i| mk(ExprKind::TupleField(Box::new(p.clone()), i), at);
+            let field = |i| mk(ExprKind::TupleField(Box::new(p.clone()), u32::into(i)), at);
             (field(0), field(1))
         }
     };

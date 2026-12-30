@@ -266,7 +266,7 @@ pub(crate) fn sum_structural_call(
                         })],
                         trailing_closure: None,
                         // `Hasher` is in scope where the trait lives.
-                        origin: Some("core::hash".to_owned()),
+                        origin: Some("core::hash".into()),
                         written: false,
                     },
                     span,

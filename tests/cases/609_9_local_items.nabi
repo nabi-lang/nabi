@@ -1,0 +1,53 @@
+// expect-exit: 0
+// expect-stdout: 9 14 5 7 12 24 3 1 100 9 1 0 6 42
+// An item a template declares in its own block is there for the rest of
+// it, by the name the template writes, and hidden from the caller's code.
+const base: i64 = 1;
+
+#[impl_macro(square)] @macro {
+    (@e: expr) => { { fn helper(x: i64) -> i64 { x * x } helper(@e) } }
+}
+#[impl_macro(later)] @macro {
+    (@e: expr) => { { let r = helper(@e, by: 2); fn helper(x: i64, by: i64) -> i64 { x * by } r } }
+}
+#[impl_macro(types)] @macro {
+    (@e: expr) => { {
+        struct Pair { a: i64; b: i64; }
+        impl Pair { fn sum(self) -> i64 { self.a + self.b + EXTRA } }
+        const EXTRA: i64 = 1;
+        Pair { a: @e, b: 2 }.sum()
+    } }
+}
+#[impl_macro(kinds)] @macro {
+    (@e: expr) => { {
+        enum Kind { Small, Big(i64) }
+        fn kind(n: i64) -> Kind { if n < 5 { Kind::Small } else { Kind::Big(n) } }
+        match kind(@e) { Kind::Small => 0, Kind::Big(n) => n }
+    } }
+}
+#[impl_macro(generic)] @macro {
+    (@e: expr) => { { fn id<T>(x: T) -> T { x } fn add(a: i64, b: i64) -> i64 { a + id(b) } id(add(@e, b: 5)) } }
+}
+#[impl_macro(recursive)] @macro {
+    (@e: expr) => { { fn fact(n: i64) -> i64 { if n <= 1 { 1 } else { n * fact(n - 1) } } fact(@e) } }
+}
+#[impl_macro(twice)] @macro {
+    (@e: expr) => { { fn helper(x: i64) -> i64 { x + 1 } helper(square!(@e) - 3) } }
+}
+
+// A statement macro's own items land in the caller's block.
+#[impl_macro(declare)] @macro {
+    (@n: ident) => { fn @n() -> i64 { base } }
+}
+
+fn helper(x: i64) -> i64 { x * 100 }
+
+fn main() {
+    let base = 6;
+    declare!(one);
+    println(
+        square!(3), later!(7), types!(2), kinds!(7), generic!(7), recursive!(4),
+        twice!(2) + base * 0 + 1, one(), helper(1), square!(helper(3) / 100), square!(one()),
+        kinds!(4), base, { fn inside() -> i64 { 42 } inside() },
+    );
+}

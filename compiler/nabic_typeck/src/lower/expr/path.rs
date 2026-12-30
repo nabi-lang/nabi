@@ -228,7 +228,7 @@ pub(crate) fn lower_assoc_const(
     let (_, cty, value, vis) = imp.consts.iter().find(|(n, ..)| n == name)?;
     if imp.trait_key.is_empty() {
         let shown = format!("{}::{name}", ctx.ty_name(ty));
-        ctx.check_assoc_visible(&shown, &imp.module, *vis);
+        ctx.check_assoc_visible(&shown, &imp.module, vis);
     }
     let sc = Scope {
         names: &env.names,
@@ -241,7 +241,7 @@ pub(crate) fn lower_assoc_const(
     let saved_subst = std::mem::replace(&mut ctx.ty_subst, std::borrow::Cow::Owned(subst));
     let saved_module = std::mem::replace(&mut ctx.current_module, imp.module.clone());
     let saved_self = ctx.self_ty.replace(ty.clone());
-    let saved_uses = std::mem::replace(&mut ctx.local_uses, vec![Vec::new()]);
+    let saved_uses = std::mem::take(&mut ctx.local_uses);
     let saved_scopes = std::mem::replace(&mut ctx.scopes, vec![HashMap::default()]);
     // A trait's const may be defined by the inherent one of its name
     // (`const EPSILON: f64 = f64::EPSILON;`): not a cycle.
@@ -288,11 +288,7 @@ pub(crate) fn qpath_trait(ctx: &LowerCtx<'_>, q: &nabic_ast::QPath) -> Option<St
         .iter()
         .map(|s| s.name.as_str())
         .collect();
-    let module = q
-        .trait_path
-        .origin
-        .as_deref()
-        .unwrap_or(&ctx.current_module);
+    let module = q.trait_path.home().unwrap_or(&ctx.current_module);
     Some(ctx.env.names.trait_key(&segs, module, ctx.here())).filter(|k| ctx.env.names.is_trait(k))
 }
 
@@ -455,7 +451,9 @@ pub(crate) fn assoc_const_path(ctx: &mut LowerCtx<'_>, path: &AstPath) -> Option
         }
     }
     // `T::N` / `Self::N` on a concrete type: the impl that covers it.
-    if let [owner, name] = path.segments.as_slice() {
+    if let [owner, name] = path.segments.as_slice()
+        && !path.from_template()
+    {
         let ty = match owner.name.as_str() {
             "Self" => ctx.self_ty.clone(),
             n => ctx
@@ -505,12 +503,12 @@ pub(crate) fn respan(place: &Expr, span: nabic_diagnostic::Span) -> Expr {
 /// replaced by the element place it names.
 pub(crate) fn unplace(ctx: &LowerCtx<'_>, e: &Expr) -> Option<Expr> {
     let kind = match &e.kind {
-        ExprKind::Path(p) if p.segments.len() == 1 => {
-            let l = ctx.lookup(&p.segments[0].name)?;
+        ExprKind::Path(p) => {
+            let l = ctx.lookup(&p.local()?)?;
             return ctx.places.get(&l).map(|place| respan(place, e.span));
         }
         ExprKind::Field(x, f) => ExprKind::Field(Box::new(unplace(ctx, x)?), f.clone()),
-        ExprKind::TupleField(x, i) => ExprKind::TupleField(Box::new(unplace(ctx, x)?), *i),
+        ExprKind::TupleField(x, i) => ExprKind::TupleField(Box::new(unplace(ctx, x)?), i.clone()),
         ExprKind::Index(x, i) => ExprKind::Index(Box::new(unplace(ctx, x)?), i.clone()),
         _ => return None,
     };
@@ -530,15 +528,16 @@ pub(crate) fn lower_path(
     let self_segs = self_path_segs(ctx, path);
     let segs: Vec<&str> = self_segs.iter().map(String::as_str).collect();
     if let [name] = segs.as_slice() {
-        if let Some(h) = ctx.splices.get(*name) {
+        if let Some(h) = ctx.splices.get(*name).filter(|_| !path.from_template()) {
             return h.clone();
         }
-        if let Some(local) = ctx.lookup(name) {
+        if let Some(local) = path.local().and_then(|n| ctx.lookup(&n)) {
             return read_var(ctx, local, span);
         }
     }
     // A const generic parameter is a value.
     if let [name] = segs.as_slice()
+        && !path.from_template()
         && let Some((v, Some(p))) = ctx.ty_subst.get(*name).and_then(HirTy::as_const)
     {
         let value = match p {
@@ -558,7 +557,9 @@ pub(crate) fn lower_path(
         return v;
     }
     let assoc = match path.segments.as_slice() {
-        [owner, name] if owner.generics.is_empty() => {
+        [owner, name]
+            if owner.generics.is_empty() && (owner.name == "Self" || !path.from_template()) =>
+        {
             let ty = if owner.name == "Self" {
                 ctx.self_ty.clone()
             } else {
@@ -577,7 +578,7 @@ pub(crate) fn lower_path(
         let written = full.clone();
         let full = ctx.env.names.value_reexport(&full).cloned().unwrap_or(full);
         if let Some((module, vis)) = ctx.env.assoc_home(&full) {
-            ctx.check_assoc_visible(ctx.env.names.visible_path(&full), module, *vis);
+            ctx.check_assoc_visible(ctx.env.names.visible_path(&full), module, vis);
         } else {
             ctx.check_reached_visible(&written, &full, "const");
         }
@@ -599,7 +600,7 @@ pub(crate) fn lower_path(
         let ty = resolve_ty_with_structs(&ty, &ctx.env.defs, None, sc);
         // The value's names (and field privacy) are the defining module's.
         let saved_module = std::mem::replace(&mut ctx.current_module, module);
-        let saved_uses = std::mem::replace(&mut ctx.local_uses, vec![Vec::new()]);
+        let saved_uses = std::mem::take(&mut ctx.local_uses);
         let saved_scopes = std::mem::replace(&mut ctx.scopes, vec![HashMap::default()]);
         let Some(v) = crate::lower::consteval::guard(ctx, &full, span, |ctx| {
             let v = lower_expected(ctx, &value, ty.clone());

@@ -1,0 +1,20 @@
+use core::sync::Atomic;
+use std::thread::{ThreadLocal, local};
+
+// Statics only a template reaches.
+static BASE: i64 = 1000;
+static NAME: str = f"n{helper()}";
+pub static OPEN: i64 = 12;
+static LAZY: str = later();
+static COUNT: Atomic<i64> = Atomic::new(5);
+static OWN: ThreadLocal<i64> = local(|| 9);
+const LIMIT: i64 = 7;
+fn helper() -> i64 { 3 }
+fn later() -> str {
+    let s = "";
+    for i in 0..3 { s = f"{s}{i}"; }
+    s
+}
+#[impl_macro(reach)] pub @macro {
+    () => { f"{BASE} {NAME} {LAZY} {COUNT.load()} {OWN.with(|x| x)} {LIMIT + helper()}" }
+}

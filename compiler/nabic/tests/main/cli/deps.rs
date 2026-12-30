@@ -797,7 +797,8 @@ fn stale_nabihir_is_rejected() {
 
     let good = fs::read(&nabihir).unwrap();
     // The layout: header, sized strings (producer, meta), then at the
-    // body offset the cut files, hand-off summaries and call summaries.
+    // body offset the cut files, hand-off summaries, call summaries and
+    // fixed statics.
     let word = |i: usize| u32::from_le_bytes(good[i..i + 4].try_into().unwrap());
     assert_eq!(&good[..4], b"NABH");
     assert_eq!((word(4), word(8)), (1, 0));
@@ -834,6 +835,7 @@ fn stale_nabihir_is_rejected() {
         (varint(&mut at), varint(&mut at), varint(&mut at)),
         (2, 0, 0)
     );
+    assert_eq!(varint(&mut at), 0);
     assert_eq!(at, good.len());
     // The archive's functions are global `_Y` symbols.
     if !cfg!(windows) && Command::new("nm").arg("--version").output().is_ok() {

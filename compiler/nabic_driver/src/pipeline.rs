@@ -154,6 +154,11 @@ pub fn compile_source(
             .filter(|(f, _)| nabic_mir::Link::owns(&lib, &subject(f)))
             .cloned()
             .collect();
+        let fixed = (m.hir.statics.iter())
+            .filter(|s| !s.is_extern && s.init_fn.is_none())
+            .filter(|s| nabic_mir::Link::owns(&lib, &s.name))
+            .map(|s| s.name.clone())
+            .collect();
         m.interface = Some(nabihir::Nabihir {
             producer: nabihir::producer(),
             hash,
@@ -171,6 +176,7 @@ pub fn compile_source(
             files: interface,
             summaries,
             facts: Vec::new(),
+            fixed,
         });
     }
     Ok(p)
@@ -250,10 +256,17 @@ pub(crate) fn compile_unit(
         || compile_unit_in(source, path, config, prebuilt, lib, files),
         Result::is_ok,
     );
-    r.map(|mut p| {
-        p.reuse = reuse;
-        p
-    })
+    match r {
+        Ok(mut p) => {
+            p.warnings.iter_mut().for_each(NabiDiagnostic::as_written);
+            p.reuse = reuse;
+            Ok(p)
+        }
+        Err(mut diags) => {
+            diags.iter_mut().for_each(NabiDiagnostic::as_written);
+            Err(diags)
+        }
+    }
 }
 
 pub(crate) fn compile_unit_in(
@@ -661,6 +674,10 @@ pub(crate) fn compile_unit_in(
             .iter()
             .flat_map(|p| p.nabihir.summaries.iter().cloned())
             .collect(),
+        fixed: prebuilt
+            .iter()
+            .flat_map(|p| p.nabihir.fixed.iter().cloned())
+            .collect(),
         script: config.anonymous.then(|| nabic_typeck::Script {
             file: script_file.then(|| path.display().to_string()),
             env: script_env(),
@@ -1035,15 +1052,9 @@ pub(crate) fn tier_modules(items: &[(String, nabic_ast::Item)]) -> Vec<String> {
 
 /// `d` as source writes the root's tier-named modules (`std`, not `std@`).
 fn unshadow(d: &mut NabiDiagnostic) {
-    let fix = |s: &mut String| {
+    d.each_text(&mut |s| {
         if s.contains(nabic_typeck::SHADOW) {
             *s = nabic_typeck::unshadowed(s);
         }
-    };
-    fix(&mut d.message);
-    d.notes.iter_mut().for_each(fix);
-    if let Some(p) = d.primary.as_mut() {
-        fix(&mut p.message);
-    }
-    d.secondary.iter_mut().for_each(|l| fix(&mut l.message));
+    });
 }

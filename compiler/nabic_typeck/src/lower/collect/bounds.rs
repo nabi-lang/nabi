@@ -245,7 +245,7 @@ pub(crate) fn check_bound_names(
             return;
         };
         let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
-        let module = p.origin.as_deref().unwrap_or(module);
+        let module = p.home().unwrap_or(module);
         let key = names.trait_key(&segs, module, b.span);
         // A bootstrap trait keys by its leaf (see `trait_key`).
         let Some(found) = names.traits.get(&key) else {

@@ -37,9 +37,7 @@ impl Parser<'_> {
                 Some(Some(Box::new(closure)))
             }
             TokenKind::Pipe if self.at_trailing_closure_shape() => {
-                let span = self.peek_span();
-                let kind = self.closure_expr(label, span)?;
-                Some(Some(Box::new(Expr { span, kind })))
+                self.block_closure(label).map(Some)
             }
             _ => Some(None),
         }
@@ -166,13 +164,16 @@ impl Parser<'_> {
 
     /// A capture-list name: a variable, or a method's `self`.
     pub(crate) fn capture_name(&mut self) -> Option<String> {
-        let name = match self.peek() {
-            TokenKind::Ident(n) => n.clone(),
-            TokenKind::SelfLower => "self".to_owned(),
-            _ => return None,
+        if self.eat(&TokenKind::SelfLower) {
+            return Some("self".to_owned());
+        }
+        let at = self.pos;
+        let TokenKind::Ident(name) = self.peek().clone() else {
+            return None;
         };
         self.bump();
-        Some(name)
+        self.use_at(at, false);
+        Some(self.tokens.get(at)?.bound(&name))
     }
 
     /// `async ||` / `yield ||` / `async yield ||` closure.
@@ -289,6 +290,12 @@ impl Parser<'_> {
         if not_closure {
             return None;
         }
+        self.block_closure(label)
+    }
+
+    /// `|params| (-> R)? { .. }` after a call: the block is all of its body
+    /// (`f(1) |x| { .. } ?? 0` is `(f(1) |x| { .. }) ?? 0`).
+    fn block_closure(&mut self, label: Option<String>) -> Option<Box<Expr>> {
         let span = self.peek_span();
         let mark = self.param_pats.len();
         let (params, ret_ty) = self.parse_closure_head()?;

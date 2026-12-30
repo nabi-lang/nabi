@@ -1,4 +1,4 @@
-//! Template expansion: substitution, hygiene, `@if` conditions.
+//! Template expansion: substitution, `@if` conditions.
 
 #[allow(clippy::wildcard_imports)]
 use crate::parser::meta::*;
@@ -70,13 +70,24 @@ pub(crate) struct Expander<'a> {
     pub(crate) diags: Vec<NabiDiagnostic>,
     /// `@where_all(Tr)` bounds for the type parameters of later impls.
     pub(crate) where_all: Vec<Vec<Token>>,
-    /// Hygiene: the names the template binds.
-    pub(crate) locals: Locals,
+    /// The expansion's mark (`Token::mark`).
+    pub(crate) mark: u32,
 }
 
-/// Hygienic name of a template-introduced local.
-pub(crate) fn hygienic(name: &str) -> String {
-    format!("{name}__meta")
+/// What payload field `f` of variant `v` (`TOP`: field `f` of the item) is
+/// bound as: under the field's own name in messages.
+fn payload_name(field: &FieldInfo, v: usize, f: usize) -> String {
+    let id = if v == TOP {
+        f.to_string()
+    } else {
+        format!("{v}_{f}")
+    };
+    let name = &field.name;
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        nabic_core::mark::generated(&format!("_{name}"), &id)
+    } else {
+        nabic_core::mark::generated(name, &id)
+    }
 }
 
 impl Expander<'_> {
@@ -107,7 +118,7 @@ impl Expander<'_> {
     /// Name a variant payload field is bound to by `@variant.pattern`.
     pub(crate) fn binding(&self, ctx: Ctx) -> Option<String> {
         let (v, f) = ctx.field?;
-        (v != TOP).then(|| format!("{}__meta{f}", self.t.variants[v].name))
+        (v != TOP).then(|| payload_name(&self.t.variants[v].fields[f], v, f))
     }
 
     /// `Name` or `Name<T, N>`.
@@ -163,12 +174,12 @@ impl Expander<'_> {
 
     /// `Name::V`, `Name::V(a, b)` or `Name::V { x: a }` binding payload
     /// fields to hygienic names.
-    /// `Name { a: __meta0, .. }` / `Name(__meta0, ..)` / `Name`: a value
-    /// built from the `@field.binding` locals.
+    /// `Name { a: a, .. }` / `Name(_0, ..)` / `Name`: a value built from the
+    /// `@field.binding` locals.
     pub(crate) fn self_pattern(&self, span: Span) -> Vec<Token> {
         let mut out = vec![tok(TokenKind::Ident(self.t.name.clone()), span)];
         let fields = &self.t.fields;
-        let bind = |f: usize| tok(TokenKind::Ident(format!("__meta{f}")), span);
+        let bind = |f: usize| tok(TokenKind::Ident(payload_name(&fields[f], TOP, f)), span);
         match (self.t.kind, self.t.shape) {
             ("struct", VariantShape::Tuple) => {
                 out.push(tok(TokenKind::LParen, span));
@@ -252,7 +263,7 @@ impl Expander<'_> {
         s
     }
 
-    /// Emit template token `k` (renamed if it is a hygienic local).
+    /// Emit template token `k`.
     pub(crate) fn emit_plain(&mut self, k: usize, ctx: Ctx) {
         let t = self.body()[k].clone();
         let kind = match &t.kind {
@@ -260,15 +271,15 @@ impl Expander<'_> {
             TokenKind::FStrText(s) => TokenKind::FStrText(self.string_text(s, ctx)),
             k => k.clone(),
         };
-        let name = self.locals.name(self.body(), k);
         let t = self.stamp(tok(kind, t.span), t.origin.as_ref());
-        self.out.extend(fresh(t, name, hygienic));
+        self.out.push(t);
     }
 
     /// `t` as written by the template: its definition's origin, unless
     /// it already has one (a template that is itself expanded code).
     pub(crate) fn stamp(&self, mut t: Token, had: Option<&Arc<nabic_lexer::Origin>>) -> Token {
         t.origin = Some(Arc::clone(had.unwrap_or(&self.origin)));
+        t.mark = self.mark;
         t
     }
 
@@ -476,8 +487,10 @@ impl Expander<'_> {
                 if full == "field.index" {
                     vec![tok(TokenKind::IntLit(f.to_string()), span)]
                 } else {
-                    let name = self.binding(ctx).unwrap_or_else(|| format!("__meta{f}"));
-                    vec![tok(TokenKind::Ident(name), span)]
+                    let name = self
+                        .binding(ctx)
+                        .or_else(|| Some(payload_name(self.field(ctx)?, TOP, f)));
+                    vec![tok(TokenKind::Ident(name.unwrap_or_default()), span)]
                 }
             }
             "Self.field_count" => {
@@ -781,6 +794,11 @@ impl Expander<'_> {
                 }
             }
             "attribute" => self.t.attr_args.clone(),
+            _ if crate::parser::macros::names_return(&self.def.body, k) => {
+                self.emit_plain(k, ctx);
+                self.emit_plain(k + 1, ctx);
+                return k + 2;
+            }
             _ => {
                 self.err(k, format!("unknown template token `@{full}`"));
                 return j;
@@ -826,7 +844,7 @@ impl Expander<'_> {
             match t.kind {
                 TokenKind::Comma => {}
                 TokenKind::Ident(n) | TokenKind::IntLit(n) | TokenKind::StrLit(n) => {
-                    name.push_str(&n);
+                    name.push_str(&nabic_core::mark::written(&n));
                 }
                 other => name.push_str(&other.text()),
             }

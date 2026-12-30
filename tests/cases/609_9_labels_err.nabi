@@ -1,0 +1,8 @@
+// expect-error: 7:26: `break` outside of a loop labelled `'a`
+// expect-error: help: `'a` around the macro call is the caller's: only an argument of the macro can name it
+
+#[impl_macro(stop)] @macro { () => { break 'a; } }
+
+fn main() {
+    'a: for _i in 0..3 { stop!(); }
+}

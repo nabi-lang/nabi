@@ -450,8 +450,10 @@ impl Analysis {
             .iter()
             .filter_map(|p| {
                 let t = p.ty.as_ref()?;
-                matches!(t.kind, nabic_ast::TyKind::Some(_))
-                    .then(|| (p.name.clone(), nabic_ast::print::print_ty(t)))
+                matches!(t.kind, nabic_ast::TyKind::Some(_)).then(|| {
+                    let name = nabic_core::mark::written(&p.name).into_owned();
+                    (name, nabic_ast::print::print_ty(t))
+                })
             })
             .collect()
     }
@@ -892,7 +894,10 @@ pub fn signature(hir: &HirModule, f: &HirFunction) -> String {
         .iter()
         // `#caller` (`#[track_caller]`) is hidden.
         .filter(|p| !p.name.starts_with('#'))
-        .map(|p| format!("{}: {}", p.name, ty_name(hir, &p.ty)))
+        .map(|p| {
+            let name = nabic_core::mark::written(&p.name);
+            format!("{name}: {}", ty_name(hir, &p.ty))
+        })
         .collect();
     format!(
         "fn {}({}) -> {}",

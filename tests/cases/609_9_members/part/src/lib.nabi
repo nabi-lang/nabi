@@ -1,0 +1,28 @@
+pub struct P { x: i64; pub(pkg) y: i64; }
+pub struct Pair(i64, pub i64);
+pub union Bits { i: i64; f: f64; }
+impl P {
+    const ONE: i64 = 1;
+    fn sum(self) -> i64 { self.x + self.y }
+}
+pub fn make(x: i64, y: i64) -> P { P { x: x, y: y } }
+
+// What these templates name is this module's.
+#[impl_macro(read)] pub @macro { (@p: expr) => { @p.x + @p.y * 10 } }
+#[impl_macro(both)] pub @macro { (@p: expr) => { @p.sum() + P::ONE } }
+#[impl_macro(build)] pub @macro { (@x: expr) => { P { x: @x, y: 5 } } }
+#[impl_macro(open)] pub @macro {
+    (@p: expr) => { { let P { x, y: b } = @p; x * 100 + b } }
+}
+#[impl_macro(pick)] pub @macro {
+    (@p: expr) => { match @p { P { x: 1, .. } => { "one" } P { x, .. } => { f"{x}" } } }
+}
+#[impl_macro(bump)] pub @macro { (@p: ident) => { @p.x = @p.x + 1; @p.y += 2; } }
+#[impl_macro(maybe)] pub @macro { (@p: expr) => { @p?.x } }
+#[impl_macro(asked)] pub @macro { (@p: expr) => { @p?.sum() } }
+#[impl_macro(pair)] pub @macro {
+    (@a: expr) => { { let p = Pair(@a, 2); p.0 = p.0 + 1; let Pair(q, _) = p; p.0 + q } }
+}
+#[impl_macro(bits)] pub @macro {
+    (@f: expr) => { { let b = Bits { f: @f }; unsafe { b.i } } }
+}

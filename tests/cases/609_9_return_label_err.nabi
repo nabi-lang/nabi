@@ -1,0 +1,11 @@
+// expect-error: 9:9: `return@each`: no enclosing trailing closure of a call to `each`
+// expect-error: help: a macro is between the closure and this `return`
+
+fn each(n: i64, f: fn(i64) -> ()) { for i in 0..n { f(i); } }
+#[impl_macro(wrap)] @macro { (@e: expr) => { each(3) |_x| { @e; } } }
+
+fn main() {
+    each(2) |_y| {
+        wrap!({ return@each; });
+    }
+}

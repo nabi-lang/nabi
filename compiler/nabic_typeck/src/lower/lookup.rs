@@ -140,7 +140,7 @@ impl LowerCtx<'_> {
         self.env.names.canon(
             segments,
             &self.access_module(),
-            self.reach_uses(),
+            &self.reach_uses(),
             self.here(),
         )
     }
@@ -169,7 +169,7 @@ impl LowerCtx<'_> {
             let key = self.env.names.canon_variant(
                 segments,
                 &self.access_module(),
-                self.reach_uses(),
+                &self.reach_uses(),
                 self.here(),
             )?;
             let (e, v) = key.rsplit_once("::")?;
@@ -226,7 +226,7 @@ impl LowerCtx<'_> {
         match resolve_name(
             segments,
             &self.access_module(),
-            self.reach_uses(),
+            &self.reach_uses(),
             &self.env.names.uses,
             &set,
         ) {
@@ -251,7 +251,9 @@ impl LowerCtx<'_> {
             }
             return self.resolve_any_fn(&segments[1..]);
         }
-        if let [name] = segments {
+        if let [name] = segments
+            && self.access.borrow().is_none()
+        {
             // An empty key: a `use` of the name hides outer nested fns.
             let nested = self.nested_fns.iter().rev().find_map(|m| m.get(*name));
             if let Some(k) = nested.filter(|k| !k.is_empty()) {
@@ -275,7 +277,7 @@ impl LowerCtx<'_> {
         match resolve_name(
             segments,
             &self.access_module(),
-            self.reach_uses(),
+            &self.reach_uses(),
             &self.env.names.uses,
             &set,
         ) {
@@ -341,6 +343,16 @@ impl LowerCtx<'_> {
         visible_from(&self.access_module(), def_module, vis)
     }
 
+    /// `is_visible` of a type's member: one a template declared is also
+    /// the templates' of that module.
+    pub(crate) fn reaches(&self, def_module: &str, to: &Reach) -> bool {
+        self.is_visible(def_module, to.vis)
+            || (to.by.as_ref()).is_some_and(|by| {
+                (self.access.borrow().as_ref())
+                    .is_some_and(|o| o.mark != 0 && visible_from(&o.module, by, to.vis))
+            })
+    }
+
     /// Report use of a private value item (fn / const / static).
     pub(crate) fn check_item_visible(&self, full: &str, what: &str) -> bool {
         self.check_reached_visible(full, full, what)
@@ -372,9 +384,11 @@ impl LowerCtx<'_> {
     }
 
     /// Report use of an inherent impl's const `shown` (`S::N`), written
-    /// in `module` with `vis`, where it cannot be seen.
-    pub(crate) fn check_assoc_visible(&self, shown: &str, module: &str, vis: Visibility) -> bool {
-        self.harness_main || self.check_visible_in(shown, "associated const", module, vis)
+    /// in `module`, where it cannot be seen.
+    pub(crate) fn check_assoc_visible(&self, shown: &str, module: &str, to: &Reach) -> bool {
+        self.harness_main
+            || self.reaches(module, to)
+            || self.check_visible_in(shown, "associated const", module, to.vis)
     }
 
     /// Whether `full` of module `def_module` is visible here; the error
@@ -448,15 +462,27 @@ impl LowerCtx<'_> {
         } else {
             def.name.split("__").next().unwrap_or(&def.name).to_owned()
         };
-        let vis = self.env.fields_vis(&base)?.get(field).copied()?;
+        let to = self.env.fields_vis(&base)?.get(field)?;
         let def_module = module_of(&base);
-        (!self.is_visible(&def_module, vis)).then_some(def_module)
+        (!self.reaches(&def_module, to)).then_some(def_module)
     }
 
     /// Report access to a private field from outside its struct's module,
     /// and warn about a marked one.
     pub(crate) fn check_field_visible(&self, sid: StructId, field: &str) {
         self.check_field_visible_at(sid, field, self.here());
+    }
+
+    /// `check_field_visible` of a field as its use writes it, from there.
+    pub(crate) fn check_member<T: std::fmt::Display>(
+        &self,
+        sid: StructId,
+        field: &nabic_ast::Member<T>,
+        at: Span,
+    ) {
+        self.with_access(field.origin.as_ref(), |ctx| {
+            ctx.check_field_visible_at(sid, &field.to_string(), at);
+        });
     }
 
     /// `check_field_visible`, a marked field's warning at `at`.

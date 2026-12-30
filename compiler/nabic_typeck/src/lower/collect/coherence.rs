@@ -35,7 +35,7 @@ pub(crate) fn check_impl_rules(
         let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
         let key = env
             .names
-            .trait_key(&segs, tp.origin.as_deref().unwrap_or(&module), i.span);
+            .trait_key(&segs, tp.home().unwrap_or(&module), i.span);
         let pkg = package_of(&module);
         let owner_module = module_of(&key);
         let owner = package_of(&owner_module);
@@ -400,10 +400,7 @@ pub(crate) fn check_generic_supers(
         let AstTyKind::Path(p) = &subject.kind else {
             return;
         };
-        let [seg] = p.segments.as_slice() else {
-            return;
-        };
-        let Some(v) = vars.get(&seg.name) else {
+        let Some(v) = p.param().and_then(|n| vars.get(n)) else {
             return;
         };
         let have = assume.entry(v.clone()).or_default();
@@ -1600,7 +1597,7 @@ pub(crate) fn check_auto_impl(
         return true;
     };
     let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
-    let key = names.trait_key(&segs, tp.origin.as_deref().unwrap_or(module), impl_def.span);
+    let key = names.trait_key(&segs, tp.home().unwrap_or(module), impl_def.span);
     let target = impl_def_display(&impl_def.self_ty);
     let tr = segs.join("::");
     if key == crate::lower::reflect::REFLECT {

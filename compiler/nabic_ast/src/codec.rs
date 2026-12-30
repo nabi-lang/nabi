@@ -5,11 +5,12 @@ use crate::{
     AccessTail, AttrArg, AttrBody, Attribute, Block, CallArg, CaptureSpec, CatchArm, ConstDef,
     ConstExpr, EnumDef, EnumVariant, EnumVariantKind, Expr, ExprKind, ExternBlock, ExternItem,
     FStringPart, FieldPattern, FnDef, FnTyBounds, GenericParam, Generics, ImplDef, ImplItem, Item,
-    LitArg, LitCand, Literal, MatchArm, ModDef, NamedField, Param, Path, PathSegment, Pattern,
-    PatternKind, Program, QPath, SpecPiece, StaticDef, Stmt, StmtKind, StructDef, StructKind,
-    ThrowsKind, TraitDef, TraitItem, TryKind, TupleField, Ty, TyKind, TypeAliasDef, UnionDef,
-    UseDef, UseTree, UseTreeKind, WherePred, WitRef,
+    LitArg, LitCand, Literal, MatchArm, Member, ModDef, NamedField, Origin, Param, Path,
+    PathSegment, Pattern, PatternKind, Program, QPath, SpecPiece, StaticDef, Stmt, StmtKind,
+    StructDef, StructKind, ThrowsKind, TraitDef, TraitItem, TryKind, TupleField, Ty, TyKind,
+    TypeAliasDef, UnionDef, UseDef, UseTree, UseTreeKind, WherePred, WitRef,
 };
+use nabic_core::codec::{Codec, Dec, Enc};
 use nabic_core::{codec_enum, codec_struct};
 
 codec_struct!(Program {
@@ -262,7 +263,8 @@ codec_enum!(AccessTail {
     Method {
         method,
         type_args,
-        args
+        args,
+        origin
     },
     Index(x0),
 });
@@ -308,6 +310,20 @@ codec_struct!(Path {
     span,
     origin
 });
+codec_struct!(Origin { module, mark });
+
+impl<T: Codec> Codec for Member<T> {
+    fn enc(&self, e: &mut Enc) {
+        self.name.enc(e);
+        self.origin.enc(e);
+    }
+    fn dec(d: &mut Dec<'_>) -> Option<Self> {
+        Some(Self {
+            name: Codec::dec(d)?,
+            origin: Codec::dec(d)?,
+        })
+    }
+}
 codec_struct!(PathSegment { name, generics });
 codec_struct!(Ty { kind, span });
 codec_struct!(FnTyBounds {
@@ -476,6 +492,7 @@ codec_struct!(UseDef {
 });
 codec_struct!(UseTree {
     prefix,
+    by,
     spans,
     kind
 });

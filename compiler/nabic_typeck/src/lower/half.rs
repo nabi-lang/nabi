@@ -241,7 +241,7 @@ pub(crate) fn cast(
             type_args: Vec::new(),
             args: Vec::new(),
             trailing_closure: None,
-            origin: Some("core::num::half".to_owned()),
+            origin: Some("core::num::half".into()),
             written: false,
         },
         span,

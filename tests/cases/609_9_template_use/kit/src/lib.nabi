@@ -1,0 +1,47 @@
+pub mod deep {
+    pub const STEP: i64 = 2;
+    pub fn grow(x: i64) -> i64 { x + STEP }
+    pub trait Twice { fn twice(self) -> i64; }
+    impl Twice for i64 { fn twice(self) -> i64 { self * 2 } }
+    pub struct Box { pub v: i64; }
+    pub enum Side { Left, Right }
+    pub mod inner { pub fn id(x: i64) -> i64 { x } }
+}
+
+#[impl_macro(grown)] pub @macro { (@e: expr) => { { use deep::grow; grow(@e) } } }
+#[impl_macro(all)] pub @macro {
+    (@e: expr) => { {
+        use pkg::deep::{Box, Side::*, Twice, grow as g, inner};
+        let b = Box { v: @e };
+        let side = if b.v > 3 { Left } else { Right };
+        let n = match side { Left => 100, Right => 200 };
+        g(b.v.twice()) + inner::id(n)
+    } }
+}
+#[impl_macro(glob)] pub @macro {
+    (@e: expr) => { {
+        use deep::*;
+        fn add(b: Box) -> i64 { grow(b.v) + STEP }
+        struct Two { b: Box; }
+        impl Two { pub fn get(self) -> i64 { self.b.v.twice() } }
+        add(Box { v: @e }) + Two { b: Box { v: 4 } }.get()
+    } }
+}
+#[impl_macro(named)] pub @macro {
+    (@e: expr) => { {
+        use deep::Box as Held;
+        use deep::grow;
+        struct Two { b: Held; }
+        fn of(h: Held) -> Two { Two { b: h } }
+        let f = |x: i64| grow(x);
+        f(of(Held { v: @e }).b.v)
+    } }
+}
+#[impl_macro(nested)] pub @macro { (@e: expr) => { { use deep::grow; grow(pkg::grown!(grow(@e))) } } }
+#[impl_macro(import)] pub @macro { (@p: path, @e: expr) => { { use @p; @e } } }
+pub trait Grow { fn grow_it(self) -> i64; }
+#[impl_derive(Grow)] pub @derive {
+    impl pkg::Grow for @Self {
+        fn grow_it(self) -> i64 { use pkg::deep::grow; let sum = 0; @for_fields { sum += grow(self.@field.name); } sum }
+    }
+}

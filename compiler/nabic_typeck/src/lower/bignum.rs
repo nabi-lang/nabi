@@ -61,7 +61,7 @@ pub(crate) fn path_expr(full: &str, leaf: &str, span: Span) -> Expr {
         kind: ExprKind::Path(AstPath {
             segments,
             span,
-            origin: Some(module.to_owned()),
+            origin: Some(module.into()),
         }),
         span,
     }

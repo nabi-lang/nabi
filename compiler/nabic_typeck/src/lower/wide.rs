@@ -222,7 +222,7 @@ pub(crate) fn cast(
             type_args: Vec::new(),
             args: Vec::new(),
             trailing_closure: None,
-            origin: Some(MODULE.to_owned()),
+            origin: Some(MODULE.into()),
             written: false,
         },
         span,

@@ -120,14 +120,14 @@ pub(crate) fn warn_resized_while_iterating(
     let ExprKind::Path(p) = &iter.kind else {
         return;
     };
-    let [seg] = p.segments.as_slice() else {
+    let Some(name) = p.local() else {
         return;
     };
     if !crate::lower::expr::is_list(ctx, ty) {
         return;
     }
     let mut f = Resizes {
-        name: &seg.name,
+        name: &name,
         found: None,
         rebound: false,
     };
@@ -135,7 +135,7 @@ pub(crate) fn warn_resized_while_iterating(
     let Some((at, method)) = f.found.filter(|_| !f.rebound) else {
         return;
     };
-    let n = &seg.name;
+    let n = name;
     ctx.emit_lint(
         "resize_while_iterating",
         at,
@@ -172,9 +172,7 @@ impl crate::walk::AstVisitor for Resizes<'_> {
             let ExprKind::Path(r) = &receiver.kind else {
                 continue;
             };
-            if !matches!(r.segments.as_slice(), [s] if s.name == self.name)
-                || !RESIZERS.contains(&method.as_str())
-            {
+            if r.local().is_none_or(|n| n != self.name) || !RESIZERS.contains(&method.as_str()) {
                 continue;
             }
             let leaves = b.stmts[i + 1..].iter().any(|s| {
@@ -484,7 +482,7 @@ pub(crate) fn lower_for_iter(
             args: Vec::new(),
             trailing_closure: None,
             // `close` is the library's, not the user's.
-            origin: Some(GEN_MODULE.to_owned()),
+            origin: Some(GEN_MODULE.into()),
             written: false,
         },
         span,
@@ -508,7 +506,7 @@ pub(crate) fn lower_for_iter(
     });
     let lp = for_next_loop(ctx, label, pat, next, body, span);
     ctx.err_frames.pop();
-    let outer = ctx.set_access(Some(GEN_MODULE));
+    let outer = ctx.set_access(Some(&GEN_MODULE.into()));
     let closed = method_call_on(ctx, hir_local(it, &it_ty, span), "close", &[], span);
     ctx.access.replace(outer);
     HirExpr {

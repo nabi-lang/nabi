@@ -497,28 +497,33 @@ pub(crate) fn item_marks(program: &Program) -> Vec<(String, crate::marks::Mark)>
 
 pub(crate) fn collect_field_visibility(
     program: &Program,
-) -> HashMap<String, HashMap<String, Visibility>> {
-    let mut out: HashMap<String, HashMap<String, Visibility>> = HashMap::default();
+) -> HashMap<String, HashMap<String, Reach>> {
+    let mut out: HashMap<String, HashMap<String, Reach>> = HashMap::default();
     for item in &program.items {
         match item {
             Item::Struct(s) => {
-                let vis: HashMap<String, Visibility> = match &s.kind {
-                    AstStructKind::Named(fs) => {
-                        fs.iter().map(|f| (f.name.clone(), f.vis)).collect()
-                    }
+                let vis: HashMap<String, Reach> = match &s.kind {
+                    AstStructKind::Named(fs) => fs
+                        .iter()
+                        .map(|f| (f.name.clone(), Reach::of(f.vis, &f.attrs)))
+                        .collect(),
                     // Positional fields are named "0", "1", ... as in `HirField`.
                     AstStructKind::Tuple(fs) => fs
                         .iter()
                         .enumerate()
-                        .map(|(i, f)| (i.to_string(), f.vis))
+                        .map(|(i, f)| (i.to_string(), Reach::of(f.vis, &f.attrs)))
                         .collect(),
                     AstStructKind::Unit => continue,
                 };
                 out.entry(s.name.clone()).or_insert(vis);
             }
             Item::Union(u) => {
-                out.entry(u.name.clone())
-                    .or_insert_with(|| u.fields.iter().map(|f| (f.name.clone(), f.vis)).collect());
+                out.entry(u.name.clone()).or_insert_with(|| {
+                    u.fields
+                        .iter()
+                        .map(|f| (f.name.clone(), Reach::of(f.vis, &f.attrs)))
+                        .collect()
+                });
             }
             _ => {}
         }

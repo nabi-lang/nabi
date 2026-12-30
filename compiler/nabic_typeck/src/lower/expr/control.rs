@@ -56,6 +56,16 @@ pub(crate) fn check_jump_target(
             |l| format!("a loop labelled `'{l}`"),
         );
         ctx.emit_error(Code::OUTSIDE_CONTEXT, format!("`{kw}` outside of {what}"));
+        let shown = label.map(nabic_core::mark::written);
+        let caller = (ctx.breakables.iter()).any(|(bl, _)| {
+            bl.as_deref().map(nabic_core::mark::written) == shown && shown.is_some()
+        });
+        if caller && let Some(l) = shown {
+            ctx.help_last(Some(format!(
+                "`'{l}` around the macro call is the caller's: only an argument of the macro \
+                 can name it"
+            )));
+        }
     }
 }
 

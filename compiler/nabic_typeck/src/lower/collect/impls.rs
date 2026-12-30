@@ -216,14 +216,14 @@ pub(crate) fn inherit_throws(m: &FnDef, td: &nabic_ast::TraitDef) -> Option<FnDe
 pub(crate) fn set_origin(t: &mut Ty, module: &str) {
     match &mut t.kind {
         AstTyKind::Path(p) => {
-            p.origin.get_or_insert_with(|| module.to_owned());
+            p.origin.get_or_insert_with(|| module.into());
             for g in p.segments.iter_mut().flat_map(|s| &mut s.generics) {
                 set_origin(g, module);
             }
         }
         AstTyKind::AnyTrait(bounds) => {
             for p in bounds {
-                p.origin.get_or_insert_with(|| module.to_owned());
+                p.origin.get_or_insert_with(|| module.into());
             }
         }
         AstTyKind::Sum(parts) | AstTyKind::Tuple(parts) => {
@@ -299,7 +299,7 @@ pub(crate) fn generic_trait_impl(
             target: None,
             info: MethodInfo {
                 module: def_module.to_owned(),
-                vis: Visibility::Pub,
+                vis: Reach::PUB,
                 trait_name: (!trait_key.is_empty()).then(|| trait_key.clone()),
                 trait_args: Vec::new(),
             },
@@ -650,8 +650,8 @@ pub(crate) fn impl_consts(
     pre_diags: &mut Vec<nabic_diagnostic::NabiDiagnostic>,
 ) -> (Vec<AssocConst>, Vec<AssocConst>) {
     let own = |c: &nabic_ast::ConstDef| match i.trait_path {
-        Some(_) => Visibility::Pub,
-        None => c.vis,
+        Some(_) => Reach::PUB,
+        None => Reach::of(c.vis, &c.attrs),
     };
     let mut out: Vec<AssocConst> = i
         .items
@@ -667,7 +667,7 @@ pub(crate) fn impl_consts(
     let module = impl_module(i);
     let trait_def = i.trait_path.as_ref().and_then(|tp| {
         let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
-        let key = names.trait_key(&segs, tp.origin.as_deref().unwrap_or(&module), i.span);
+        let key = names.trait_key(&segs, tp.home().unwrap_or(&module), i.span);
         let fits = |t: &nabic_ast::TraitDef| {
             t.name == key || (!key.contains("::") && leaf_name(&t.name) == key)
         };
@@ -732,7 +732,7 @@ pub(crate) fn impl_consts(
                 continue;
             }
             match default {
-                Some(v) => out.push((name.clone(), ty.clone(), v.clone(), Visibility::Pub)),
+                Some(v) => out.push((name.clone(), ty.clone(), v.clone(), Reach::PUB)),
                 None => pre_diags.push(nabic_diagnostic::NabiDiagnostic::error(
                     Code::MISSING_TRAIT_ITEM,
                     i.span,
@@ -766,7 +766,7 @@ pub(crate) fn impl_consts(
             let all_params = args.len() == params.len()
                 && args.iter().zip(&params).all(|(a, n)| {
                     matches!(&a.kind, AstTyKind::Path(ap)
-                        if ap.segments.len() == 1 && ap.segments[0].name == *n)
+                        if ap.param() == Some(*n))
                 });
             if let HirTy::Prim(prim) = resolve_ty(&i.self_ty) {
                 Some(prim.name().to_owned())
@@ -783,7 +783,7 @@ pub(crate) fn impl_consts(
     };
     let keyed = keyed_target.map_or_else(Vec::new, |t| {
         out.iter()
-            .map(|(n, ty, v, vis)| (format!("{t}::{n}"), ty.clone(), v.clone(), *vis))
+            .map(|(n, ty, v, vis)| (format!("{t}::{n}"), ty.clone(), v.clone(), vis.clone()))
             .collect()
     });
     (keyed, out)

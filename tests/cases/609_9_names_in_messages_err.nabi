@@ -1,0 +1,47 @@
+// expect-error: mismatched types: assignment to `item` expects `i64`, found `str`
+// expect-error: type annotations needed: cannot infer the type of `item` (`List<_>`) from its initializer or later uses - add an annotation naming its arguments (`let item: List<..> = ..`)
+// expect-error: no method `nope` found for type `i64`
+// expect-error: `helper` has no parameter named `by`
+// expect-error: missing argument `x` in call to `helper`
+// expect-error: operator `+` cannot be applied to `i64` and `str`
+// expect-error: help: `+` joins a `str` to a `str` or a `char`; put the value in an f-string: `f"{item}s"`
+// expect-error: mismatched types: argument `(a, b)` of `pair` expects `(i64, i64)`, found `i64`
+// expect-error: missing argument `P { v }` in call to `both`
+// expect-error: help: it is declared `both((a, b): (i64, i64), P { v }: P)`; pass `P { v }` too
+// expect-error: mismatched types: assignment to `n` expects `i64`, found `str`
+
+// A message names what a template binds, and a parameter that is a pattern,
+// as the source writes it: no name of the compiler's.
+struct P { v: i64; }
+trait Total { fn total(self) -> i64; }
+
+#[impl_macro(assign)] @macro { () => { { let item = 3; item = "s"; item } } }
+#[impl_macro(open)] @macro { () => { { let item = []; 1 } } }
+#[impl_macro(method)] @macro { () => { { let item = 3; item.nope() } } }
+#[impl_macro(call)] @macro { () => { { fn helper(x: i64) -> i64 { x } helper(by: 1) } } }
+#[impl_macro(join)] @macro { () => { { let item = 3; item + "s" } } }
+#[impl_derive(Total)] @derive {
+    impl Total for @Self {
+        fn total(self) -> i64 {
+            match self {
+                @for_variants { @variant.pattern => { @for_variant_fields { @field = "s"; } 1 } }
+            }
+        }
+    }
+}
+
+#[derive(Total)]
+enum E { A { n: i64; } }
+
+fn pair((a, b): (i64, i64)) -> i64 { a + b }
+fn both((a, b): (i64, i64), P { v }: P) -> i64 { a + b + v }
+
+fn main() {
+    println(assign!());
+    println(open!());
+    println(method!());
+    println(call!());
+    println(join!());
+    println(pair(1));
+    println(both((1, 2)));
+}

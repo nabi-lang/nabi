@@ -17,6 +17,9 @@ pub struct Token {
     /// Where a meta template or the compiler wrote it;
     /// `None`: at the use site, the file being parsed.
     pub origin: Option<std::sync::Arc<Origin>>,
+    /// The expansion whose template wrote it, numbered through the file;
+    /// 0: none. A name it binds is its own (`nabic_core::mark`).
+    pub mark: u32,
 }
 
 impl Token {
@@ -28,6 +31,7 @@ impl Token {
             docs: Vec::new(),
             raw: false,
             origin: None,
+            mark: 0,
         }
     }
 
@@ -36,6 +40,17 @@ impl Token {
     #[must_use]
     pub fn origin_module(&self) -> Option<String> {
         self.origin.as_ref().map(|o| o.module.clone())
+    }
+
+    /// `name`, this token's, as what it binds is called.
+    #[must_use]
+    pub fn bound(&self, name: &str) -> String {
+        match &self.origin {
+            Some(o) if self.mark != 0 && name != "_" => {
+                nabic_core::mark::marked(name, self.mark, &o.module)
+            }
+            _ => name.to_owned(),
+        }
     }
 }
 
@@ -502,7 +517,8 @@ nabic_core::codec_struct!(Token {
     span,
     docs,
     raw,
-    origin
+    origin,
+    mark
 });
 nabic_core::codec_struct!(Origin {
     package,

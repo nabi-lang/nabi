@@ -18,7 +18,10 @@ use std::fmt::Write as _;
 /// A file: its inner attributes, items, then top-level statements.
 #[must_use]
 pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String {
-    let mut p = Printer::default();
+    let mut p = Printer {
+        whole: true,
+        ..Printer::default()
+    };
     // Block-local items print from the copy their block
     // keeps, every name as written.
     let mut back = crate::rename::Renames::default();
@@ -26,6 +29,19 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
         let leaf = nabic_core::local::leaf(n).into_owned();
         back.types.insert(n.to_owned(), leaf.clone());
         back.values.insert(n.to_owned(), leaf);
+    }
+    // Lifted nested fns, by lifted name: they print where they were
+    // written. A template's is called by it.
+    let nested = |i: &Item| match i {
+        Item::Fn(f) if f.name.contains('/') => {
+            Some(f.name.rsplit("::").next().unwrap_or_default().to_owned())
+        }
+        _ => None,
+    };
+    let nested: Vec<Option<String>> = items.iter().map(nested).collect();
+    for n in nested.iter().flatten() {
+        let leaf = nabic_core::local::leaf(n).into_owned();
+        back.values.insert(n.clone(), leaf);
     }
     let renamed;
     let (items, stmts) = if back.is_empty() {
@@ -41,17 +57,17 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
         renamed = (items, stmts);
         (renamed.0.as_slice(), renamed.1.as_slice())
     };
-    // Lifted nested fns print where they were written.
-    let (lifted, items): (Vec<&Item>, Vec<&Item>) = items
-        .iter()
-        .filter(|i| !i.is_local())
-        .partition(|i| matches!(i, Item::Fn(f) if f.name.contains('/')));
-    for i in lifted {
-        if let Item::Fn(f) = i {
-            let leaf = f.name.rsplit("::").next().unwrap_or_default();
-            p.lifted.insert(leaf.to_owned(), f.clone());
+    let mut top: Vec<&Item> = Vec::new();
+    for (i, lifted) in items.iter().zip(nested) {
+        match (i, lifted) {
+            _ if i.is_local() => {}
+            (Item::Fn(f), Some(n)) => {
+                p.lifted.insert(n, f.clone());
+            }
+            _ => top.push(i),
         }
     }
+    let items = top;
     for a in attrs {
         p.attr(a);
         p.nl();
@@ -70,7 +86,7 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
         p.stmt(s);
         p.nl();
     }
-    p.out
+    nabic_core::mark::plain(&p.out)
 }
 
 /// One expression, on one level of indentation.
@@ -117,6 +133,8 @@ pub fn print_attr_arg(a: &AttrArg) -> String {
 #[derive(Default)]
 struct Printer {
     out: String,
+    /// Printing a file: a template's names print marked, for `plain`.
+    whole: bool,
     indent: usize,
     /// Lifted nested fns by lifted name.
     lifted: nabic_core::HashMap<String, FnDef>,
@@ -262,6 +280,7 @@ impl Printer {
                     crate::CONST_FN_ATTR,
                     crate::LOCAL_ITEM_ATTR,
                     crate::BLOCK_GLOB_ATTR,
+                    crate::TEMPLATE_ATTR,
                     crate::UNIT_RET_ATTR,
                 ]
                 .contains(&a.path[0].as_str())
@@ -857,7 +876,13 @@ impl Printer {
             if i > 0 {
                 self.s("::");
             }
-            self.name(&seg.name);
+            match p
+                .head()
+                .filter(|_| i == 0 && self.whole && p.from_template())
+            {
+                Some(name) => self.s(&nabic_core::mark::used(&name)),
+                None => self.name(&seg.name),
+            }
             if !seg.generics.is_empty() {
                 self.s(if turbofish { "::<" } else { "<" });
                 let at = self.out.len();
@@ -963,8 +988,8 @@ impl Printer {
                 let mut parts: Vec<String> = fields
                     .iter()
                     .map(|(f, b)| {
-                        if f == b {
-                            f.clone()
+                        if **f == *b {
+                            b.clone()
                         } else {
                             format!("{f}: {b}")
                         }
@@ -998,7 +1023,7 @@ impl Printer {
                 if let Some((lifted, false)) = crate::nested_marker_of(f)
                     && let Some(mut def) = self.lifted.get(lifted).cloned()
                 {
-                    def.name.clone_from(&f.name);
+                    def.name = nabic_core::local::leaf(&f.name).into_owned();
                     self.fn_def(&def);
                 }
             }
@@ -1082,6 +1107,7 @@ impl Printer {
     /// `e`, grouped when its text meets `group`.
     fn grouped_if(&mut self, e: &Expr, group: impl Fn(&str) -> bool) {
         let mut p = Self {
+            whole: self.whole,
             out: String::new(),
             indent: self.indent,
             lifted: self.lifted.clone(),
@@ -1519,6 +1545,7 @@ impl Printer {
                         AccessTail::Method {
                             method,
                             type_args,
+                            origin: _,
                             args,
                         } => {
                             self.s(dot);
@@ -1528,7 +1555,9 @@ impl Printer {
                                 self.list(type_args, ", ", Self::ty);
                                 self.s(">");
                             }
+                            let (args, closure) = crate::split_trailing(args);
                             self.args(args);
+                            self.trailing(closure, Some(method));
                         }
                         AccessTail::Index(i) => {
                             self.s("[");
@@ -1629,8 +1658,9 @@ impl Printer {
                 self.list(fields, ", ", |p, (name, value)| {
                     let shorthand = matches!(&value.kind, ExprKind::Path(v)
                         if v.segments.len() == 1
-                            && v.segments[0].name == *name
-                            && v.segments[0].generics.is_empty());
+                            && v.segments[0].name == **name
+                            && v.segments[0].generics.is_empty()
+                            && !(p.whole && v.from_template()));
                     p.s(name);
                     if !shorthand {
                         p.s(": ");
@@ -1741,7 +1771,12 @@ impl Printer {
         match &p.kind {
             PatternKind::Wildcard => self.s("_"),
             PatternKind::Binding { name, sub } => {
-                self.name(name);
+                // More likely a variant or a type than a binding.
+                if name.starts_with(char::is_uppercase) {
+                    self.name(&nabic_core::mark::written(name));
+                } else {
+                    self.name(name);
+                }
                 if let Some(sub) = sub {
                     self.s(" @ ");
                     self.pat(sub);
@@ -1851,46 +1886,40 @@ fn ends_in_call(e: &Expr) -> bool {
         ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::MagicLiteral(_) => {
             atomic(e)
         }
-        // The `?.` link itself takes no trailing closure; a later `.m()` does.
         ExprKind::QuestionDot(_, tails) => {
-            tails.len() > 1 && matches!(tails.last(), Some(AccessTail::Method { .. }))
+            atomic(e) && matches!(tails.last(), Some(AccessTail::Method { .. }))
         }
         _ => false,
     }
 }
 
 /// Needs no parentheses as an operand.
-const fn atomic(e: &Expr) -> bool {
-    matches!(
-        e.kind,
-        ExprKind::Literal(_)
-            | ExprKind::Path(_)
-            | ExprKind::SelfLower
-            | ExprKind::SelfUpper
-            | ExprKind::Tuple(_)
-            | ExprKind::List(_)
-            | ExprKind::ArrayRepeat { .. }
-            | ExprKind::Dict(_)
-            | ExprKind::Set(_)
-            | ExprKind::MagicLiteral(_)
-            | ExprKind::Field(..)
-            | ExprKind::TupleField(..)
-            | ExprKind::MethodCall {
-                trailing_closure: None,
-                ..
-            }
-            | ExprKind::Broadcast { .. }
-            | ExprKind::Call {
-                trailing_closure: None,
-                ..
-            }
-            | ExprKind::Index(..)
-            | ExprKind::Slice { .. }
-            | ExprKind::QuestionDot(..)
-            | ExprKind::TryQ(_)
-            | ExprKind::StructInit { .. }
-            | ExprKind::FString(_)
-    )
+fn atomic(e: &Expr) -> bool {
+    e.trailing_closure().is_none()
+        && matches!(
+            e.kind,
+            ExprKind::Literal(_)
+                | ExprKind::Path(_)
+                | ExprKind::SelfLower
+                | ExprKind::SelfUpper
+                | ExprKind::Tuple(_)
+                | ExprKind::List(_)
+                | ExprKind::ArrayRepeat { .. }
+                | ExprKind::Dict(_)
+                | ExprKind::Set(_)
+                | ExprKind::MagicLiteral(_)
+                | ExprKind::Field(..)
+                | ExprKind::TupleField(..)
+                | ExprKind::MethodCall { .. }
+                | ExprKind::Broadcast { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Index(..)
+                | ExprKind::Slice { .. }
+                | ExprKind::QuestionDot(..)
+                | ExprKind::TryQ(_)
+                | ExprKind::StructInit { .. }
+                | ExprKind::FString(_)
+        )
 }
 
 /// The parts of a multi-part index with a slice among them (`m[1:, 0]`).

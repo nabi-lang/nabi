@@ -600,10 +600,14 @@ fn optional_type_suffix() {
 #[test]
 fn tuple_field_indices() {
     let p = parse("fn t() { return x.0.1; }");
-    let ExprKind::TupleField(inner, 1) = &return_expr(&p).kind else {
+    let ExprKind::TupleField(inner, nabic_ast::Member { name: 1, .. }) = &return_expr(&p).kind
+    else {
         panic!()
     };
-    assert!(matches!(inner.kind, ExprKind::TupleField(_, 0)));
+    assert!(matches!(
+        inner.kind,
+        ExprKind::TupleField(_, nabic_ast::Member { name: 0, .. })
+    ));
     for bad in ["x.1u8", "x.0x1", "x.1_0", "x.01", "x.1e1", "x?.1u8"] {
         assert_rejected(
             &format!("fn t() {{ return {bad}; }}"),
@@ -947,6 +951,9 @@ fn printed_ast_parses_back_body() {
         "fn f() { let a = (o?.m(x).n(y)) | z; }",
         "fn f() { let a = (g(x) { 1 }) | y; }",
         "fn f() { let a = (g |x| { x }) | y; }",
+        "fn f() { let a = (o?.m(x) { 1 }) | y; }",
+        "fn f() { let a = o?.m(x) |y| { y } ?? 0; }",
+        "fn f() { let a = o?.m::<i64>(x) |y| { y }.n() { 1 }; }",
         "fn f() { let a = g | x | ({ 1: 2 }); }",
         "fn f() { let a = o.g | x | ({ 1: 2 }); }",
         "fn f() { if (g(x)) | y { } }",
@@ -1269,6 +1276,8 @@ fn statement_trailing_closure_call_ends_at_brace() {
         "fn f() {\n    run {\n        a();\n    }\n    - x;\n}\n",
         "fn f() {\n    xs.each |x| { a(x); }\n    - y;\n}\n",
         "fn f() {\n    run { a(); } - x;\n}\n",
+        "fn f() {\n    o?.each |x| { a(x); }\n    - y;\n}\n",
+        "fn f() {\n    o?.a.run() { a(); }\n    - y;\n}\n",
         "fn f() {\n    run { a(); };\n    - x;\n}\n",
         "fn f() {\n    if c { a(); }\n    - x;\n}\n",
     ] {
@@ -1292,6 +1301,8 @@ fn trailing_closure_returns() {
     for src in [
         "fn f() { each(xs) |x| { if x { return; } } }",
         "fn f() { xs.each() |x| { return; } }",
+        "fn f() { o?.each() |x| { return; } }",
+        "fn f() { o?.a.each |x| { return; } }",
         "fn f() { run { match x { _ => return, } } }",
         "each(xs) |x| { return; }",
     ] {
@@ -1300,6 +1311,7 @@ fn trailing_closure_returns() {
     for ok in [
         "fn f() { each(xs) |x| { if x { return@each; } } }",
         "fn f() { xs.each() |x| { return@each; } }",
+        "fn f() { o?.each |x| { return@each; } }",
         "fn f() { m::run { match x { _ => return@run, } } }",
         "fn f() { let n = first(xs) |x| { return@first true; }; }",
         "fn f() { let n = first(xs) |x| { return true; }; }",

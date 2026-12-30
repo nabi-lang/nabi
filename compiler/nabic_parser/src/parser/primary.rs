@@ -3,6 +3,9 @@
 #[allow(clippy::wildcard_imports)]
 use crate::parser::*;
 
+/// A method call's type arguments, arguments and trailing closure.
+type MethodCall = (Vec<Ty>, Vec<CallArg>, Option<Box<Expr>>);
+
 impl Parser<'_> {
     #[allow(clippy::cognitive_complexity)] // one arm per primary-expression token
     pub(crate) fn parse_primary(&mut self) -> Option<Expr> {
@@ -77,10 +80,9 @@ impl Parser<'_> {
                 let mut bindings: Vec<UsingBinding> = Vec::new();
                 loop {
                     let span = self.peek_span();
-                    let (name, pat) = match self.peek().clone() {
-                        TokenKind::Ident(name) if self.peek_next() == Some(TokenKind::Eq) => {
-                            self.bump();
-                            (name, None)
+                    let (name, pat) = match self.peek() {
+                        TokenKind::Ident(_) if self.peek_next() == Some(TokenKind::Eq) => {
+                            (self.bind_name()?, None)
                         }
                         _ => {
                             let pat = self.with_struct_expr(true, Self::parse_pattern_atom)?;
@@ -171,10 +173,9 @@ impl Parser<'_> {
                     ExprKind::Block(self.parse_block()?)
                 }
             }
-            TokenKind::Label(name) => {
+            TokenKind::Label(_) => {
                 // `'label:` before `loop`, `while`, `for` or a block.
-                let label_name = name;
-                self.bump();
+                let label_name = self.label()?;
                 self.expect(&TokenKind::Colon, "`:` after label")?;
                 match self.peek().clone() {
                     TokenKind::Loop => {
@@ -537,7 +538,7 @@ impl Parser<'_> {
                     } else {
                         // `path { body }` -> call with 0-arg trailing closure.
                         let body_span = self.peek_span();
-                        let label = path.segments.last().map(|s| s.name.clone());
+                        let label = path_label(&path);
                         let (block, bare) = self.ret_frame(label, Self::parse_block);
                         let block = block?;
                         self.note_closure_returns(body_span, bare);
@@ -567,9 +568,7 @@ impl Parser<'_> {
                             trailing_closure: Some(Box::new(closure)),
                         }
                     }
-                } else if let Some(closure) =
-                    self.paren_less_trailing_closure(path.segments.last().map(|s| s.name.clone()))
-                {
+                } else if let Some(closure) = self.paren_less_trailing_closure(path_label(&path)) {
                     // `f |x| { .. }` -> `f(|x| { .. })`.
                     ExprKind::Call {
                         callee: Box::new(Expr {
@@ -801,7 +800,10 @@ impl Parser<'_> {
                     self.expect(&TokenKind::RParen, "`)`")?;
                     // Trailing closure: a `{` or `|..|` right
                     // after `)` is the last argument.
-                    let trailing_closure = self.try_parse_trailing_closure(path_name(&expr))?;
+                    let trailing_closure = self.try_parse_trailing_closure(match &expr.kind {
+                        ExprKind::Path(p) => path_label(p),
+                        _ => None,
+                    })?;
                     expr = Expr {
                         span: expr.span,
                         kind: ExprKind::Call {
@@ -827,7 +829,8 @@ impl Parser<'_> {
                 }
                 TokenKind::Dot => {
                     self.bump();
-                    let origin = self.tokens.get(self.pos).and_then(Token::origin_module);
+                    let at = self.pos;
+                    let origin = self.origin_at(at);
                     let name = match self.peek().clone() {
                         _ if self.peek_name().is_some() => {
                             let n = self.peek_name().unwrap_or_default();
@@ -843,7 +846,10 @@ impl Parser<'_> {
                                 let idx = self.tuple_index(part, span)?;
                                 expr = Expr {
                                     span: expr.span,
-                                    kind: ExprKind::TupleField(Box::new(expr), idx),
+                                    kind: ExprKind::TupleField(
+                                        Box::new(expr),
+                                        self.member(idx, at),
+                                    ),
                                 };
                             }
                             continue;
@@ -854,66 +860,20 @@ impl Parser<'_> {
                             return None;
                         }
                     };
-                    // `x.m::<T>(..)`: explicit generic arguments.
-                    let mut type_args = Vec::new();
-                    if matches!(self.peek(), TokenKind::ColonColon)
-                        && self.peek_next() == Some(TokenKind::Lt)
-                    {
-                        self.bump();
-                        self.bump();
-                        type_args = self.nested_type_list(TokenKind::Gt)?;
-                        if !self.expect_closing_gt() {
-                            return None;
-                        }
-                        if !matches!(self.peek(), TokenKind::LParen) {
-                            let s = self.peek_span();
-                            self.error(Code::SYNTAX, s, "expected `(` after a method's `::<..>`");
-                            return None;
-                        }
-                    }
-                    if matches!(self.peek(), TokenKind::LParen) {
-                        self.bump();
-                        let args = self.parse_call_args()?;
-                        self.expect(&TokenKind::RParen, "`)`")?;
-                        // Trailing closure on a method call, as
-                        // for calls.
-                        let trailing_closure =
-                            self.try_parse_trailing_closure(Some(name.clone()))?;
-                        expr = Expr {
-                            span: expr.span,
-                            kind: ExprKind::MethodCall {
-                                receiver: Box::new(expr),
-                                method: name,
-                                type_args,
-                                args,
-                                trailing_closure,
-                                origin,
-                                written: true,
-                            },
-                        };
-                    } else if let Some(closure) = self
-                        .paren_less_trailing_closure(Some(name.clone()))
-                        .or_else(|| self.paren_less_block_closure(Some(name.clone())))
-                    {
-                        // `xs.map |x| { .. }`, `s.spawn { .. }`.
-                        expr = Expr {
-                            span: expr.span,
-                            kind: ExprKind::MethodCall {
-                                receiver: Box::new(expr),
-                                method: name,
-                                type_args,
-                                args: Vec::new(),
-                                trailing_closure: Some(closure),
-                                origin,
-                                written: true,
-                            },
-                        };
-                    } else {
-                        expr = Expr {
-                            span: expr.span,
-                            kind: ExprKind::Field(Box::new(expr), name),
-                        };
-                    }
+                    let span = expr.span;
+                    let kind = match self.method_call(&name, at)? {
+                        Some((type_args, args, trailing_closure)) => ExprKind::MethodCall {
+                            receiver: Box::new(expr),
+                            method: name,
+                            type_args,
+                            args,
+                            trailing_closure,
+                            origin,
+                            written: true,
+                        },
+                        None => ExprKind::Field(Box::new(expr), self.member(name, at)),
+                    };
+                    expr = Expr { kind, span };
                 }
                 TokenKind::LBracket => {
                     self.bump();
@@ -994,6 +954,7 @@ impl Parser<'_> {
                 }
                 TokenKind::QuestionDot => {
                     self.bump();
+                    let at = self.pos;
                     let name = match self.peek().clone() {
                         _ if self.peek_name().is_some() => {
                             let n = self.peek_name().unwrap_or_default();
@@ -1008,7 +969,7 @@ impl Parser<'_> {
                                 span: expr.span,
                                 kind: ExprKind::QuestionDot(
                                     Box::new(expr),
-                                    vec![AccessTail::TupleField(idx)],
+                                    vec![AccessTail::TupleField(self.member(idx, at))],
                                 ),
                             };
                             chain_open = true;
@@ -1031,17 +992,17 @@ impl Parser<'_> {
                             return None;
                         }
                     };
-                    let tail = if matches!(self.peek(), TokenKind::LParen) {
-                        self.bump();
-                        let args = self.parse_call_args()?;
-                        self.expect(&TokenKind::RParen, "`)`")?;
-                        AccessTail::Method {
-                            method: name,
-                            type_args: Vec::new(),
-                            args,
+                    let tail = match self.method_call(&name, at)? {
+                        Some((type_args, mut args, closure)) => {
+                            args.extend(closure.map(|c| CallArg::Positional(c.into_trailing())));
+                            AccessTail::Method {
+                                method: name,
+                                type_args,
+                                args,
+                                origin: self.origin_at(at),
+                            }
                         }
-                    } else {
-                        AccessTail::Field(name)
+                        None => AccessTail::Field(self.member(name, at)),
                     };
                     expr = Expr {
                         span: expr.span,
@@ -1057,6 +1018,38 @@ impl Parser<'_> {
         }
         expr.span = self.to_prev(expr.span);
         Some(expr)
+    }
+
+    /// What calls method `name`, token `at`, just read after `.` or `?.`: `::<T>`,
+    /// `(..)` and a trailing closure, or the closure alone (`xs.map |x|
+    /// { .. }`, `s.spawn { .. }`). `Some(None)`: `name` is a field.
+    #[allow(clippy::option_option)] // outer None = parse error (for `?`)
+    fn method_call(&mut self, name: &str, at: usize) -> Option<Option<MethodCall>> {
+        let label = Some(self.callee_at(at, name));
+        let mut type_args = Vec::new();
+        if matches!(self.peek(), TokenKind::ColonColon) && self.peek_next() == Some(TokenKind::Lt) {
+            self.bump();
+            self.bump();
+            type_args = self.nested_type_list(TokenKind::Gt)?;
+            if !self.expect_closing_gt() {
+                return None;
+            }
+            if !matches!(self.peek(), TokenKind::LParen) {
+                let s = self.peek_span();
+                self.error(Code::SYNTAX, s, "expected `(` after a method's `::<..>`");
+                return None;
+            }
+        }
+        if self.eat(&TokenKind::LParen) {
+            let args = self.parse_call_args()?;
+            self.expect(&TokenKind::RParen, "`)`")?;
+            let closure = self.try_parse_trailing_closure(label)?;
+            return Some(Some((type_args, args, closure)));
+        }
+        let closure = self
+            .paren_less_trailing_closure(label.clone())
+            .or_else(|| self.paren_less_block_closure(label));
+        Some(closure.map(|c| (type_args, Vec::new(), Some(c))))
     }
 
     /// Tuple index after `.`: plain decimal only (`t.1u8`, `t.0x1` are
@@ -1344,6 +1337,7 @@ impl Parser<'_> {
             }
             let attrs = self.cfg_only_attrs("a struct literal field");
             let marks = (self.pending_stmts.len(), self.lifted.len());
+            let at = self.pos;
             let name = if let Some(n) = self.peek_name() {
                 self.bump_name();
                 n
@@ -1357,6 +1351,7 @@ impl Parser<'_> {
             let value = if self.eat(&TokenKind::Colon) {
                 self.with_struct_expr(true, Self::parse_expr)?
             } else {
+                self.use_at(at, true);
                 Expr {
                     span: self.peek_span(),
                     kind: ExprKind::Path(Path {
@@ -1365,12 +1360,12 @@ impl Parser<'_> {
                             generics: Vec::new(),
                         }],
                         span: self.peek_span(),
-                        origin: None,
+                        origin: self.origin_at(at),
                     }),
                 }
             };
             if !self.cfg_drops(&attrs, marks) {
-                fields.push((name, value));
+                fields.push((self.member(name, at), value));
             }
             if !self.eat(&TokenKind::Comma) {
                 // `S { a: 1 b: 2 }`: a field follows without its `,`.
@@ -1378,11 +1373,12 @@ impl Parser<'_> {
                     (self.peek().clone(), self.peek_next())
                 {
                     let at = self.peek_span();
-                    let last = fields
-                        .last()
-                        .map_or_else(String::new, |(n, v): &(String, Expr)| {
+                    let last = fields.last().map_or_else(
+                        String::new,
+                        |(n, v): &(nabic_ast::Member, Expr)| {
                             format!("{n}: {}, ", self.text_in(v.span))
-                        });
+                        },
+                    );
                     self.error_help(
                         Code::SYNTAX,
                         at,
@@ -1509,7 +1505,7 @@ fn after_stmt(stmt: Stmt, e: Expr) -> Expr {
 /// Renames each binding of `pat` not in `used` to `_name`.
 fn quiet_unused(pat: &mut Pattern, used: &nabic_core::HashSet<&str>) {
     let quiet = |n: &mut String| {
-        if !n.starts_with('_') && !used.contains(n.as_str()) {
+        if !n.starts_with('_') && !used.contains(&*nabic_core::mark::written(n)) {
             n.insert(0, '_');
         }
     };

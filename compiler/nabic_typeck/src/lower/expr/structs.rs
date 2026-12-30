@@ -3,7 +3,11 @@
 #[allow(clippy::wildcard_imports)]
 use crate::lower::expr::*;
 
-pub(crate) fn check_duplicate_fields(ctx: &LowerCtx<'_>, segs: &[&str], fields: &[(String, Expr)]) {
+pub(crate) fn check_duplicate_fields(
+    ctx: &LowerCtx<'_>,
+    segs: &[&str],
+    fields: &[(nabic_ast::Member, Expr)],
+) {
     let mut seen = nabic_core::HashSet::default();
     for (n, _) in fields {
         if !seen.insert(n.as_str()) {
@@ -214,7 +218,7 @@ pub(crate) fn pattern_struct(
 pub(crate) fn lower_struct_init(
     ctx: &mut LowerCtx<'_>,
     path: &AstPath,
-    fields: &[(String, Expr)],
+    fields: &[(nabic_ast::Member, Expr)],
     spread: Option<&Expr>,
     span: nabic_diagnostic::Span,
 ) -> HirExpr {
@@ -257,7 +261,7 @@ pub(crate) fn lower_struct_init(
             let field_tys = variant_arg_tys(&variant);
             let mut payload_args: Vec<Option<HirExpr>> = vec![None; variant.named_fields.len()];
             for (n, e) in fields {
-                match variant.named_fields.iter().position(|f| f == n) {
+                match variant.named_fields.iter().position(|f| *f == **n) {
                     Some(i) => {
                         let v = lower_expected(ctx, e, field_tys[i].clone());
                         payload_args[i] =
@@ -380,7 +384,10 @@ pub(crate) fn lower_struct_init(
                     .collect();
                 let mut subst: HashMap<String, HirTy> = HashMap::default();
                 for (i, (n, e)) in fields.iter().enumerate() {
-                    let decl = decl_fields.iter().find(|(name, _)| name == n).map(|d| d.1);
+                    let decl = decl_fields
+                        .iter()
+                        .find(|(name, _)| *name == **n)
+                        .map(|d| d.1);
                     let v =
                         lower_expected(ctx, e, decl.map_or(HirTy::Unknown, |t| array_hint(t, e)));
                     if let Some(ty) = decl {
@@ -477,12 +484,12 @@ pub(crate) fn lower_struct_init(
         let Some(field_ty) = union_kind
             .aliases
             .iter()
-            .find(|(n, _)| n == fname)
+            .find(|(n, _)| *n == **fname)
             .map(|(_, t)| t.clone())
         else {
             return ctx.no_field(struct_id, fname, span);
         };
-        ctx.check_field_visible(struct_id, fname);
+        ctx.check_member(struct_id, fname, ctx.here());
         let lowered = lower_expected(ctx, value, field_ty.clone());
         let lowered = coerce(ctx, &field_ty, lowered, &|| format!("field `{fname}`"));
         let storage_ty = def.fields[0].ty.clone();
@@ -507,7 +514,7 @@ pub(crate) fn lower_struct_init(
     }
     let mut ordered: Vec<Option<HirExpr>> = vec![None; def.fields.len()];
     for (i, (name, value)) in fields.iter().enumerate() {
-        let Some(idx) = def.fields.iter().position(|f| f.name == *name) else {
+        let Some(idx) = def.fields.iter().position(|f| f.name == **name) else {
             if pre[i].is_none() {
                 lower_expected(ctx, value, HirTy::Unknown);
             }
@@ -519,7 +526,7 @@ pub(crate) fn lower_struct_init(
         } else {
             value.span
         };
-        ctx.check_field_visible_at(struct_id, name, at);
+        ctx.check_member(struct_id, name, at);
         let target_ty = def.fields[idx].ty.clone();
         let lowered = match pre[i].take() {
             Some(v) => v,
@@ -587,7 +594,7 @@ pub(crate) fn field_default(
 ) -> HirExpr {
     let module = module_of(enum_base_name(owner));
     let saved_module = std::mem::replace(&mut ctx.current_module, module);
-    let saved_uses = std::mem::replace(&mut ctx.local_uses, vec![Vec::new()]);
+    let saved_uses = std::mem::take(&mut ctx.local_uses);
     let saved_scopes = std::mem::replace(&mut ctx.scopes, vec![HashMap::default()]);
     let what = format!("the default of field `{field}`");
     let v = crate::lower::infer::scoped(ctx, |ctx| {

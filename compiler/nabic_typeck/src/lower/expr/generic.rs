@@ -200,7 +200,7 @@ pub(crate) fn generic_positional_args(
                         Expr {
                             kind: ExprKind::TupleField(
                                 Box::new(crate::lower::throws::path_expr(&name, span)),
-                                u32::try_from(k).expect("tuple field overflow"),
+                                u32::try_from(k).expect("tuple field overflow").into(),
                             ),
                             span,
                         }
@@ -292,14 +292,12 @@ fn type_param_of(def: &FnDef, i: usize) -> Option<&str> {
     let nabic_ast::TyKind::Path(p) = &def.params.get(i)?.ty.as_ref()?.kind else {
         return None;
     };
-    let [seg] = p.segments.as_slice() else {
-        return None;
-    };
+    let param = p.param()?;
     def.generics
         .params
         .iter()
-        .any(|g| matches!(g, nabic_ast::GenericParam::Type { name, .. } if *name == seg.name))
-        .then_some(seg.name.as_str())
+        .any(|g| matches!(g, nabic_ast::GenericParam::Type { name, .. } if name == param))
+        .then_some(param)
 }
 
 /// The trait bounds of type parameter `name` of `def`, inline and in
@@ -319,7 +317,7 @@ fn param_bounds(
     });
     let wheres = def.where_clause.iter().filter_map(|w| {
         matches!(&w.ty.kind, nabic_ast::TyKind::Path(p)
-            if p.segments.len() == 1 && p.segments[0].name == name)
+            if p.param() == Some(name))
         .then_some(&w.bounds)
     });
     inline
@@ -617,9 +615,7 @@ pub(crate) fn call_generic_positional(
                 .get(k)
                 .and_then(|p| p.ty.as_ref())
                 .and_then(|t| match &t.kind {
-                    nabic_ast::TyKind::Path(p) if p.segments.len() == 1 => {
-                        Some(p.segments[0].name.as_str())
-                    }
+                    nabic_ast::TyKind::Path(p) => p.param(),
                     _ => None,
                 })
                 .filter(|n| {
@@ -830,11 +826,9 @@ pub(crate) fn iter_item_bound(def: &FnDef, i: usize) -> Option<&Ty> {
     let nabic_ast::TyKind::Path(p) = &def.params.get(i)?.ty.as_ref()?.kind else {
         return None;
     };
-    let [seg] = p.segments.as_slice() else {
-        return None;
-    };
+    let param = p.param()?;
     def.generics.params.iter().find_map(|gp| match gp {
-        nabic_ast::GenericParam::Type { name, bounds, .. } if *name == seg.name => {
+        nabic_ast::GenericParam::Type { name, bounds, .. } if name == param => {
             bounds.iter().find_map(|b| {
                 let nabic_ast::TyKind::Path(bp) = &b.kind else {
                     return None;
@@ -987,14 +981,9 @@ fn nd_literal_hint(
         return None;
     };
     let name = match &rank.kind {
-        nabic_ast::TyKind::Path(r) => match r.segments.as_slice() {
-            [seg] if seg.generics.is_empty() => seg.name.as_str(),
-            _ => return None,
-        },
-        nabic_ast::TyKind::Const(nabic_ast::ConstExpr::Path(r)) => match r.segments.as_slice() {
-            [seg] => seg.name.as_str(),
-            _ => return None,
-        },
+        nabic_ast::TyKind::Path(r) | nabic_ast::TyKind::Const(nabic_ast::ConstExpr::Path(r)) => {
+            r.param()?
+        }
         _ => return None,
     };
     let is_const = def
@@ -1195,9 +1184,8 @@ fn thrown_param(
     let AstTyKind::Path(p) = &err.kind else {
         return Thrown::Skip;
     };
-    let name = match p.segments.as_slice() {
-        [s] if s.generics.is_empty() => s.name.clone(),
-        _ => return Thrown::Skip,
+    let Some(name) = p.param().map(str::to_owned) else {
+        return Thrown::Skip;
     };
     let generic = def
         .generics

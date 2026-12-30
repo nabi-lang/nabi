@@ -471,12 +471,14 @@ pub(crate) fn slot_choices(ctx: &LowerCtx<'_>, fn_def: &FnDef, p: u32, i: usize)
     let Some(AstTyKind::Path(path)) = slot.map(|t| &t.kind) else {
         return Vec::new();
     };
-    let [seg] = path.segments.as_slice() else {
+    let Some(param) = path.param() else {
         return Vec::new();
     };
-    let Some(k) = info.generics.params.iter().position(
-        |gp| matches!(gp, nabic_ast::GenericParam::Type { name, .. } if *name == seg.name),
-    ) else {
+    let Some(k) =
+        info.generics.params.iter().position(
+            |gp| matches!(gp, nabic_ast::GenericParam::Type { name, .. } if name == param),
+        )
+    else {
         return Vec::new();
     };
     let mut out: Vec<HirTy> = Vec::new();
@@ -561,7 +563,7 @@ pub(crate) fn templates(
                     target: None,
                     info: MethodInfo {
                         module: module.clone(),
-                        vis: Visibility::Pub,
+                        vis: Reach::PUB,
                         trait_name: Some(key.clone()),
                         trait_args: Vec::new(),
                     },
@@ -1135,7 +1137,7 @@ pub(crate) fn in_scope<R>(
             }
         }
     }
-    let bare = |w: &&&nabic_ast::WherePred| matches!(&w.ty.kind, AstTyKind::Path(p) if p.segments.len() == 1 && subst.contains_key(&p.segments[0].name));
+    let bare = |w: &&&nabic_ast::WherePred| matches!(&w.ty.kind, AstTyKind::Path(p) if p.param().is_some_and(|n| subst.contains_key(n)));
     let (alone, rest): (Vec<&&nabic_ast::WherePred>, Vec<_>) = where_clause.iter().partition(bare);
     // A clause on another type (`where List<T>: Display`) is assumed in
     // the body.
@@ -1195,7 +1197,7 @@ pub fn implementors_help(ctx: &LowerCtx<'_>, want: &TraitRef) -> Option<String> 
                     .iter()
                     .any(|gp| matches!(gp, nabic_ast::GenericParam::Type { name, .. } if name == n))
             };
-            if matches!(p.segments.as_slice(), [s] if param(&s.name)) {
+            if p.param().is_some_and(param) {
                 return None;
             }
         }

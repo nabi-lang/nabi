@@ -304,7 +304,9 @@ pub fn compile(
                     .and_then(|i| fns.get(&i))
                     .map(|f| obj.syms[f.sym as usize].name.clone());
                 // A prebuilt library's static is initialized by its `.a`.
-                let init = init.or_else(|| pkgs.link.in_prebuilt(&s.name).then(String::new));
+                let init = init.or_else(|| {
+                    (s.init_fn.is_some() && pkgs.link.in_prebuilt(&s.name)).then(String::new)
+                });
                 Some((s.name.clone(), init?))
             })
             .collect();
