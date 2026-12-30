@@ -109,6 +109,8 @@ pub struct Parser<'a> {
     fn_names: Vec<String>,
     /// The impl target's or trait's name while parsing its items.
     fn_owner: Option<String>,
+    /// The generic parameters of the impl or trait being parsed.
+    outer_params: Vec<String>,
     /// `CFG_OFF_ATTR` markers for the methods the impl being parsed
     /// dropped.
     cfg_off: Vec<Attribute>,
@@ -375,6 +377,7 @@ impl<'a> Parser<'a> {
             lifted: Vec::new(),
             fn_names: Vec::new(),
             fn_owner: None,
+            outer_params: Vec::new(),
             cfg_off: Vec::new(),
             lifted_names: nabic_core::HashSet::default(),
             declared: nabic_core::HashMap::default(),

@@ -1,0 +1,60 @@
+// expect-exit: 0
+// expect-stdout:
+// a 3 1.5
+// 42 2
+// 678 6
+
+// A template meets a type with a parameter of the name its own method
+// takes, calls a function of a generic `@Self`, and imports from the
+// module it is written in.
+pub trait Many { fn many<U>(self, x: U) -> U; }
+
+#[impl_derive(Many)] @derive {
+    impl Many for @Self {
+        fn many<T>(self, x: T) -> T { x }
+    }
+}
+
+pub trait Next { fn next_of(self) -> i64; }
+
+#[impl_derive(Next)] @derive {
+    impl Next for @Self {
+        fn next_of(self) -> i64 { @Self::base() + 1 }
+    }
+}
+
+#[derive(Many, Next)]
+struct W<T> { pub v: T; }
+
+impl<T> W<T> { fn base() -> i64 { 41 } }
+
+#[derive(Many, Next)]
+struct P;
+
+impl P { fn base() -> i64 { 1 } }
+
+mod tools {
+    pub(pkg) mod inner {
+        pub fn deep() -> i64 { 6 }
+        pub fn other() -> i64 { 7 }
+        pub mod low { pub fn low() -> i64 { 8 } }
+    }
+
+    #[impl_macro(bring)] pub(pkg) @macro {
+        (@n: ident) => {
+            use inner::deep;
+            use inner::{low::low, other as another};
+            fn @n() -> i64 { deep() * 100 + another() * 10 + low() }
+        }
+    }
+}
+
+bring!(call_it);
+
+fn main() {
+    let w = W { v: 1.5 };
+    println(f"{w.many("a")} {P.many(3)} {w.v}");
+    println(f"{w.next_of()} {P.next_of()}");
+    // What the template imports, this module does.
+    println(f"{call_it()} {deep()}");
+}

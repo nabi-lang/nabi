@@ -201,7 +201,14 @@ impl Parser<'_> {
     /// its callers write.
     pub(crate) fn settle_fn(&mut self, f: &mut FnDef, from: usize) {
         let values = self.kept(f.params.iter().map(|p| &p.name), from);
-        let types = self.kept(f.generics.params.iter().map(generic_name), from);
+        let mut types = self.kept(f.generics.params.iter().map(generic_name), from);
+        // A template's `fn f<T>` in the impl of a caller's `W<T>`: its `T`
+        // is another one, and stays so.
+        for (name, to) in &mut types {
+            if self.outer_params.contains(to) && !self.outer_params.contains(name) {
+                to.clone_from(name);
+            }
+        }
         rename(types, values, |r| r.fn_def(f));
     }
 
@@ -273,6 +280,11 @@ fn rename(
     if !r.is_empty() {
         f(&r);
     }
+}
+
+/// The names of `g`'s parameters.
+pub(crate) fn generic_names(g: &nabic_ast::Generics) -> Vec<String> {
+    g.params.iter().map(generic_name).cloned().collect()
 }
 
 const fn generic_name(p: &GenericParam) -> &String {

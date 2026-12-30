@@ -52,8 +52,11 @@ impl Parser<'_> {
             _ => None,
         };
         let outer_owner = std::mem::replace(&mut self.fn_owner, owner);
+        let outer_params =
+            std::mem::replace(&mut self.outer_params, marks::generic_names(&generics));
         let items = self.parse_impl_items();
         self.fn_owner = outer_owner;
+        self.outer_params = outer_params;
         if trait_path.is_some() {
             for it in items.iter().flatten() {
                 let (vis, at) = match it {

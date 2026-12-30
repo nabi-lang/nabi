@@ -110,10 +110,10 @@ pub fn build_use_table(
     for (module_path, vis, tree) in raw {
         let mut entries = Vec::new();
         let existing = table.entry(module_path.clone()).or_default();
-        flatten_tree(tree, None, module_path, existing, &mut entries);
+        flatten_written(tree, None, module_path, existing, &mut entries);
         // The same full path imported twice is fine.
         let existing = table.entry(module_path.clone()).or_default();
-        for (entry, _) in entries {
+        for (_, entry, _) in entries {
             if let UseEntry::Single { local, full } = &entry {
                 if *vis != Visibility::Private {
                     reexports.push(ReExport {
@@ -155,8 +155,8 @@ pub fn check_use_clashes(
     for (module_path, _, tree) in raw {
         let earlier = table.get(module_path).map_or(&[][..], Vec::as_slice);
         let mut leaves = Vec::new();
-        flatten_tree(tree, None, module_path, earlier, &mut leaves);
-        for (entry, span) in leaves {
+        flatten_written(tree, None, module_path, earlier, &mut leaves);
+        for (_, entry, span) in leaves {
             let UseEntry::Single { local, full } = entry else {
                 continue;
             };
@@ -297,8 +297,8 @@ pub fn glob_reexports(
     for (module, vis, tree) in raw.iter().filter(|(_, v, _)| *v != Visibility::Private) {
         let earlier = table.get(module).map_or(&[][..], Vec::as_slice);
         let mut leaves = Vec::new();
-        flatten_tree(tree, None, module, earlier, &mut leaves);
-        for (entry, span) in leaves {
+        flatten_written(tree, None, module, earlier, &mut leaves);
+        for (_, entry, span) in leaves {
             let (prefix, deep) = match entry {
                 UseEntry::Glob { prefix } => (prefix, false),
                 UseEntry::GlobDeep { prefix } => (prefix, true),
@@ -657,8 +657,8 @@ pub fn check_use_targets(
         });
         let earlier = table.get(module_path).map_or(&[][..], Vec::as_slice);
         let mut leaves = Vec::new();
-        flatten_tree(tree, None, module_path, earlier, &mut leaves);
-        for (entry, span) in leaves {
+        flatten_written(tree, None, module_path, earlier, &mut leaves);
+        for (_, entry, span) in leaves {
             let path = match &entry {
                 UseEntry::Single { full, .. } => full,
                 UseEntry::Glob { prefix } | UseEntry::GlobDeep { prefix } => prefix,
@@ -1178,22 +1178,34 @@ fn through_module(reexported: &HashMap<String, &str>, known: &HashSet<String>, p
 
 /// `flatten_tree` for a function-local `use`, against the function's module.
 pub fn flatten_tree_for_local(tree: &UseTree, module_path: &str, out: &mut Vec<(u32, UseEntry)>) {
-    fn walk(t: &UseTree, parent: Option<&[String]>, module: &str, out: &mut Vec<(u32, UseEntry)>) {
-        // A template's path starts where the template is.
-        let home = t.prefix.home().unwrap_or(module);
-        if let UseTreeKind::Group(children) = &t.kind {
-            let prefix = prefix_of(t, parent, home, &[]);
-            for c in children {
-                walk(c, Some(&prefix), module, out);
-            }
-            return;
+    let mut leaves = Vec::new();
+    flatten_written(tree, None, module_path, &[], &mut leaves);
+    out.extend(leaves.into_iter().map(|(mark, e, _)| (mark, e)));
+}
+
+/// The leaves of a `use` written in `module`, each with the mark of the
+/// expansion that wrote it. A template's path starts where the template
+/// is, not where it expands; `earlier` is what `module` imports before.
+fn flatten_written(
+    tree: &UseTree,
+    parent: Option<&[String]>,
+    module: &str,
+    earlier: &[UseEntry],
+    out: &mut Vec<(u32, UseEntry, Span)>,
+) {
+    let home = tree.prefix.home().unwrap_or(module);
+    let earlier = if home == module { earlier } else { &[] };
+    if let UseTreeKind::Group(children) = &tree.kind {
+        let prefix = prefix_of(tree, parent, home, earlier);
+        for c in children {
+            flatten_written(c, Some(&prefix), module, earlier, out);
         }
-        let mut leaves = Vec::new();
-        flatten_tree(t, parent, home, &[], &mut leaves);
-        let mark = t.by.as_ref().map_or(0, |o| o.mark);
-        out.extend(leaves.into_iter().map(|(e, _)| (mark, e)));
+        return;
     }
-    walk(tree, None, module_path, out);
+    let mut leaves = Vec::new();
+    flatten_tree(tree, parent, home, earlier, &mut leaves);
+    let mark = tree.by.as_ref().map_or(0, |o| o.mark);
+    out.extend(leaves.into_iter().map(|(e, span)| (mark, e, span)));
 }
 
 /// The path before a tree's names, absolute.

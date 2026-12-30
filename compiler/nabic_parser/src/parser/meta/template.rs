@@ -471,7 +471,14 @@ impl Expander<'_> {
             return j;
         }
         let toks: Vec<Token> = match full.as_str() {
-            "Self" => self.self_tokens(span),
+            "Self" => {
+                let mut v = self.self_tokens(span);
+                // `@Self::f()`: in an expression `W<T>::f()` would compare.
+                if v.len() > 1 && b.get(j).map(|t| &t.kind) == Some(&TokenKind::ColonColon) {
+                    v.insert(1, tok(TokenKind::ColonColon, span));
+                }
+                v
+            }
             "Self.pattern" => self.self_pattern(span),
             "field.index" | "field.binding" => {
                 let Some((_, f)) = ctx.field else {
