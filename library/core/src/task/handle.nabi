@@ -1,7 +1,7 @@
 // core::task::handle: `Join`, task ids and `CancellationError`.
 
 use core::future::{Context, Poll};
-use core::marker::{Memo, Transfer, hand_over};
+use core::marker::{Memo, Transfer, hand_over, own};
 use core::rt::{atomic_load, atomic_xchg};
 use core::sync::Atomic;
 use core::task::{BY_RACE, BY_TIMEOUT, Task, TaskRef, current, join_later, no_result, wake_task};
@@ -35,9 +35,9 @@ pub(pkg) fn cancelled_message(t: TaskRef) -> str {
 pub(pkg) fn task_result<T>(t: Task<T>) -> T {
     unsafe {
         if atomic_load(t.task.state, 6, SeqCst) != 0 {
-            return hand_over::<T>(t.slot[0]);
+            return own(hand_over::<T>(t.slot[0]));
         }
-        t.slot[0]
+        own(t.slot[0])
     }
 }
 

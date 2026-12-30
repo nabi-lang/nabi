@@ -77,8 +77,10 @@ zrx.recv();
 let (waited, ztx) = await sender;
 println(f"rendezvous send_async waited: {waited}");
 
+// `close` gives the sender up: another handle to the closed channel.
+let late = unsafe { marker::share(ztx) };
 ztx.close();
-try await ztx.send_async(9) catch e: channel::SendError<i32> {
+try await late.send_async(9) catch e: channel::SendError<i32> {
     match e { channel::SendError::Closed(v) => println(f"closed: Closed({v})"), }
 };
 

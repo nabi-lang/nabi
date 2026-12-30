@@ -447,6 +447,7 @@ pub(crate) fn lower_for_iter(
         return for_next_loop(ctx, label, pat, next, body, span);
     }
     let close = owned && is_generator(ctx, &it_ty);
+    ctx.loop_owns = is_struct_of(ctx, &it_ty, &["core::channel::ReceiverIter"]);
     let name = close.then(|| format!("#for_gen{}", ctx.locals.len()));
     // `#for`: the iterator a loop steps (a view of a resource it is given).
     let it = ctx.declare(
@@ -525,11 +526,16 @@ pub(crate) const GEN_MODULE: &str = "core::iter";
 
 /// A `GenIter` / `TryGenIter`.
 pub(crate) fn is_generator(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
+    is_struct_of(ctx, ty, &["core::iter::GenIter", "core::iter::TryGenIter"])
+}
+
+/// An instance of one of the generic structs `bases`.
+fn is_struct_of(ctx: &LowerCtx<'_>, ty: &HirTy, bases: &[&str]) -> bool {
     let HirTy::Struct(sid) = ty else {
         return false;
     };
     let def = ctx.struct_def(*sid);
-    ["core::iter::GenIter", "core::iter::TryGenIter"]
+    bases
         .iter()
         .any(|base| def.name == mangle_inst(base, &def.generic_args))
 }
@@ -558,12 +564,14 @@ pub(crate) fn lower_for_stream(
     } else {
         method_call_on(ctx, s, "into_stream", &[], span)
     };
+    let from_channel = is_struct_of(ctx, &s.ty, &["core::channel::Receiver"]);
     // A stream in a variable (or a field of one) is polled in place: a
     // copy would leave the variable's owner with the state before the loop.
     if is_stream && crate::lower::mono::writable_place(ctx, &s) {
         let root = crate::lower::mono::place_root(&s);
         let next = crate::lower::coro::poll_loop_on(ctx, s, "poll_next", span);
         let next = write_back_arm(ctx, root, next, span);
+        ctx.loop_owns = from_channel;
         return for_next_loop(ctx, label, pat, next, body, span);
     }
     let ty = s.ty.clone();
@@ -571,6 +579,7 @@ pub(crate) fn lower_for_stream(
     let st = ctx.declare(Some(format!("#for{}", ctx.locals.len())), ty.clone());
     out.push(HirStmt::Let { local: st, init: s });
     let next = crate::lower::coro::poll_loop(ctx, st, &ty, "poll_next", span);
+    ctx.loop_owns = from_channel;
     for_next_loop(ctx, label, pat, next, body, span)
 }
 
@@ -677,13 +686,19 @@ pub(crate) fn for_next_loop(
     let item_ty = parts[item_i].clone();
     let v = ctx.declare(None, item_ty.clone());
     let mut arm_stmts: Vec<HirStmt> = Vec::new();
+    let owns = std::mem::take(&mut ctx.loop_owns);
     bind_irrefutable(ctx, pat, hir_local(v, &item_ty, span), &mut arm_stmts);
+    let owed = ctx.err_frames.len();
+    if owns {
+        crate::lower::affine::owe_lets(ctx, &mut arm_stmts, 0);
+    }
     let lowered_body = lower_loop_body(ctx, body);
     arm_stmts.push(HirStmt::Expr(HirExpr {
         kind: HirExprKind::Block(Box::new(lowered_body)),
         ty: HirTy::Unit,
         span,
     }));
+    crate::lower::affine::settle(ctx, owed, &mut arm_stmts, &mut None, span);
     let block = |stmts: Vec<HirStmt>| HirExpr {
         kind: HirExprKind::Block(Box::new(HirBlock {
             stmts,

@@ -1,10 +1,13 @@
 // core::task::combine: `spawn_local` and combining tasks: `join`,
 // `race`, `select`, `within`.
 
+use bare::mem::transmute_unchecked;
 use core::collections::raw::{GcBuf, buf_new, buf_same};
 use core::future::{Context, Future, Poll, Waker};
+use core::marker::own;
 use core::rt::{atomic_load, atomic_xchg};
 use core::sync::Mutex;
+use core::task::cancel::unwinding;
 use core::task::handle::{cancel_by, task_result};
 use core::task::parking::unpark_task;
 use core::task::timer::TimeoutError;
@@ -251,14 +254,17 @@ fn finish_cancelled(t: TaskRef) {
 /// is polled once more as cancelled (its `await` leaves through `finally`
 /// / `using`) and dropped; cleanups that await go on as a task of their
 /// own, which `within` does not wait for. A `fut` that completes in the
-/// same poll the time runs out wins.
+/// same poll the time runs out wins, in that last one too.
 pub const fn within<F: Future>(dur: Duration, fut: F) -> Within<F> {
     unsafe {
         let cell: GcBuf<F> = buf_new(1);
         cell[0] = fut;
         let at: GcBuf<i64> = buf_new(2);
-        let arm = WithinArm { fut: cell, timer: false, dur: dur.as_ns(), at: at };
-        let timer = WithinArm { fut: cell, timer: true, dur: dur.as_ns(), at: at };
+        let late: GcBuf<Poll<F::Output>> = buf_new(1);
+        late[0] = Poll::Pending;
+        let late: GcBuf<u8> = transmute_unchecked::<GcBuf<Poll<F::Output>>, GcBuf<u8>>(late);
+        let arm = WithinArm { fut: cell, timer: false, dur: dur.as_ns(), at: at, late: late };
+        let timer = WithinArm { fut: cell, timer: true, dur: dur.as_ns(), at: at, late: late };
         Within { sel: select([arm, timer]) }
     }
 }
@@ -283,7 +289,10 @@ impl<F: Future> Within<F> {
         self.sel = s;
         match r {
             Poll::Ready((_, Poll::Ready(v))) => Poll::Ready(v),
-            Poll::Ready((_, Poll::Pending)) => throw TimeoutError,
+            Poll::Ready((_, Poll::Pending)) => match unsafe { late_of::<F>(self.sel.futs[0])[0] } {
+                Poll::Ready(v) => Poll::Ready(own(v)),
+                Poll::Pending => throw TimeoutError,
+            },
             Poll::Pending => Poll::Pending,
         }
     }
@@ -296,8 +305,16 @@ struct WithinArm<F> {
     fut: GcBuf<F>;
     timer: bool;
     dur: i64;
-    /// `[deadline, set]`: the deadline, from the timer's first poll.
+    /// `[deadline, state]`: the deadline, from the timer's first poll;
+    /// state 1: set, 2: passed.
     at: GcBuf<i64>;
+    /// The output of a future that completed once the time was up: a
+    /// `GcBuf<Poll<F::Output>>` (`late_of`).
+    late: GcBuf<u8>;
+}
+
+const fn late_of<F: Future>(arm: WithinArm<F>) -> GcBuf<Poll<F::Output>> {
+    unsafe { transmute_unchecked::<GcBuf<u8>, GcBuf<Poll<F::Output>>>(arm.late) }
 }
 
 impl<F: Future> Future for WithinArm<F> {
@@ -309,6 +326,11 @@ impl<F: Future> Future for WithinArm<F> {
                 let r = f.poll(ref ctx);
                 self.fut[0] = f;
                 return match r {
+                    Poll::Ready(v) if self.at[1] == 2 => {
+                        // A frame its cancel left has no output.
+                        if !unwinding(ctx) { late_of::<F>(self)[0] = Poll::Ready(v); }
+                        Poll::Ready(Poll::Pending)
+                    }
                     Poll::Ready(v) => Poll::Ready(Poll::Ready(v)),
                     Poll::Pending => Poll::Pending,
                 };
@@ -319,6 +341,7 @@ impl<F: Future> Future for WithinArm<F> {
                 self.at[1] = 1;
             }
             if now >= self.at[0] {
+                self.at[1] = 2;
                 return Poll::Ready(Poll::Pending);
             }
             add_timer(self.at[0], ctx.waker);

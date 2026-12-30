@@ -1,0 +1,44 @@
+// expect-exit: 0
+// needs: net threads
+// expect-stdout:
+// nothing lost
+
+// A read `within` gives up on takes nothing from the socket.
+
+use std::net::{TcpStream, tcp_connect_async, tcp_listen};
+
+const TOTAL: usize = 5000;
+
+async fn read(s: TcpStream, buf: List<u8>, kept: Atomic<usize>) -> usize {
+    let n = try! await s.read_async(buf);
+    kept.fetch_add(n);
+    n
+}
+
+async fn main() throws {
+    let l = try tcp_listen("127.0.0.1:0");
+    let addr = f"{try l.local_addr()}";
+    let t = task::spawn(async {
+        let s = try! await tcp_connect_async(addr);
+        try! s.set_nodelay(true);
+        for _ in 0..TOTAL / 10 {
+            try! await s.write_all_async([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+            await task::sleep(Duration::us(std::random::range(0..600)));
+        }
+        try! s.close();
+    });
+    let (s, _) = try await l.accept_async();
+    let buf = List::filled(4096, 0u8);
+    let kept = Atomic::new(0usize);
+    let returned = 0usize;
+    loop {
+        let n: usize | none = try await task::within(Duration::us(150), read(s, buf, kept)) catch _ { none };
+        if n == none { continue; }
+        if n == 0 { break; }
+        returned += n;
+    }
+    await t;
+    println(if returned == TOTAL && kept.load() == TOTAL { "nothing lost" } else { f"returned {returned}, kept {kept.load()}" });
+    try s.close();
+    try l.close();
+}

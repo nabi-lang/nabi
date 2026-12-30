@@ -3,7 +3,7 @@
 //! worker it runs on, from sync code with the caller as a guest worker.
 //! Chunks are claimed from a shared counter by one job per worker.
 
-use core::marker::{distinct, hand_over};
+use core::marker::{distinct, hand_over, own};
 use core::sync::{LoadOrdering, UpdateOrdering};
 
 /// Run `job(c)` for every `c` in `0..chunks` across the workers (this
@@ -344,7 +344,7 @@ impl<T> ScopeHandle<T> {
     pub fn join(self) -> T {
         unsafe {
             self.task.finish();
-            self.result[0]
+            own(self.result[0])
         }
     }
 }
@@ -458,7 +458,7 @@ impl<T, E: Send> TryScopeHandle<T, E> {
                 let err = self.scope.err.get();
                 throw err[0];
             }
-            self.out[0]
+            own(self.out[0])
         }
     }
 }

@@ -6,7 +6,7 @@
 
 mod edit;
 
-use core::marker::{Memo, Transfer, buf_is_null, copy_shared};
+use core::marker::{Memo, Transfer, buf_is_null, copy_shared, own};
 
 /// A growable array; copies share one buffer.
 pub struct List<T> {
@@ -245,7 +245,7 @@ impl<T> List<T> {
             let x = store[n - 1];
             self.vacate(store, n - 1);
             self.resize_to(n - 1);
-            x
+            own(x)
         }
     }
 
@@ -317,7 +317,7 @@ impl<T> List<T> {
             }
             self.vacate(store, n - 1);
             self.resize_to(n - 1);
-            x
+            own(x)
         }
     }
 

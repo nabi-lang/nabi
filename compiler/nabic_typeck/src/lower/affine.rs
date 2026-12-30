@@ -241,6 +241,20 @@ const SHARES: &[&str] = &["core::marker::share", "core::marker::view"];
 /// moves out, the place keeps a new value.
 const SWAPS: &[&str] = &["core::marker::replace", "core::marker::take"];
 
+/// `marker::own(x)`: a value taken out of the memory a container or a
+/// task keeps it in, which gives it up.
+const OWNS: &str = "core::marker::own";
+
+/// A value handed to another thread, a closure or a slot: the first
+/// (`kept`) argument of the `into` forms is only read.
+const HANDS: &[(&str, usize)] = &[
+    ("core::marker::hand_over", 0),
+    ("core::marker::hand_over_copy", 0),
+    ("core::marker::move_into", 0),
+    ("core::marker::hand_over_into", 1),
+    ("core::marker::hand_over_into_copy", 1),
+];
+
 /// What a not yet started frame runs on a hand-off's poll.
 const PRIME_FRAME: &str = "core::future::prime_frame";
 
@@ -269,6 +283,10 @@ const fn combine(a: Val, b: Val) -> Val {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Use,
+    /// The value of a block in a place that only reads it: a variable of
+    /// the scopes from this one on ends with the block, so its value
+    /// leaves by moving out; any other is read.
+    Tail(usize),
     Move,
 }
 
@@ -381,6 +399,14 @@ impl Checker<'_, '_> {
         self.sums.borrow().get(&id).cloned()
     }
 
+    /// An `async` call's result: its body runs when it is polled.
+    fn is_future(&self, ty: &HirTy) -> bool {
+        matches!(ty, HirTy::Struct(sid) if matches!(
+            self.ctx.struct_def(*sid).name.split("__").next(),
+            Some("core::future::AsyncFuture" | "core::future::TryAsyncFuture")
+        ))
+    }
+
     fn ty_name(&self, ty: &HirTy) -> String {
         self.ctx.ty_name(ty)
     }
@@ -455,6 +481,12 @@ struct Walk<'c, 'a, 'e> {
     /// The result of the last call with `ref` parameters.
     ref_result: Val,
     inits: HashMap<LocalId, &'a HirExpr>,
+    /// Locals assigned after their `let`.
+    assigned: HashSet<LocalId>,
+    /// `marker::replace` / `take` calls whose old value this body owns.
+    swapped: HashSet<usize>,
+    /// The call made next is a future's, which its `await` runs to the end.
+    awaiting: bool,
     env_local: Option<LocalId>,
     errors: Vec<NabiDiagnostic>,
     seen: HashSet<(u32, u32, String)>,
@@ -474,11 +506,18 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             }
         }
         let mut inits = HashMap::default();
+        let mut assigned = HashSet::default();
         if let Some(b) = &f.body {
             let mut lets = |b: &'a HirBlock| {
                 for s in &b.stmts {
-                    if let HirStmt::Let { local, init } = s {
-                        inits.insert(*local, init);
+                    match s {
+                        HirStmt::Let { local, init } => {
+                            inits.insert(*local, init);
+                        }
+                        HirStmt::Assign { local, .. } => {
+                            assigned.insert(*local);
+                        }
+                        _ => {}
                     }
                 }
             };
@@ -525,6 +564,9 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             edits: Edits::default(),
             ref_result: Val::Plain,
             inits,
+            assigned,
+            swapped: HashSet::default(),
+            awaiting: false,
             env_local,
             errors: Vec::new(),
             seen: HashSet::default(),

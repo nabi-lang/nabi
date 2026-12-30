@@ -11,6 +11,15 @@ pub(crate) fn lower_block(ctx: &mut LowerCtx<'_>, block: &Block) -> HirBlock {
     let dead = ctx.dead;
     for (i, s) in block.stmts.iter().enumerate() {
         let from = stmts.len();
+        crate::lower::affine::open_held(ctx);
+        ctx.owned_next = matches!(
+            &s.kind,
+            StmtKind::Let { .. }
+                | StmtKind::LetStruct { .. }
+                | StmtKind::LetPattern { .. }
+                | StmtKind::LetTuple { .. }
+                | StmtKind::Return(_)
+        );
         match &s.kind {
             StmtKind::LetStruct {
                 path,
@@ -98,15 +107,22 @@ pub(crate) fn lower_block(ctx: &mut LowerCtx<'_>, block: &Block) -> HirBlock {
                 }
             }
         }
+        ctx.owned_next = false;
+        crate::lower::affine::close_held(ctx, &mut stmts, from, &mut None, s.span);
         crate::lower::affine::owe_lets(ctx, &mut stmts, from);
     }
     // The tail inherits the block's expected type; in a labelled block it
     // is a `break` to it and must agree with the others.
     let label_target = (ctx.breakables.len().checked_sub(1))
         .filter(|&i| block.label.is_some() && ctx.breakables[i].0 == block.label);
-    let mut trailing = block.trailing.as_ref().map(|e| match label_target {
-        Some(idx) => lower_break_value(ctx, idx, e),
-        None => lower_expr(ctx, e),
+    let mut trailing = block.trailing.as_ref().map(|e| {
+        crate::lower::affine::holding(ctx, |ctx| {
+            ctx.owned_next = true;
+            match label_target {
+                Some(idx) => lower_break_value(ctx, idx, e),
+                None => lower_expr(ctx, e),
+            }
+        })
     });
     crate::lower::affine::settle(ctx, owed, &mut stmts, &mut trailing, block.span);
     ctx.dead = dead;

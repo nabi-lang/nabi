@@ -1466,7 +1466,8 @@ pub(crate) fn write_through(
         let back = coerce(ctx, &orig_ty, hir_local(cur, &ty, span), &|| {
             "the narrowed slot".to_owned()
         });
-        stmts.push(ctx.store_local(orig, back));
+        let store = ctx.store_local(orig, back);
+        stmts.extend(crate::lower::affine::restore(ctx, store, span));
         cur = orig;
     }
     Some(HirStmt::Expr(HirExpr {

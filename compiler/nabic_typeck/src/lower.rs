@@ -667,6 +667,13 @@ pub struct LowerCtx<'a> {
     /// Enclosing `catch` / `try?` / `try!` / `finally` frames, innermost
     /// last (see `throws`).
     err_frames: Vec<ErrFrame>,
+    /// The statements (and other places a value ends) being lowered, whose
+    /// end releases the unnamed values made in them (`affine::hold`).
+    held: Vec<affine::Held>,
+    /// The next expression's value has an owner (a `let`, a `return`).
+    owned_next: bool,
+    /// The items the next loop steps through are its own (a channel's).
+    loop_owns: bool,
     /// By-value parameters whose release the body owes (`affine`).
     owe_params: Vec<(LocalId, HirTy)>,
     /// Where each local with an inserted release was bound: what an error
@@ -760,6 +767,8 @@ pub struct ProbeMark {
     next_id: u32,
     any_tags: usize,
     locals: usize,
+    err_frames: usize,
+    held: usize,
 }
 
 impl<'a> LowerCtx<'a> {
@@ -770,6 +779,8 @@ impl<'a> LowerCtx<'a> {
             next_id: self.env.sink.next_id.get(),
             any_tags: self.env.sink.any_tags.borrow().len(),
             locals: self.locals.len(),
+            err_frames: self.err_frames.len(),
+            held: self.held.last().map_or(0, affine::Held::len),
         }
     }
 
@@ -784,6 +795,10 @@ impl<'a> LowerCtx<'a> {
     /// `infer::drop_var_instances` drops the open ones.
     pub fn rollback(&mut self, mark: &ProbeMark) -> Vec<nabic_diagnostic::NabiDiagnostic> {
         self.locals.truncate(mark.locals);
+        self.err_frames.truncate(mark.err_frames);
+        if let Some(h) = self.held.last_mut() {
+            h.truncate(mark.held);
+        }
         let kept = |l: &LocalId| (l.0 as usize) < mark.locals;
         for scope in &mut self.scopes {
             scope.retain(|_, l| kept(l));
@@ -898,6 +913,9 @@ impl<'a> LowerCtx<'a> {
             try_for_body: None,
             in_try_for_body: 0,
             err_frames: Vec::new(),
+            held: Vec::new(),
+            owned_next: false,
+            loop_owns: false,
             owe_params: Vec::new(),
             owed_at: HashMap::default(),
             throws_probe: None,

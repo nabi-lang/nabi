@@ -52,6 +52,15 @@ use nabic_diagnostic::Code;
 use nabic_parser::Shape;
 
 pub(crate) fn lower_expr(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
+    let owned = std::mem::take(&mut ctx.owned_next);
+    let e = lower_expr_value(ctx, expr);
+    if owned || !crate::lower::affine::makes(expr) {
+        return e;
+    }
+    crate::lower::affine::hold(ctx, e)
+}
+
+fn lower_expr_value(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
     // A tuple / list literal into a sum: the member of its shape.
     if let Some(m) = ctx
         .current_expected()
@@ -232,7 +241,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
             else_branch,
         } => lower_if(ctx, cond, then_branch, else_branch.as_deref(), span),
         ExprKind::While { label, cond, body } => {
-            let cond_h = lower_cond(ctx, cond);
+            let cond_h = crate::lower::affine::holding(ctx, |ctx| lower_cond(ctx, cond));
             let idx = open_unit_loop(ctx, label.as_ref());
             ctx.push_expected(HirTy::Unit);
             let body_h = lower_narrowed_block(ctx, cond, body);
@@ -475,7 +484,10 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
         ExprKind::InModule(module, inner) => {
             let module = std::mem::replace(&mut ctx.current_module, module.clone());
             let scopes = std::mem::replace(&mut ctx.scopes, vec![HashMap::default()]);
+            // Its releases would not find their names from here.
+            let held = std::mem::take(&mut ctx.held);
             let e = lower_expr(ctx, inner);
+            ctx.held = held;
             ctx.scopes = scopes;
             ctx.current_module = module;
             e

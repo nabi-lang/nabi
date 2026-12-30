@@ -20,6 +20,11 @@ impl<'a> Walk<'_, 'a, '_> {
             st = self.stmt(s, st);
         }
         let mut val = if let Some(t) = &b.trailing {
+            let mode = if mode == Mode::Use {
+                Mode::Tail(self.scopes.len() - 1)
+            } else {
+                mode
+            };
             let (s, v) = self.expr(t, st, mode);
             st = s;
             v
@@ -78,25 +83,21 @@ impl<'a> Walk<'_, 'a, '_> {
                     return self.field_write(*local, *field_index, v, st);
                 }
                 let mut st = st;
-                if let Some(&r) = self.root_of.get(local) {
-                    let open = self.roots[r].owned
-                        && self.roots[r].kind == Kind::Close
-                        && (0..self.roots[r].leaves.len())
-                            .any(|i| get(&st, self.roots[r].base + i) & LIVE != 0);
-                    if open {
-                        let who = self.roots[r].name.clone();
-                        let ty = self.c.ty_name(&self.roots[r].ty);
-                        self.error(
-                            Code::UNCLOSED_RESOURCE,
-                            value.span,
-                            format!("`{who}` still holds an open `{ty}` when this replaces it"),
-                            |d| d.with_note(format!("help: close it first: `try {who}.close();`")),
-                        );
-                        let root = &self.roots[r];
-                        for i in 0..root.leaves.len() {
-                            set(&mut st, root.base + i, 0);
-                        }
-                    }
+                if let Some((r, path)) = self.alias_of.get(local).cloned() {
+                    self.replaced(r, value.span, &mut st);
+                    return self.renarrow(*local, r, &path, value, st);
+                }
+                // The new value of its narrowing: replaced above.
+                let own = base_local(match &value.kind {
+                    HirExprKind::SumWrap { value: Some(v), .. } => v,
+                    _ => value,
+                })
+                .and_then(|l| self.alias_of.get(&l))
+                .map(|x| x.0);
+                if let Some(&r) = self.root_of.get(local)
+                    && own != Some(r)
+                {
+                    self.replaced(r, value.span, &mut st);
                 }
                 self.assigning = true;
                 let st = self.bind_value(*local, value, st);
@@ -205,6 +206,55 @@ impl<'a> Walk<'_, 'a, '_> {
                 None
             }
         }
+    }
+
+    /// A new value goes over what root `r` holds: one that must be closed
+    /// is lost.
+    fn replaced(&mut self, r: usize, at: Span, st: &mut State) {
+        let root = &self.roots[r];
+        let open = root.owned
+            && root.kind == Kind::Close
+            && (0..root.leaves.len()).any(|i| get(st, root.base + i) & LIVE != 0);
+        if !open {
+            return;
+        }
+        let who = root.name.clone();
+        let ty = self.c.ty_name(&root.ty);
+        self.error(
+            Code::UNCLOSED_RESOURCE,
+            at,
+            format!("`{who}` still holds an open `{ty}` when this replaces it"),
+            |d| d.with_note(format!("help: close it first: `try {who}.close();`")),
+        );
+        let root = &self.roots[r];
+        for i in 0..root.leaves.len() {
+            set(st, root.base + i, 0);
+        }
+    }
+
+    /// `v = value` for a narrowing of the variable `r`, which takes the
+    /// value over right after.
+    fn renarrow(
+        &mut self,
+        local: LocalId,
+        r: usize,
+        path: &[u32],
+        value: &'a HirExpr,
+        st: State,
+    ) -> State {
+        let (mut st, val) = self.expr(value, st, Mode::Move);
+        for s in self.slots_at(r, &[]) {
+            set(&mut st, s, 0);
+        }
+        if val != Val::Owned {
+            self.alias_of.remove(&local);
+            return st;
+        }
+        for s in self.slots_at(r, path) {
+            set(&mut st, s, LIVE);
+            self.why.remove(&s);
+        }
+        st
     }
 
     pub(crate) fn target(&self, label: Option<&str>, needs_loop: bool) -> Option<usize> {
@@ -324,6 +374,13 @@ impl<'a> Walk<'_, 'a, '_> {
             }
             return st;
         }
+        // A variable narrowed (`if v is T { .. }`) is still the variable.
+        if affine && let Some((r, path)) = self.narrowed(local, value) {
+            self.use_at(r, &path, value.span, &st, false);
+            self.alias_of.insert(local, (r, path));
+            self.bound.insert(local, false);
+            return st;
+        }
         // A temporary the lowering binds to a place (a `for` loop's
         // iterator, an f-string hole), and the parts a `using` pattern
         // binds, are views.
@@ -346,15 +403,17 @@ impl<'a> Walk<'_, 'a, '_> {
         } else {
             Mode::Use
         };
-        let (mut st, val) = self.expr(value, st, mode);
-        if !affine {
-            return st;
-        }
         // An awaited future: polling it to the end hands on what it holds
         // (its output, or the error it raises).
         let awaited = self
             .local_name_raw(local)
             .is_some_and(|n| n.starts_with(crate::lower::coro::AWAITED));
+        self.awaiting = awaited;
+        let (mut st, val) = self.expr(value, st, mode);
+        self.awaiting = false;
+        if !affine {
+            return st;
+        }
         let val = if view || awaited { Val::Alias } else { val };
         if val == Val::Owned {
             self.bind(local, &ty, true, None, value.span, &mut st);
@@ -380,6 +439,74 @@ impl<'a> Walk<'_, 'a, '_> {
         }
         self.bound.insert(local, val == Val::Owned);
         st
+    }
+
+    /// The place `value` reads for `local` when it narrows the variable of
+    /// that name: `match v { x: T => x }`, or an arm for each member that
+    /// stays, under the index it had.
+    fn narrowed(&self, local: LocalId, value: &HirExpr) -> Option<(usize, Vec<u32>)> {
+        let HirExprKind::Match { scrutinee, arms } = &value.kind else {
+            return None;
+        };
+        let (r, p) = self.place(scrutinee)?;
+        if self.local_name(local) != Some(self.roots[r].name.as_str()) || !p.is_empty() {
+            return None;
+        }
+        let part = |pat: &HirPattern, of: &HirExpr| {
+            let HirExprKind::Local(x) = of.kind else {
+                return None;
+            };
+            let mut at = None;
+            pattern_places(pat, &mut Vec::new(), &mut |bound, _, q| {
+                if bound == x {
+                    at = Some(q.to_vec());
+                }
+            });
+            at
+        };
+        let mut arms = arms;
+        if let [arm] = arms.as_slice() {
+            if let Some(q) = part(&arm.pat, &arm.body) {
+                return Some((r, q));
+            }
+            // Several members: `x: A | B => { let v = match x { .. }; v }`.
+            let HirExprKind::Block(block) = &arm.body.kind else {
+                return None;
+            };
+            let ([HirStmt::Let { local: bound, init }], Some(tail)) =
+                (block.stmts.as_slice(), &block.trailing)
+            else {
+                return None;
+            };
+            let HirExprKind::Match {
+                scrutinee,
+                arms: inner,
+            } = &init.kind
+            else {
+                return None;
+            };
+            let whole = part(&arm.pat, scrutinee).is_some_and(|q| q.is_empty());
+            if !whole || !matches!(tail.kind, HirExprKind::Local(x) if x == *bound) {
+                return None;
+            }
+            arms = inner;
+        }
+        let same = arms.iter().all(|arm| match &arm.body.kind {
+            HirExprKind::SumWrap {
+                value: Some(v),
+                variant_index,
+                ..
+            } => {
+                let slot = [*variant_index];
+                self.c.shape(&v.ty).is_none() || part(&arm.pat, v).as_deref() == Some(&slot[..])
+            }
+            // Members the narrowing rules out.
+            _ => {
+                crate::lower::hir_expr_diverges(&arm.body)
+                    || matches!(arm.body.kind, HirExprKind::SumWrap { value: None, .. })
+            }
+        });
+        same.then_some((r, p))
     }
 
     /// `local.f = value`.
@@ -460,9 +587,18 @@ impl<'a> Walk<'_, 'a, '_> {
         if !e.span.is_dummy() {
             self.last = e.span;
         }
+        if let Some((stmts, x)) = held(self.f, e) {
+            // Its local lives on in the statement around it.
+            let st = stmts.iter().fold(st, |s, x| self.stmt(x, s));
+            return self.expr(x, st, mode);
+        }
         let affine = self.c.shape(&e.ty).is_some();
         let mode = if affine { mode } else { Mode::Use };
         if let Some((r, path)) = self.place(e) {
+            let mode = match mode {
+                Mode::Tail(d) if self.scopes[d..].iter().any(|s| s.contains(&r)) => Mode::Move,
+                m => m,
+            };
             let mut st = st;
             // A place's own reads: `f.fd` reads `f`.
             if mode == Mode::Move {
@@ -504,6 +640,31 @@ impl<'a> Walk<'_, 'a, '_> {
                 closure: c, args, ..
             } => {
                 let (st, _) = self.expr(c, st, Mode::Use);
+                // One closure or function it can only be: its body says.
+                if let Some((f, first)) = self.known(c) {
+                    let keeps = self.c.summary(f).map_or_default(|s| s.keeps);
+                    let mut st = st;
+                    for (i, a) in args.iter().enumerate() {
+                        let i = u32::try_from(i + first).unwrap_or(u32::MAX);
+                        let mode = if keeps.contains(&i) {
+                            Mode::Move
+                        } else {
+                            Mode::Use
+                        };
+                        let (next, val) = self.expr(a, st, mode);
+                        st = next;
+                        if mode == Mode::Use && val == Val::Owned && self.place(a).is_none() {
+                            self.temp_left_open(a);
+                        }
+                    }
+                    let alias = self.c.summary(f).is_some_and(|s| s.alias);
+                    let v = match (affine, alias) {
+                        (false, _) => Val::Plain,
+                        (true, true) => Val::Alias,
+                        (true, false) => Val::Owned,
+                    };
+                    return (st, v);
+                }
                 let st = args.iter().fold(st, |s, a| self.expr(a, s, Mode::Move).0);
                 (st, if affine { Val::Owned } else { Val::Plain })
             }
@@ -668,6 +829,38 @@ impl<'a> Walk<'_, 'a, '_> {
         }
     }
 
+    /// The body a call of the function value `c` runs, when it can be only
+    /// one, and the index of its first parameter: a closure or a function
+    /// a variable is bound to once. An `async` one keeps its arguments
+    /// past the call.
+    fn known(&self, c: &HirExpr) -> Option<(FunctionId, usize)> {
+        let mut c = c;
+        for _ in 0..4 {
+            match &c.kind {
+                HirExprKind::Local(l) if !self.assigned.contains(l) => c = self.inits.get(l)?,
+                HirExprKind::Cast { operand, .. } => c = operand,
+                HirExprKind::FnRef(id) | HirExprKind::ClosureValue { fn_id: id, .. } => {
+                    let f = self.c.fns.get(id)?;
+                    let first = usize::from(f.params.first().is_some_and(|p| p.name == "__env"));
+                    return (f.body.is_some() && !self.c.is_future(&f.ret_ty))
+                        .then_some((*id, first));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// What `marker::own` gives: one that must be closed is not followed
+    /// out of a container.
+    fn given(&self, ty: &HirTy) -> Val {
+        match self.c.shape(ty) {
+            Some((Kind::Auto, _)) => Val::Owned,
+            Some(_) => Val::Alias,
+            None => Val::Plain,
+        }
+    }
+
     /// Where the value of `e` comes from, without walking it: a value
     /// through the temporaries the lowering makes (a `throws` carrier).
     pub(crate) fn origin(&self, e: &HirExpr, depth: u32) -> Val {
@@ -688,7 +881,12 @@ impl<'a> Walk<'_, 'a, '_> {
                 }
             }
             HirExprKind::Call { callee, .. } => {
-                if self.c.summary(*callee).is_some_and(|s| s.alias) {
+                let name = self.c.fns.get(callee).map_or("", |f| &f.name);
+                if self.swapped.contains(&addr(e)) {
+                    Val::Owned
+                } else if name.split("__mono__").next() == Some(OWNS) {
+                    self.given(&e.ty)
+                } else if self.c.summary(*callee).is_some_and(|s| s.alias) {
                     Val::Alias
                 } else {
                     Val::Owned
@@ -700,14 +898,12 @@ impl<'a> Walk<'_, 'a, '_> {
             | HirExprKind::Tuple { .. }
             | HirExprKind::EnumVariantInit { .. } => Val::Owned,
             HirExprKind::TupleField { target, index, .. } => {
-                let refs = match &target.kind {
-                    HirExprKind::Call { callee, .. } => self
-                        .c
+                let refs = self.call_of(target).is_some_and(|(callee, _)| {
+                    self.c
                         .fns
-                        .get(callee)
-                        .is_some_and(|f| f.params.iter().any(|p| p.by_ref)),
-                    _ => false,
-                };
+                        .get(&callee)
+                        .is_some_and(|f| f.params.iter().any(|p| p.by_ref))
+                });
                 if refs && *index > 0 {
                     Val::Alias
                 } else {
@@ -723,6 +919,7 @@ impl<'a> Walk<'_, 'a, '_> {
                 value: Some(target),
                 ..
             } => self.origin(target, depth + 1),
+            HirExprKind::SumWrap { value: None, .. } => Val::Plain,
             HirExprKind::Block(b) => b
                 .trailing
                 .as_ref()
@@ -838,18 +1035,49 @@ impl<'a> Walk<'_, 'a, '_> {
         if let Some(f) =
             f.filter(|f| SWAPS.contains(&f.name.split("__mono__").next().unwrap_or("")))
         {
-            let owned = args
+            // A `ref` parameter's part too: what its owner holds after is
+            // the new value.
+            let by_ref = args
                 .first()
-                .and_then(|a| self.place(a))
-                .is_some_and(|(r, _)| self.roots[r].owned);
+                .and_then(base_local)
+                .is_some_and(|l| self.f.params.iter().any(|p| p.by_ref && p.local == l));
+            let owned = by_ref
+                || args
+                    .first()
+                    .and_then(|a| self.place(a))
+                    .is_some_and(|(r, _)| self.roots[r].owned);
             let _ = f;
             for (i, a) in args.iter().enumerate() {
                 let mode = if i == 0 { Mode::Use } else { Mode::Move };
                 st = self.expr(a, st, mode).0;
             }
+            if owned {
+                self.swapped.insert(addr(e));
+            }
             self.ref_result = if owned { Val::Owned } else { Val::Alias };
             return (st, Val::Alias);
         }
+        let base = f.map_or("", |f| f.name.split("__mono__").next().unwrap_or(""));
+        if base == OWNS {
+            for a in args {
+                st = self.expr(a, st, Mode::Use).0;
+            }
+            return (st, self.given(&e.ty));
+        }
+        if let Some((_, at)) = HANDS.iter().find(|(n, _)| *n == base) {
+            let mut v = Val::Plain;
+            for (i, a) in args.iter().enumerate() {
+                let mode = if i == *at { Mode::Move } else { Mode::Use };
+                let (next, val) = self.expr(a, st, mode);
+                st = next;
+                if i == *at {
+                    v = val;
+                }
+            }
+            return (st, v);
+        }
+        // A future that is not awaited at once runs its body later.
+        let lazy = !std::mem::take(&mut self.awaiting) && self.c.is_future(&e.ty);
         // `using`'s release, or the compiler's.
         if method == "drop" && f.is_some_and(|f| f.params.len() == 1) {
             if let Some(a) = args.first() {
@@ -866,7 +1094,8 @@ impl<'a> Walk<'_, 'a, '_> {
             let into = i == 0 && own_method && method.starts_with("into_") && !iter;
             let keeps = !iter && sum.as_ref().is_some_and(|s| s.keeps.contains(&i));
             let affine = self.c.shape(&a.ty).is_some();
-            if !affine || by_ref || !(closer || into || keeps) {
+            let later = lazy && held(self.f, a).is_some();
+            if !affine || by_ref || !(closer || into || keeps || later) {
                 let (next, val) = self.expr(a, st, Mode::Use);
                 st = next;
                 // `await` polls the future it runs to the end.
@@ -928,6 +1157,10 @@ impl<'a> Walk<'_, 'a, '_> {
         st: State,
         mode: Mode,
     ) -> (State, Val) {
+        let (st, scrutinee) = match held(self.f, scrutinee) {
+            Some((stmts, x)) => (stmts.iter().fold(st, |s, x| self.stmt(x, s)), x),
+            None => (st, scrutinee),
+        };
         let mut binds = false;
         for a in arms {
             pattern_bindings(&a.pat, &mut |_, ty| binds |= self.c.shape(ty).is_some());
@@ -1184,6 +1417,23 @@ impl<'a> Walk<'_, 'a, '_> {
         };
         (out, lv.unwrap_or(Val::Plain))
     }
+}
+
+/// The statements and the local of an unnamed value `hold` gave an owner.
+pub(crate) fn held<'h>(f: &HirFunction, e: &'h HirExpr) -> Option<(&'h [HirStmt], &'h HirExpr)> {
+    let HirExprKind::Block(block) = &e.kind else {
+        return None;
+    };
+    let value = block.trailing.as_ref()?;
+    let HirExprKind::Local(local) = value.kind else {
+        return None;
+    };
+    let ours = block.stmts.len() == 2
+        && f.locals
+            .get(local.0 as usize)
+            .and_then(|v| v.name.as_deref())
+            .is_some_and(|name| name.starts_with(HELD));
+    ours.then_some((block.stmts.as_slice(), value))
 }
 
 /// The local a place expression starts from.

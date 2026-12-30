@@ -424,6 +424,11 @@ pub unsafe fn share<T>(x: T) -> T { x }
 #[internal]
 pub fn view<T>(x: T) -> T { x }
 
+/// `x`, taken out of the memory a container or a task kept it in, which
+/// gives it up: whoever gets it is its owner and releases it.
+#[internal]
+pub const fn own<T>(x: T) -> T { x }
+
 /// Put `value` into `dest` and return what it held: the way to move a
 /// part out of a struct (`replace(ref s.part, none)`, as
 /// `Child::take_stdout` does).

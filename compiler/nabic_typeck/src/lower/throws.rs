@@ -185,7 +185,7 @@ pub(crate) const fn unit_value(span: nabic_diagnostic::Span) -> HirExpr {
 
 /// Placeholder for the unused payload slot of a carrier (codegen
 /// materializes zero / undef).
-fn undef(ty: &HirTy, span: nabic_diagnostic::Span) -> HirExpr {
+pub(crate) fn undef(ty: &HirTy, span: nabic_diagnostic::Span) -> HirExpr {
     HirExpr {
         kind: HirExprKind::Const(ConstVal::Unit),
         ty: ty.clone(),
@@ -986,7 +986,8 @@ pub(crate) fn lower_try(
         catch_all_frame(ctx);
     }
     ctx.try_depth += 1;
-    let body = lower_expected(ctx, operand, inner_expected);
+    let body =
+        crate::lower::affine::holding(ctx, |ctx| lower_expected(ctx, operand, inner_expected));
     ctx.try_depth -= 1;
     if kind == TryKind::Force
         && let Some(p) = optional(ctx, &body)

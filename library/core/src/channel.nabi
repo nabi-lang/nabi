@@ -12,7 +12,7 @@
 // itself in a wait word (`wait`) and looks at the queue again before
 // sleeping on it; a push / pop wakes only when someone is counted.
 
-use core::marker::hand_over;
+use core::marker::{hand_over, own};
 use core::rt::{atomic_add, atomic_cas, atomic_load, atomic_sub, atomic_xchg, key};
 
 /// What `send` hands back when this sender was closed.
@@ -294,7 +294,7 @@ impl<T> Ring<T> {
                         let v = self.slots[i];
                         self.slots[i] = self.zero[0];
                         atomic_xchg(self.stamps, i, 2 * (pos + self.cap), SeqCst);
-                        return v;
+                        return own(v);
                     }
                 } else if s < 2 * pos + 1 {
                     return none;
@@ -393,7 +393,7 @@ impl<T> Segments<T> {
                 head.slots[q[0].first] = head.slots[head.cap];
                 q[0].first += 1;
                 q[0].len -= 1;
-                return v;
+                return own(v);
             }
         }
     }

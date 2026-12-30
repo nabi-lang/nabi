@@ -14,7 +14,7 @@ use bare::mem::{GcBuf, buf_new, buf_same, size_of, transmute_unchecked};
 use bare::ptr::Ptr;
 use core::future::IntoFuture;
 use core::io::{IoError, IoErrorKind};
-use core::marker::hand_over;
+use core::marker::{hand_over, own};
 use core::task::Task;
 use core::time::{Duration, Instant};
 
@@ -196,7 +196,7 @@ impl<T> JoinHandle<T> {
             }
             let code = nabi_thread_join(self.handle);
             if code != 0 { throw JoinError { code }; }
-            self.result[0]
+            own(self.result[0])
         }
     }
 
