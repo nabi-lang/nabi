@@ -423,8 +423,7 @@ impl Checker<'_> {
     }
 
     fn src(&self, s: Span) -> Option<&str> {
-        let (_, text) = self.env.sources().file(s.file)?;
-        text.get(s.start as usize..s.end as usize)
+        self.env.sources().code(s)
     }
 
     fn file_name(&self, file: u32) -> String {

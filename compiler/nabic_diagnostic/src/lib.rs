@@ -139,6 +139,17 @@ impl SourceMap {
         }
     }
 
+    /// The code `span` covers; `None` where an expansion put other code: at
+    /// a macro's name (`m!(..)`) or a template's `@` token.
+    #[must_use]
+    pub fn code(&self, span: Span) -> Option<&str> {
+        let (_, text) = self.file(span.file)?;
+        let code = text.get(span.start as usize..span.end as usize)?;
+        let call = (text[span.end as usize..].strip_prefix('!'))
+            .is_some_and(|t| t.starts_with(['(', '{', '[']));
+        (!call && !code.starts_with('@')).then_some(code)
+    }
+
     /// Path prefixes `from` shown as `to` in what the build writes
     /// (panic locations, debug info); diagnostics keep the real paths.
     pub fn set_remap(&mut self, rules: Vec<(PathBuf, String)>) {

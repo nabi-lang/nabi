@@ -454,8 +454,8 @@ pub(crate) fn operand_help(
     lhs: (&Expr, &HirTy),
     rhs: (&Expr, &HirTy),
 ) -> Option<String> {
-    let src = |e: &Expr| ctx.src(e.span).map(str::to_owned);
-    let (l, r) = (src(lhs.0)?, src(rhs.0)?);
+    let src = |e: &Expr| (ctx.src(e.span)).map_or_else(|| snippet(e), str::to_owned);
+    let (l, r) = (src(lhs.0), src(rhs.0));
     let numeric = |t: &HirTy| match t {
         HirTy::Prim(p) => p.is_int() || p.is_float(),
         _ => {

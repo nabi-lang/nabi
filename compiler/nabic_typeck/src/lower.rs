@@ -986,8 +986,7 @@ impl<'a> LowerCtx<'a> {
 
     /// The source text under `span`, for help that quotes the user's code.
     pub fn src(&self, span: Span) -> Option<&str> {
-        let (_, text) = self.env.sources.file(span.file)?;
-        text.get(span.start as usize..span.end as usize)
+        self.env.sources.code(span)
     }
 
     /// Bytes `from..to` of `outer`'s text as a span of their own.

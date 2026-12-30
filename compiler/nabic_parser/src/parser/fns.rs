@@ -564,6 +564,7 @@ impl Parser<'_> {
                     Some(TokenKind::LBrace | TokenKind::ColonColon)
                 );
         let name = if pattern_start {
+            let from = self.pos;
             let pat = self.with_struct_expr(true, Self::parse_pattern_atom)?;
             if by_ref {
                 self.error_help(
@@ -573,7 +574,8 @@ impl Parser<'_> {
                     "write `ref p: T` and destructure `p` in the body",
                 );
             }
-            let name = self.fresh_destructure_temp();
+            let text = tokens_text(&self.tokens[from..self.pos]);
+            let name = nabic_core::mark::standing_for(&self.fresh_destructure_temp(), &text);
             self.param_pats.push((name.clone(), pat));
             name
         } else if let Some(n) = self.bind_name() {
