@@ -1,0 +1,50 @@
+// expect-exit: 0
+// gc-stress: 50
+// expect-stdout:
+// 1: sent 5, last 4, then none
+// 3: sent 15, last 14, then none
+// 4: sent 20, last 19, then none
+// 5: sent 25, last 24, then none
+// 36: sent 180, last 179, then none
+// 37: sent 185, last 184, then none
+// 68: sent 340, last 339, then none
+// 100: sent 500, last 499, then none
+// 80
+
+// An unbounded channel's queue is a chain of segments, the first a small
+// one: values keep their order over every border, whether they are taken
+// as they come or after all are in.
+
+fn main() {
+    for burst in [1usize, 3, 4, 5, 36, 37, 68, 100] {
+        let (tx, rx) = channel::<usize>();
+        let sent = 0usize;
+        let got = 0usize;
+        for _round in 0..5 {
+            for _i in 0..burst {
+                try! tx.send(sent);
+                sent += 1;
+            }
+            // One stays behind each round, so the head crosses borders at
+            // another place each time.
+            while got + 1 < sent {
+                assert_eq(rx.try_recv() is usize, true);
+                got += 1;
+            }
+        }
+        tx.close();
+        let last = rx.recv();
+        println(f"{burst}: sent {sent}, last {last:?}, then {rx.recv():?}");
+    }
+
+    // In order.
+    let (tx, rx) = channel::<str>();
+    for i in 0..80 { try! tx.send(f"v{i}"); }
+    tx.close();
+    let i = 0;
+    for v in rx {
+        if v != f"v{i}" { println(f"out of order: {v} at {i}"); }
+        i += 1;
+    }
+    println(i);
+}

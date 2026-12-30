@@ -726,6 +726,11 @@ fn run(t: TaskRef) {
 /// A true answer starts those cleanups.
 #[lang("cancel_point_fn")]
 pub(pkg) fn cancel_point(ctx: Context) -> bool {
+    // Entered at every `await`: most tasks are not cancelled.
+    let s = ctx.waker.task.state;
+    if unsafe { atomic_load(s, 1, SeqCst) == 0 && s[3] == 0 } {
+        return false;
+    }
     match cancel_source(ctx.waker.task) {
         t: TaskRef => unsafe {
             if t.state[7] != 0 || t.state[10] == 0 {
@@ -745,6 +750,10 @@ pub(pkg) fn cancel_point(ctx: Context) -> bool {
 #[lang("cancel_left_fn")]
 pub(pkg) fn cancel_left(ctx: Context) -> bool {
     unsafe {
+        let s = ctx.waker.task.state;
+        if atomic_load(s, 4, SeqCst) == 0 && s[3] == 0 {
+            return false;
+        }
         let t = cleanup_task(ctx);
         if t.state[7] != 0 || !unwinding(ctx) {
             return false;

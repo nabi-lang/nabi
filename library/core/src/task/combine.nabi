@@ -221,14 +221,13 @@ const fn proxy_task(parent: Waker) -> TaskRef {
         let state: GcBuf<i32> = buf_new(11);
         state[3] = 1;
         state[5] = parent.task.state[5];
-        let p: GcBuf<fn(Context) -> bool> = buf_new(1);
-        p[0] = |ctx: Context| -> bool { true };
         let up: GcBuf<Waker> = buf_new(1);
         up[0] = parent;
         TaskRef {
             state: state,
-            poll: p,
-            joiners: unsafe { Mutex::new_unshared(List::<Waker>::new()) },
+            // Never polled nor joined: the parent's, which nothing reads.
+            poll: parent.task.poll,
+            joiners: parent.task.joiners,
             parked: List::new(),
             home: parent.task.home,
             id: 0,
