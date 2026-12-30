@@ -69,6 +69,7 @@ const WIPED: &[&str] = &[
     "core::crypto::SecretWords",
     "core::crypto::Aead",
     "core::crypto::x25519::PrivateKey",
+    "core::crypto::ecdh::PrivateKey",
     "core::crypto::ed25519::SigningKey",
     "core::crypto::ecdsa::SigningKey",
     "core::crypto::rsa::PrivateKey",

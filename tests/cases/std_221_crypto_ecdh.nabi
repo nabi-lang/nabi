@@ -1,0 +1,130 @@
+// expect-exit: 0
+// expect-stdout:
+// ok P256 rfc 5903
+// ok P256 d 1
+// ok P256 d q-1
+// ok P256 own point
+// ok P256 leading zero
+// ok P256 random 0
+// ok P256 random 1
+// ok P256 random 2
+// ok P384 rfc 5903
+// ok P384 d 1
+// ok P384 d q-1
+// ok P384 own point
+// ok P384 leading zero
+// ok P384 random 0
+// ok P384 random 1
+// ok P384 random 2
+// P256 rejects 8 of 8
+// P256 scalars rejected 4 of 4
+// P384 rejects 8 of 8
+// P384 scalars rejected 4 of 4
+// other curve: ECDH keys on different curves
+// PrivateKey { curve: P256, .. }
+// PublicKey { curve: P256, .. }
+
+// core::crypto::ecdh: RFC 5903 8.1 and 8.2, edge scalars, a secret with a
+// leading zero, vectors from an independent implementation; points and
+// scalars that must be refused.
+use core::crypto::{EcCurve, ecdh};
+
+// curve, name, d, our point, the peer's point, the secret
+const VECTORS: [(EcCurve, str, str, str, str, str); 16] = [
+    (EcCurve::P256, "rfc 5903", "c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab", "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"),
+    (EcCurve::P256, "d 1", "0000000000000000000000000000000000000000000000000000000000000001", "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab", "d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63"),
+    (EcCurve::P256, "d q-1", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550", "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab", "d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63"),
+    (EcCurve::P256, "own point", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550", "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a", "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a", "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"),
+    (EcCurve::P256, "leading zero", "00000000000000000000000000000000000000000000000000000000000000c4", "04afec84d94a58b0f648225c3c4ab612c64e684806ef09c1327208dd0da0b4d1a1f88a2e2adc846350313f631f83d010fb54b2f4dff24fb09d6161fbd1b1e8ba60", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab", "0095a7aacad904297245fef3033ecfcdd3b717b1157b433a6a1756a269980e97"),
+    (EcCurve::P256, "random 0", "2398667da01cf137f7dd6a4f73eae05f8b17f75e928e95a0b1347ecbe0a9835f", "0452d6b53782903ede655cf3e3494bdb2835d67ed87ba5a466fa5d758fcbae059644bb500f0d3c559ff643eb735920d74260f66a45a5e6aeb5982bad48be8e035b", "041275872acb57c1cbea89284e3d462b2886035580b7a2b6d2a9a7175d334efbf0060ba70c4a1c63e22fece7aca7fb92d2eac0ac676007a0b718614987bbe84a34", "ab5bd4d51032afc5277856ef88ed9e39773cde9c1d6fc5d517567f3afeeb761c"),
+    (EcCurve::P256, "random 1", "044296bb4e689550e31281464a4f8827d56f2a052f52dc5c3af55bd08d4e2df0", "044667594f39c791fb112255c847f40f8ae4dd272c673ab2c9212f057dfa7d7823b52bf5e533fd04ef382634a61913257500c3ac1ea908f729c65215a0a5bb878f", "04da6c7da2ab1b57a1f25779d8294a6940e61952cdb2fa1261541fe3563e301bbee860d643be86223f706a780e5e5fc6985258100aa696195c730838503320785a", "f65393ae18ee61e5d81c0e0d91426be1746732ac9cde1d7f19f20e16f666edf7"),
+    (EcCurve::P256, "random 2", "70b3f6593b06ce832239f11c5a422b00d033098865f53f69f687b70a97db53a2", "041ab13561d49722dc7d53acf43dd12f87a3c2b5b862343b777dc47dcf72db7635dfd8be201fb5404487bdbc86625b8a8372b24f95be3b2088ee1858cfc2be07f4", "04c8c549471704ed9e8e71cba86c63397621507f71326932ca79ca09978abfe5d8764270a2469109f439fa79d425d5d8ba1b0417ed9467d817418a2c2e5b08a4fb", "bda098322f50f02a84e5f608452d9558421e2476899986e1e62ed9899b101793"),
+    (EcCurve::P384, "rfc 5903", "099f3c7034d4a2c699884d73a375a67f7624ef7c6b3c0f160647b67414dce655e35b538041e649ee3faef896783ab194", "04667842d7d180ac2cde6f74f37551f55755c7645c20ef73e31634fe72b4c55ee6de3ac808acb4bdb4c88732aee95f41aa9482ed1fc0eeb9cafc4984625ccfc23f65032149e0e144ada024181535a0f38eeb9fcff3c2c947dae69b4c634573a81c", "04e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571dcfbec7aacf3196472169e838430367f66eebe3c6e70c416dd5f0c68759dd1fff83fa40142209dff5eaad96db9e6386c", "11187331c279962d93d604243fd592cb9d0a926f422e47187521287e7156c5c4d603135569b9e9d09cf5d4a270f59746"),
+    (EcCurve::P384, "d 1", "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f", "04e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571dcfbec7aacf3196472169e838430367f66eebe3c6e70c416dd5f0c68759dd1fff83fa40142209dff5eaad96db9e6386c", "e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571"),
+    (EcCurve::P384, "d q-1", "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52972", "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7c9e821b569d9d390a26167406d6d23d6070be242d765eb831625ceec4a0f473ef59f4e30e2817e6285bce2846f15f1a0", "04e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571dcfbec7aacf3196472169e838430367f66eebe3c6e70c416dd5f0c68759dd1fff83fa40142209dff5eaad96db9e6386c", "e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571"),
+    (EcCurve::P384, "own point", "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52972", "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7c9e821b569d9d390a26167406d6d23d6070be242d765eb831625ceec4a0f473ef59f4e30e2817e6285bce2846f15f1a0", "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7c9e821b569d9d390a26167406d6d23d6070be242d765eb831625ceec4a0f473ef59f4e30e2817e6285bce2846f15f1a0", "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7"),
+    (EcCurve::P384, "leading zero", "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0", "04ded56a5bd7b89914591611986873181237cca44b8b69265b0edc18f78c239705d5570aedacb721ae96705588dbb872d2a60f11a6bbc91bed31bdcce8aeebeb4e30eb617210a273d7ea426c809b877d8c6a25b0f4896d3dc6dac9d71aee6d6138", "04e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571dcfbec7aacf3196472169e838430367f66eebe3c6e70c416dd5f0c68759dd1fff83fa40142209dff5eaad96db9e6386c", "0002499f11ab83b459c6fc83281fbf22068ca05c6876c568b2963617e28e2ff335ed1e5782496a0132b12aa517ee6daa"),
+    (EcCurve::P384, "random 0", "2e7d2ac4b321640d0b6adddf3ecf4bededadee6a24f1aed853034e0691cdf68c0bee079a3642259457a20d0b5a6c2ff6", "04b963dcf0d7f003ec76922956958f6f120554fe3cbee535d36013837769f2509ac2aeb5433e6c560802da83ffb5cf82009d2d937ad511f3c728a063c1fcd5d6b247285cd41fcb847c1a40892d5ccee02be64bd7a56111caa8d63944f947ff0949", "045dfc77d3eef82ca00489aec4e2b649de34c4c6d97eb4aaed84664d90aa8b70d4d77de26b59eec9fd28fd5da10802af3cc98af6dd91ddd7284ab83b973afa099bca1b14a79ab19427d73d6d6dea265c891854d36650734601faf9b8f5d2931b9f", "6a28c76b882b804c3f7d2f9af6a17af263e3701cb9eee94a3ec0440059d56c81305c19fa34782641ef73792be2e5133f"),
+    (EcCurve::P384, "random 1", "a52f8bf432ae987e6bf5c1353da25235b83b15dee50ead6cb5f3d51c040e244ac3157279571a2530ad86184b5290bf50", "04bbd57b296ba39f8014460a11d215f0d2c37adcb4d0cee61596756682b235980b8a7c9c87a33cb4ae97dab3022a3177f9552fb8efafdbf0eeef3b8afbf46922aa11bf5f3ad5adc9fd1554976189e4bcb21b8f10873cbc6b38e35ffc1adf3a838a", "04d307d8e69204eaedeae65d6586bfdfe48b8d4e951ccf6d97dec716190b0e99e022b3b951946ce2fa3abfc8dd5f528ef9a04350d8f276307d7d0edd00216c66a692431a19654a2f76c4d0c7d33bb4ea9e2fc1641dac754982e14ace8041572768", "ab92f09fdf3e7360e81f8c72b968c52cc1ac8a07ee131b2d78302dbee0cdeea77d7ac1c65c2d92d14e84798298031ce6"),
+    (EcCurve::P384, "random 2", "ec6baa807dd8fd40c4cdb4d36645a1f51bcd30aca503762f3b80a75d90d82cf4f79de236105df8d8b25eb49ef162c75b", "04b060ab83b83d92a9ec4c743b7694921f3f6c244c8c4d9b869f2ecfccffb50b0cadec0336642b55069603745881a140465c9d5f707e668a151185a0dc5c919a982ce9e977490729ecdb95cafa303cdb3f355e7fef2f684b96388be3907c4049e3", "04666c128c7f88d545a9d27d7943753970028cb83c02c445a73b214a4c12ec3eb825c7b90599b98aa959e074bf0c4266ce5ced5be8f9036aea021c2bf3debcc88649919cedf4c4f15897a11b5941a855c6154bc7d7d188857c20a323fd87aa8eec", "7acecde8e17d0d9db6c2a2a943207318c7d7796d5a552ce7e5b2c503d5bf6402cd67181239e0fc482678d76f960440f8"),
+];
+
+fn hex(b: List<u8>) -> str {
+    let s = "";
+    for x in b { s += f"{x:02x}"; }
+    s
+}
+
+fn nib(c: u8) -> u8 {
+    if c <= 0x39u8 { return c - 0x30u8; }
+    c - 0x61u8 + 10u8
+}
+
+fn unhex(s: str) -> List<u8> {
+    let out: List<u8> = [];
+    let b = s.as_bytes();
+    let i = 0usize;
+    while i + 1 < b.len() {
+        out.push((nib(b[i]) << 4u8) | nib(b[i + 1]));
+        i += 2;
+    }
+    out
+}
+
+fn takes(c: EcCurve, p: List<u8>) -> bool {
+    let k: ecdh::PublicKey | none = try ecdh::PublicKey::from_sec1(c, p) catch _ { none };
+    k is ecdh::PublicKey
+}
+
+fn takes_scalar(c: EcCurve, d: List<u8>) -> bool {
+    let k: ecdh::PrivateKey | none = try ecdh::PrivateKey::from_bytes(c, d) catch _ { none };
+    k is ecdh::PrivateKey
+}
+
+fn main() {
+    for v in VECTORS {
+        let (c, name, d, own, peer, want) = v;
+        let k = try! ecdh::PrivateKey::from_bytes(c, unhex(d));
+        let s = try! k.diffie_hellman(try! ecdh::PublicKey::from_sec1(c, unhex(peer)));
+        let ok = hex(k.public_key().to_sec1()) == own && hex(s.as_bytes().to_list()) == want;
+        println(f"{if ok { "ok" } else { "FAIL" }} {c:?} {name}");
+    }
+    let order256 = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+    let order384 = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+    for t in [(EcCurve::P256, 32usize, order256), (EcCurve::P384, 48usize, order384)] {
+        let (c, n, order) = t;
+        let good: List<u8> = [];
+        for v in VECTORS { if v.0 == c && v.1 == "rfc 5903" { good = unhex(v.4); } }
+        assert(takes(c, good));
+        let flipped = good.clone();
+        flipped[2 * n] ^= 1u8;
+        let compressed = good[0:n + 1].to_list();
+        compressed[0] = 2u8 | (good[2 * n] & 1u8);
+        let hybrid = good.clone();
+        hybrid[0] = 6u8 | (good[2 * n] & 1u8);
+        let long = good.clone();
+        long.push(0u8);
+        let zero: List<u8> = [4u8];
+        let ones: List<u8> = [4u8];
+        for _ in 0..2 * n {
+            zero.push(0u8);
+            ones.push(0xffu8);
+        }
+        let bad = [flipped, compressed, hybrid, long, zero, ones, [0u8], []];
+        let no = 0;
+        for b in bad { if !takes(c, b) { no += 1; } }
+        println(f"{c:?} rejects {no} of {bad.len()}");
+        let q = unhex(order);
+        let wide = [0u8];
+        for b in good[1:1 + n] { wide.push(b); }
+        let scalars = [zero[1:1 + n].to_list(), q, ones[1:1 + n].to_list(), wide];
+        no = 0;
+        for b in scalars { if !takes_scalar(c, b) { no += 1; } }
+        println(f"{c:?} scalars rejected {no} of {scalars.len()}");
+    }
+    let a = try! ecdh::PrivateKey::from_bytes(EcCurve::P256, [7u8]);
+    let b = try! ecdh::PrivateKey::from_bytes(EcCurve::P384, [7u8]);
+    try a.diffie_hellman(b.public_key()) catch e { println(f"other curve: {e.message()}"); };
+    println(f"{a:?}");
+    println(f"{a.public_key():?}");
+}
