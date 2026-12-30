@@ -1,0 +1,45 @@
+// expect-exit: 0
+// expect-stdout:
+//   some
+//   a
+//   drop 7
+//   some
+//   a
+//   8
+//   drop 8
+//   str
+//   none
+//   c
+//   str
+//   c
+//   Q 21
+//   d
+//   drop 21
+//   P 22
+//   d
+//   drop 22
+//   drop 23
+//   e
+//   drop 25
+//   e
+//   drop 24
+//   1
+
+// A narrowed variable (`if v is T`, `if v is none { return; }`) is still
+// the variable: its value moves once and is released once.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+struct Q { p: P; k: i32; }
+fn may(n: i32) -> P | str | none { if n > 5 { P { n: n } } else if n > 0 { "s" } else { none } }
+fn a(n: i32) -> P | str | none { let v = may(n); if !(v is none) { println("  some"); } v }
+fn b(n: i32) { let v = may(n); if v is none { println("  none"); return; } match v { p: P => println(f"  {p.n}"), s: str => println("  str") } }
+fn c(n: i32, l: List<P>) { let v = may(n); if v is none { return; } match v { p: P => l.push(p), s: str => println("  str") } println("  c"); }
+fn d(n: i32) { let v: none | P | Q = if n == 1 { Q { p: P { n: 21 }, k: 1 } } else { P { n: 22 } }; if v is none { return; } match v { p: P => println(f"  P {p.n}"), q: Q => println(f"  Q {q.p.n}") } println("  d"); }
+fn e(n: i32) -> P { let v: none | P | Q = if n == 1 { Q { p: P { n: 23 }, k: 1 } } else { P { n: 24 } }; if v is none { return P { n: 0 }; } match v { p: P => p, q: Q => P { n: 25 } } }
+fn main() {
+    { let v = a(7); println("  a"); } { let v = a(1); println("  a"); }
+    b(8); b(2); b(0); let l: List<P> = []; c(9, l); c(3, l);
+    d(1); d(2); { let p = e(1); println("  e"); } { let p = e(2); println("  e"); }
+    println(f"  {l.len()}");
+}

@@ -211,7 +211,8 @@ fn index_call_inner(
             type_args: Vec::new(),
             args,
             trailing_closure: None,
-            origin: None,
+            // `index_put` is the compiler's to call.
+            origin: ctx.access.borrow().as_deref().cloned(),
             written: false,
         },
         span,

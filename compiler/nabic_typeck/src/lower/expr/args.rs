@@ -426,7 +426,8 @@ pub(crate) fn lower_args_ref_inner(
         for i in recv.into_iter().chain(order.into_iter().map(|(_, i)| i)) {
             let v = std::mem::replace(&mut out[i], poison(span));
             let ty = v.ty.clone();
-            let tmp = ctx.declare(None, ty.clone());
+            let name = format!("{}{}", crate::lower::affine::ARG, ctx.locals.len());
+            let tmp = ctx.declare(Some(name), ty.clone());
             lets.push(HirStmt::Let {
                 local: tmp,
                 init: v,

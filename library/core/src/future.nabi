@@ -6,7 +6,7 @@
 //! `Pending` in between (`nabic_typeck::lower::coro`).
 
 use core::collections::raw::{GcBuf, buf_erase, buf_new};
-use core::marker::{HAND_CELL, HAND_FINISHED, HAND_STARTED, Memo, Transfer, transfer};
+use core::marker::{HAND_CELL, HAND_FINISHED, HAND_STARTED, Memo, Transfer, own, transfer};
 
 /// The state of a future after one `poll`: `Ready` with its output, or
 /// `Pending` until its waker fires.
@@ -233,6 +233,21 @@ impl<T> Debug for AsyncFuture<T> {
     fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("AsyncFuture") }
 }
 
+impl<T> AsyncFuture<T> {
+    /// The same future, with `kept` released once it is done: what the call
+    /// that made it borrows and nobody else has (`task::spawn(f(make()))`).
+    /// `owned` is false when the call took the value itself.
+    // The compiler writes the call (`affine::outlive`).
+    #[internal]
+    pub async fn holding<V>(self, owned: bool, kept: V) -> T {
+        if owned {
+            let mine = own(kept);
+            return await self;
+        }
+        await self
+    }
+}
+
 // `Send` follows the output (and error) type; `task::spawn` checks the
 // frame's captures and locals held across `await` separately
 // (`nabic_hir_check::send`), and copies the captures (`Transfer`).
@@ -281,6 +296,16 @@ impl<T, E> TryAsyncFuture<T, E> {
     /// body throws.
     pub const fn poll(ref self, ref ctx: Context) throws (E) -> Poll<T> {
         try (self.resume)(ctx)
+    }
+
+    /// As `AsyncFuture::holding`.
+    #[internal]
+    pub async fn holding<V>(self, owned: bool, kept: V) throws (E) -> T {
+        if owned {
+            let mine = own(kept);
+            return try await self;
+        }
+        try await self
     }
 }
 

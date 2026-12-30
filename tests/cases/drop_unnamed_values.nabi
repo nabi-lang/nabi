@@ -1,0 +1,112 @@
+// expect-exit: 0
+// needs: threads
+// expect-stdout:
+// throwing receiver
+//   drop 1
+// throw in a later argument
+//   drop 2
+// return
+//   drop 3
+// tail
+//   drop 4
+// chain
+//   p 5
+//   drop 5
+// while let
+//   got 10
+//   drop 10
+//   got 9
+//   drop 9
+// question
+//   some
+//   back
+//   drop 11
+// short circuit
+//   drop 7
+// short circuit 2
+//   drop 8
+// coalesce arg
+//   13
+//   drop 13
+// closure
+//   drop 14
+//   14
+// while cond
+//   drop 15
+//   drop 15
+//   drop 15
+// ref self
+//   old
+//   drop 19
+//   swapped
+//   drop 20
+// dict
+//   drop 21
+//   removed
+// channel
+//   22
+//   drop 22
+// closure keeps
+//   1
+// closure over elements
+//   1
+// chain value
+//   26
+//   drop 26
+// compare
+//   yes
+//   drop 27
+// match arm moves
+//   1
+// thread
+//   29
+//   drop 29
+// sum in tuple
+//   1 30
+//   drop 30
+
+// A value nothing names (`make().use()`, `use(make())`) is released where
+// the statement that made it ends, an error or `return` included.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+impl P { fn may(self) throws (ValueError) -> i32 { if self.n > 0 { throw "bad"; } self.n } fn me(self) -> P { self } fn n(self) -> i32 { self.n } }
+fn make(n: i32) -> P { P { n: n } }
+fn fail(n: i32) throws (ValueError) -> i32 { throw "no"; }
+fn two(p: P, n: i32) -> i32 { p.n + n }
+fn look(p: P) -> i32 { p.n }
+fn a() throws (ValueError) { let x = try make(1).may(); println(f"{x}"); }
+fn b() throws (ValueError) { _ = two(make(2), try fail(1)); }
+fn c() -> i32 { return look(make(3)); }
+fn d() -> i32 { look(make(4)) }
+fn e() -> P { make(5).me() }
+fn f(l: List<P>) { while let p = l.pop() { println(f"  got {p.n}"); } }
+fn g(l: List<P>) -> P | none { let p = l.pop()?; println("  some"); p }
+fn h(n: i32) -> bool { n > 0 && look(make(7)) == 7 || look(make(8)) == 8 }
+struct H { p: P | none; k: i32; }
+impl H { fn swap(ref self) { let old = marker::replace(ref self.p, make(20)); if old is P { println("  old"); } } }
+fn main() {
+    println("throwing receiver"); try a() catch _ {};
+    println("throw in a later argument"); try b() catch _ {};
+    println("return"); _ = c();
+    println("tail"); _ = d();
+    println("chain"); { let p = e(); println(f"  p {p.n}"); }
+    println("while let"); f([make(9), make(10)]);
+    println("question"); { let p = g([make(11)]); println("  back"); }
+    println("short circuit"); _ = h(1);
+    println("short circuit 2"); _ = h(0);
+    println("coalesce arg"); { let l: List<P> = []; println(f"  {look(l.pop() ?? make(13))}"); }
+    println("closure"); { let k = || look(make(14)); println(f"  {k()}"); }
+    println("while cond"); { let i = 0; while look(make(15)) == 15 && i < 2 { i += 1; } }
+    println("ref self"); { let x = H { p: make(19), k: 1 }; x.swap(); println("  swapped"); }
+    println("dict"); { let m: Dict<i32, P> = Dict::new(); m.insert(1, make(21)); m.remove(1); println("  removed"); }
+    println("channel"); { let (tx, rx) = channel::<P>(); try! tx.send(make(22)); if let p = rx.recv() { println(f"  {p.n}"); } }
+    println("closure keeps"); { let l: List<P> = []; let put = |p: P| { l.push(p); }; put(make(23)); println(f"  {l.len()}"); }
+    println("closure over elements"); { let l = [make(24), make(25)]; l.retain(|p| p.n > 24); println(f"  {l.len()}"); }
+    println("chain value"); { println(f"  {make(26).me().n()}"); }
+    println("compare"); if make(27).n() == 27 { println("  yes"); }
+    println("match arm moves"); { let l: List<P> = []; match make(28) { p => l.push(p) } println(f"  {l.len()}"); }
+    println("thread"); { let p = try! thread::spawn(|| make(29)).join(); println(f"  {p.n}"); }
+    println("sum in tuple"); { let l = [(1, make(30))]; let (i, p) = l.pop() ?? panic("no"); println(f"  {i} {p.n}"); }
+}
+use std::thread;

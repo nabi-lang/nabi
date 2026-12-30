@@ -1,0 +1,48 @@
+// expect-exit: 0
+// expect-stdout:
+//   a
+//   b
+//   drop 2
+//   drop 3
+//   c
+//   drop 4
+//   drop 5
+//   d
+//   e
+//   got
+//   drop 6
+//   in
+//   f
+//   drop 7
+//   drop 8
+//   drop 9
+//   drop 10
+//   g
+//   h
+//   drop 12
+//   h2
+//   drop 11
+
+// A new value stored through a narrowed variable releases the old one.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+fn make(n: i32) -> P { P { n: n } }
+fn may(n: i32) -> P | none { if n > 0 { make(n) } else { none } }
+fn look(p: P) -> i32 { p.n }
+fn a(l: List<P>) { let p = may(1); if p is P { l.push(p); } println("  a"); }
+fn b() { let p = may(2); if p is P { _ = look(p); } println("  b"); }
+fn c() { let p = may(3); if p is P { p = make(4); } println("  c"); }
+fn d() { let p = may(5); if p is P { p = none; } println("  d"); }
+fn e() -> P | none { let p = may(6); if p is none { return none; } println("  e"); p }
+fn f() { let p = may(7); if !(p is none) { println("  in"); } if p is P { println("  f"); } }
+fn g() { let p = may(8); while p is P { p = if p.n < 10 { may(p.n + 1) } else { none }; } println("  g"); }
+fn h(o: P | none) -> P { if o is P { return o; } make(11) }
+fn main() {
+    let l: List<P> = [];
+    a(l); b(); c(); d();
+    { let x = e(); println("  got"); }
+    f(); g();
+    { let y = h(may(12)); println("  h"); }
+    { let y = h(none); println("  h2"); }
+}

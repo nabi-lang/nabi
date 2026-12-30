@@ -197,7 +197,7 @@ pub(crate) fn lower_closure_expr(
         probe.throws_probe = Some(Vec::new());
         let hint = probe.fn_ret_ty.clone();
         crate::lower::expr::guard_sink(&mut probe, body);
-        let value = lower_expected(&mut probe, body, hint);
+        let value = crate::lower::affine::holding(&mut probe, |c| lower_expected(c, body, hint));
         ctx.rollback(&mark);
         let errs = probe.throws_probe.take().unwrap_or_default();
         if throws.is_none() {
@@ -221,7 +221,10 @@ pub(crate) fn lower_closure_expr(
     cl_ctx.fn_throws.clone_from(&throws);
     let ret_hint = cl_ctx.fn_ret_ty.clone();
     crate::lower::expr::guard_sink(&mut cl_ctx, body);
-    let body_h = lower_expected(&mut cl_ctx, body, ret_hint);
+    let body_h = crate::lower::affine::holding(&mut cl_ctx, |c| {
+        c.owned_next = true;
+        lower_expected(c, body, ret_hint)
+    });
     let diverges = hir_expr_diverges(&body_h);
     let final_ret_ty = match (fixed_ret, cl_ctx.fn_ret_ty.clone()) {
         // A `return` fixed the type; a value-producing body must agree.

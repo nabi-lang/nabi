@@ -713,6 +713,13 @@ pub(crate) fn lower_assign(
             if matches!(arr_h.ty, HirTy::Struct(_) | HirTy::Enum(_)) {
                 let rest = [CallArg::Positional(value.clone())];
                 let span = target.span;
+                if crate::lower::affine::keeps_released(ctx, &arr_h.ty) {
+                    let core = nabic_ast::Origin::from("core::collections");
+                    let outer = ctx.set_access(Some(&core));
+                    let old = index_call(ctx, arr_h, "index_put", idx_expr, &rest, span);
+                    ctx.access.replace(outer);
+                    return Some(HirStmt::Expr(crate::lower::affine::hold(ctx, old)));
+                }
                 return Some(HirStmt::Expr(index_call(
                     ctx,
                     arr_h,
@@ -1466,7 +1473,8 @@ pub(crate) fn write_through(
         let back = coerce(ctx, &orig_ty, hir_local(cur, &ty, span), &|| {
             "the narrowed slot".to_owned()
         });
-        stmts.push(ctx.store_local(orig, back));
+        let store = ctx.store_local(orig, back);
+        stmts.extend(crate::lower::affine::restore(ctx, store, span));
         cur = orig;
     }
     Some(HirStmt::Expr(HirExpr {

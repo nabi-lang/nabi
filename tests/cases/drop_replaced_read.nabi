@@ -1,0 +1,53 @@
+// expect-exit: 0
+// expect-stdout:
+// take
+// take_if
+// take_let
+// put
+// renew 10 20
+// inner 30
+// shift 40 41
+// both 42 41
+//   seen 42
+//   at 51
+//   drop 51
+//   at 41
+//   drop 41
+// walk
+//   last 60
+//   last 70
+// carry
+//   lent 71
+// end
+
+// A value read out before another takes its place is not released with it
+// while it may still be used: returned, given away, captured, or read later.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+fn make(n: i32) -> P { P { n: n } }
+struct Slot { p: P; k: i32; }
+struct Table { slots: List<P | none>; }
+impl Table {
+    fn take(self, i: usize) -> P | none { let v = self.slots[i]; self.slots[i] = none; v }
+    fn take_if(self, i: usize) -> P | none { let v = self.slots[i]; if v is P { self.slots[i] = none; } v }
+    fn take_let(self, i: usize) -> P { if let v: P = self.slots[i] { self.slots[i] = none; return v; } make(0) }
+    fn put(self, i: usize, p: P) { self.slots[i] = p; }
+}
+fn renew(d: Dict<str, P>) -> P { let old = d["a"]; d["a"] = make(20); old }
+fn inner(d: Dict<str, Slot>) -> P { let p = d["a"].p; d["a"] = Slot { p: make(31), k: 1 }; p }
+fn shift(l: List<P>, out: List<P>) { out.push(l[0]); l[0] = make(41); }
+fn both(l: List<P>) { let a = l[0]; let b = l[1]; l[0] = b; l[1] = a; }
+fn later(l: List<P>) { let a = l[0]; let f = || println(f"  seen {a.n}"); l[0] = make(51); f(); }
+fn walk(l: List<P>) { for i in 0..l.len() { let x = l[i]; println(f"  at {x.n}"); l[i] = make(60 + i as i32); } }
+fn carry(l: List<P>) { let last = l[0]; for i in 0..2 { println(f"  last {last.n}"); l[0] = make(70 + i); last = l[0]; } }
+fn lent(l: List<P>, p: P) { l[0] = make(80); println(f"  lent {p.n}"); }
+fn main() {
+    let t = Table { slots: [make(1), make(2), make(3), make(4)] };
+    { let v = t.take(0); println("take"); } { let v = t.take_if(1); println("take_if"); } { let v = t.take_let(2); println("take_let"); }
+    t.put(3, make(5)); println("put");
+    let d: Dict<str, P> = Dict::new(); d["a"] = make(10); let o = renew(d); println(f"renew {o.n} {d["a"].n}");
+    let s: Dict<str, Slot> = Dict::new(); s["a"] = Slot { p: make(30), k: 0 }; println(f"inner {inner(s).n}");
+    let l = [make(40), make(42)]; let out: List<P> = []; shift(l, out); println(f"shift {out[0].n} {l[0].n}");
+    both(l); println(f"both {l[0].n} {l[1].n}"); later(l); walk(l); println("walk"); carry(l); println("carry"); lent(l, l[0]); println("end");
+}

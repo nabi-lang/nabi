@@ -1,0 +1,30 @@
+// expect-exit: 0
+// expect-stdout:
+// in 1
+// after
+// drop 1
+// look 2
+// drop 2
+// kept 1
+// left 4
+
+// A closure that only looks at its argument borrows it, as a function does.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"drop {self.n}"); } }
+fn look(p: P) -> i32 { p.n }
+
+fn main() {
+    let show = |p: P| { println(f"in {p.n}"); };
+    { let p = P { n: 1 }; show(p); println("after"); }
+    let f = look;
+    { let p = P { n: 2 }; println(f"look {f(p)}"); }
+    let l: List<P> = [];
+    let keep = |p: P| { l.push(p); };
+    { let p = P { n: 3 }; keep(p); }
+    println(f"kept {l.len()}");
+    // The list keeps what a closure only looks at.
+    l.push(P { n: 4 });
+    l.retain(|p| p.n > 3);
+    println(f"left {l[0].n}");
+}

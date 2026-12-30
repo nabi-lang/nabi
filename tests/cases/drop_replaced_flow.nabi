@@ -1,0 +1,56 @@
+// expect-exit: 0
+// expect-stdout:
+// swapped
+//   drop 1
+//   drop 2
+// chain 2
+//   drop 3
+//   cond
+//   cond
+//   drop 5
+//   drop 5
+//   drop 6
+//   drop 7
+//   lp
+//   drop 9
+//   drop 8
+//   try none
+//   drop 30
+//   drop 31
+// list
+//   drop 50
+// nested
+//   drop 20
+// closure
+//   later 72
+//   drop 80
+//   path 72
+//   path 80
+//   drop 80
+// field in
+
+// Replaced values through loops, conditions, a `throw`, a closure and a
+// returned result: each released once.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+fn make(n: i32) -> P { P { n: n } }
+struct H { d: Dict<str, P>; p: P; }
+fn swap(h: H) -> P | none { h.d.insert("a", make(2)) }
+fn chain(d: Dict<str, P>) -> i32 { (d.insert("a", make(3)) ?? make(4)).n }
+fn cond(d: Dict<str, P>, b: bool) { let p = make(5); if b { d.insert("a", p); } println("  cond"); }
+fn lp(d: Dict<str, P>) { let p = make(6); for i in 0..3 { let q = p; p = make(7 + i); d.insert("a", q); } println("  lp"); }
+fn t(d: Dict<str, P>) throws -> i32 { let old = d.insert("a", make(20)); if d.len() > 0 { throw "x"; } match old { o: P => o.n, none => 0 } }
+fn main() {
+    let h = H { d: Dict::new(), p: make(0) }; h.d.insert("a", make(1));
+    { let o = swap(h); println("swapped"); }
+    println(f"chain {chain(h.d)}"); cond(h.d, true); cond(h.d, false); lp(h.d);
+    println(f"  try {try? t(h.d):?}");
+    let l: List<P> = [make(30), make(31)]; for i in 0..l.len() { l[i] = make(40 + i as i32); } println("list");
+    let ll = [[make(50)], [make(51)]]; ll[0][0] = make(52); println("nested");
+    let f = |d: Dict<str, P>| { d.insert("a", make(60)); }; f(h.d); println("closure");
+    later(h.d); some_path(h.d, true); some_path(h.d, false);
+    h.d.insert("a", h.p); println("field in");
+}
+fn later(d: Dict<str, P>) { let p = make(70); for i in 0..3 { d.insert("a", p); p = d["a"]; p.n = 71 + i; } println(f"  later {d["a"].n}"); }
+fn some_path(d: Dict<str, P>, b: bool) { let p = make(80); if b { p = d["a"]; } d.insert("a", p); println(f"  path {d["a"].n}"); }

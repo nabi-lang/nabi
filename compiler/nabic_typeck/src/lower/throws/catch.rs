@@ -93,11 +93,13 @@ pub(crate) fn lower_catch(
             breakables: ctx.breakables.len(),
         });
     }
-    let value = if arms.is_empty() {
-        lower_expected(ctx, body, expected)
-    } else {
-        lower_catch_arms(ctx, body, arms, &expected, span)
-    };
+    let value = crate::lower::affine::holding(ctx, |ctx| {
+        if arms.is_empty() {
+            lower_expected(ctx, body, expected)
+        } else {
+            lower_catch_arms(ctx, body, arms, &expected, span)
+        }
+    });
     if finally.is_none() {
         return value;
     }
@@ -160,7 +162,8 @@ pub(crate) fn lower_catch_arms(
         site: None,
     }));
     let mark = ctx.env.sink.diagnostics.borrow().len();
-    let body_h = lower_expected(ctx, body, expected.clone());
+    let body_h =
+        crate::lower::affine::holding(ctx, |ctx| lower_expected(ctx, body, expected.clone()));
     let frame = pop_catch(ctx);
     // A body that failed to lower may hide what it throws: no warning
     // then about what reaches the arms.

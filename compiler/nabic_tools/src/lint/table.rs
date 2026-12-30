@@ -172,6 +172,12 @@ pub const LINTS: &[Lint] = &[
     .since("0.1.9"),
     lint(
         Group::Suspicious,
+        "spawn_borrows",
+        "`task::spawn(f(x))` where `f` only borrows a `Drop` value and the task outlives its scope",
+    )
+    .since("0.2.19"),
+    lint(
+        Group::Suspicious,
         "resize_while_iterating",
         "`for x in xs` whose body pushes to or removes from `xs`: the loop sees the new length",
     ),

@@ -870,6 +870,7 @@ fn finish<'a>(c: Collected<'a>, programs: [&'a Program; 2], at: &Stage<'a>) -> H
         k
     });
     crate::lower::affine::borrowed(&env, &functions, &keeps, &own);
+    crate::lower::affine::spawned(&env, &functions, &keeps, &own);
     let summaries = nabic_diagnostic::time("hir handoff check", || {
         *env.auto_memo.borrow_mut() = Some(HashMap::default());
         let (diags, s) = nabic_hir_check::handoff::check(

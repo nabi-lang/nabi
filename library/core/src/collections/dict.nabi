@@ -10,7 +10,7 @@
 //! keeps its place, a removed one re-inserted goes last.
 
 use core::hash::{BuildHasher, RandomState};
-use core::marker::{Memo, Transfer, buf_is_null, copy_buf};
+use core::marker::{Memo, Transfer, buf_is_null, copy_buf, own};
 
 /// The dict's object. `keys` / `vals` have one more slot that stays
 /// zero: a hole's key and value are overwritten with it, so a removed
@@ -488,7 +488,7 @@ impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
             }
             let v = self.h[0].vals[at];
             self.hole(at);
-            v
+            own(v)
         }
     }
 
@@ -503,7 +503,7 @@ impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
             let s = self.h[0];
             let out = (s.keys[at], s.vals[at]);
             self.hole(at);
-            out
+            own(out)
         }
     }
 
@@ -535,7 +535,7 @@ impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
             let out = (s.keys[i], s.vals[i]);
             self.hole(i);
             self.tidy();
-            out
+            own(out)
         }
     }
 
@@ -552,7 +552,7 @@ impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
             let out = (s.keys[i], s.vals[i]);
             self.hole(i);
             self.tidy();
-            out
+            own(out)
         }
     }
 
@@ -872,6 +872,12 @@ impl<K: Hash, V, S: BuildHasher> Index<K> for Dict<K, V, S> {
 #[track_caller]
 const fn key_missing<K, V>(k: K) -> ! {
     panic(f"key {core::fmt::shown::<K>(k)} not found; use `d.get(k)` to get `{V::type_name()} | none`")
+}
+
+impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
+    /// `d[k] = v` for a value with a `drop` (`List::index_put`).
+    #[internal]
+    pub const fn index_put(self, k: K, v: V) -> V | none { self.insert(k, v) }
 }
 
 /// `d[k] = v` inserts or replaces.

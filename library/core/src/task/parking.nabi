@@ -349,6 +349,9 @@ pub(pkg) struct IoReady {
 impl Future for IoReady {
     type Output = ();
     fn poll(ref self, ref ctx: Context) -> Poll<()> {
+        // A cancelled task leaves at this `await`: what the socket has
+        // stays there for the next read.
+        if core::task::cancel_requested(ctx) { return Poll::Pending; }
         if self.armed {
             return Poll::Ready(());
         }

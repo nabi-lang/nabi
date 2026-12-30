@@ -3,7 +3,7 @@
 //! a vacated slot is overwritten with a zeroed `T` so the deque does not
 //! keep a popped value alive.
 
-use core::marker::{Memo, Transfer, buf_is_null, copy_buf};
+use core::marker::{Memo, Transfer, buf_is_null, copy_buf, own};
 
 /// A growable ring buffer with O(1) push and pop at both ends.
 pub struct Deque<T> {
@@ -123,7 +123,7 @@ impl<T> Deque<T> {
             store[head] = self.zero[0];
             self.meta[0] = self.slot(1);
             self.meta[1] = n - 1;
-            x
+            own(x)
         }
     }
 
@@ -140,7 +140,7 @@ impl<T> Deque<T> {
             let x = store[at];
             store[at] = self.zero[0];
             self.meta[1] = n - 1;
-            x
+            own(x)
         }
     }
 
@@ -282,6 +282,17 @@ impl<T> Index<usize> for Deque<T> {
             }
             self.data[0][self.slot(i)]
         }
+    }
+}
+
+impl<T> Deque<T> {
+    /// `d[i] = v` for an element with a `drop` (`List::index_put`).
+    #[track_caller]
+    #[internal]
+    pub fn index_put(self, i: usize, value: T) -> T {
+        let old = self[i];
+        unsafe { self.data[0][self.slot(i)] = value; }
+        old
     }
 }
 

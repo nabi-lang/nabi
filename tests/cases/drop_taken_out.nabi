@@ -1,0 +1,59 @@
+// expect-exit: 0
+// needs: threads
+// expect-stdout:
+// list
+// drop 5
+// dict
+// drop 6
+// popped
+// question mark
+// drop 7
+// narrowed return
+// drop 8
+// swapped
+// drop 9
+// ref self
+// drop 3
+// task
+// drop 10
+// drop 11
+// narrowed store
+// drop 12
+// is some
+// still 13
+// drop 13
+// received
+// drop 14
+// drop 15
+// loop 16
+// drop 16
+// end
+
+// A value taken out of a container, a task, a channel or a field has the
+// one who took it as its owner, and is released where that one leaves.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"drop {self.n}"); } }
+fn make(n: i32) -> P { P { n: n } }
+fn some(l: List<P>) -> P | none { let p = l.pop()?; println("popped"); p }
+fn kept(o: P | none) -> P { if o is P { return o; } make(1) }
+struct H { p: P | none; }
+impl H { fn swap(ref self) { let old = marker::replace(ref self.p, make(3)); println("swapped"); } }
+fn opt(n: i32) -> P | none { if n > 0 { make(n) } else { none } }
+
+async fn main() {
+    { let l = [make(4), make(5)]; let p = l.pop(); println("list"); }
+    { let d: Dict<str, P> = Dict::new(); d.insert("a", make(6)); let p = d.remove("a"); println("dict"); }
+    { let p = some([make(7)]); println("question mark"); }
+    { let p = kept(opt(8)); println("narrowed return"); }
+    { let h = H { p: make(9) }; h.swap(); println("ref self"); }
+    { let p = await task::spawn(async { make(10) }); println("task"); }
+    { let p = opt(11); if p is P { p = make(12); } println("narrowed store"); }
+    { let p = opt(13); if !(p is none) { println("is some"); } if p is P { println(f"still {p.n}"); } }
+    let (tx, rx) = channel::<P>();
+    try! tx.send(make(14)); try! tx.send(make(15)); try! tx.send(make(16));
+    tx.close();
+    { let p = rx.recv(); println("received"); }
+    for p in rx { if p.n == 15 { continue; } println(f"loop {p.n}"); break; }
+    println("end");
+}

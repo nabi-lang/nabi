@@ -10,6 +10,8 @@
 //! slot is zeroed, so a removed entry keeps nothing alive; a removed
 //! node's number goes on `free` for reuse.
 
+use core::marker::own;
+
 /// The B-tree's minimum degree: nodes hold at most `2 * MIN - 1` keys.
 const MIN: usize = 16;
 const FULL: usize = 2 * MIN - 1;
@@ -337,7 +339,9 @@ impl<K: Ord, V> SortedDict<K, V> {
     /// assert(d.remove(1) == "a" && d.remove(1) is none && d.len() == 1);
     /// ```
     #[discardable]
-    pub const fn remove(self, k: K) -> V | none {
+    pub const fn remove(self, k: K) -> V | none { own(self.cut(k)) }
+
+    const fn cut(self, k: K) -> V | none {
         if !self.contains_key(k) {
             return none;
         }
@@ -494,8 +498,8 @@ impl<K: Ord, V> SortedDict<K, V> {
     #[discardable]
     pub const fn pop_first(self) -> (K, V) | none {
         if let (k, v): (K, V) = self.first() {
-            self.remove(k);
-            return (k, v);
+            _ = self.cut(k);
+            return own((k, v));
         }
         none
     }
@@ -504,8 +508,8 @@ impl<K: Ord, V> SortedDict<K, V> {
     #[discardable]
     pub const fn pop_last(self) -> (K, V) | none {
         if let (k, v): (K, V) = self.last() {
-            self.remove(k);
-            return (k, v);
+            _ = self.cut(k);
+            return own((k, v));
         }
         none
     }
@@ -760,6 +764,12 @@ impl<K: Ord, V> Index<K> for SortedDict<K, V> {
         }
         panic(f"key {core::fmt::shown::<K>(k)} not found; use `d.get(k)` to get `{V::type_name()} | none`")
     }
+}
+
+impl<K: Ord, V> SortedDict<K, V> {
+    /// `d[k] = v` for a value with a `drop` (`List::index_put`).
+    #[internal]
+    pub const fn index_put(self, k: K, v: V) -> V | none { self.insert(k, v) }
 }
 
 /// `d[k] = v` inserts or replaces.

@@ -30,9 +30,11 @@
 mod borrowed;
 mod flow;
 mod release;
+mod spawned;
 
 pub(crate) use crate::lower::affine::borrowed::borrowed;
 pub(crate) use crate::lower::affine::release::*;
+pub(crate) use crate::lower::affine::spawned::spawned;
 pub(crate) use nabic_hir_check::is_hole_temp;
 
 use crate::lower::throws::{ErrFrame, path_expr};
@@ -43,7 +45,7 @@ use nabic_core::{HashMap, HashSet};
 use nabic_diagnostic::{Code, NabiDiagnostic, Span, article};
 use nabic_hir_check::{Keeps, STREAM_VIEWS};
 use nabic_ir_common::{ConstVal, FunctionId, LocalId, PrimTy};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 
 /// How a value of an affine type is released.
@@ -80,6 +82,16 @@ const WIPED: &[&str] = &[
 /// followed. The `Stdio` given to it moves into it (a `Stdio::File` owns
 /// its file, which the run closes).
 const VIEWS: &[&str] = &["std::process::Command"];
+
+/// Calls that run a closure or a future apart from the caller.
+const APART: &[&str] = &[
+    "core::task::spawn",
+    "core::task::spawn_plain",
+    "core::task::spawn_blocking",
+    "core::task::combine::spawn_local",
+    "std::thread::spawn",
+    "std::thread::Builder.spawn",
+];
 
 /// The local a hand-off copy takes its source apart from
 /// (`transfer_glue`): not followed, its parts are owned.
@@ -241,6 +253,35 @@ const SHARES: &[&str] = &["core::marker::share", "core::marker::view"];
 /// moves out, the place keeps a new value.
 const SWAPS: &[&str] = &["core::marker::replace", "core::marker::take"];
 
+/// `marker::own(x)`: a value taken out of the memory a container or a
+/// task keeps it in, which gives it up.
+const OWNS: &str = "core::marker::own";
+
+/// Calls that put argument `.1` where another value was and give that one
+/// back. A new value made here is another one, so nobody has the old one
+/// now; a parameter, or one read out of a container, may be the same. Nor
+/// is the old one released while a value read out before may be it.
+const PUTS: &[(&str, usize)] = &[
+    ("core::collections::dict::Dict__insert", 2),
+    ("core::collections::dict::Dict__index_put", 2),
+    ("core::collections::list::List__index_put", 2),
+    ("core::collections::deque::Deque__index_put", 2),
+    ("core::collections::sorted::SortedDict__insert", 2),
+    ("core::collections::sorted::SortedDict__index_put", 2),
+    ("core::sync::Cell__replace", 1),
+    ("std::thread::ThreadLocal__replace", 1),
+];
+
+/// A value handed to another thread, a closure or a slot: the first
+/// (`kept`) argument of the `into` forms is only read.
+const HANDS: &[(&str, usize)] = &[
+    ("core::marker::hand_over", 0),
+    ("core::marker::hand_over_copy", 0),
+    ("core::marker::move_into", 0),
+    ("core::marker::hand_over_into", 1),
+    ("core::marker::hand_over_into_copy", 1),
+];
+
 /// What a not yet started frame runs on a hand-off's poll.
 const PRIME_FRAME: &str = "core::future::prime_frame";
 
@@ -269,6 +310,10 @@ const fn combine(a: Val, b: Val) -> Val {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Use,
+    /// The value of a block in a place that only reads it: a variable of
+    /// the scopes from this one on ends with the block, so its value
+    /// leaves by moving out; any other is read.
+    Tail(usize),
     Move,
 }
 
@@ -342,6 +387,37 @@ impl Checker<'_, '_> {
         s
     }
 
+    /// The types with a `drop` of their own in a value of `ty`.
+    fn drops_in(&self, ty: &HirTy) -> HashSet<HirTy> {
+        let mut out = HashSet::default();
+        let mut todo = vec![(ty.clone(), 0u32)];
+        while let Some((t, depth)) = todo.pop() {
+            if affine(self.ctx, &t).is_none() || depth > 16 {
+                continue;
+            }
+            if self.ctx.has_trait(&t, self.ctx.lang("drop_method")) && !out.insert(t.clone()) {
+                continue;
+            }
+            let parts: Vec<HirTy> = match &t {
+                HirTy::Struct(id) => {
+                    let d = self.ctx.struct_def(*id);
+                    d.fields.iter().map(|f| f.ty.clone()).collect()
+                }
+                HirTy::Enum(id) => {
+                    let d = self.ctx.enum_def(*id);
+                    d.variants
+                        .iter()
+                        .flat_map(crate::lower::expr::variant_arg_tys)
+                        .collect()
+                }
+                HirTy::Tuple(ts) | HirTy::Sum(ts) => ts.clone(),
+                _ => Vec::new(),
+            };
+            todo.extend(parts.into_iter().map(|p| (p, depth + 1)));
+        }
+        out
+    }
+
     /// The affine parts of `ty` below `path`: a struct without its own
     /// `Drop` and a tuple are split into their fields, a sum into its
     /// members (the index of the member is a path step).
@@ -381,6 +457,11 @@ impl Checker<'_, '_> {
         self.sums.borrow().get(&id).cloned()
     }
 
+    /// An `async` call's result: its body runs when it is polled.
+    fn is_future(&self, ty: &HirTy) -> bool {
+        is_future(self.ctx, ty)
+    }
+
     fn ty_name(&self, ty: &HirTy) -> String {
         self.ctx.ty_name(ty)
     }
@@ -411,6 +492,15 @@ struct Target {
     conts: State,
     /// What the `break`s carry out.
     val: Option<Val>,
+}
+
+/// A value this body sees and does not own.
+struct Read {
+    /// The variable it is in; `None` once it went somewhere else.
+    local: Option<LocalId>,
+    ty: HirTy,
+    /// How many loops are around the variable.
+    loops: usize,
 }
 
 #[allow(clippy::struct_excessive_bools)] // independent walk modes
@@ -455,6 +545,27 @@ struct Walk<'c, 'a, 'e> {
     /// The result of the last call with `ref` parameters.
     ref_result: Val,
     inits: HashMap<LocalId, &'a HirExpr>,
+    /// Locals assigned after their `let`.
+    assigned: HashSet<LocalId>,
+    /// `marker::replace` / `take` calls whose old value this body owns.
+    swapped: HashSet<usize>,
+    /// The value walked last holds one this body did not make: a
+    /// parameter, or one read out of a container.
+    unsure: bool,
+    /// Roots bound to such a value.
+    unsure_roots: HashSet<usize>,
+    /// Locals whose last value has nothing to release (`none`).
+    empty: HashSet<LocalId>,
+    /// Values read out of a container (or lent by the caller) so far.
+    reads: Vec<Read>,
+    /// Local -> where it is last used; `u32::MAX` when that is not known.
+    last_use: OnceCell<HashMap<LocalId, u32>>,
+    /// The call made next is a future's, which its `await` runs to the end.
+    awaiting: bool,
+    /// The future walked next holds the unnamed values its call borrows.
+    holding: bool,
+    /// The closure or `async` block walked next runs apart from its maker.
+    apart: bool,
     env_local: Option<LocalId>,
     errors: Vec<NabiDiagnostic>,
     seen: HashSet<(u32, u32, String)>,
@@ -474,11 +585,18 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             }
         }
         let mut inits = HashMap::default();
+        let mut assigned = HashSet::default();
         if let Some(b) = &f.body {
             let mut lets = |b: &'a HirBlock| {
                 for s in &b.stmts {
-                    if let HirStmt::Let { local, init } = s {
-                        inits.insert(*local, init);
+                    match s {
+                        HirStmt::Let { local, init } => {
+                            inits.insert(*local, init);
+                        }
+                        HirStmt::Assign { local, .. } => {
+                            assigned.insert(*local);
+                        }
+                        _ => {}
                     }
                 }
             };
@@ -525,6 +643,16 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             edits: Edits::default(),
             ref_result: Val::Plain,
             inits,
+            assigned,
+            swapped: HashSet::default(),
+            unsure: false,
+            unsure_roots: HashSet::default(),
+            empty: HashSet::default(),
+            reads: Vec::new(),
+            last_use: OnceCell::new(),
+            awaiting: false,
+            holding: false,
+            apart: false,
             env_local,
             errors: Vec::new(),
             seen: HashSet::default(),
@@ -1371,6 +1499,7 @@ fn run(w: &mut Walk<'_, '_, '_>) {
             .is_some()
         {
             w.bound.insert(p.local, owned);
+            w.read(p.local, &ty);
         }
     }
     let (st, val) = w.block(body, st, Mode::Move);

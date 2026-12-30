@@ -56,9 +56,14 @@ pub fn reorder(src: &str, tokens: &[Token]) -> String {
     }
     let mut out: Vec<String> = lines.iter().map(|&l| l.to_owned()).collect();
     let mut changed = false;
-    // Last first: a rewrite moves only the lines after it.
+    // Last first: a rewrite moves only the lines after it. A `mod` inside
+    // an item (`use a{ mod b {`, not a program) is done; the item stays.
+    let mut after = lines.len();
     for &s in starts.iter().rev() {
-        if let Some(p) = cx.scan(s) {
+        if let Some(p) = cx.scan(s)
+            && p.rest <= after
+        {
+            after = p.start;
             let new = cx.emit(&p);
             changed |= out[p.start..p.rest] != new[..];
             out.splice(p.start..p.rest, new);

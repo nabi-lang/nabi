@@ -1,0 +1,68 @@
+// expect-exit: 0
+// needs: threads
+// expect-warning: `show` only borrows `a`, which may be released before this task runs
+// expect-warning: `show` only borrows `b`, which may be released before this task runs
+// expect-warning: `show` only borrows `c`, which may be released before this task runs
+// expect-warning: `show` only borrows `d`, which may be released before this task runs
+// expect-warning: `show` only borrows `e`, which may be released before this task runs
+// expect-warning: help: give `a` to the task: `task::spawn(async { await show(a) })`
+// forbid-warning: borrows `ok_param`
+// forbid-warning: borrows `ok_here`
+// forbid-warning: borrows `ok_moved`
+// forbid-warning: borrows `ok_main`
+// forbid-warning: borrows `ok_given`
+// expect-stdout:
+// show 6
+// show 6
+// show 6
+// drop 6
+// show 8
+// drop 8
+// show 10
+// drop 10
+// show 9
+// drop 9
+
+// `task::spawn(show(g))` with an `async fn` that only borrows `g`: the task
+// may run after `g` is released. Warned where the task surely outlives the
+// scope of `g`; not where `g` stays until the task ends, or moves into it.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"drop {self.n}"); } }
+async fn show(p: P) { println(f"show {p.n}"); }
+async fn keep(p: P, l: List<P>) { l.push(p); }
+
+async fn thrown_away() { let a = P { n: 1 }; _ = task::spawn(show(a)); }
+async fn value() -> Task<()> { let b = P { n: 2 }; task::spawn(show(b)) }
+async fn early() -> Task<()> { let c = P { n: 3 }; return task::spawn(show(c)); }
+fn parameter(d: P) { _ = task::spawn(show(d)); }
+async fn in_a_loop() {
+    let all: List<Task<()>> = [];
+    for i in 4..6 { let e = P { n: i }; all.push(task::spawn(show(e))); }
+    for t in all { await t; }
+}
+
+fn given_back(ok_param: P) -> Task<()> { task::spawn(show(ok_param)) }
+async fn fine() {
+    let ok_here = P { n: 6 };
+    let h = task::spawn(show(ok_here));
+    let all = [task::spawn(show(ok_here))];
+    all.push(given_back(ok_here));
+    await h;
+    for t in all { await t; }
+    let l: List<P> = [];
+    await task::spawn(keep(P { n: 7 }, l));
+}
+async fn moved() -> Task<()> { let ok_moved = P { n: 8 }; task::spawn(async { await show(ok_moved) }) }
+
+fn moved_on(ok_given: P) -> Task<()> { task::spawn(async { await show(ok_given) }) }
+
+async fn main() {
+    await fine();
+    await await moved();
+    let h = { let g = P { n: 10 }; moved_on(g) };
+    await h;
+    let ok_main = P { n: 9 };
+    _ = task::spawn(show(ok_main));
+    await task::sleep(time::Duration::ms(50));
+}

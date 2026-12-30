@@ -6,7 +6,7 @@
 
 mod edit;
 
-use core::marker::{Memo, Transfer, buf_is_null, copy_shared};
+use core::marker::{Memo, Transfer, buf_is_null, copy_shared, own};
 
 /// A growable array; copies share one buffer.
 pub struct List<T> {
@@ -245,7 +245,7 @@ impl<T> List<T> {
             let x = store[n - 1];
             self.vacate(store, n - 1);
             self.resize_to(n - 1);
-            x
+            own(x)
         }
     }
 
@@ -317,7 +317,7 @@ impl<T> List<T> {
             }
             self.vacate(store, n - 1);
             self.resize_to(n - 1);
-            x
+            own(x)
         }
     }
 
@@ -838,6 +838,19 @@ impl<T> Index<usize> for List<T> {
             }
             self.h[0].buf[idx]
         }
+    }
+}
+
+impl<T> List<T> {
+    /// `xs[i] = v` for an element with a `drop`: gives the old one back, to
+    /// be released.
+    #[track_caller]
+    #[internal]
+    pub const fn index_put(self, idx: usize, value: T) -> T {
+        let old = self[idx];
+        // Not `self[idx] = value`, which is this call.
+        unsafe { self.h[0].buf[idx] = value; }
+        old
     }
 }
 
