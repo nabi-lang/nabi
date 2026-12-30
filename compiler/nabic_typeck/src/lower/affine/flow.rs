@@ -971,22 +971,25 @@ impl<'a> Walk<'_, 'a, '_> {
     }
 
     /// Captured values: an owned one moves in; a borrowed one is lent
-    /// unless the body keeps it.
+    /// unless the body keeps it, or runs as a task or a thread of its own.
     pub(crate) fn captures(&mut self, body: FunctionId, env: &'a HirExpr, mut st: State) -> State {
         let HirExprKind::Tuple { fields } = &env.kind else {
             return self.expr(env, st, Mode::Use).0;
         };
         let keeps = self.c.summary(body).map_or_default(|s| s.keeps);
+        let apart = std::mem::take(&mut self.apart);
         for (k, x) in fields.iter().enumerate() {
             let k = u32::try_from(k).unwrap_or(u32::MAX);
-            let affine = self.c.shape(&x.ty).is_some();
-            if !affine {
+            // What only the program closes stays its maker's to close.
+            let shape = self.c.shape(&x.ty).map(|s| s.0);
+            let keeps = keeps.contains(&(SLOT + k)) || apart && shape == Some(Kind::Auto);
+            if shape.is_none() {
                 st = self.expr(x, st, Mode::Use).0;
                 continue;
             }
             let owned_place = self.place(x).is_some_and(|(r, _)| self.roots[r].owned);
             let fresh = self.place(x).is_none();
-            let mode = if owned_place || keeps.contains(&(SLOT + k)) {
+            let mode = if owned_place || keeps {
                 Mode::Move
             } else {
                 Mode::Use
@@ -1002,9 +1005,7 @@ impl<'a> Walk<'_, 'a, '_> {
             }
             let (s, v) = self.expr(x, st, mode);
             st = s;
-            if self.report
-                && (owned_place || (fresh && v == Val::Owned) || keeps.contains(&(SLOT + k)))
-            {
+            if self.report && (owned_place || (fresh && v == Val::Owned) || keeps) {
                 self.c.owned_slots.borrow_mut().insert((body, k));
             }
         }
@@ -1085,7 +1086,9 @@ impl<'a> Walk<'_, 'a, '_> {
             }
             return (st, Val::Plain);
         }
+        let apart = APART.contains(&base);
         for (i, a) in args.iter().enumerate() {
+            self.apart = apart;
             let p = f.and_then(|f| f.params.get(i));
             let by_ref = p.is_some_and(|p| p.by_ref);
             let i = u32::try_from(i).unwrap_or(u32::MAX);
@@ -1110,6 +1113,7 @@ impl<'a> Walk<'_, 'a, '_> {
             }
             st = self.expr(a, st, Mode::Move).0;
         }
+        self.apart = false;
         let ret = f.map_or(&e.ty, |f| &f.ret_ty);
         let affine = self.c.shape(&e.ty).is_some() || self.c.shape(ret).is_some();
         let v = if !affine {

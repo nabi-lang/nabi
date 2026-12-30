@@ -30,9 +30,11 @@
 mod borrowed;
 mod flow;
 mod release;
+mod spawned;
 
 pub(crate) use crate::lower::affine::borrowed::borrowed;
 pub(crate) use crate::lower::affine::release::*;
+pub(crate) use crate::lower::affine::spawned::spawned;
 pub(crate) use nabic_hir_check::is_hole_temp;
 
 use crate::lower::throws::{ErrFrame, path_expr};
@@ -80,6 +82,16 @@ const WIPED: &[&str] = &[
 /// followed. The `Stdio` given to it moves into it (a `Stdio::File` owns
 /// its file, which the run closes).
 const VIEWS: &[&str] = &["std::process::Command"];
+
+/// Calls that run a closure or a future apart from the caller.
+const APART: &[&str] = &[
+    "core::task::spawn",
+    "core::task::spawn_plain",
+    "core::task::spawn_blocking",
+    "core::task::combine::spawn_local",
+    "std::thread::spawn",
+    "std::thread::Builder.spawn",
+];
 
 /// The local a hand-off copy takes its source apart from
 /// (`transfer_glue`): not followed, its parts are owned.
@@ -487,6 +499,8 @@ struct Walk<'c, 'a, 'e> {
     swapped: HashSet<usize>,
     /// The call made next is a future's, which its `await` runs to the end.
     awaiting: bool,
+    /// The closure or `async` block walked next runs apart from its maker.
+    apart: bool,
     env_local: Option<LocalId>,
     errors: Vec<NabiDiagnostic>,
     seen: HashSet<(u32, u32, String)>,
@@ -567,6 +581,7 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             assigned,
             swapped: HashSet::default(),
             awaiting: false,
+            apart: false,
             env_local,
             errors: Vec::new(),
             seen: HashSet::default(),
