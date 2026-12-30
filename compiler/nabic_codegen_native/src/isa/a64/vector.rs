@@ -153,7 +153,7 @@ impl Em<'_> {
                 self.a.push(enc::neon_misc(NeonMisc::Umaxv, 0, t, t));
                 self.a.push(enc::umov_b0(R(X16), t));
                 exits.push(self.pos());
-                self.a.push(enc::cbz(true, R(X16), 0));
+                self.a.push(enc::cbz(false, true, R(X16), 0));
             }
             _ => self.vcalc(v.w, op),
         }

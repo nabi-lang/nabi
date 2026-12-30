@@ -15,14 +15,14 @@ What is left, minor collections, is in [gc-pauses.md](gc-pauses.md).
 
 Three ways to let a mutator run while objects move were weighed.
 
-| | Brooks pointer | read barrier in chosen operations | loaded-value barrier (chosen) |
-|---|---|---|---|
-| object layout | one more header word, every object | unchanged | unchanged |
-| cost when idle | an indirection on every access, reads and writes | a test in the chosen operations | a TLS byte test after each heap reference load |
-| raw pointers (`bare::ptr`, `str::as_ptr`) | point at either copy: the write may be lost | as Brooks | the object they come from is rooted or pinned and never moves |
-| FFI | C sees a copy that may go stale | as Brooks | as raw pointers |
-| interior references | need the forwarding word of their object | as Brooks | healed by offset (`to + (v - o)`) |
-| SATB write barrier | must store into the to-space copy | as Brooks | unchanged: stores only ever see addresses that stay |
+|                                           | Brooks pointer                                   | read barrier in chosen operations | loaded-value barrier (chosen)                                 |
+| ----------------------------------------- | ------------------------------------------------ | --------------------------------- | ------------------------------------------------------------- |
+| object layout                             | one more header word, every object               | unchanged                         | unchanged                                                     |
+| cost when idle                            | an indirection on every access, reads and writes | a test in the chosen operations   | a TLS byte test after each heap reference load                |
+| raw pointers (`bare::ptr`, `str::as_ptr`) | point at either copy: the write may be lost      | as Brooks                         | the object they come from is rooted or pinned and never moves |
+| FFI                                       | C sees a copy that may go stale                  | as Brooks                         | as raw pointers                                               |
+| interior references                       | need the forwarding word of their object         | as Brooks                         | healed by offset (`to + (v - o)`)                             |
+| SATB write barrier                        | must store into the to-space copy                | as Brooks                         | unchanged: stores only ever see addresses that stay           |
 
 A Brooks pointer makes every object a word larger and every access an
 indirection, and interior and raw pointers would still see the old copy. A read
@@ -177,20 +177,20 @@ Hetzner CAX11 (aarch64 Neoverse N1, 2 cores, otherwise idle), `-O2`, best of
 `-C gc-load-barrier`. `perf` is not available on the box, so user CPU time
 stands in for instructions retired.
 
-| benchmark | user s main | off | on | on vs main | `.text` main | on |
-|---|---|---|---|---|---|---|
-| binarytrees | 1.816 | 1.806 | 1.803 | -0.7% | 109856 | 130848 |
-| gcfragment | 0.717 | 0.684 | 0.676 | -5.7% | 121776 | 144208 |
-| wbthreads | 1.780 | 1.772 | 1.765 | -0.8% | 274128 | 462368 |
-| gcoldheap | 0.126 | 0.121 | 0.121 | -4.0% | 116480 | 137632 |
-| allocboxes | 0.038 | 0.039 | 0.041 | +7.9% | 115200 | 136416 |
-| storeheavy | 0.609 | 0.609 | 0.677 | +11.2% | 115600 | 136880 |
-| nbody | 0.161 | 0.160 | 0.165 | +2.5% | 164080 | 196480 |
-| matchdispatch | 0.545 | 0.545 | 0.548 | +0.6% | 119616 | 140992 |
-| jsontokenizer | 0.065 | 0.063 | 0.070 | +7.7% | 118688 | 140800 |
-| sorteddict | 0.303 | 0.300 | 0.334 | +10.2% | 143280 | 178416 |
-| wordcount | 0.571 | 0.555 | 0.580 | +1.6% | 136224 | 161392 |
-| fannkuch | 0.287 | 0.281 | 0.291 | +1.4% | 118688 | 140208 |
+| benchmark     | user s main | off   | on    | on vs main | `.text` main | on     |
+| ------------- | ----------- | ----- | ----- | ---------- | ------------ | ------ |
+| binarytrees   | 1.816       | 1.806 | 1.803 | -0.7%      | 109856       | 130848 |
+| gcfragment    | 0.717       | 0.684 | 0.676 | -5.7%      | 121776       | 144208 |
+| wbthreads     | 1.780       | 1.772 | 1.765 | -0.8%      | 274128       | 462368 |
+| gcoldheap     | 0.126       | 0.121 | 0.121 | -4.0%      | 116480       | 137632 |
+| allocboxes    | 0.038       | 0.039 | 0.041 | +7.9%      | 115200       | 136416 |
+| storeheavy    | 0.609       | 0.609 | 0.677 | +11.2%     | 115600       | 136880 |
+| nbody         | 0.161       | 0.160 | 0.165 | +2.5%      | 164080       | 196480 |
+| matchdispatch | 0.545       | 0.545 | 0.548 | +0.6%      | 119616       | 140992 |
+| jsontokenizer | 0.065       | 0.063 | 0.070 | +7.7%      | 118688       | 140800 |
+| sorteddict    | 0.303       | 0.300 | 0.334 | +10.2%     | 143280       | 178416 |
+| wordcount     | 0.571       | 0.555 | 0.580 | +1.6%      | 136224       | 161392 |
+| fannkuch      | 0.287       | 0.281 | 0.291 | +1.4%      | 118688       | 140208 |
 
 Without the barrier the branch costs nothing measurable (the runtime adds
 about 20 KiB of `.text`). With it, load-heavy code pays up to about 11%
@@ -200,11 +200,11 @@ references).
 
 Pauses (`NABIR_GC_STATS=1`, one run):
 
-| benchmark | main max | on max | main: full STW | on: evacuation start / finish max |
-|---|---|---|---|---|
-| gcfragment | 113.5 ms | 27.7 ms | 4, max 113.5 ms | 23.1 / 19.6 ms |
-| binarytrees | 28.4 ms | 28.4 ms | 1, 25.8 ms | none (not fragmented) |
-| wbthreads | 42.5 ms | 43.1 ms | 1, 39.7 ms | none (not fragmented) |
+| benchmark   | main max | on max  | main: full STW  | on: evacuation start / finish max |
+| ----------- | -------- | ------- | --------------- | --------------------------------- |
+| gcfragment  | 113.5 ms | 27.7 ms | 4, max 113.5 ms | 23.1 / 19.6 ms                    |
+| binarytrees | 28.4 ms  | 28.4 ms | 1, 25.8 ms      | none (not fragmented)             |
+| wbthreads   | 42.5 ms  | 43.1 ms | 1, 39.7 ms      | none (not fragmented)             |
 
 `gcfragment` with the barrier evacuates concurrently instead of in
 stop-the-world full collections: the longest pause drops from 113.5 ms to 27.7 ms, at

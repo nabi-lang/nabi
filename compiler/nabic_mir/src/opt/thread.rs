@@ -339,7 +339,8 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
     let mut hot = vec![false; f.blocks.len()];
     // Per block, the last loop that walked it.
     let mut seen = vec![usize::MAX; f.blocks.len()];
-    // Only loops run a branch often enough to pay for a copy.
+    // Only loops run a branch often enough to pay for a copy; elsewhere a
+    // thread copies nothing but the edges' arguments.
     for (l, hs) in crate::rotate::back_edges(f) {
         for h in hs {
             let h = idx[&h];
@@ -383,9 +384,6 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
     };
     let mut edges: Vec<(usize, usize, usize)> = Vec::new();
     for (p, b) in f.blocks.iter().enumerate() {
-        if !hot[p] {
-            continue;
-        }
         for (arm, t) in crate::opt::succs(&b.terminator).into_iter().enumerate() {
             if let Some(&x) = idx.get(&t.0)
                 && joins(x)
@@ -400,12 +398,12 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
     let dom = crate::opt::Dom::new(f, &idx, &preds);
     let pinned = crate::opt::held(f);
     let fixed = fixed(f, &pinned);
-    let cx = Cx {
+    let mut cx = Cx {
         pw,
         idx: &idx,
         preds: &preds,
         stop: &stop,
-        limit: BUDGET,
+        limit: 0,
         pinned: &pinned,
         fixed: &fixed,
         dom: &dom,
@@ -442,6 +440,7 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
             }
             base = Some((p, env));
         }
+        cx.limit = if hot[p] { BUDGET } else { 0 };
         let mut env = base.as_ref().expect("set above").1.clone();
         if let Some((c, v)) = cond {
             env.vals.insert(c, Val::C(ConstVal::Bool(v)));
@@ -750,5 +749,23 @@ mod tests {
         let mut f = tagged();
         f.blocks[4].terminator = branch(2, 5, 5);
         assert!(!run(&mut f, 64));
+    }
+
+    /// `if p { J(true) } else { J(p) }; J(x): if x { return } return`, no
+    /// loop anywhere.
+    #[test]
+    fn outside_a_loop_an_empty_join_is_skipped() {
+        let mut f = tagged();
+        let into = |o| Terminator::Goto {
+            target: BlockId(4),
+            args: vec![o],
+        };
+        f.blocks[2] = block(2, vec![], into(Operand::Const(ConstVal::Bool(true))));
+        f.blocks[3] = block(3, vec![], into(Operand::Copy(LocalId(0))));
+        f.blocks[4] = block(4, vec![], branch(2, 5, 6));
+        f.blocks[4].params = vec![LocalId(2)];
+        f.blocks.push(block(6, vec![], Terminator::Return(None)));
+        assert!(run(&mut f, 64));
+        assert_eq!(lands(&f, 2), 5);
     }
 }

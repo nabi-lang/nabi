@@ -182,6 +182,23 @@ impl Em<'_> {
         r
     }
 
+    /// `reg` for an instruction that reads the low 32 bits of an `I32`
+    /// (a `w` register): whatever is above them will do.
+    pub(crate) fn low(&mut self, v: V, k: K, signed: bool, avoid: &[u32]) -> u32 {
+        if !self.opt || k != K::I32 {
+            return self.reg(v, k, signed, avoid);
+        }
+        if let V::M(m) = v
+            && let Some(h) = self.find(m, 4, false)
+            && !matches!(h.reg, X14 | X15 | X17)
+            && !avoid.contains(&h.reg)
+        {
+            self.consume(m);
+            return h.reg;
+        }
+        self.reg(v, k, false, avoid)
+    }
+
     /// `reg` for a float: a vector register.
     pub(crate) fn freg(&mut self, v: V, k: K, avoid: &[u32]) -> u32 {
         if let V::M(m) = v {

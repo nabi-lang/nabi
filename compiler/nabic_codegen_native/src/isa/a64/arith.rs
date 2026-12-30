@@ -164,7 +164,7 @@ impl Em<'_> {
         if op != Bin::And || *t != dst || *ck != k || matches!(a, V::I(_)) {
             return false;
         }
-        let ra = self.reg(a, k, signed, &[]);
+        let ra = self.low(a, k, signed, &[]);
         let once = self.ra.get(dst).is_none()
             && matches!(dst, Mem::Frame(s, o) if self.waits.get(&(s, o)) == Some(&(k.size(), 1)));
         let rd = if once {
@@ -204,15 +204,22 @@ impl Em<'_> {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ovf(&mut self, op: Bin, k: K, signed: bool, dst: Mem, a: V, b: V, fail: Label) {
+        // A constant second: it may be an immediate.
+        let (a, b) = match (a, b) {
+            (V::I(_), V::M(_)) if self.opt && op != Bin::Sub => (b, a),
+            _ => (a, b),
+        };
         // Above `-O0` operands stay where they are and an add / sub
         // writes the destination's register at once: the fail path, a
         // panic, reads none of them.
         let x9 = if self.opt {
-            self.reg(a, k, signed, &[X11, X12])
+            self.low(a, k, signed, &[X11, X12])
         } else {
             self.load(X9, a, k, signed);
             X9
         };
+        // A 32-bit add / sub zero-extends its result.
+        let w = (self.opt && k == K::I32).then_some(false);
         let rd = if self.opt {
             self.dst_x(dst).unwrap_or(X11)
         } else {
@@ -227,16 +234,38 @@ impl Em<'_> {
             self.ins(enc::add_imm(op_, sf(k), R(rd), R(x9), imm as u32, false));
             let cond = ovf_cond(op, signed);
             self.bcond(cond, fail);
+            self.store_ext(rd, dst, k, w);
+            return;
+        }
+        // By 2^n: no bit may be among the top n.
+        if let (true, K::I64, Bin::Mul, false, V::I(imm)) = (self.opt, k, op, signed, b)
+            && imm > 1
+            && (imm as u64).is_power_of_two()
+        {
+            let n = imm.trailing_zeros();
+            let top = enc::add_reg(
+                AddOp::Subs,
+                true,
+                enc::ZR,
+                enc::ZR,
+                R(x9),
+                Shift::Lsr,
+                64 - n,
+            );
+            self.ins(top);
+            self.bcond(Cond::NE, fail);
+            self.ins(enc::lsl(true, R(rd), R(x9), n));
             self.store(rd, dst, k);
             return;
         }
         let x10 = if self.opt {
-            self.reg(b, k, signed, &[x9, X11, X12])
+            self.low(b, k, signed, &[x9, X11, X12])
         } else {
             self.load(X10, b, k, signed);
             X10
         };
         let mut out = X11;
+        let mut ext = None;
         match (k, op) {
             (K::I64 | K::I32, Bin::Add | Bin::Sub) => {
                 let op_ = if op == Bin::Add {
@@ -246,7 +275,7 @@ impl Em<'_> {
                 };
                 let x = k == K::I64;
                 self.ins(enc::add_reg(op_, x, R(rd), R(x9), R(x10), Shift::Lsl, 0));
-                out = rd;
+                (out, ext) = (rd, w);
                 self.bcond(ovf_cond(op, signed), fail);
             }
             (K::I64, _) => {
@@ -264,6 +293,11 @@ impl Em<'_> {
                     self.ins(c);
                 } else {
                     self.ins(enc::dp3(Dp3::Umulh, true, x12, a, b, enc::ZR));
+                    if self.short {
+                        self.cbz(true, true, X12, fail);
+                        self.store(out, dst, k);
+                        return;
+                    }
                     self.ins(enc::cmp(true, x12, enc::ZR));
                 }
                 self.bcond(Cond::NE, fail);
@@ -295,7 +329,7 @@ impl Em<'_> {
                 self.bcond(Cond::NE, fail);
             }
         }
-        self.store(out, dst, k);
+        self.store_ext(out, dst, k, ext);
     }
 
     /// `vd` = `va` with the sign of `vb`, through `x9` and `x10`.
@@ -385,6 +419,17 @@ impl Em<'_> {
 
     pub(crate) fn conv(&mut self, conv: Conv, from: K, to: K, dst: Mem, a: V) {
         match conv {
+            // Straight into the destination's register.
+            Conv::Int { signed: true }
+                if self.opt
+                    && to.size() == 8
+                    && from.size() < 8
+                    && self.ra.get_v(a).is_some_and(|r| !r.fp)
+                    && self.dst_x(dst).is_some() =>
+            {
+                let rd = self.dst_x(dst).expect("checked");
+                self.load(rd, a, from, true);
+            }
             Conv::Int { signed } if self.opt => {
                 let r = self.reg(a, from, signed, &[]);
                 // Widened: extended as the destination's own bits.

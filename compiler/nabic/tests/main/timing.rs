@@ -5,7 +5,8 @@
 //! early-exit compare, must exceed it. A probe above the limit is timed
 //! again in a fresh run and fails only if it stays above: a shared
 //! runner puts a single probe past 10 now and then with unchanged code,
-//! while a real leak shows in both runs. On a CPU with AES or SHA-256
+//! while a real leak shows in both runs. A probe of `FIXED` must also be
+//! off by `FIXED_SIZE`. On a CPU with AES or SHA-256
 //! instructions the AES-GCM, SHA-256, HMAC and PBKDF2 probes run a second
 //! time with `NABI_CRYPTO_SOFT=1` (as `soft <probe>`), so the software
 //! paths are timed there too. Ignored by default,
@@ -15,6 +16,51 @@
 use crate::common::{NABIC, emulated, exe_name, run_command, scratch, setup, test_target, text};
 use std::path::Path;
 use std::process::Command;
+
+/// The probes that time one fixed input against random ones. AMD Zen 3
+/// and 4 run the same instructions up to 0.3% faster or slower for one
+/// input than for another, which many samples show as |t| 10 to 40;
+/// Apple M6 runs a scalar's zero digits 0.3% faster (|t| 20).
+const FIXED: [&str; 6] = [
+    "sha256_data",
+    "sha256_hmac_key",
+    "blake3_keyed",
+    "blake2b_keyed",
+    "pbkdf2_sha256",
+    "ecdh_p256",
+];
+
+/// The difference that is a leak in a `FIXED` probe, in 1/1000 of its
+/// time. One branch on each byte of a key costs over 1%, a skipped digit
+/// of a scalar 1.5%.
+const FIXED_SIZE: f64 = 8.0;
+
+/// What a probe measured.
+struct Probe {
+    name: String,
+    t: f64,
+    /// The difference of the means, in 1/1000.
+    size: f64,
+    line: String,
+}
+
+impl Probe {
+    fn leaks(&self, limit: f64) -> bool {
+        let name = self.name.strip_prefix("soft ").unwrap_or(&self.name);
+        self.t > limit && (self.size > FIXED_SIZE || !FIXED.contains(&name))
+    }
+}
+
+/// The CPU's name, where the system tells it.
+fn cpu() -> String {
+    std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|s| {
+            let l = s.lines().find(|l| l.starts_with("model name"))?;
+            Some(l.split_once(": ")?.1.to_owned())
+        })
+        .unwrap_or_else(|| std::env::consts::ARCH.to_owned())
+}
 
 #[test]
 #[ignore = "timing measurement: run alone with --ignored"]
@@ -61,7 +107,7 @@ fn crypto_runs_in_constant_time() {
         }
         for (soft, first) in runs {
             probes += first.len();
-            let over: Vec<_> = first.into_iter().filter(|(_, t, _)| *t > limit).collect();
+            let over: Vec<_> = first.into_iter().filter(|p| p.leaks(limit)).collect();
             if over.is_empty() {
                 continue;
             }
@@ -70,13 +116,11 @@ fn crypto_runs_in_constant_time() {
                 over.len()
             );
             let again = measure(&exe, &scale, level, limit, soft).0;
-            for (name, _, line) in over {
-                let t2 = again
-                    .iter()
-                    .find(|(n, _, _)| *n == name)
-                    .map_or(f64::INFINITY, |(_, t, _)| *t);
-                if t2 > limit {
-                    leaks.push(format!("{level} {line}, again {t2:.2}"));
+            for p in over {
+                let t2 = again.iter().find(|q| q.name == p.name);
+                if t2.is_none_or(|q| q.leaks(limit)) {
+                    let t2 = t2.map_or(f64::INFINITY, |q| q.t);
+                    leaks.push(format!("{level} {}, again {t2:.2}", p.line));
                 }
             }
         }
@@ -84,7 +128,8 @@ fn crypto_runs_in_constant_time() {
     assert!(probes > 0, "timing.nabi printed no probe");
     assert!(
         leaks.is_empty(),
-        "|t| above {limit} (timing depends on secret input, or the machine is busy: rerun alone):\n  {}",
+        "|t| above {limit} on {} (timing depends on secret input, or the machine is busy: rerun alone):\n  {}",
+        cpu(),
         leaks.join("\n  ")
     );
 }
@@ -93,13 +138,7 @@ fn crypto_runs_in_constant_time() {
 /// the software paths): each probe's name, |t| and output line, and
 /// whether the CPU ran some primitive in hardware. Checks the control
 /// here, so every run must still see its leak.
-fn measure(
-    exe: &Path,
-    scale: &str,
-    level: &str,
-    limit: f64,
-    soft: bool,
-) -> (Vec<(String, f64, String)>, bool) {
+fn measure(exe: &Path, scale: &str, level: &str, limit: f64, soft: bool) -> (Vec<Probe>, bool) {
     let mut cmd = run_command(exe);
     cmd.arg(format!("scale={scale}"));
     if soft {
@@ -122,10 +161,13 @@ fn measure(
         };
         let line = line.as_str();
         println!("{level} {line}");
-        let (name, t) = line
+        let (name, t, size) = line
             .rsplit_once(" (sink")
-            .and_then(|(l, _)| l.rsplit_once(' '))
-            .and_then(|(n, t)| Some((n, t.parse::<f64>().ok()?)))
+            .and_then(|(l, _)| {
+                let (l, size) = l.rsplit_once(' ')?;
+                let (name, t) = l.rsplit_once(' ')?;
+                Some((name, t.parse::<f64>().ok()?, size.parse::<f64>().ok()?))
+            })
             .unwrap_or_else(|| panic!("bad probe line {line:?}"));
         if name.strip_prefix("soft ").unwrap_or(name) == "control" {
             assert!(
@@ -134,7 +176,12 @@ fn measure(
             );
             continue;
         }
-        probes.push((name.to_owned(), t, line.to_owned()));
+        probes.push(Probe {
+            name: name.to_owned(),
+            t,
+            size,
+            line: line.to_owned(),
+        });
     }
     (probes, hw)
 }

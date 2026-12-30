@@ -1151,16 +1151,33 @@ pub(crate) fn use_site_path(arg: &[Token]) -> Option<Vec<Token>> {
 }
 
 /// An expansion's own items land at the use site, so the
-/// names it declares there are looked up there too. A name passed to
+/// names it declares or imports there are looked up there too. A name passed to
 /// expansion `mark` from the template around it stays that template's in
-/// a block (`in_block`), whose items are its own.
+/// a block (`in_block`), whose items are its own and whose imports the
+/// mark tells apart.
 pub(crate) fn place_declared(tokens: &mut [Token], mark: u32, in_block: bool) {
     let mut depth = 0i32;
     let mut names = HashSet::default();
+    // The `use`s: their paths start where the template is.
+    let mut uses: Vec<std::ops::Range<usize>> = Vec::new();
     for k in 0..tokens.len() {
         match &tokens[k].kind {
             TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
             TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+            TokenKind::Use if depth == 0 && !in_block => {
+                let len = tokens[k..].iter().position(|t| t.kind == TokenKind::Semi);
+                let end = len.map_or(tokens.len(), |n| k + n + 1);
+                for w in tokens[k..end].windows(2) {
+                    if let (
+                        TokenKind::Ident(n),
+                        TokenKind::Comma | TokenKind::RBrace | TokenKind::Semi,
+                    ) = (&w[0].kind, &w[1].kind)
+                    {
+                        names.insert((n.clone(), w[0].mark));
+                    }
+                }
+                uses.push(k..end);
+            }
             kind if depth == 0 => {
                 let declares = matches!(
                     kind,
@@ -1180,8 +1197,9 @@ pub(crate) fn place_declared(tokens: &mut [Token], mark: u32, in_block: bool) {
             _ => {}
         }
     }
-    for t in tokens.iter_mut() {
+    for (k, t) in tokens.iter_mut().enumerate() {
         if t.mark != 0
+            && !uses.iter().any(|u| u.contains(&k))
             && matches!(&t.kind, TokenKind::Ident(n) if names.contains(&(n.clone(), t.mark)))
         {
             t.origin = None;

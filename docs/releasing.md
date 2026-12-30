@@ -90,19 +90,19 @@ dispatched again. The record lives in the issue `Release X.Y.Z`
 block with the state reached, the evidence of each stage and, after a
 failure, `blocked` with the failed jobs.
 
-| Job | State | What it does | Rehearsal |
-|---|---|---|---|
-| `plan` | PLANNED | checks the version, opens or reuses the record | same |
-| `prepare` | PREPARED | `release/prep.sh --push` (a no-op when up to date), or finds `release: X.Y.Z` already on `main`; `scripts/changelog/lint.sh` must pass | on `rehearse/X.Y.Z`, open milestone issues and a draft changelog only warn |
-| `land` | LANDED | fast-forwards `main` to the release commit (the App bypasses the `main` ruleset for this push); a `main` that moved fails, and the next dispatch rebases | skipped |
-| `ready`, `ci-green` | READY | `release-ready.yml` on the commit (full ci and a `release-build.yml` dry run, passing runs reused), then `main`'s own `CI gate` | no `ci-green` |
-| `build-find`, `build`, `collect` | BUILT | reuses the dry run's `dist-*` artifacts (`scripts/release/dist.sh find`), else builds; checks every build is of the commit, `release/publish.sh --dir dist` | same |
-| `tag` | TAGGED | the one approval (environment `release`); the SBOM, `SHA256SUMS` and its signature with the release key (Signing, below), checked; then the App creates the annotated tag; a tag already on the commit is kept, one on another commit stops the run | environment `rehearsal`: no reviewer, signs with a key made for the run, checks the tag is free and the App token mints |
-| `publish` | PUBLISHED | build provenance and SBOM attestations, then `release/publish.sh --publish`: draft, check, tag check, public; a public release with every asset is left alone | `release/publish.sh --rehearse`: a draft without a tag, checked against the run's key, deleted |
-| `smoke` | SMOKED | installs `vX.Y.Z` with `install-nabi` on Linux, macOS and Windows; `latest/download/nabi-version` names it | installs the build run's archives |
-| `mirror` | | `release-mirror.yml`: the same assets on `dist.nabi-lang.org` (Download mirror, below); a failure leaves the release as it is | skipped |
-| `finish`, `cleanup` | | writes the furthest state, or `blocked`, and comments | closes the record, deletes `rehearse/X.Y.Z` |
-| `fanout` | | a final release that reached SMOKED dispatches `release-fanout.yml` (After the release) | skipped |
+| Job                              | State     | What it does                                                                                                                                                                                                                                        | Rehearsal                                                                                                               |
+| -------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `plan`                           | PLANNED   | checks the version, opens or reuses the record                                                                                                                                                                                                      | same                                                                                                                    |
+| `prepare`                        | PREPARED  | `release/prep.sh --push` (a no-op when up to date), or finds `release: X.Y.Z` already on `main`; `scripts/changelog/lint.sh` must pass                                                                                                              | on `rehearse/X.Y.Z`, open milestone issues and a draft changelog only warn                                              |
+| `land`                           | LANDED    | fast-forwards `main` to the release commit (the App bypasses the `main` ruleset for this push); a `main` that moved fails, and the next dispatch rebases                                                                                            | skipped                                                                                                                 |
+| `ready`, `ci-green`              | READY     | `release-ready.yml` on the commit (full ci and a `release-build.yml` dry run, passing runs reused), then `main`'s own `CI gate`                                                                                                                     | no `ci-green`                                                                                                           |
+| `build-find`, `build`, `collect` | BUILT     | reuses the dry run's `dist-*` artifacts (`scripts/release/dist.sh find`), else builds; checks every build is of the commit, `release/publish.sh --dir dist`                                                                                         | same                                                                                                                    |
+| `tag`                            | TAGGED    | the one approval (environment `release`); the SBOM, `SHA256SUMS` and its signature with the release key (Signing, below), checked; then the App creates the annotated tag; a tag already on the commit is kept, one on another commit stops the run | environment `rehearsal`: no reviewer, signs with a key made for the run, checks the tag is free and the App token mints |
+| `publish`                        | PUBLISHED | build provenance and SBOM attestations, then `release/publish.sh --publish`: draft, check, tag check, public; a public release with every asset is left alone                                                                                       | `release/publish.sh --rehearse`: a draft without a tag, checked against the run's key, deleted                          |
+| `smoke`                          | SMOKED    | installs `vX.Y.Z` with `install-nabi` on Linux, macOS and Windows; `latest/download/nabi-version` names it                                                                                                                                          | installs the build run's archives                                                                                       |
+| `mirror`                         |           | `release-mirror.yml`: the same assets on `dist.nabi-lang.org` (Download mirror, below); a failure leaves the release as it is                                                                                                                       | skipped                                                                                                                 |
+| `finish`, `cleanup`              |           | writes the furthest state, or `blocked`, and comments                                                                                                                                                                                               | closes the record, deletes `rehearse/X.Y.Z`                                                                             |
+| `fanout`                         |           | a final release that reached SMOKED dispatches `release-fanout.yml` (After the release)                                                                                                                                                             | skipped                                                                                                                 |
 
 `packages` `none` builds archives without the official packages
 (Bootstrap, below); `bundled` (the default) is every other release.
@@ -223,10 +223,10 @@ Windows targets `nabir.lib`; the archive's own triple's is `lib/`'s), so
 every host builds for every one of them; the Apple targets are the
 exception, since their runtime is made with Apple's linker:
 
-| Archive | Build targets it covers |
-|---|---|
-| `aarch64-apple-darwin` | all 23 |
-| the other seven | all but the Apple ones (19) |
+| Archive                | Build targets it covers     |
+| ---------------------- | --------------------------- |
+| `aarch64-apple-darwin` | all 23                      |
+| the other seven        | all but the Apple ones (19) |
 
 `targets/build.sh`'s `TARGETS` is what goes in: `scripts/check/targets.sh`
 fails when a build target is missing there, and `scripts/check/archive.sh`
@@ -522,12 +522,12 @@ candidate has no fan-out. Each step is `scripts/release/fanout.sh` and
 looks first, so dispatching it again with the same version is safe: after
 a failure, and once the pull requests are merged.
 
-| Job | State | What it does |
-|---|---|---|
-| `plan` | | the open `Release X.Y.Z` record at SMOKED, FANNED_OUT or CONVERGED, and a public `vX.Y.Z`; a closed record means nothing is left |
+| Job      | State      | What it does                                                                                                                                                                                                                                                                                                                                                         |
+| -------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plan`   |            | the open `Release X.Y.Z` record at SMOKED, FANNED_OUT or CONVERGED, and a public `vX.Y.Z`; a closed record means nothing is left                                                                                                                                                                                                                                     |
 | `fanout` | FANNED_OUT | environment `release-prep`: branch `vX.Y.Z` at `main` in docs and spec; pull requests `chore(nix): install X.Y.Z` here (`scripts/nix.sh`), `docs(news): nabi X.Y.Z` in www (a draft: four news posts and `scripts/roadmap-ship.sh`) and `chore(site): docs and installers for X.Y.Z` in nabi-lang.org (`release:` in `site.nabion`, the series in `versions.nabion`) |
-| `deploy` | CONVERGED | environment `release` (a second approval): checks `site.nabion` on nabi-lang.org `main` names the version, then fast-forwards `release` to `main` in nabi-lang.org, packages.nabi-lang.org and playground.nabi-lang.org; each deploys on that push. Skipped once the record is CONVERGED |
-| `close` | CLOSED | when every part is on `main` (`fanout.sh has all`): closes the milestone `X.Y.Z` and the record issue; until then it comments what is left and the issue stays open |
+| `deploy` | CONVERGED  | environment `release` (a second approval): checks `site.nabion` on nabi-lang.org `main` names the version, then fast-forwards `release` to `main` in nabi-lang.org, packages.nabi-lang.org and playground.nabi-lang.org; each deploys on that push. Skipped once the record is CONVERGED                                                                             |
+| `close`  | CLOSED     | when every part is on `main` (`fanout.sh has all`): closes the milestone `X.Y.Z` and the record issue; until then it comments what is left and the issue stays open                                                                                                                                                                                                  |
 
 The record's `fanout` holds each part: the pull request, `on main`, or
 `by hand`. Each part runs with an App token limited to its repository;
@@ -595,16 +595,16 @@ Read & Write on `nabi-dist` only); without them it is skipped.
 The same scripts build one host's archives locally, for a spot check or a
 host CI cannot build:
 
-| Host | Machine | Command |
-|---|---|---|
-| `aarch64-apple-darwin` | an Apple-silicon Mac | `scripts/dist/native.sh --out dist` |
-| `x86_64-unknown-linux-gnu` | x86_64 Linux | `scripts/dist/gnu.sh --out dist` |
-| `aarch64-unknown-linux-gnu` | arm64 Linux | `scripts/dist/gnu.sh --out dist` |
-| `x86_64-pc-windows-msvc` | Windows x86_64 | `scripts/dist/native.sh --out dist` (Git Bash, MSVC environment) |
-| `aarch64-pc-windows-msvc` | Windows arm64 | `scripts/dist/native.sh --out dist` (Git Bash, MSVC arm64 environment: `vcvarsarm64.bat`) |
-| `x86_64-unknown-linux-musl` | x86_64 Linux | `scripts/dist/musl.sh --out dist` (Alpine container; static) |
-| `aarch64-unknown-linux-musl` | arm64 Linux | `scripts/dist/musl.sh --out dist` |
-| `x86_64-unknown-freebsd` | x86_64 Linux with KVM | `scripts/dist/freebsd.sh --out dist` (FreeBSD VM) |
+| Host                         | Machine               | Command                                                                                   |
+| ---------------------------- | --------------------- | ----------------------------------------------------------------------------------------- |
+| `aarch64-apple-darwin`       | an Apple-silicon Mac  | `scripts/dist/native.sh --out dist`                                                       |
+| `x86_64-unknown-linux-gnu`   | x86_64 Linux          | `scripts/dist/gnu.sh --out dist`                                                          |
+| `aarch64-unknown-linux-gnu`  | arm64 Linux           | `scripts/dist/gnu.sh --out dist`                                                          |
+| `x86_64-pc-windows-msvc`     | Windows x86_64        | `scripts/dist/native.sh --out dist` (Git Bash, MSVC environment)                          |
+| `aarch64-pc-windows-msvc`    | Windows arm64         | `scripts/dist/native.sh --out dist` (Git Bash, MSVC arm64 environment: `vcvarsarm64.bat`) |
+| `x86_64-unknown-linux-musl`  | x86_64 Linux          | `scripts/dist/musl.sh --out dist` (Alpine container; static)                              |
+| `aarch64-unknown-linux-musl` | arm64 Linux           | `scripts/dist/musl.sh --out dist`                                                         |
+| `x86_64-unknown-freebsd`     | x86_64 Linux with KVM | `scripts/dist/freebsd.sh --out dist` (FreeBSD VM)                                         |
 
 The table follows `release-targets.json`; the file wins if they differ.
 `dist/gnu.sh` and `dist/musl.sh` run in a container, so one

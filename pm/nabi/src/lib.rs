@@ -30,6 +30,7 @@
 mod add;
 mod audit;
 mod cc;
+mod compat;
 mod component;
 mod cross;
 mod debug;
@@ -115,7 +116,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
 /// arguments (after `--`, or after a script's path) may be any bytes,
 /// everything before them must be UTF-8.
 pub fn main_with_os(args: Vec<std::ffi::OsString>) -> i32 {
-    nabic_core::tmp::sweep_once(&["nabi-install-", "nabi-prebuild-"]);
+    nabic_core::tmp::sweep_once(&["nabi-install-", "nabi-prebuild-", "nabi-compat-"]);
     cli::set_flag_source(flags_of);
     let mut g = Global {
         argv: args.clone(),
@@ -470,6 +471,7 @@ fn run(g: &Global, cmd: &str, pre: &[String], post: &[String]) -> i32 {
         "debug" => debug::cmd_debug(g, post),
         "search" => cmd_search(g, post),
         "audit" => audit::cmd_audit(g, post),
+        "compat" => compat::cmd_compat(g, post),
         "publish" => cmd_publish(g, post),
         "yank" => cmd_yank(g, post),
         "login" => cmd_login(g, post),

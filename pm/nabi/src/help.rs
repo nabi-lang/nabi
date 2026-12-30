@@ -88,6 +88,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         &[
             "install",
             "uninstall",
+            "compat",
             "publish",
             "yank",
             "owner",
@@ -408,10 +409,40 @@ Remove each from the active environment, or else from $NABI_HOME/bin.",
         ..CmdHelp::EMPTY
     },
     CmdHelp {
+        name: "compat",
+        summary: "compare the public API with a published version",
+        usage: &[
+            "compat [--against <version>] [--registry <url> | --index-dir <dir>] [--format json]",
+        ],
+        about: "\
+List what this package's public API breaks for users of a published version:
+by default the one with the manifest's `version` if it is published, else
+the newest below it, yanked versions and pre-releases left out. A breaking
+change needs the next breaking version (0.3.0 after 0.2.x, 2.0.0 after
+1.x.y): the exit code is 1 when there is one and `version` is an update that
+users of the published version take, else 0. `nabi publish` runs this check.
+Both versions are compared as built for this machine with their default
+features. A changed signature that cannot be told to be safe counts as
+breaking. --format json prints one JSON object per line: a change record
+each, then a summary.",
+        examples: &[
+            ("nabi compat", "against the newest published version"),
+            ("nabi compat --against 0.2.0", "against that one"),
+            ("nabi compat --format json", "for tools"),
+        ],
+        flags: &[
+            ("--against <version>", "the published version to compare with"),
+            ("--registry <url>", "another index than the default"),
+            ("--index-dir <dir>", "a checkout of the index"),
+            ("--format <human|json>", "the output form (default human)"),
+        ],
+        ..CmdHelp::EMPTY
+    },
+    CmdHelp {
         name: "publish",
         summary: "publish this package to the index",
         usage: &[
-            "publish [--dry-run] [--registry <url> | --index-dir <dir>]",
+            "publish [--dry-run] [--allow-breaking] [--registry <url> | --index-dir <dir>]",
             "publish --native <file> [--dry-run] [--registry <url> | --index-dir <dir>]",
         ],
         about: "\
@@ -424,13 +455,19 @@ It is committed to the index checkout <dir>, or without --index-dir sent
 to the registry API of packages.nabi-lang.org or of --registry <url>,
 with the manifest's descriptive fields, the README and the packed size (log
 in first with `nabi login`, or set $NABI_REGISTRY_TOKEN for packages.nabi-lang.org).
---dry-run only checks it, against <dir> if given.",
+A version that users of an earlier one take as an update may not break
+its public API (see `nabi help compat`): raise `version` as the error says,
+or pass --allow-breaking. --dry-run only checks, against <dir> if given.",
         examples: &[
             ("nabi publish --dry-run", "check what would be published"),
             ("nabi publish", "publish it"),
         ],
         flags: &[
             ("--dry-run", "only check"),
+            (
+                "--allow-breaking",
+                "publish breaking changes in a compatible version",
+            ),
             ("--registry <url>", "another index than the default"),
             ("--index-dir <dir>", "a checkout of the index"),
             (

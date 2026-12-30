@@ -1459,6 +1459,8 @@ fn registry_archives() {
     // The repository is gone: 1.0.0 still comes, from its archive.
     let away = root.join("num-away");
     fs::rename(&num, &away).unwrap();
+    // What `publish` compared with is cached; users have none of it.
+    fs::remove_dir_all(home.join("cache")).unwrap();
     let app = root.join("app");
     write(&app.join("src/main.nabi"), "println(f\"{num::one()}\");\n");
     write(

@@ -63,7 +63,9 @@ pub(crate) fn cmd_doc(mut a: Args) {
     };
     // The package's root page: `target/doc/<pkg>/index.html`; its API
     // file `target/doc/<pkg>.api.<ext>`.
-    let page = if data {
+    let page = if format == Format::Compat {
+        nabic_tools::compat::write(&result, &pkg.name, &out)
+    } else if data {
         nabic_tools::doc::api(&result, &pkg.name, &out, &docs, format)
     } else {
         nabic_tools::doc::generate(&result, &pkg.name, &out, &docs)

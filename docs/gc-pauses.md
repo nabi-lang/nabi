@@ -25,11 +25,11 @@ nearly all of it survives, held by an array that is all dirty cards. Beside
 A marker that meets one of these queues it as an item (`parallel::Item`)
 instead of reading it:
 
-| item | from | a piece |
-|---|---|---|
-| the words of an array | 128 KiB | 32 KiB |
-| the dirty cards of a LOS object | 16384 objects queued from it | 64 cards |
-| the remembered set | 4096 logged objects | one log chunk |
+| item                            | from                         | a piece       |
+| ------------------------------- | ---------------------------- | ------------- |
+| the words of an array           | 128 KiB                      | 32 KiB        |
+| the dirty cards of a LOS object | 16384 objects queued from it | 64 cards      |
+| the remembered set              | 4096 logged objects          | one log chunk |
 
 Items stay in the markers' pool, and every marker without objects takes the
 next piece of one. Under `NABIR_GC_STRESS` the thresholds are a few
@@ -110,16 +110,16 @@ Pauses in ms, wall time in s, peak memory in MB. Base is 0.2.16 with the
 probes repaired (escape analysis had removed most of their churn) and the
 rebuild of the claim lists counted in the pause.
 
-| probe | longest | minor p50 | minor p99 | wall | instructions | peak memory |
-|---|---|---|---|---|---|---|
-| `live-100` | 7.2 / 2.0 | 0.38 / 0.38 | 0.58 / 0.42 | 0.27 / 0.26 | +0.4% | 315 / 266 |
-| `live-1000` | 75.0 / 11.7 | 2.3 / 1.0 | 47.0 / 5.1 | 0.62 / 0.42 | -16% | 1720 / 1780 |
-| `live-1000`, 32 GB of churn | 74.2 / 10.4 | 2.4 / 1.1 | 45.5 / 1.2 | 2.43 / 2.21 | +2% | 1820 / 1780 |
-| `live-1000`, 16 GB of churn, 4 threads | 89.9 / 17.0 | 2.3 / 1.0 | 6.5 / 13.7 | 0.70 / 0.59 | -6% | 2710 / 1720 |
-| `cache-64` | 8.2 / 2.8 | 7.1 / 2.3 | 7.8 / 2.7 | 1.03 / 0.70 | -4% | 360 / 354 |
-| `frame` | 8.0 / 4.6 | 1.7 / 0.8 | 2.0 / 0.9 | 0.93 / 0.90 | 0% | 1000 / 1000 |
-| `satb` | 36.1 / 13.9 | 35.2 / 13.8 | 35.2 / 13.8 | 0.92 / 0.81 | -5% | 1320 / 1240 |
-| `live tree 1000 1000 1` | 150 / 90 | - / 17 | - / 17 | 0.66 / 0.67 | +8% | 2840 / 2930 |
+| probe                                  | longest     | minor p50   | minor p99   | wall        | instructions | peak memory |
+| -------------------------------------- | ----------- | ----------- | ----------- | ----------- | ------------ | ----------- |
+| `live-100`                             | 7.2 / 2.0   | 0.38 / 0.38 | 0.58 / 0.42 | 0.27 / 0.26 | +0.4%        | 315 / 266   |
+| `live-1000`                            | 75.0 / 11.7 | 2.3 / 1.0   | 47.0 / 5.1  | 0.62 / 0.42 | -16%         | 1720 / 1780 |
+| `live-1000`, 32 GB of churn            | 74.2 / 10.4 | 2.4 / 1.1   | 45.5 / 1.2  | 2.43 / 2.21 | +2%          | 1820 / 1780 |
+| `live-1000`, 16 GB of churn, 4 threads | 89.9 / 17.0 | 2.3 / 1.0   | 6.5 / 13.7  | 0.70 / 0.59 | -6%          | 2710 / 1720 |
+| `cache-64`                             | 8.2 / 2.8   | 7.1 / 2.3   | 7.8 / 2.7   | 1.03 / 0.70 | -4%          | 360 / 354   |
+| `frame`                                | 8.0 / 4.6   | 1.7 / 0.8   | 2.0 / 0.9   | 0.93 / 0.90 | 0%           | 1000 / 1000 |
+| `satb`                                 | 36.1 / 13.9 | 35.2 / 13.8 | 35.2 / 13.8 | 0.92 / 0.81 | -5%          | 1320 / 1240 |
+| `live tree 1000 1000 1`                | 150 / 90    | - / 17      | - / 17      | 0.66 / 0.67 | +8%          | 2840 / 2930 |
 
 A run has 7 to 60 steady minor collections, so its p99 is about the longest
 of them: often one that belongs to the build-up, but falls after the heap
@@ -133,20 +133,20 @@ are the extra instructions.
 By helper threads (`NABIR_GC_WORKERS`; one less than the CPUs, at most 7),
 base / new:
 
-| probe | helpers | longest | minor p99 | wall | peak memory |
-|---|---|---|---|---|---|
-| `live-1000` | 0 | 75.5 / 67.1 | 44.5 / 67.1 | 0.61 / 0.56 | 1980 / 1780 |
-| | 1 | 66.5 / 31.0 | 42.9 / 12.6 | 0.58 / 0.48 | 1720 / 1780 |
-| | 3 | 68.3 / 14.1 | 49.3 / 6.3 | 0.60 / 0.43 | 1720 / 1770 |
-| `live-100` | 0 | 7.9 / 7.2 | 0.63 / 0.55 | 0.27 / 0.27 | 354 / 322 |
-| | 1 | 7.0 / 4.0 | 0.54 / 0.42 | 0.27 / 0.26 | 332 / 270 |
-| | 3 | 6.7 / 2.3 | 0.54 / 0.40 | 0.27 / 0.26 | 310 / 266 |
-| `live tree 1000 1000 1` | 0 | 153 / 112 | - / 21 | 0.67 / 0.74 | 2830 / 2930 |
-| | 1 | 151 / 97 | - / 18 | 0.67 / 0.70 | 2830 / 2930 |
-| | 3 | 156 / 93 | - / 18 | 0.69 / 0.70 | 2850 / 2930 |
-| `live-1000`, 4 threads | 0 | 115 / 121 | 14.9 / 11.1 | 0.83 / 0.80 | 3740 / 3130 |
-| | 1 | 103 / 64 | 9.7 / 6.0 | 0.77 / 0.69 | 3270 / 2440 |
-| | 3 | 110 / 34 | 7.4 / 10.9 | 0.75 / 0.67 | 2800 / 1850 |
+| probe                   | helpers | longest     | minor p99   | wall        | peak memory |
+| ----------------------- | ------- | ----------- | ----------- | ----------- | ----------- |
+| `live-1000`             | 0       | 75.5 / 67.1 | 44.5 / 67.1 | 0.61 / 0.56 | 1980 / 1780 |
+|                         | 1       | 66.5 / 31.0 | 42.9 / 12.6 | 0.58 / 0.48 | 1720 / 1780 |
+|                         | 3       | 68.3 / 14.1 | 49.3 / 6.3  | 0.60 / 0.43 | 1720 / 1770 |
+| `live-100`              | 0       | 7.9 / 7.2   | 0.63 / 0.55 | 0.27 / 0.27 | 354 / 322   |
+|                         | 1       | 7.0 / 4.0   | 0.54 / 0.42 | 0.27 / 0.26 | 332 / 270   |
+|                         | 3       | 6.7 / 2.3   | 0.54 / 0.40 | 0.27 / 0.26 | 310 / 266   |
+| `live tree 1000 1000 1` | 0       | 153 / 112   | - / 21      | 0.67 / 0.74 | 2830 / 2930 |
+|                         | 1       | 151 / 97    | - / 18      | 0.67 / 0.70 | 2830 / 2930 |
+|                         | 3       | 156 / 93    | - / 18      | 0.69 / 0.70 | 2850 / 2930 |
+| `live-1000`, 4 threads  | 0       | 115 / 121   | 14.9 / 11.1 | 0.83 / 0.80 | 3740 / 3130 |
+|                         | 1       | 103 / 64    | 9.7 / 6.0   | 0.77 / 0.69 | 3270 / 2440 |
+|                         | 3       | 110 / 34    | 7.4 / 10.9  | 0.75 / 0.67 | 2800 / 1850 |
 
 The programs of `bench/*.nabi` retire at most 1.8% more instructions than
 the base (`wbthreads`; `gcretainsmall` 1.0%), with 0, 1 and 7 helpers, and

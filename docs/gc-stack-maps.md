@@ -10,11 +10,11 @@ cached roots). Runtime side: `runtime/nabir_gc/src/world.rs`
 
 ## Targets
 
-| target | roots |
-|---|---|
-| x86_64, i686, aarch64, armv7, riscv64 (and riscv32), ppc64le, s390x; Linux, macOS, iOS, Android, FreeBSD, Windows x64 and arm64 | stack maps |
-| wasm32 | the root list (below) |
-| any target, `--hot` builds | the root list |
+| target                                                                                                                          | roots                 |
+| ------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| x86_64, i686, aarch64, armv7, riscv64 (and riscv32), ppc64le, s390x; Linux, macOS, iOS, Android, FreeBSD, Windows x64 and arm64 | stack maps            |
+| wasm32                                                                                                                          | the root list (below) |
+| any target, `--hot` builds                                                                                                      | the root list         |
 
 The switch is `maps::on` (by target) and lowering's `FnLower::maps`
 (off for hot builds and for a frame whose roots are not all in its own

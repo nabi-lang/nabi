@@ -10,6 +10,11 @@ use core::task::TaskRef;
 /// `select` proxy) is marked `unwinding`. False while the task runs the
 /// cleanups of its cancel: an `await` there completes.
 pub(pkg) fn cancel_requested(ctx: Context) -> bool {
+    // Every `await` asks: almost always of a task that is not cancelled.
+    let s = ctx.waker.task.state;
+    if unsafe { atomic_load(s, 1, SeqCst) == 0 && s[3] == 0 } {
+        return false;
+    }
     match cancel_source(ctx.waker.task) {
         t: TaskRef => unsafe {
             if t.state[7] != 0 {

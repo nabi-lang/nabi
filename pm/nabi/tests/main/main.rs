@@ -6,6 +6,7 @@
 
 mod audit;
 mod commands;
+mod compat;
 mod deps;
 mod envs;
 mod features;
