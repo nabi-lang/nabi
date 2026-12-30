@@ -45,17 +45,7 @@
 //   shown 10
 //   drop 10
 // join
-//   make 11
-//   make 12
-//   make 13
-//   make 14
-//   two 11 j 12
-//   drop 11
-//   drop 12
-//   two 13 k 14
-//   drop 13
-//   drop 14
-//   [23, 27]
+//   [23, 27] dropped 50
 // direct
 //   make 15
 //   show 15
@@ -103,10 +93,18 @@ async fn main() {
     println("method"); println(f"  = {await task::spawn(make(7).run(1))}");
     println("named"); { let n = P { n: 8 }; println(f"  = {await task::spawn(two(make(9), "y", n))}"); }
     println("literal"); await task::spawn(show(P { n: 10 }));
-    println("join"); let r = await task::join([two(make(11), "j", make(12)), two(make(13), "k", make(14))]); println(f"  {r:?}");
+    println("join"); let r = await task::join([task::spawn(quiet(Q { n: 11 }, Q { n: 12 })), task::spawn(quiet(Q { n: 13 }, Q { n: 14 }))]); println(f"  {r:?} dropped {DROPPED.load()}");
     println("direct"); await show(make(15));
     println("named args"); println(f"  = {await task::spawn(two(q: make(19), s: "z", p: make(20)))}");
     println("kept"); let l: List<P> = []; println(f"  = {await task::spawn(keep(make(21), l))}");
     println("not awaited at once"); { let fs = [show(make(22)), show(make(23))]; for f in fs { await f; } }
     println("end");
 }
+
+/// Tasks joined run in any order, so these only count.
+static DROPPED: Atomic<i32> = Atomic::new(0);
+struct Q { n: i32; }
+impl Drop for Q {
+    fn drop(ref self) { DROPPED.fetch_add(self.n); }
+}
+async fn quiet(a: Q, b: Q) -> i32 { a.n + b.n }

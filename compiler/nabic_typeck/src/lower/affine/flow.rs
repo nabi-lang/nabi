@@ -714,11 +714,9 @@ impl<'a> Walk<'_, 'a, '_> {
                 if let HirExprKind::Local(l) = e.kind
                     && !hidden.contains(&addr(e))
                 {
-                    let at = at.unwrap_or(if e.span.is_dummy() || Some(e.span.file) != file {
-                        u32::MAX
-                    } else {
-                        e.span.start
-                    });
+                    let known = !e.span.is_dummy() && Some(e.span.file) == file;
+                    let here = if known { e.span.start } else { u32::MAX };
+                    let at = at.unwrap_or(here);
                     let last = out.entry(l).or_insert(0);
                     *last = (*last).max(at);
                 }
