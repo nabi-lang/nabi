@@ -29,12 +29,12 @@
 //! one file instead, `<pkg>.api.nabion` / `<pkg>.api.json`: the same
 //! modules and items, as data (api.rs has the layout).
 
+pub(crate) mod model;
 pub(crate) mod sig;
 
 mod api;
 mod highlight;
 mod kit;
-pub(crate) mod model;
 mod nav;
 mod page;
 

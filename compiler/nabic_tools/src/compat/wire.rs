@@ -13,25 +13,25 @@ use nabic_diagnostic::Json;
 /// sum tuple fn ..   a type form and its parts
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Ty {
-    pub(super) tag: String,
-    pub(super) kids: Vec<Self>,
+pub(crate) struct Ty {
+    pub(crate) tag: String,
+    pub(crate) kids: Vec<Self>,
 }
 
 impl Ty {
-    pub(super) fn new(tag: impl Into<String>, kids: Vec<Self>) -> Self {
+    pub(crate) fn new(tag: impl Into<String>, kids: Vec<Self>) -> Self {
         Self {
             tag: tag.into(),
             kids,
         }
     }
 
-    pub(super) fn leaf(tag: impl Into<String>) -> Self {
+    pub(crate) fn leaf(tag: impl Into<String>) -> Self {
         Self::new(tag, Vec::new())
     }
 }
 
-pub(super) trait Wire: Sized {
+pub(crate) trait Wire: Sized {
     fn put(&self) -> Json;
     fn get(j: &Json) -> Option<Self>;
 }
@@ -108,7 +108,7 @@ macro_rules! records {
     ($($(#[$doc:meta])* struct $t:ident { $($(#[$fdoc:meta])* $f:ident: $ty:ty,)* })*) => { $(
         $(#[$doc])*
         #[derive(Clone, Debug, Default)]
-        pub(super) struct $t { $($(#[$fdoc])* pub(super) $f: $ty,)* }
+        pub(crate) struct $t { $($(#[$fdoc])* pub(crate) $f: $ty,)* }
 
         impl Wire for $t {
             fn put(&self) -> Json {

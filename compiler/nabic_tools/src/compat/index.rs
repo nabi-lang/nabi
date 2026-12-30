@@ -16,18 +16,18 @@ const PRELUDE: &str = "core::prelude";
 
 /// A declaration.
 #[derive(Clone, Copy)]
-pub(super) enum Node<'a> {
+pub(crate) enum Node<'a> {
     Item(&'a Item),
     /// In an `extern` block.
     Fn(&'a FnDef),
     Static(&'a StaticDef),
 }
 
-pub(super) struct Decl<'a> {
-    pub(super) name: &'a str,
-    pub(super) public: bool,
-    pub(super) hidden: bool,
-    pub(super) node: Node<'a>,
+pub(crate) struct Decl<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) public: bool,
+    pub(crate) hidden: bool,
+    pub(crate) node: Node<'a>,
 }
 
 impl Decl<'_> {
@@ -46,35 +46,35 @@ impl Decl<'_> {
     }
 }
 
-pub(super) struct Use {
-    pub(super) path: Vec<String>,
+pub(crate) struct Use {
+    pub(crate) path: Vec<String>,
     /// The name it binds; `*` for a glob, whose `path` is its base.
-    pub(super) name: String,
-    pub(super) public: bool,
-    pub(super) hidden: bool,
+    pub(crate) name: String,
+    pub(crate) public: bool,
+    pub(crate) hidden: bool,
 }
 
 #[derive(Default)]
-pub(super) struct Mod<'a> {
-    pub(super) path: String,
-    pub(super) root: String,
-    pub(super) decls: Vec<Decl<'a>>,
-    pub(super) uses: Vec<Use>,
+pub(crate) struct Mod<'a> {
+    pub(crate) path: String,
+    pub(crate) root: String,
+    pub(crate) decls: Vec<Decl<'a>>,
+    pub(crate) uses: Vec<Use>,
     /// Name, `pub`, hidden.
-    pub(super) children: Vec<(String, bool, bool)>,
-    pub(super) impls: Vec<&'a ImplDef>,
+    pub(crate) children: Vec<(String, bool, bool)>,
+    pub(crate) impls: Vec<&'a ImplDef>,
 }
 
 /// What a path names.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Found {
+pub(crate) enum Found {
     Mod(String),
     /// A declaration: its name space, module and name.
     Decl(char, String, String),
 }
 
 impl Found {
-    pub(super) fn id(&self) -> String {
+    pub(crate) fn id(&self) -> String {
         match self {
             Self::Mod(p) => format!("m {p}"),
             Self::Decl(ns, m, n) => format!("{ns} {m}::{n}"),
@@ -82,16 +82,16 @@ impl Found {
     }
 }
 
-pub(super) struct Index<'a> {
-    pub(super) mods: HashMap<String, Mod<'a>>,
+pub(crate) struct Index<'a> {
+    pub(crate) mods: HashMap<String, Mod<'a>>,
 }
 
-pub(super) fn up(p: &str) -> &str {
+pub(crate) fn up(p: &str) -> &str {
     p.rfind("::").map_or("", |k| &p[..k])
 }
 
 impl<'a> Index<'a> {
-    pub(super) fn new(files: &'a [File<'_>]) -> Self {
+    pub(crate) fn new(files: &'a [File<'_>]) -> Self {
         let mut ix = Self {
             mods: HashMap::default(),
         };
@@ -164,13 +164,13 @@ impl<'a> Index<'a> {
         }
     }
 
-    pub(super) fn decl(&self, module: &str, name: &str, ns: char) -> Option<&Decl<'a>> {
+    pub(crate) fn decl(&self, module: &str, name: &str, ns: char) -> Option<&Decl<'a>> {
         (self.mods.get(module)?.decls.iter()).find(|d| d.name == name && d.ns() == ns)
     }
 
     /// What the path `segs`, written in `m`, names among types (`ns`
     /// `t`), values (`v`) or modules (`m`).
-    pub(super) fn find(&self, m: &Mod<'a>, segs: &[String], ns: char) -> Option<Found> {
+    pub(crate) fn find(&self, m: &Mod<'a>, segs: &[String], ns: char) -> Option<Found> {
         self.find_at(m, segs, ns, DEPTH)
     }
 
@@ -258,16 +258,16 @@ impl<'a> Index<'a> {
 }
 
 /// A path that leads to a declaration.
-pub(super) struct Public {
-    pub(super) ns: char,
-    pub(super) path: String,
-    pub(super) id: String,
-    pub(super) hidden: bool,
+pub(crate) struct Public {
+    pub(crate) ns: char,
+    pub(crate) path: String,
+    pub(crate) id: String,
+    pub(crate) hidden: bool,
 }
 
 impl Index<'_> {
     /// Every path users of the package `root` can write.
-    pub(super) fn exports(&self, root: &str) -> Vec<Public> {
+    pub(crate) fn exports(&self, root: &str) -> Vec<Public> {
         let mut out = Vec::new();
         let mut seen = HashMap::default();
         self.export(root, root, false, &mut Vec::new(), &mut out, &mut seen);
@@ -375,7 +375,7 @@ impl Index<'_> {
 
     /// `segs` as an absolute path as far as it resolves: `Shape::Circle`
     /// of `use Shape::Circle` is `k::Shape::Circle`.
-    pub(super) fn written(&self, m: &Mod<'_>, segs: &[String]) -> String {
+    pub(crate) fn written(&self, m: &Mod<'_>, segs: &[String]) -> String {
         for k in (1..segs.len()).rev() {
             let head = (self.find(m, &segs[..k], 't')).or_else(|| self.find(m, &segs[..k], 'm'));
             if let Some(f) = head {
@@ -388,7 +388,7 @@ impl Index<'_> {
 }
 
 /// The span of a declaration.
-pub(super) const fn span_of(n: Node<'_>) -> Span {
+pub(crate) const fn span_of(n: Node<'_>) -> Span {
     match n {
         Node::Item(i) => i.span(),
         Node::Fn(f) => f.span,

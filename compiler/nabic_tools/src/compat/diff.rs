@@ -17,7 +17,7 @@ struct Diff<'a> {
     out: Report,
 }
 
-pub(super) fn compare(old: &Api, new: &Api) -> Report {
+pub(crate) fn compare(old: &Api, new: &Api) -> Report {
     let mut d = Diff {
         old: names(old),
         new: names(new),

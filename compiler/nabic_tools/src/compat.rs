@@ -12,6 +12,8 @@
 mod diff;
 mod index;
 mod shape;
+#[cfg(test)]
+mod tests;
 mod wire;
 
 use crate::doc::files_of;
@@ -70,6 +72,3 @@ fn read(text: &str) -> Result<wire::Api, String> {
     let bad = || "not an API file of this toolchain".to_owned();
     wire::Api::get(&Json::parse(text)?).ok_or_else(bad)
 }
-
-#[cfg(test)]
-mod tests;

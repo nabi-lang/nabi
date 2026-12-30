@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const ALIASES: usize = 8;
 
 /// The API of the package `root` among `files`.
-pub(super) fn api(root: &str, files: &[File<'_>], texts: &Texts<'_>) -> Api {
+pub(crate) fn api(root: &str, files: &[File<'_>], texts: &Texts<'_>) -> Api {
     let ix = Index::new(files);
     let exports = ix.exports(root);
     let mut public: BTreeMap<&str, Vec<&Public>> = BTreeMap::new();
