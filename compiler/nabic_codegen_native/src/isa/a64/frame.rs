@@ -232,23 +232,33 @@ impl Em<'_> {
         }
         self.addr(X15, dst);
         let mut off = 0i64;
-        // Above `-O0`: a pair of words a turn, then the odd one.
-        let (step, turns) = if self.opt {
-            (16, words / 2)
-        } else {
-            (8, words)
-        };
+        // Above `-O0`: 64 bytes a turn (a coroutine clears its roots here
+        // at every resume), then the pairs left and the odd word.
+        let turns = if self.opt { words / 8 } else { words };
         {
             self.mov_imm(X13, u64::from(turns));
             let top = self.pos();
-            match (zero, step) {
-                (true, 16) => self.ins(enc::pair(Pair::StpX, Index::Post, ZR, ZR, R(X15), 2)),
-                (false, 16) => {
-                    self.ins(enc::pair(Pair::LdpX, Index::Post, X9, X10, R(X14), 2));
-                    self.ins(enc::pair(Pair::StpX, Index::Post, X9, X10, R(X15), 2));
+            // The first pair moves the bases; the others lie behind them.
+            let four = [
+                (Index::Post, 8),
+                (Index::Offset, -6),
+                (Index::Offset, -4),
+                (Index::Offset, -2),
+            ];
+            match (zero, self.opt) {
+                (true, true) => {
+                    for (index, at) in four {
+                        self.ins(enc::pair(Pair::StpX, index, ZR, ZR, R(X15), at));
+                    }
                 }
-                (true, _) => self.ins(enc::ldst_post(STRX, ZR, R(X15), 8)),
-                (false, _) => {
+                (false, true) => {
+                    for (index, at) in four {
+                        self.ins(enc::pair(Pair::LdpX, index, X9, X10, R(X14), at));
+                        self.ins(enc::pair(Pair::StpX, index, X9, X10, R(X15), at));
+                    }
+                }
+                (true, false) => self.ins(enc::ldst_post(STRX, ZR, R(X15), 8)),
+                (false, false) => {
                     self.ins(enc::ldst_post(LDRX, X9, R(X14), 8));
                     self.ins(enc::ldst_post(STRX, X9, R(X15), 8));
                 }
@@ -258,12 +268,23 @@ impl Em<'_> {
             self.ins(enc::b_cond(Cond::NE, d));
         }
         self.clobber(X10);
-        if step == 16 && words % 2 == 1 {
+        let left = if self.opt { words % 8 } else { 0 };
+        for _ in 0..left / 2 {
+            let at = (off / 8) as i32;
             if zero {
-                self.ldst(STRX, ZR, X15, 0);
+                self.ins(enc::pair(Pair::StpX, Index::Offset, ZR, ZR, R(X15), at));
             } else {
-                self.ldst(LDRX, X9, X14, 0);
-                self.ldst(STRX, X9, X15, 0);
+                self.ins(enc::pair(Pair::LdpX, Index::Offset, X9, X10, R(X14), at));
+                self.ins(enc::pair(Pair::StpX, Index::Offset, X9, X10, R(X15), at));
+            }
+            off += 16;
+        }
+        if left % 2 == 1 {
+            if zero {
+                self.ldst(STRX, ZR, X15, off);
+            } else {
+                self.ldst(LDRX, X9, X14, off);
+                self.ldst(STRX, X9, X15, off);
             }
             off += 8;
         }
