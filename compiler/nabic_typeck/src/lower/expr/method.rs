@@ -1494,7 +1494,7 @@ pub(crate) fn check_method_info_visible(ctx: &LowerCtx<'_>, info: &MethodInfo, m
     if ctx.harness_main {
         return;
     }
-    if !ctx.is_visible(&info.module, info.vis) {
+    if !ctx.reaches(&info.module, &info.vis) {
         ctx.emit_error(
             Code::PRIVATE_ITEM,
             format!(

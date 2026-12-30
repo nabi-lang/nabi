@@ -743,7 +743,9 @@ fn field_table(ctx: &LowerCtx<'_>, ty: &HirTy) -> String {
     let vis = ctx.env.fields_vis(base);
     let mut out = String::new();
     for f in &def.fields {
-        let is_pub = vis.and_then(|v| v.get(&f.name)) == Some(&Visibility::Pub);
+        let is_pub = vis
+            .and_then(|v| v.get(&f.name))
+            .is_some_and(|r| r.vis == Visibility::Pub);
         let _ = writeln!(
             out,
             "{}\t{}\t{}",

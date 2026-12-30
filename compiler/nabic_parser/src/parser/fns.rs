@@ -140,6 +140,7 @@ impl Parser<'_> {
         let is_async = seen.iter().any(|m| m.0 == 1);
         let is_generator = seen.iter().any(|m| m.0 == 2);
         self.expect(&TokenKind::Fn, "`fn`")?;
+        let at = self.pos;
         let name = self.fn_name()?;
         // Optional generic parameters.
         let generics = if matches!(self.peek(), TokenKind::Lt) {
@@ -152,6 +153,9 @@ impl Parser<'_> {
         let pats_mark = self.param_pats.len();
         let mut params = Vec::new();
         let mut attrs = attrs;
+        if self.fn_owner.is_some() {
+            self.declared_by(at, vis, &mut attrs);
+        }
         while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
             if self.eat_c_variadic(&mut attrs) {
                 break;

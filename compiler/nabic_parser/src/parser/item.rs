@@ -309,10 +309,13 @@ impl Parser<'_> {
     pub(crate) fn parse_const(
         &mut self,
         vis: Visibility,
-        attrs: Vec<Attribute>,
+        mut attrs: Vec<Attribute>,
     ) -> Option<nabic_ast::ConstDef> {
         let start = self.peek_span();
         self.bump(); // contextual `const`
+        if self.fn_owner.is_some() {
+            self.declared_by(self.pos, vis, &mut attrs);
+        }
         let name = if let TokenKind::Ident(n) = self.peek().clone() {
             self.bump();
             n
@@ -428,11 +431,13 @@ impl Parser<'_> {
                 StructKind::Unit
             }
             TokenKind::LParen => {
+                let open = self.pos;
                 self.bump();
                 let mut fields = Vec::new();
                 while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
-                    let (f_attrs, f_vis) = self.parse_attrs_vis();
+                    let (mut f_attrs, f_vis) = self.parse_attrs_vis();
                     let span = self.peek_span();
+                    self.declared_by(open, f_vis, &mut f_attrs);
                     let ty = self.parse_type()?;
                     if self.cfg_keeps(&f_attrs) {
                         fields.push(nabic_ast::TupleField {
@@ -510,8 +515,9 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         let mut comma_reported = false;
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
-            let (attrs, vis) = self.parse_attrs_vis();
+            let (mut attrs, vis) = self.parse_attrs_vis();
             let span = self.peek_span();
+            self.declared_by(self.pos, vis, &mut attrs);
             let Some(name) = self.peek_name() else {
                 self.expected_name(span, "field name");
                 return None;

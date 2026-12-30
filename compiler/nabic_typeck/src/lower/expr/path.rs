@@ -228,7 +228,7 @@ pub(crate) fn lower_assoc_const(
     let (_, cty, value, vis) = imp.consts.iter().find(|(n, ..)| n == name)?;
     if imp.trait_key.is_empty() {
         let shown = format!("{}::{name}", ctx.ty_name(ty));
-        ctx.check_assoc_visible(&shown, &imp.module, *vis);
+        ctx.check_assoc_visible(&shown, &imp.module, vis);
     }
     let sc = Scope {
         names: &env.names,
@@ -557,7 +557,9 @@ pub(crate) fn lower_path(
         return v;
     }
     let assoc = match path.segments.as_slice() {
-        [owner, name] if owner.generics.is_empty() && !path.from_template() => {
+        [owner, name]
+            if owner.generics.is_empty() && (owner.name == "Self" || !path.from_template()) =>
+        {
             let ty = if owner.name == "Self" {
                 ctx.self_ty.clone()
             } else {
@@ -576,7 +578,7 @@ pub(crate) fn lower_path(
         let written = full.clone();
         let full = ctx.env.names.value_reexport(&full).cloned().unwrap_or(full);
         if let Some((module, vis)) = ctx.env.assoc_home(&full) {
-            ctx.check_assoc_visible(ctx.env.names.visible_path(&full), module, *vis);
+            ctx.check_assoc_visible(ctx.env.names.visible_path(&full), module, vis);
         } else {
             ctx.check_reached_visible(&written, &full, "const");
         }

@@ -343,6 +343,16 @@ impl LowerCtx<'_> {
         visible_from(&self.access_module(), def_module, vis)
     }
 
+    /// `is_visible` of a type's member: one a template declared is also
+    /// the templates' of that module.
+    pub(crate) fn reaches(&self, def_module: &str, to: &Reach) -> bool {
+        self.is_visible(def_module, to.vis)
+            || (to.by.as_ref()).is_some_and(|by| {
+                (self.access.borrow().as_ref())
+                    .is_some_and(|o| o.mark != 0 && visible_from(&o.module, by, to.vis))
+            })
+    }
+
     /// Report use of a private value item (fn / const / static).
     pub(crate) fn check_item_visible(&self, full: &str, what: &str) -> bool {
         self.check_reached_visible(full, full, what)
@@ -374,9 +384,11 @@ impl LowerCtx<'_> {
     }
 
     /// Report use of an inherent impl's const `shown` (`S::N`), written
-    /// in `module` with `vis`, where it cannot be seen.
-    pub(crate) fn check_assoc_visible(&self, shown: &str, module: &str, vis: Visibility) -> bool {
-        self.harness_main || self.check_visible_in(shown, "associated const", module, vis)
+    /// in `module`, where it cannot be seen.
+    pub(crate) fn check_assoc_visible(&self, shown: &str, module: &str, to: &Reach) -> bool {
+        self.harness_main
+            || self.reaches(module, to)
+            || self.check_visible_in(shown, "associated const", module, to.vis)
     }
 
     /// Whether `full` of module `def_module` is visible here; the error
@@ -450,9 +462,9 @@ impl LowerCtx<'_> {
         } else {
             def.name.split("__").next().unwrap_or(&def.name).to_owned()
         };
-        let vis = self.env.fields_vis(&base)?.get(field).copied()?;
+        let to = self.env.fields_vis(&base)?.get(field)?;
         let def_module = module_of(&base);
-        (!self.is_visible(&def_module, vis)).then_some(def_module)
+        (!self.reaches(&def_module, to)).then_some(def_module)
     }
 
     /// Report access to a private field from outside its struct's module,

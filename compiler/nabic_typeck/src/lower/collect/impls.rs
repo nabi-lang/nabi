@@ -299,7 +299,7 @@ pub(crate) fn generic_trait_impl(
             target: None,
             info: MethodInfo {
                 module: def_module.to_owned(),
-                vis: Visibility::Pub,
+                vis: Reach::PUB,
                 trait_name: (!trait_key.is_empty()).then(|| trait_key.clone()),
                 trait_args: Vec::new(),
             },
@@ -650,8 +650,8 @@ pub(crate) fn impl_consts(
     pre_diags: &mut Vec<nabic_diagnostic::NabiDiagnostic>,
 ) -> (Vec<AssocConst>, Vec<AssocConst>) {
     let own = |c: &nabic_ast::ConstDef| match i.trait_path {
-        Some(_) => Visibility::Pub,
-        None => c.vis,
+        Some(_) => Reach::PUB,
+        None => Reach::of(c.vis, &c.attrs),
     };
     let mut out: Vec<AssocConst> = i
         .items
@@ -732,7 +732,7 @@ pub(crate) fn impl_consts(
                 continue;
             }
             match default {
-                Some(v) => out.push((name.clone(), ty.clone(), v.clone(), Visibility::Pub)),
+                Some(v) => out.push((name.clone(), ty.clone(), v.clone(), Reach::PUB)),
                 None => pre_diags.push(nabic_diagnostic::NabiDiagnostic::error(
                     Code::MISSING_TRAIT_ITEM,
                     i.span,
@@ -783,7 +783,7 @@ pub(crate) fn impl_consts(
     };
     let keyed = keyed_target.map_or_else(Vec::new, |t| {
         out.iter()
-            .map(|(n, ty, v, vis)| (format!("{t}::{n}"), ty.clone(), v.clone(), *vis))
+            .map(|(n, ty, v, vis)| (format!("{t}::{n}"), ty.clone(), v.clone(), vis.clone()))
             .collect()
     });
     (keyed, out)

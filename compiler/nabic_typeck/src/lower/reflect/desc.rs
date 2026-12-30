@@ -406,7 +406,9 @@ fn struct_fields(
             }
             flags |= FIELD_SKIP;
         }
-        if vis.as_ref().and_then(|v| v.get(&f.name)) == Some(&nabic_core::Visibility::Pub) {
+        if (vis.as_ref().and_then(|v| v.get(&f.name)))
+            .is_some_and(|r| r.vis == nabic_core::Visibility::Pub)
+        {
             flags |= FIELD_PUB;
         }
         if f.default.is_some() {

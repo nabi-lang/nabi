@@ -597,7 +597,12 @@ pub(crate) fn collect<'a>(
         // An impl's `const` is `Type::NAME`; a trait impl also gets
         // the trait's defaults.
         let item_consts: Vec<AssocConst> = match item {
-            Item::Const(c) => vec![(c.name.clone(), c.ty.clone(), c.value.clone(), c.vis)],
+            Item::Const(c) => vec![(
+                c.name.clone(),
+                c.ty.clone(),
+                c.value.clone(),
+                Reach::of(c.vis, &[]),
+            )],
             Item::Impl(i) => {
                 let (keyed, all) =
                     impl_consts(i, program, &base_trait_defs, &names, &mut pre_diags);
@@ -1544,9 +1549,9 @@ pub(crate) fn collect<'a>(
                     info: MethodInfo {
                         module: module.clone(),
                         vis: if trait_name.is_some() {
-                            Visibility::Pub
+                            Reach::PUB
                         } else {
-                            m.vis
+                            Reach::of(m.vis, &m.attrs)
                         },
                         trait_name: trait_name.clone(),
                         trait_args: trait_args.clone(),
@@ -1619,9 +1624,9 @@ pub(crate) fn collect<'a>(
             // Trait-impl methods are as visible as the trait itself;
             // inherent methods carry their own visibility.
             let vis = if trait_name.is_some() {
-                Visibility::Pub
+                Reach::PUB
             } else {
-                m.vis
+                Reach::of(m.vis, &m.attrs)
             };
             method_info.insert(
                 id,
@@ -1744,7 +1749,7 @@ pub(crate) fn collect<'a>(
                             target: (!impl_generic).then(|| target_ty.clone()),
                             info: MethodInfo {
                                 module: trait_module.clone(),
-                                vis: Visibility::Pub,
+                                vis: Reach::PUB,
                                 trait_name: trait_name.clone(),
                                 trait_args: Vec::new(),
                             },
@@ -1814,7 +1819,7 @@ pub(crate) fn collect<'a>(
                     id,
                     MethodInfo {
                         module: trait_module.clone(),
-                        vis: Visibility::Pub,
+                        vis: Reach::PUB,
                         trait_name: trait_name.clone(),
                         trait_args: trait_args.clone(),
                     },

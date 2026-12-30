@@ -563,7 +563,7 @@ pub(crate) fn templates(
                     target: None,
                     info: MethodInfo {
                         module: module.clone(),
-                        vis: Visibility::Pub,
+                        vis: Reach::PUB,
                         trait_name: Some(key.clone()),
                         trait_args: Vec::new(),
                     },

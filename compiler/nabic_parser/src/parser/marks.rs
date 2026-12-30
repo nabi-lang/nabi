@@ -91,6 +91,21 @@ impl Parser<'_> {
         }
     }
 
+    /// Note in `attrs` that the member of visibility `vis` declared at token
+    /// `at` is a template's.
+    pub(crate) fn declared_by(&self, at: usize, vis: Visibility, attrs: &mut Vec<Attribute>) {
+        if vis != Visibility::Pub
+            && let Some(o) = self.origin_at(at).filter(|o| o.mark != 0)
+        {
+            attrs.push(Attribute {
+                path: vec![nabic_ast::TEMPLATE_ATTR.to_owned()],
+                body: AttrBody::Value(Literal::Str(o.module)),
+                inner: false,
+                span: self.tokens[at].span,
+            });
+        }
+    }
+
     /// Token `at` names a variable or an item; `short`: in `S { x }`.
     pub(crate) fn use_at(&mut self, at: usize, short: bool) {
         if self.tokens.get(at).is_some_and(|t| t.mark != 0) {

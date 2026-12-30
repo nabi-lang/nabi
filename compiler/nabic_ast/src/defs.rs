@@ -105,6 +105,22 @@ pub fn inline_wanted(attrs: &[crate::Attribute]) -> bool {
 /// visible from an enclosing block.
 pub const NESTED_FN_ATTR: &str = "#nested_fn";
 
+/// Marks a field, method or constant a template declares without `pub`;
+/// the string is the template's module, whose templates may use it.
+pub const TEMPLATE_ATTR: &str = "#template";
+
+/// The module of the template that declares the member with attributes
+/// `attrs`.
+#[must_use]
+pub fn template_of(attrs: &[crate::Attribute]) -> Option<&str> {
+    attrs.iter().find_map(|a| match &a.body {
+        crate::AttrBody::Value(crate::Literal::Str(m)) if a.path == [TEMPLATE_ATTR] => {
+            Some(m.as_str())
+        }
+        _ => None,
+    })
+}
+
 /// Marks an item lifted from a block; the string is the
 /// enclosing fn's lifted path. Uses in scope are renamed to
 /// `outer/name` (`rename`); a copy stays in the block.
