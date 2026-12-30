@@ -400,6 +400,14 @@ mod tests {
         assert_eq!(line_diff("a\nb\n", "a\nc\n"), "-    2 b\n+    2 c\n");
     }
 
+    /// Found by the fuzzer: the two rewrites overlap.
+    #[test]
+    fn a_header_inside_an_item() {
+        let src = "use a{mod b {\nuse z;\n\nuse y;\n\nuse x;\n}};\n";
+        let once = format_source(src).unwrap();
+        assert_eq!(format_source(&once).unwrap(), once);
+    }
+
     #[test]
     fn regroups_headers() {
         let src = "// file\n\nuse b;\nmod z;\n\n/// the a\npub mod a;\nuse a::x;\n\
