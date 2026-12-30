@@ -45,7 +45,7 @@ use nabic_core::{HashMap, HashSet};
 use nabic_diagnostic::{Code, NabiDiagnostic, Span, article};
 use nabic_hir_check::{Keeps, STREAM_VIEWS};
 use nabic_ir_common::{ConstVal, FunctionId, LocalId, PrimTy};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 
 /// How a value of an affine type is released.
@@ -259,7 +259,8 @@ const OWNS: &str = "core::marker::own";
 
 /// Calls that put argument `.1` where another value was and give that one
 /// back. A new value made here is another one, so nobody has the old one
-/// now; a parameter, or one read out of a container, may be the same.
+/// now; a parameter, or one read out of a container, may be the same. Nor
+/// is the old one released while a value read out before may be it.
 const PUTS: &[(&str, usize)] = &[
     ("core::collections::dict::Dict__insert", 2),
     ("core::collections::dict::Dict__index_put", 2),
@@ -386,6 +387,37 @@ impl Checker<'_, '_> {
         s
     }
 
+    /// The types with a `drop` of their own in a value of `ty`.
+    fn drops_in(&self, ty: &HirTy) -> HashSet<HirTy> {
+        let mut out = HashSet::default();
+        let mut todo = vec![(ty.clone(), 0u32)];
+        while let Some((t, depth)) = todo.pop() {
+            if affine(self.ctx, &t).is_none() || depth > 16 {
+                continue;
+            }
+            if self.ctx.has_trait(&t, self.ctx.lang("drop_method")) && !out.insert(t.clone()) {
+                continue;
+            }
+            let parts: Vec<HirTy> = match &t {
+                HirTy::Struct(id) => {
+                    let d = self.ctx.struct_def(*id);
+                    d.fields.iter().map(|f| f.ty.clone()).collect()
+                }
+                HirTy::Enum(id) => {
+                    let d = self.ctx.enum_def(*id);
+                    d.variants
+                        .iter()
+                        .flat_map(crate::lower::expr::variant_arg_tys)
+                        .collect()
+                }
+                HirTy::Tuple(ts) | HirTy::Sum(ts) => ts.clone(),
+                _ => Vec::new(),
+            };
+            todo.extend(parts.into_iter().map(|p| (p, depth + 1)));
+        }
+        out
+    }
+
     /// The affine parts of `ty` below `path`: a struct without its own
     /// `Drop` and a tuple are split into their fields, a sum into its
     /// members (the index of the member is a path step).
@@ -462,6 +494,15 @@ struct Target {
     val: Option<Val>,
 }
 
+/// A value this body sees and does not own.
+struct Read {
+    /// The variable it is in; `None` once it went somewhere else.
+    local: Option<LocalId>,
+    ty: HirTy,
+    /// How many loops are around the variable.
+    loops: usize,
+}
+
 #[allow(clippy::struct_excessive_bools)] // independent walk modes
 struct Walk<'c, 'a, 'e> {
     c: &'c Checker<'a, 'e>,
@@ -513,6 +554,12 @@ struct Walk<'c, 'a, 'e> {
     unsure: bool,
     /// Roots bound to such a value.
     unsure_roots: HashSet<usize>,
+    /// Locals whose last value has nothing to release (`none`).
+    empty: HashSet<LocalId>,
+    /// Values read out of a container (or lent by the caller) so far.
+    reads: Vec<Read>,
+    /// Local -> where it is last used; `u32::MAX` when that is not known.
+    last_use: OnceCell<HashMap<LocalId, u32>>,
     /// The call made next is a future's, which its `await` runs to the end.
     awaiting: bool,
     /// The future walked next holds the unnamed values its call borrows.
@@ -600,6 +647,9 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             swapped: HashSet::default(),
             unsure: false,
             unsure_roots: HashSet::default(),
+            empty: HashSet::default(),
+            reads: Vec::new(),
+            last_use: OnceCell::new(),
             awaiting: false,
             holding: false,
             apart: false,
@@ -1449,6 +1499,7 @@ fn run(w: &mut Walk<'_, '_, '_>) {
             .is_some()
         {
             w.bound.insert(p.local, owned);
+            w.read(p.local, &ty);
         }
     }
     let (st, val) = w.block(body, st, Mode::Move);

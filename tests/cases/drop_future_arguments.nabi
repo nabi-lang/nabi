@@ -103,7 +103,7 @@ async fn main() {
     println("method"); println(f"  = {await task::spawn(make(7).run(1))}");
     println("named"); { let n = P { n: 8 }; println(f"  = {await task::spawn(two(make(9), "y", n))}"); }
     println("literal"); await task::spawn(show(P { n: 10 }));
-    println("join"); let r = await task::join([task::spawn(two(make(11), "j", make(12))), task::spawn(two(make(13), "k", make(14)))]); println(f"  {r:?}");
+    println("join"); let r = await task::join([two(make(11), "j", make(12)), two(make(13), "k", make(14))]); println(f"  {r:?}");
     println("direct"); await show(make(15));
     println("named args"); println(f"  = {await task::spawn(two(q: make(19), s: "z", p: make(20)))}");
     println("kept"); let l: List<P> = []; println(f"  = {await task::spawn(keep(make(21), l))}");

@@ -375,6 +375,7 @@ impl<'a> Walk<'_, 'a, '_> {
                 let owned = self.owned_params.contains(&k);
                 self.bind(local, &ty, owned, Some(k), value.span, &mut st);
                 self.bound.insert(local, owned);
+                self.read(local, &ty);
                 return st;
             }
             return st;
@@ -431,8 +432,31 @@ impl<'a> Walk<'_, 'a, '_> {
             .local_name_raw(local)
             .is_some_and(|n| n.starts_with(crate::lower::coro::AWAITED));
         self.awaiting = awaited;
+        let before = self.reads.len();
         let (mut st, val, unsure) = self.expr_made(value, st, mode);
         self.awaiting = false;
+        if val == Val::Plain {
+            self.empty.insert(local);
+        } else {
+            self.empty.remove(&local);
+        }
+        if affine && val == Val::Alias {
+            // The value is in this variable, not gone.
+            if self.reads.len() > before
+                && self
+                    .reads
+                    .last()
+                    .is_some_and(|r| r.local.is_none() && r.ty == value.ty)
+            {
+                self.reads.pop();
+            }
+            if !self
+                .local_name_raw(local)
+                .is_some_and(|n| n.starts_with(HELD))
+            {
+                self.read(local, &ty);
+            }
+        }
         if !affine {
             return st;
         }
@@ -619,8 +643,96 @@ impl<'a> Walk<'_, 'a, '_> {
 
     pub(crate) fn expr(&mut self, e: &'a HirExpr, st: State, mode: Mode) -> (State, Val) {
         let (st, val) = self.walk_expr(e, st, mode);
-        self.unsure |= mode != Mode::Use && val == Val::Alias;
+        if mode != Mode::Use && val == Val::Alias {
+            self.unsure = true;
+            if !self.reads.iter().any(|r| r.local.is_none() && r.ty == e.ty) {
+                self.reads.push(Read {
+                    local: None,
+                    ty: e.ty.clone(),
+                    loops: 0,
+                });
+            }
+        }
         (st, val)
+    }
+
+    /// Variable `local` holds a value this body does not own.
+    pub(crate) fn read(&mut self, local: LocalId, ty: &HirTy) {
+        if self.c.shape(ty).is_none() {
+            return;
+        }
+        let loops = if self.assigning { 0 } else { self.loops() };
+        match self.reads.iter_mut().find(|r| r.local == Some(local)) {
+            Some(r) => r.loops = r.loops.min(loops),
+            None => self.reads.push(Read {
+                local: Some(local),
+                ty: ty.clone(),
+                loops,
+            }),
+        }
+    }
+
+    fn loops(&self) -> usize {
+        self.targets.iter().filter(|t| t.is_loop).count()
+    }
+
+    /// Whether a value of `ty` that a call at `at` takes out may still be
+    /// used through one read before.
+    fn read_before(&self, ty: &HirTy, at: Span) -> bool {
+        let loops = self.loops();
+        let old = self.c.drops_in(ty);
+        self.reads.iter().any(|r| {
+            let live = r
+                .local
+                .is_none_or(|l| at.is_dummy() || loops > r.loops || self.last_use(l) >= at.end);
+            live && self.c.drops_in(&r.ty).iter().any(|t| old.contains(t))
+        })
+    }
+
+    fn last_use(&self, l: LocalId) -> u32 {
+        let uses = self.last_use.get_or_init(|| {
+            let mut out: HashMap<LocalId, u32> = HashMap::default();
+            let Some(body) = &self.f.body else {
+                return out;
+            };
+            let mut file = None;
+            nabic_hir::each_block(body, &mut |e| {
+                if !e.span.is_dummy() {
+                    file = file.or(Some(e.span.file));
+                }
+            });
+            // The releases the lowering adds are not uses.
+            let mut hidden: HashSet<usize> = HashSet::default();
+            nabic_hir::each_block(body, &mut |e| {
+                if self.release_if(e) {
+                    crate::each_expr(e, &mut |x| {
+                        hidden.insert(addr(x));
+                    });
+                }
+            });
+            let mut note = |e: &HirExpr, at: Option<u32>| {
+                if let HirExprKind::Local(l) = e.kind
+                    && !hidden.contains(&addr(e))
+                {
+                    let at = at.unwrap_or(if e.span.is_dummy() || Some(e.span.file) != file {
+                        u32::MAX
+                    } else {
+                        e.span.start
+                    });
+                    let last = out.entry(l).or_insert(0);
+                    *last = (*last).max(at);
+                }
+            };
+            nabic_hir::each_block(body, &mut |e| match &e.kind {
+                // Used whenever the closure runs.
+                HirExprKind::ClosureValue { env, .. } => {
+                    crate::each_expr(env, &mut |x| note(x, Some(u32::MAX)));
+                }
+                _ => note(e, None),
+            });
+            out
+        });
+        uses.get(&l).copied().unwrap_or(0)
     }
 
     /// `expr`, and whether its value may be one this body did not make.
@@ -678,7 +790,10 @@ impl<'a> Walk<'_, 'a, '_> {
         match &e.kind {
             HirExprKind::Local(l) => {
                 // A temporary the lowering made around a value.
-                let _ = l;
+                let held = self.local_name_raw(*l).is_some_and(|n| n.starts_with(HELD));
+                if held && self.empty.contains(l) {
+                    return (st, Val::Plain);
+                }
                 (
                     st,
                     if affine {
@@ -1191,7 +1306,10 @@ impl<'a> Walk<'_, 'a, '_> {
             }
             let (next, val, unsure) = self.expr_made(a, st, Mode::Move);
             st = next;
-            put |= val != Val::Alias && !unsure && puts == Some(i as usize);
+            put |= val != Val::Alias
+                && !unsure
+                && puts == Some(i as usize)
+                && !self.read_before(&a.ty, e.span);
         }
         self.apart = false;
         let ret = f.map_or(&e.ty, |f| &f.ret_ty);
@@ -1342,13 +1460,17 @@ impl<'a> Walk<'_, 'a, '_> {
             let mut locals = Vec::new();
             pattern_bindings(&a.pat, &mut |l, ty| locals.push((l, ty.clone())));
             for (l, ty) in locals {
-                if at.is_some() {
+                if let Some((r, _)) = &at {
+                    if self.roots[*r].param.is_some() || self.unsure_roots.contains(r) {
+                        self.read(l, &ty);
+                    }
                     continue;
                 }
                 if sv == Val::Owned {
                     self.bind(l, &ty, true, None, scrutinee.span, &mut s);
                 } else {
                     self.unbind(l, &mut s);
+                    self.read(l, &ty);
                 }
             }
             if let Some(g) = &a.guard {

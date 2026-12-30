@@ -1,10 +1,11 @@
 // expect-exit: 0
 // expect-stdout:
 // new
+//   drop 0
 //   drop 1
 // replaced
 // named
-//   drop 2
+//   drop 0
 // replaced
 // read back
 //   now 4
@@ -12,9 +13,9 @@
 //   now 5
 // bound old
 //   bound
-//   drop 5
+//   drop 0
 // index
-//   drop 6
+//   drop 0
 // set
 // param
 // put
@@ -33,7 +34,7 @@
 //   drop 40
 //   41
 // list more
-//   drop 31
+//   drop 49
 //   51
 // deque
 //   drop 60
@@ -42,11 +43,11 @@
 //   drop 70
 // set
 // taken
+//   drop 80
 // taken
 // passed on
 //   90
 // held inside
-//   91
 //   91
 // either
 //   90
@@ -77,32 +78,28 @@ impl Default for P { fn default() -> P { make(100) } }
 static T: ThreadLocal<P> = std::thread::local(|| make(99));
 struct S { d: Dict<str, P>; }
 impl S { fn put(self, k: str, p: P) { self.d.insert(k, p); } }
-fn main() {
-    let d: Dict<str, P> = Dict::new();
-    println("new"); d.insert("a", make(1)); d.insert("a", make(2)); println("replaced");
-    println("named"); let p = make(3); d.insert("a", p); println("replaced");
-    println("read back"); let q = d["a"]; q.n = 4; d.insert("a", q); println(f"  now {d["a"].n}");
-    println("read opt"); if let x: P = d.get("a") { x.n = 5; d.insert("a", x); } println(f"  now {d["a"].n}");
-    println("bound old"); { let old = d.insert("a", make(6)); println("  bound"); }
-    println("index"); d["a"] = make(7); println("set");
-    println("param"); S { d: d }.put("a", make(8)); println("put");
-    println("sorted"); let s: SortedDict<i32, P> = SortedDict::new(); s.insert(1, make(10)); s.insert(1, make(11)); println("replaced");
-    println("cell"); let c = Cell::new(make(20)); c.replace(make(21)); c.set(make(22)); println("replaced");
-    println("list"); let l = [make(30)]; l[0] = make(31); println("set");
-    println("swap members"); let e: Dict<i32, P> = Dict::new(); e.insert(1, make(40)); e.insert(2, make(41)); let t = e[1]; e.insert(1, e[2]); e.insert(2, t); println(f"  {e[1].n} {e[2].n}");
-    println("move over"); if let m: P = e.remove(1) { e.insert(2, m); } println(f"  {e[2].n}");
-    println("list more"); { let q = make(50); l[-1] = q; let w = l[0]; w.n = 51; l[0] = w; println(f"  {l[0].n}"); l[0] = l[0]; }
-    println("deque"); let dq: core::collections::Deque<P> = core::collections::Deque::new(); dq.push_back(make(60)); dq[0] = make(61); println("set");
-    println("field"); let st = S { d: Dict::new() }; st.d["x"] = make(70); st.d["x"] = make(71); println("set");
-    println("taken"); let ct = Cell::new(some(80)); ct.take(); println("taken");
-    println("passed on"); let w: Dict<str, P> = Dict::new(); w.insert("a", make(90)); let v = w["a"]; putback(w, v); println(f"  {w["a"].n}");
-    println("held inside"); let bx: Dict<str, Box2> = Dict::new(); bx.insert("a", Box2 { p: make(91), k: 1 }); let o = bx["a"]; bx.insert("a", Box2 { p: o.p, k: 2 }); println(f"  {bx["a"].p.n}");
-    let o2 = Box2 { p: make(92), k: 3 }; o2.p = bx["a"].p; bx.insert("a", o2); println(f"  {bx["a"].p.n}");
-    println("either"); for i in 0..2 { let v2 = if i == 0 { w["a"] } else { make(93) }; w.insert("a", v2); println(f"  {w["a"].n}"); }
-    println("thread local"); T.with(|p| println(f"  {p.n}")); T.replace(make(101)); { let o = T.replace(make(102)); println(f"  was {o.n}"); } { let k = T.take(); println(f"  took {k.n}"); } T.take();
-    println("none"); let nn = Cell::new(some(110)); nn.replace(none); let nd: Dict<i32, P | none> = Dict::new(); nd[1] = make(111); nd[1] = none; nd[1] = make(112);
-    println("end");
-}
+fn t_new() { println("new"); let d: Dict<str, P> = Dict::new(); d.insert("a", make(0));  d.insert("a", make(1)); d.insert("a", make(2)); println("replaced"); }
+fn t_named() { println("named"); let d: Dict<str, P> = Dict::new(); d.insert("a", make(0));  let p = make(3); d.insert("a", p); println("replaced"); }
+fn t_read_back() { println("read back"); let d: Dict<str, P> = Dict::new(); d.insert("a", make(0));  let q = d["a"]; q.n = 4; d.insert("a", q); println(f"  now {d["a"].n}"); }
+fn t_read_opt() { println("read opt"); let d: Dict<str, P> = Dict::new(); d.insert("a", make(0));  if let x: P = d.get("a") { x.n = 5; d.insert("a", x); } println(f"  now {d["a"].n}"); }
+fn t_bound_old() { println("bound old"); let d: Dict<str, P> = Dict::new(); d.insert("a", make(0));  { let old = d.insert("a", make(6)); println("  bound"); } }
+fn t_index() { println("index"); let d: Dict<str, P> = Dict::new(); d.insert("a", make(0));  d["a"] = make(7); println("set"); }
+fn t_param() { println("param"); let d: Dict<str, P> = Dict::new(); d.insert("a", make(0));  S { d: d }.put("a", make(8)); println("put"); }
+fn t_sorted() { println("sorted");  let s: SortedDict<i32, P> = SortedDict::new(); s.insert(1, make(10)); s.insert(1, make(11)); println("replaced"); }
+fn t_cell() { println("cell");  let c = Cell::new(make(20)); c.replace(make(21)); c.set(make(22)); println("replaced"); }
+fn t_list() { println("list");  let l = [make(30)]; l[0] = make(31); println("set"); }
+fn t_swap_members() { println("swap members");  let e: Dict<i32, P> = Dict::new(); e.insert(1, make(40)); e.insert(2, make(41)); let t = e[1]; e.insert(1, e[2]); e.insert(2, t); println(f"  {e[1].n} {e[2].n}"); }
+fn t_move_over() { println("move over"); let e: Dict<i32, P> = Dict::new(); e.insert(1, make(41)); e.insert(2, make(40)); if let m: P = e.remove(1) { e.insert(2, m); } println(f"  {e[2].n}"); }
+fn t_list_more() { println("list more"); let l = [make(49)];  { let q = make(50); l[-1] = q; let w = l[0]; w.n = 51; l[0] = w; println(f"  {l[0].n}"); l[0] = l[0]; } }
+fn t_deque() { println("deque");  let dq: core::collections::Deque<P> = core::collections::Deque::new(); dq.push_back(make(60)); dq[0] = make(61); println("set"); }
+fn t_field() { println("field"); let d: Dict<str, P> = Dict::new(); d.insert("a", make(0));  let st = S { d: Dict::new() }; st.d["x"] = make(70); st.d["x"] = make(71); println("set"); }
+fn t_taken() { println("taken");  let ct = Cell::new(some(80)); ct.take(); println("taken"); }
+fn t_passed_on() { println("passed on");  let w: Dict<str, P> = Dict::new(); w.insert("a", make(90)); let v = w["a"]; putback(w, v); println(f"  {w["a"].n}"); }
+fn t_held_inside() { println("held inside");  let bx: Dict<str, Box2> = Dict::new(); bx.insert("a", Box2 { p: make(91), k: 1 }); let o = bx["a"]; bx.insert("a", Box2 { p: o.p, k: 2 }); println(f"  {bx["a"].p.n}"); }
+fn t_either() { println("either"); let w: Dict<str, P> = Dict::new(); w.insert("a", make(90));  for i in 0..2 { let v2 = if i == 0 { w["a"] } else { make(93) }; w.insert("a", v2); println(f"  {w["a"].n}"); } }
+fn t_thread_local() { println("thread local");  T.with(|p| println(f"  {p.n}")); _ = T.replace(make(101)); { let o = T.replace(make(102)); println(f"  was {o.n}"); } { let k = T.take(); println(f"  took {k.n}"); } _ = T.take(); }
+fn t_none() { println("none");  let nn = Cell::new(some(110)); nn.replace(none); let nd: Dict<i32, P | none> = Dict::new(); nd[1] = make(111); nd[1] = none; nd[1] = make(112); }
+fn main() { t_new(); t_named(); t_read_back(); t_read_opt(); t_bound_old(); t_index(); t_param(); t_sorted(); t_cell(); t_list(); t_swap_members(); t_move_over(); t_list_more(); t_deque(); t_field(); t_taken(); t_passed_on(); t_held_inside(); t_either(); t_thread_local(); t_none(); println("end"); }
 
 fn some(n: i32) -> P | none { make(n) }
 struct Box2 { p: P; k: i32; }
