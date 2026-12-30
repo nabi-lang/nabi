@@ -10,11 +10,11 @@ is `Test corpus (linux-x64, -O0, 1/4)`, `cross` is `Test corpus (linux-x64, x86_
 
 ## Tiers
 
-| Event | Hosts | Jobs |
-|---|---|---|
-| pull request | linux-x64, windows-x64 | `check`, `test`, `corpus` at `-O0` |
-| merge queue (`merge_group`), push to `main` | linux-x64, linux-arm64, macos-arm64, windows-x64, windows-arm64 | `check`, `test`, `corpus` at `-O0` |
-| nightly (`schedule`, 21:00 UTC), manual run | every host | `check`, `test`, `corpus` at `-O0` and `-O2`, `cross-link`, `cross`, `bindgen`, `dist` |
+| Event                                       | Hosts                                                           | Jobs                                                                                   |
+| ------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| pull request                                | linux-x64, windows-x64                                          | `check`, `test`, `corpus` at `-O0`                                                     |
+| merge queue (`merge_group`), push to `main` | linux-x64, linux-arm64, macos-arm64, windows-x64, windows-arm64 | `check`, `test`, `corpus` at `-O0`                                                     |
+| nightly (`schedule`, 21:00 UTC), manual run | every host                                                      | `check`, `test`, `corpus` at `-O0` and `-O2`, `cross-link`, `cross`, `bindgen`, `dist` |
 
 A push to `main` that the merge queue already passed runs `lint` only.
 
@@ -150,20 +150,20 @@ GitHub's.
 (`cargo test -p nabic --test main -- fuzz::`, five seconds each; `just fuzz [secs]` runs them all, the ignored ones
 too, for longer):
 
-| target | what it feeds | the bug |
-| --- | --- | --- |
-| `parse` | mutated corpus cases and generated programs to the lexer, parser and formatter | a panic, a hang, a format that does not round-trip |
-| `check` | the same to `nabic check -` | an internal error, a signal, a hang |
-| `nabihir`, `nabion` | library interfaces and NABION text | a panic, an encode / print that does not read back |
-| `object` (ignored) | the linker's ELF, Mach-O, COFF, wasm and archive readers | a panic |
-| `archive` | downloaded package archives (`nabi_resolve::native::extract`, as `nabi` unpacks registry and native packages) | a panic, a file beside the unpack directory, a link resolving out of it, a hard link to a file outside |
-| `manifest` | `nabi.nabion` text: packages, workspaces, `target` predicates | a panic |
-| `lock` | `nabi.lock` and registry and native index lines | a panic, a written value that does not read back |
-| `semver` | versions, requirements, toolchain pins | a panic, a version that does not print back, an order that is not antisymmetric |
-| `jsonrpc` | bytes to the language server's `Content-Length` framing and JSON parser | a panic, a message that does not read back framed again |
-| `nabils` (ignored) | mutated sessions (a message a line) through `nabils::serve` | a panic, a hang |
-| `tls` (ignored) | the standard library's DER / PEM certificate and key parsers and its TLS handshake, both sides, through a driver program (`fuzz/tls.nabi`) built once | a panic, a signal, a hang |
-| `diff` (ignored) | random well-typed programs (`fuzz/program.rs`) at `-O0`, `-O2` and one of `-O1`, `-O3`, `-Os`, `-O2 -g` in turn; `NABI_FUZZ_OPTS` sets the levels, comma separated | different output or exit, a build that fails at one level, over one program in ten that does not check |
+| target              | what it feeds                                                                                                                                                      | the bug                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `parse`             | mutated corpus cases and generated programs to the lexer, parser and formatter                                                                                     | a panic, a hang, a format that does not round-trip                                                     |
+| `check`             | the same to `nabic check -`                                                                                                                                        | an internal error, a signal, a hang                                                                    |
+| `nabihir`, `nabion` | library interfaces and NABION text                                                                                                                                 | a panic, an encode / print that does not read back                                                     |
+| `object` (ignored)  | the linker's ELF, Mach-O, COFF, wasm and archive readers                                                                                                           | a panic                                                                                                |
+| `archive`           | downloaded package archives (`nabi_resolve::native::extract`, as `nabi` unpacks registry and native packages)                                                      | a panic, a file beside the unpack directory, a link resolving out of it, a hard link to a file outside |
+| `manifest`          | `nabi.nabion` text: packages, workspaces, `target` predicates                                                                                                      | a panic                                                                                                |
+| `lock`              | `nabi.lock` and registry and native index lines                                                                                                                    | a panic, a written value that does not read back                                                       |
+| `semver`            | versions, requirements, toolchain pins                                                                                                                             | a panic, a version that does not print back, an order that is not antisymmetric                        |
+| `jsonrpc`           | bytes to the language server's `Content-Length` framing and JSON parser                                                                                            | a panic, a message that does not read back framed again                                                |
+| `nabils` (ignored)  | mutated sessions (a message a line) through `nabils::serve`                                                                                                        | a panic, a hang                                                                                        |
+| `tls` (ignored)     | the standard library's DER / PEM certificate and key parsers and its TLS handshake, both sides, through a driver program (`fuzz/tls.nabi`) built once              | a panic, a signal, a hang                                                                              |
+| `diff` (ignored)    | random well-typed programs (`fuzz/program.rs`) at `-O0`, `-O2` and one of `-O1`, `-O3`, `-Os`, `-O2 -g` in turn; `NABI_FUZZ_OPTS` sets the levels, comma separated | different output or exit, a build that fails at one level, over one program in ten that does not check |
 
 A crash is minimized and recorded as `tests/crashes/<target>_<hash>.nabi` (`.hex` for byte targets) with its
 signature; a recorded signature is a known open bug, a new one fails the run. `known_crashes` replays the

@@ -15,7 +15,7 @@ It shows:
 - state shared safely between requests with `Mutex` and `Atomic`.
 
 | Route                | Body                             | Success |
-|----------------------|----------------------------------|---------|
+| -------------------- | -------------------------------- | ------- |
 | `GET /todos`         |                                  | 200     |
 | `POST /todos`        | `{"title": str}`                 | 201     |
 | `GET /todos/<id>`    |                                  | 200     |
