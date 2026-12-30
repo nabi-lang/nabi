@@ -339,7 +339,8 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
     let mut hot = vec![false; f.blocks.len()];
     // Per block, the last loop that walked it.
     let mut seen = vec![usize::MAX; f.blocks.len()];
-    // Only loops run a branch often enough to pay for a copy.
+    // Only loops run a branch often enough to pay for a copy; elsewhere a
+    // thread copies nothing but the edges' arguments.
     for (l, hs) in crate::rotate::back_edges(f) {
         for h in hs {
             let h = idx[&h];
@@ -383,9 +384,6 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
     };
     let mut edges: Vec<(usize, usize, usize)> = Vec::new();
     for (p, b) in f.blocks.iter().enumerate() {
-        if !hot[p] {
-            continue;
-        }
         for (arm, t) in crate::opt::succs(&b.terminator).into_iter().enumerate() {
             if let Some(&x) = idx.get(&t.0)
                 && joins(x)
@@ -400,12 +398,12 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
     let dom = crate::opt::Dom::new(f, &idx, &preds);
     let pinned = crate::opt::held(f);
     let fixed = fixed(f, &pinned);
-    let cx = Cx {
+    let mut cx = Cx {
         pw,
         idx: &idx,
         preds: &preds,
         stop: &stop,
-        limit: BUDGET,
+        limit: 0,
         pinned: &pinned,
         fixed: &fixed,
         dom: &dom,
@@ -442,6 +440,7 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
             }
             base = Some((p, env));
         }
+        cx.limit = if hot[p] { BUDGET } else { 0 };
         let mut env = base.as_ref().expect("set above").1.clone();
         if let Some((c, v)) = cond {
             env.vals.insert(c, Val::C(ConstVal::Bool(v)));

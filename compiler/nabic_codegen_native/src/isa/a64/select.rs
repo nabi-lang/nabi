@@ -266,7 +266,13 @@ impl Em<'_> {
                 } else {
                     &[]
                 };
-                let ra = self.reg(*a, *k, *signed, fixed);
+                // The high half reads whole registers.
+                let get = if *op == Bin::MulHi {
+                    Self::reg
+                } else {
+                    Self::low
+                };
+                let ra = get(self, *a, *k, *signed, fixed);
                 // A 32-bit operation zero-extends its result.
                 let ext = (self.opt && *k == K::I32).then_some(false);
                 let target = self.dst_x(*dst);
@@ -280,7 +286,7 @@ impl Em<'_> {
                 let rb = if b == a {
                     ra
                 } else {
-                    self.reg(*b, *k, *signed, &[&[ra], fixed].concat())
+                    get(self, *b, *k, *signed, &[&[ra], fixed].concat())
                 };
                 let rd = target.unwrap_or_else(|| self.pick(&POOL, fixed));
                 self.bin_int(*op, *k, *signed, rd, ra, rb);
@@ -337,13 +343,13 @@ impl Em<'_> {
                     // `test` set the flags.
                     if *cc == Cc::Eq { Cond::EQ } else { Cond::NE }
                 } else {
-                    let ra = self.reg(*a, *k, *signed, &[]);
+                    let ra = self.low(*a, *k, *signed, &[]);
                     let imm = matches!(b, V::I(v) if self.cmp_imm(*k, *signed, ra, *v));
                     if !imm {
                         let rb = if b == a {
                             ra
                         } else {
-                            self.reg(*b, *k, *signed, &[ra])
+                            self.low(*b, *k, *signed, &[ra])
                         };
                         self.cmp_rr(*k, ra, rb);
                     }

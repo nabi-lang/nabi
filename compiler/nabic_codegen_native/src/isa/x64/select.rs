@@ -409,26 +409,28 @@ impl Em<'_> {
                 let tested = self.tested.take().is_some_and(|t| *a == V::M(t))
                     && *b == V::I(0)
                     && matches!(cc, Cc::Eq | Cc::Ne);
+                // 32 bits compare as they are, fewer extended.
+                let w = !(self.opt && *k == K::I32);
                 let ra = if tested {
                     0
                 } else {
-                    self.reg(*a, *k, *signed, &[])
+                    self.low(*a, *k, *signed, &[])
                 };
                 match b {
                     // The `and` / `test` before set the flags.
                     _ if tested => {}
                     // cmp ra, simm32 (the immediate extended as `load` would)
-                    V::I(i) if i32::try_from(ext(*i, *k, *signed)).is_ok() => {
+                    V::I(i) if !w || i32::try_from(ext(*i, *k, *signed)).is_ok() => {
                         let i = ext(*i, *k, *signed) as i32;
-                        self.alu_imm(Alu::Cmp, Sz::Q, Rm::r(ra), i);
+                        self.alu_imm(Alu::Cmp, Sz::dq(w), Rm::r(ra), i);
                     }
                     _ => {
                         let rb = if b == a {
                             ra
                         } else {
-                            self.reg(*b, *k, *signed, &[ra])
+                            self.low(*b, *k, *signed, &[ra])
                         };
-                        self.alu(Alu::Cmp, true, ra, rb);
+                        self.alu(Alu::Cmp, w, ra, rb);
                     }
                 }
                 let c = match (cc, signed) {
