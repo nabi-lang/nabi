@@ -1528,7 +1528,9 @@ impl Printer {
                                 self.list(type_args, ", ", Self::ty);
                                 self.s(">");
                             }
+                            let (args, closure) = crate::split_trailing(args);
                             self.args(args);
+                            self.trailing(closure, Some(method));
                         }
                         AccessTail::Index(i) => {
                             self.s("[");
@@ -1851,46 +1853,40 @@ fn ends_in_call(e: &Expr) -> bool {
         ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::MagicLiteral(_) => {
             atomic(e)
         }
-        // The `?.` link itself takes no trailing closure; a later `.m()` does.
         ExprKind::QuestionDot(_, tails) => {
-            tails.len() > 1 && matches!(tails.last(), Some(AccessTail::Method { .. }))
+            atomic(e) && matches!(tails.last(), Some(AccessTail::Method { .. }))
         }
         _ => false,
     }
 }
 
 /// Needs no parentheses as an operand.
-const fn atomic(e: &Expr) -> bool {
-    matches!(
-        e.kind,
-        ExprKind::Literal(_)
-            | ExprKind::Path(_)
-            | ExprKind::SelfLower
-            | ExprKind::SelfUpper
-            | ExprKind::Tuple(_)
-            | ExprKind::List(_)
-            | ExprKind::ArrayRepeat { .. }
-            | ExprKind::Dict(_)
-            | ExprKind::Set(_)
-            | ExprKind::MagicLiteral(_)
-            | ExprKind::Field(..)
-            | ExprKind::TupleField(..)
-            | ExprKind::MethodCall {
-                trailing_closure: None,
-                ..
-            }
-            | ExprKind::Broadcast { .. }
-            | ExprKind::Call {
-                trailing_closure: None,
-                ..
-            }
-            | ExprKind::Index(..)
-            | ExprKind::Slice { .. }
-            | ExprKind::QuestionDot(..)
-            | ExprKind::TryQ(_)
-            | ExprKind::StructInit { .. }
-            | ExprKind::FString(_)
-    )
+fn atomic(e: &Expr) -> bool {
+    e.trailing_closure().is_none()
+        && matches!(
+            e.kind,
+            ExprKind::Literal(_)
+                | ExprKind::Path(_)
+                | ExprKind::SelfLower
+                | ExprKind::SelfUpper
+                | ExprKind::Tuple(_)
+                | ExprKind::List(_)
+                | ExprKind::ArrayRepeat { .. }
+                | ExprKind::Dict(_)
+                | ExprKind::Set(_)
+                | ExprKind::MagicLiteral(_)
+                | ExprKind::Field(..)
+                | ExprKind::TupleField(..)
+                | ExprKind::MethodCall { .. }
+                | ExprKind::Broadcast { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Index(..)
+                | ExprKind::Slice { .. }
+                | ExprKind::QuestionDot(..)
+                | ExprKind::TryQ(_)
+                | ExprKind::StructInit { .. }
+                | ExprKind::FString(_)
+        )
 }
 
 /// The parts of a multi-part index with a slice among them (`m[1:, 0]`).

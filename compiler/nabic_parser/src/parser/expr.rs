@@ -690,15 +690,7 @@ impl Parser<'_> {
         });
         let mut found = Vec::new();
         for e in exprs.chain(tail) {
-            let (ExprKind::Call {
-                trailing_closure: Some(c),
-                ..
-            }
-            | ExprKind::MethodCall {
-                trailing_closure: Some(c),
-                ..
-            }) = &e.kind
-            else {
+            let Some(c) = e.trailing_closure() else {
                 continue;
             };
             if let Some(bare) = self.closure_returns.get(&(c.span.file, c.span.start)) {

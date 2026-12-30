@@ -917,16 +917,8 @@ const fn starts_item(k: &TokenKind) -> bool {
 /// May omit its `;`: a block-like expression or a call with a
 /// block-bodied trailing closure (`with_lock(m) { .. }`); the
 /// value is discarded.
-const fn ends_stmt(e: &Expr) -> bool {
-    let (ExprKind::Call {
-        trailing_closure: Some(c),
-        ..
-    }
-    | ExprKind::MethodCall {
-        trailing_closure: Some(c),
-        ..
-    }) = &e.kind
-    else {
+fn ends_stmt(e: &Expr) -> bool {
+    let Some(c) = e.trailing_closure() else {
         return is_block_like(e);
     };
     matches!(&c.kind, ExprKind::Closure { body, .. } if matches!(body.kind, ExprKind::Block(_)))
@@ -938,6 +930,10 @@ fn callee_name(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Call { callee, .. } => path_name(callee),
         ExprKind::MethodCall { method, .. } => Some(method.clone()),
+        ExprKind::QuestionDot(_, tails) => match tails.last()? {
+            AccessTail::Method { method, .. } => Some(method.clone()),
+            _ => None,
+        },
         _ => None,
     }
 }

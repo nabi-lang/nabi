@@ -1,0 +1,14 @@
+// expect-error: 13:21: a bare `return` in a statement's trailing closure: it would leave only the closure, not the function
+// expect-error: help: write `return@each` to end this call of the closure
+
+struct C { n: i64; }
+
+impl C {
+    fn each(self, f: fn(i64)) { f(self.n); }
+}
+
+fn main() {
+    let c: C | none = C { n: 1 };
+    // As after a plain call.
+    c?.each() |x| { return; }
+}

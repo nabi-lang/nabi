@@ -349,6 +349,24 @@ impl Expr {
         }
         self
     }
+
+    /// The closure written after the call this is, outside its `(..)`.
+    #[must_use]
+    pub fn trailing_closure(&self) -> Option<&Self> {
+        match &self.kind {
+            ExprKind::Call {
+                trailing_closure, ..
+            }
+            | ExprKind::MethodCall {
+                trailing_closure, ..
+            } => trailing_closure.as_deref(),
+            ExprKind::QuestionDot(_, tails) => match tails.last()? {
+                AccessTail::Method { args, .. } => split_trailing(args).1,
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 /// A qualified path `<T as Tr>::item`: `item` of the impl
@@ -573,6 +591,23 @@ pub enum AccessTail {
         args: Vec<CallArg>,
     },
     Index(Box<Expr>),
+}
+
+/// `args` without the closure written after them, and that closure.
+#[must_use]
+pub const fn split_trailing(args: &[CallArg]) -> (&[CallArg], Option<&Expr>) {
+    match args {
+        [
+            rest @ ..,
+            CallArg::Positional(
+                c @ Expr {
+                    kind: ExprKind::Closure { trailing: true, .. },
+                    ..
+                },
+            ),
+        ] => (rest, Some(c)),
+        _ => (args, None),
+    }
 }
 
 #[derive(Clone, Debug)]

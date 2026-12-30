@@ -3,6 +3,9 @@
 #[allow(clippy::wildcard_imports)]
 use crate::parser::*;
 
+/// A method call's type arguments, arguments and trailing closure.
+type MethodCall = (Vec<Ty>, Vec<CallArg>, Option<Box<Expr>>);
+
 impl Parser<'_> {
     #[allow(clippy::cognitive_complexity)] // one arm per primary-expression token
     pub(crate) fn parse_primary(&mut self) -> Option<Expr> {
@@ -854,66 +857,20 @@ impl Parser<'_> {
                             return None;
                         }
                     };
-                    // `x.m::<T>(..)`: explicit generic arguments.
-                    let mut type_args = Vec::new();
-                    if matches!(self.peek(), TokenKind::ColonColon)
-                        && self.peek_next() == Some(TokenKind::Lt)
-                    {
-                        self.bump();
-                        self.bump();
-                        type_args = self.nested_type_list(TokenKind::Gt)?;
-                        if !self.expect_closing_gt() {
-                            return None;
-                        }
-                        if !matches!(self.peek(), TokenKind::LParen) {
-                            let s = self.peek_span();
-                            self.error(Code::SYNTAX, s, "expected `(` after a method's `::<..>`");
-                            return None;
-                        }
-                    }
-                    if matches!(self.peek(), TokenKind::LParen) {
-                        self.bump();
-                        let args = self.parse_call_args()?;
-                        self.expect(&TokenKind::RParen, "`)`")?;
-                        // Trailing closure on a method call, as
-                        // for calls.
-                        let trailing_closure =
-                            self.try_parse_trailing_closure(Some(name.clone()))?;
-                        expr = Expr {
-                            span: expr.span,
-                            kind: ExprKind::MethodCall {
-                                receiver: Box::new(expr),
-                                method: name,
-                                type_args,
-                                args,
-                                trailing_closure,
-                                origin,
-                                written: true,
-                            },
-                        };
-                    } else if let Some(closure) = self
-                        .paren_less_trailing_closure(Some(name.clone()))
-                        .or_else(|| self.paren_less_block_closure(Some(name.clone())))
-                    {
-                        // `xs.map |x| { .. }`, `s.spawn { .. }`.
-                        expr = Expr {
-                            span: expr.span,
-                            kind: ExprKind::MethodCall {
-                                receiver: Box::new(expr),
-                                method: name,
-                                type_args,
-                                args: Vec::new(),
-                                trailing_closure: Some(closure),
-                                origin,
-                                written: true,
-                            },
-                        };
-                    } else {
-                        expr = Expr {
-                            span: expr.span,
-                            kind: ExprKind::Field(Box::new(expr), name),
-                        };
-                    }
+                    let span = expr.span;
+                    let kind = match self.method_call(&name)? {
+                        Some((type_args, args, trailing_closure)) => ExprKind::MethodCall {
+                            receiver: Box::new(expr),
+                            method: name,
+                            type_args,
+                            args,
+                            trailing_closure,
+                            origin,
+                            written: true,
+                        },
+                        None => ExprKind::Field(Box::new(expr), name),
+                    };
+                    expr = Expr { kind, span };
                 }
                 TokenKind::LBracket => {
                     self.bump();
@@ -1031,17 +988,16 @@ impl Parser<'_> {
                             return None;
                         }
                     };
-                    let tail = if matches!(self.peek(), TokenKind::LParen) {
-                        self.bump();
-                        let args = self.parse_call_args()?;
-                        self.expect(&TokenKind::RParen, "`)`")?;
-                        AccessTail::Method {
-                            method: name,
-                            type_args: Vec::new(),
-                            args,
+                    let tail = match self.method_call(&name)? {
+                        Some((type_args, mut args, closure)) => {
+                            args.extend(closure.map(|c| CallArg::Positional(c.into_trailing())));
+                            AccessTail::Method {
+                                method: name,
+                                type_args,
+                                args,
+                            }
                         }
-                    } else {
-                        AccessTail::Field(name)
+                        None => AccessTail::Field(name),
                     };
                     expr = Expr {
                         span: expr.span,
@@ -1057,6 +1013,37 @@ impl Parser<'_> {
         }
         expr.span = self.to_prev(expr.span);
         Some(expr)
+    }
+
+    /// What calls method `name`, just read after `.` or `?.`: `::<T>`,
+    /// `(..)` and a trailing closure, or the closure alone (`xs.map |x|
+    /// { .. }`, `s.spawn { .. }`). `Some(None)`: `name` is a field.
+    #[allow(clippy::option_option)] // outer None = parse error (for `?`)
+    fn method_call(&mut self, name: &str) -> Option<Option<MethodCall>> {
+        let mut type_args = Vec::new();
+        if matches!(self.peek(), TokenKind::ColonColon) && self.peek_next() == Some(TokenKind::Lt) {
+            self.bump();
+            self.bump();
+            type_args = self.nested_type_list(TokenKind::Gt)?;
+            if !self.expect_closing_gt() {
+                return None;
+            }
+            if !matches!(self.peek(), TokenKind::LParen) {
+                let s = self.peek_span();
+                self.error(Code::SYNTAX, s, "expected `(` after a method's `::<..>`");
+                return None;
+            }
+        }
+        if self.eat(&TokenKind::LParen) {
+            let args = self.parse_call_args()?;
+            self.expect(&TokenKind::RParen, "`)`")?;
+            let closure = self.try_parse_trailing_closure(Some(name.to_owned()))?;
+            return Some(Some((type_args, args, closure)));
+        }
+        let closure = self
+            .paren_less_trailing_closure(Some(name.to_owned()))
+            .or_else(|| self.paren_less_block_closure(Some(name.to_owned())));
+        Some(closure.map(|c| (type_args, Vec::new(), Some(c))))
     }
 
     /// Tuple index after `.`: plain decimal only (`t.1u8`, `t.0x1` are
