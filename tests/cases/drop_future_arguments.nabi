@@ -1,0 +1,112 @@
+// expect-exit: 0
+// needs: threads
+// expect-stdout:
+// spawn
+//   make 1
+//   show 1
+//   shown 1
+//   drop 1
+// two
+//   make 2
+//   make 3
+//   two 2 x 3
+//   drop 2
+//   drop 3
+//   = 5
+// let
+//   make 4
+//   made
+//   show 4
+//   shown 4
+//   drop 4
+//   after
+// throws
+//   make 5
+//   drop 5
+//   caught no
+// generic
+//   make 6
+//   gen 6 "t"
+//   drop 6
+//   = t
+// method
+//   make 7
+//   run 7
+//   drop 7
+//   = 8
+// named
+//   make 9
+//   two 9 y 8
+//   drop 9
+//   = 17
+//   drop 8
+// literal
+//   show 10
+//   shown 10
+//   drop 10
+// join
+//   make 11
+//   make 12
+//   make 13
+//   make 14
+//   two 11 j 12
+//   drop 11
+//   drop 12
+//   two 13 k 14
+//   drop 13
+//   drop 14
+//   [23, 27]
+// direct
+//   make 15
+//   show 15
+//   shown 15
+//   drop 15
+// named args
+//   make 19
+//   make 20
+//   two 20 z 19
+//   drop 19
+//   drop 20
+//   = 39
+// kept
+//   make 21
+//   = 1
+// not awaited at once
+//   make 22
+//   make 23
+//   show 22
+//   shown 22
+//   drop 22
+//   show 23
+//   shown 23
+//   drop 23
+// end
+
+// `f(make())` with an `async fn` that is not awaited at once: the future
+// holds the unnamed value until it is done. A named one stays its owner's.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+fn make(n: i32) -> P { println(f"  make {n}"); P { n: n } }
+async fn show(p: P) { println(f"  show {p.n}"); await task::sleep(time::Duration::ms(1)); println(f"  shown {p.n}"); }
+async fn two(p: P, s: str, q: P) -> i32 { println(f"  two {p.n} {s} {q.n}"); p.n + q.n }
+async fn bad(p: P) throws -> i32 { if p.n > 0 { throw "no"; } 1 }
+async fn keep(p: P, l: List<P>) -> i32 { l.push(p); 1 }
+async fn any<T: Debug>(p: P, t: T) -> T { println(f"  gen {p.n} {t:?}"); t }
+impl P { async fn run(self, by: i32) -> i32 { println(f"  run {self.n}"); self.n + by } }
+async fn main() {
+    println("spawn"); await task::spawn(show(make(1)));
+    println("two"); println(f"  = {await task::spawn(two(make(2), "x", make(3)))}");
+    println("let"); { let f = show(make(4)); println("  made"); await f; println("  after"); }
+    println("throws"); let h = bad(make(5)); let r = try await h catch e { println(f"  caught {e}"); 0 };
+    println("generic"); println(f"  = {await task::spawn(any(make(6), "t"))}");
+    println("method"); println(f"  = {await task::spawn(make(7).run(1))}");
+    println("named"); { let n = P { n: 8 }; println(f"  = {await task::spawn(two(make(9), "y", n))}"); }
+    println("literal"); await task::spawn(show(P { n: 10 }));
+    println("join"); let r = await task::join([task::spawn(two(make(11), "j", make(12))), task::spawn(two(make(13), "k", make(14)))]); println(f"  {r:?}");
+    println("direct"); await show(make(15));
+    println("named args"); println(f"  = {await task::spawn(two(q: make(19), s: "z", p: make(20)))}");
+    println("kept"); let l: List<P> = []; println(f"  = {await task::spawn(keep(make(21), l))}");
+    println("not awaited at once"); { let fs = [show(make(22)), show(make(23))]; for f in fs { await f; } }
+    println("end");
+}

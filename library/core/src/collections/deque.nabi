@@ -285,6 +285,17 @@ impl<T> Index<usize> for Deque<T> {
     }
 }
 
+impl<T> Deque<T> {
+    /// `d[i] = v` for an element with a `drop` (`List::index_put`).
+    #[track_caller]
+    #[internal]
+    pub fn index_put(self, i: usize, value: T) -> T {
+        let old = self[i];
+        unsafe { self.data[0][self.slot(i)] = value; }
+        old
+    }
+}
+
 /// `d[i] = v`; panics out of bounds.
 impl<T> IndexSet<usize, T> for Deque<T> {
     #[track_caller]

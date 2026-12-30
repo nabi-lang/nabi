@@ -1,0 +1,44 @@
+// expect-exit: 0
+// needs: threads
+// expect-stdout:
+//   two 5 s 4
+//   drop 4
+//   drop 5
+//   plain 7 s 6
+//   drop 6
+//   drop 7
+//   two 9 s 8
+//   drop 8
+//   drop 9
+//   two 10 s 11
+//   drop 10
+//   drop 11
+//   plain 13 s 12
+//   drop 13
+//   still 12
+//   two 14 s 12
+//   drop 14
+// n
+//   put2 16
+//   drop 16
+//   2
+//   two 18 s 12
+//   drop 18
+// end
+//   drop 12
+
+// Arguments written out of order wait for each other, and are borrowed or
+// taken like any other.
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+fn make(n: i32) -> P { P { n: n } }
+async fn two(p: P, s: str, q: P) -> i32 { println(f"  two {p.n} {s} {q.n}"); p.n + q.n }
+fn plain(p: P, s: str, q: P) -> i32 { println(f"  plain {p.n} {s} {q.n}"); p.n + q.n }
+async fn main() { let f = two(q: make(4), s: "s", p: make(5)); await f; plain(q: make(6), s: "s", p: make(7)); await two(q: make(8), s: "s", p: make(9)); let g = two(make(10), "s", q: make(11)); await g;
+    let n = make(12); plain(q: n, s: "s", p: make(13)); println(f"  still {n.n}"); await two(q: n, s: "s", p: make(14)); println("n");
+    let l: List<P> = []; put(p: make(15), l: l); put2(p: make(16), l: l); let m = make(17); put(p: m, l: l); println(f"  {l.len()}");
+    let h = task::spawn(two(q: n, s: "s", p: make(18))); await h;
+    println("end"); }
+fn put(l: List<P>, p: P) { l.push(p); }
+fn put2(l: List<P>, p: P) -> i32 { println(f"  put2 {p.n}"); 0 }

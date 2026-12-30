@@ -1343,7 +1343,10 @@ fn elem_arg_help(ctx: &LowerCtx<'_>, slot: &HirTy, have: &HirTy, ret: &HirTy, a:
 fn take_index_sugar(ctx: &mut LowerCtx<'_>, callee: &str) -> bool {
     std::mem::take(&mut ctx.index_sugar) && {
         let m = ctx.display_path(callee);
-        matches!(m.rsplit("::").next(), Some("index" | "index_set"))
+        matches!(
+            m.rsplit("::").next(),
+            Some("index" | "index_set" | "index_put")
+        )
     }
 }
 

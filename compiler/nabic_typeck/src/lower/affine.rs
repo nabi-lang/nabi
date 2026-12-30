@@ -257,6 +257,20 @@ const SWAPS: &[&str] = &["core::marker::replace", "core::marker::take"];
 /// task keeps it in, which gives it up.
 const OWNS: &str = "core::marker::own";
 
+/// Calls that put argument `.1` where another value was and give that one
+/// back. A new value made here is another one, so nobody has the old one
+/// now; a parameter, or one read out of a container, may be the same.
+const PUTS: &[(&str, usize)] = &[
+    ("core::collections::dict::Dict__insert", 2),
+    ("core::collections::dict::Dict__index_put", 2),
+    ("core::collections::list::List__index_put", 2),
+    ("core::collections::deque::Deque__index_put", 2),
+    ("core::collections::sorted::SortedDict__insert", 2),
+    ("core::collections::sorted::SortedDict__index_put", 2),
+    ("core::sync::Cell__replace", 1),
+    ("std::thread::ThreadLocal__replace", 1),
+];
+
 /// A value handed to another thread, a closure or a slot: the first
 /// (`kept`) argument of the `into` forms is only read.
 const HANDS: &[(&str, usize)] = &[
@@ -413,10 +427,7 @@ impl Checker<'_, '_> {
 
     /// An `async` call's result: its body runs when it is polled.
     fn is_future(&self, ty: &HirTy) -> bool {
-        matches!(ty, HirTy::Struct(sid) if matches!(
-            self.ctx.struct_def(*sid).name.split("__").next(),
-            Some("core::future::AsyncFuture" | "core::future::TryAsyncFuture")
-        ))
+        is_future(self.ctx, ty)
     }
 
     fn ty_name(&self, ty: &HirTy) -> String {
@@ -497,8 +508,15 @@ struct Walk<'c, 'a, 'e> {
     assigned: HashSet<LocalId>,
     /// `marker::replace` / `take` calls whose old value this body owns.
     swapped: HashSet<usize>,
+    /// The value walked last holds one this body did not make: a
+    /// parameter, or one read out of a container.
+    unsure: bool,
+    /// Roots bound to such a value.
+    unsure_roots: HashSet<usize>,
     /// The call made next is a future's, which its `await` runs to the end.
     awaiting: bool,
+    /// The future walked next holds the unnamed values its call borrows.
+    holding: bool,
     /// The closure or `async` block walked next runs apart from its maker.
     apart: bool,
     env_local: Option<LocalId>,
@@ -580,7 +598,10 @@ impl<'c, 'a, 'e> Walk<'c, 'a, 'e> {
             inits,
             assigned,
             swapped: HashSet::default(),
+            unsure: false,
+            unsure_roots: HashSet::default(),
             awaiting: false,
+            holding: false,
             apart: false,
             env_local,
             errors: Vec::new(),

@@ -347,7 +347,12 @@ impl<'a> Walk<'_, 'a, '_> {
     }
 
     /// `local` takes `value` (a `let` or an assignment).
-    pub(crate) fn bind_value(&mut self, local: LocalId, value: &'a HirExpr, st: State) -> State {
+    pub(crate) fn bind_value(
+        &mut self,
+        local: LocalId,
+        value: &'a HirExpr,
+        mut st: State,
+    ) -> State {
         let ty = self
             .local_ty(local)
             .filter(|t| !matches!(t, HirTy::Unknown | HirTy::Var(_)))
@@ -381,6 +386,23 @@ impl<'a> Walk<'_, 'a, '_> {
             self.bound.insert(local, false);
             return st;
         }
+        if affine
+            && self
+                .local_name_raw(local)
+                .is_some_and(|n| n.starts_with(ARG))
+        {
+            let (before, value) = match held(self.f, value) {
+                Some((stmts, x)) => (stmts.iter().fold(st, |st, s| self.stmt(s, st)), x),
+                None => (st, value),
+            };
+            st = before;
+            if let Some((r, path)) = self.place(value) {
+                self.use_at(r, &path, value.span, &st, false);
+                self.alias_of.insert(local, (r, path));
+                self.bound.insert(local, false);
+                return st;
+            }
+        }
         // A temporary the lowering binds to a place (a `for` loop's
         // iterator, an f-string hole), and the parts a `using` pattern
         // binds, are views.
@@ -409,7 +431,7 @@ impl<'a> Walk<'_, 'a, '_> {
             .local_name_raw(local)
             .is_some_and(|n| n.starts_with(crate::lower::coro::AWAITED));
         self.awaiting = awaited;
-        let (mut st, val) = self.expr(value, st, mode);
+        let (mut st, val, unsure) = self.expr_made(value, st, mode);
         self.awaiting = false;
         if !affine {
             return st;
@@ -435,6 +457,19 @@ impl<'a> Walk<'_, 'a, '_> {
                         set(&mut st, root.base + i, EMPTY);
                     }
                 }
+            }
+        }
+        if let Some(&r) = self.root_of.get(&local) {
+            // A `let` starts over; an empty held local holds nothing yet.
+            if !self.assigning {
+                self.unsure_roots.remove(&r);
+            }
+            let empty = !self.assigning
+                && self
+                    .local_name_raw(local)
+                    .is_some_and(|n| n.starts_with(HELD));
+            if unsure && !empty {
+                self.unsure_roots.insert(r);
             }
         }
         self.bound.insert(local, val == Val::Owned);
@@ -531,10 +566,13 @@ impl<'a> Walk<'_, 'a, '_> {
         }
         let affine = self.c.shape(&value.ty).is_some();
         let mode = if affine { Mode::Move } else { Mode::Use };
-        let (mut st, val) = self.expr(value, st, mode);
+        let (mut st, val, unsure) = self.expr_made(value, st, mode);
         let Some(&r) = self.root_of.get(&local) else {
             return st;
         };
+        if unsure {
+            self.unsure_roots.insert(r);
+        }
         let slots = self.slots_at(r, &[field]);
         for s in slots {
             set(&mut st, s, if val == Val::Owned { LIVE } else { 0 });
@@ -579,8 +617,28 @@ impl<'a> Walk<'_, 'a, '_> {
         (st, val)
     }
 
-    #[allow(clippy::cognitive_complexity)] // one arm per expression kind
     pub(crate) fn expr(&mut self, e: &'a HirExpr, st: State, mode: Mode) -> (State, Val) {
+        let (st, val) = self.walk_expr(e, st, mode);
+        self.unsure |= mode != Mode::Use && val == Val::Alias;
+        (st, val)
+    }
+
+    /// `expr`, and whether its value may be one this body did not make.
+    pub(crate) fn expr_made(
+        &mut self,
+        e: &'a HirExpr,
+        st: State,
+        mode: Mode,
+    ) -> (State, Val, bool) {
+        let before = std::mem::take(&mut self.unsure);
+        let (st, val) = self.expr(e, st, mode);
+        let unsure = self.unsure;
+        self.unsure |= before;
+        (st, val, unsure)
+    }
+
+    #[allow(clippy::cognitive_complexity)] // one arm per expression kind
+    fn walk_expr(&mut self, e: &'a HirExpr, st: State, mode: Mode) -> (State, Val) {
         if st.is_none() {
             return (None, Val::Plain);
         }
@@ -603,6 +661,7 @@ impl<'a> Walk<'_, 'a, '_> {
             // A place's own reads: `f.fd` reads `f`.
             if mode == Mode::Move {
                 let owned = self.roots[r].owned || self.roots[r].param.is_some();
+                self.unsure |= self.roots[r].param.is_some() || self.unsure_roots.contains(&r);
                 self.move_at(r, &path, e, &mut st, false);
                 return (st, if owned { Val::Owned } else { Val::Alias });
             }
@@ -1077,6 +1136,23 @@ impl<'a> Walk<'_, 'a, '_> {
             }
             return (st, v);
         }
+        if method == "holding"
+            && let [fut, owned, kept] = args
+            && self.c.is_future(&fut.ty)
+        {
+            self.holding = true;
+            st = self.expr(fut, st, Mode::Use).0;
+            self.holding = false;
+            st = self.expr(owned, st, Mode::Use).0;
+            // Its flag says whether the call took it.
+            if let Some((r, path)) = self.place(kept) {
+                for s in self.slots_at(r, &path) {
+                    set(&mut st, s, MOVED);
+                }
+            }
+            return (st, Val::Plain);
+        }
+        let holding = std::mem::take(&mut self.holding);
         // A future that is not awaited at once runs its body later.
         let lazy = !std::mem::take(&mut self.awaiting) && self.c.is_future(&e.ty);
         // `using`'s release, or the compiler's.
@@ -1087,6 +1163,8 @@ impl<'a> Walk<'_, 'a, '_> {
             return (st, Val::Plain);
         }
         let apart = APART.contains(&base);
+        let puts = PUTS.iter().find(|(n, _)| *n == base).map(|x| x.1);
+        let mut put = false;
         for (i, a) in args.iter().enumerate() {
             self.apart = apart;
             let p = f.and_then(|f| f.params.get(i));
@@ -1097,7 +1175,7 @@ impl<'a> Walk<'_, 'a, '_> {
             let into = i == 0 && own_method && method.starts_with("into_") && !iter;
             let keeps = !iter && sum.as_ref().is_some_and(|s| s.keeps.contains(&i));
             let affine = self.c.shape(&a.ty).is_some();
-            let later = lazy && held(self.f, a).is_some();
+            let later = lazy && !holding && held(self.f, a).is_some();
             if !affine || by_ref || !(closer || into || keeps || later) {
                 let (next, val) = self.expr(a, st, Mode::Use);
                 st = next;
@@ -1111,14 +1189,18 @@ impl<'a> Walk<'_, 'a, '_> {
                 self.move_at(r, &path, a, &mut st, true);
                 continue;
             }
-            st = self.expr(a, st, Mode::Move).0;
+            let (next, val, unsure) = self.expr_made(a, st, Mode::Move);
+            st = next;
+            put |= val != Val::Alias && !unsure && puts == Some(i as usize);
         }
         self.apart = false;
         let ret = f.map_or(&e.ty, |f| &f.ret_ty);
         let affine = self.c.shape(&e.ty).is_some() || self.c.shape(ret).is_some();
         let v = if !affine {
             Val::Plain
-        } else if method == "into_iter" || sum.is_some_and(|s| s.alias) {
+        } else if put {
+            self.given(&e.ty)
+        } else if method == "into_iter" || puts.is_some() || sum.is_some_and(|s| s.alias) {
             Val::Alias
         } else {
             Val::Owned
@@ -1126,6 +1208,11 @@ impl<'a> Walk<'_, 'a, '_> {
         // A call with `ref` parameters returns `(result, ref args..)`: the
         // tuple is not one value; its part 0 is the result.
         if f.is_some_and(|f| f.params.iter().any(|p| p.by_ref)) {
+            if put {
+                self.swapped.insert(addr(e));
+            } else if puts.is_some() {
+                self.swapped.remove(&addr(e));
+            }
             self.ref_result = v;
             return (st, Val::Alias);
         }

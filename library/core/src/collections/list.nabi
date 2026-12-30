@@ -841,6 +841,19 @@ impl<T> Index<usize> for List<T> {
     }
 }
 
+impl<T> List<T> {
+    /// `xs[i] = v` for an element with a `drop`: gives the old one back, to
+    /// be released.
+    #[track_caller]
+    #[internal]
+    pub const fn index_put(self, idx: usize, value: T) -> T {
+        let old = self[idx];
+        // Not `self[idx] = value`, which is this call.
+        unsafe { self.h[0].buf[idx] = value; }
+        old
+    }
+}
+
 /// `xs[i] = v`; panics out of bounds.
 impl<T> IndexSet<usize, T> for List<T> {
     #[track_caller]

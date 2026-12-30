@@ -116,6 +116,10 @@ pub(crate) fn owe_lets(ctx: &mut LowerCtx<'_>, stmts: &mut Vec<HirStmt>, from: u
 /// statement that made it ends (`make().use()`).
 pub(crate) const HELD: &str = "#held";
 
+/// Name prefix of the local a named argument waits in while the ones
+/// written after it are evaluated: still the value it was given.
+pub(crate) const ARG: &str = "#given";
+
 /// Where unnamed values end: a statement, a block's value, a condition, a
 /// `try` body.
 #[derive(Clone)]
@@ -264,6 +268,104 @@ pub(crate) fn hold(ctx: &mut LowerCtx<'_>, e: HirExpr) -> HirExpr {
         ty,
         span,
     }
+}
+
+/// A collection with `index_put` whose values the compiler releases.
+pub(crate) fn keeps_released(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
+    let HirTy::Struct(sid) = ty else {
+        return false;
+    };
+    let d = ctx.struct_def(*sid);
+    let value = match crate::lower::enum_base_name(&d.name) {
+        crate::lower::expr::LIST | "core::collections::deque::Deque" => d.generic_args.first(),
+        crate::lower::expr::DICT | "core::collections::sorted::SortedDict" => d.generic_args.get(1),
+        _ => None,
+    };
+    value.is_some_and(|t| {
+        affine(ctx, t) == Some(Kind::Auto) && crate::lower::expr::needs_drop(ctx, t, 0)
+    })
+}
+
+/// The number of the local a value `hold` made is in.
+fn held_local(e: &HirExpr) -> Option<u32> {
+    let HirExprKind::Block(b) = &e.kind else {
+        return None;
+    };
+    match (b.stmts.as_slice(), &b.trailing) {
+        ([HirStmt::Assign { local, .. }, HirStmt::Assign { .. }], Some(t)) if matches!(t.kind, HirExprKind::Local(l) if l == *local) => {
+            Some(local.0)
+        }
+        _ => None,
+    }
+}
+
+/// `f(make())` with an `async fn` that is not awaited here: the body runs
+/// after this statement, so the future holds on to what `make` gave
+/// (`AsyncFuture::holding`).
+pub(crate) fn outlive(ctx: &mut LowerCtx<'_>, expr: &Expr, e: HirExpr) -> HirExpr {
+    if ctx.awaited == Some(expr.span)
+        || !matches!(
+            expr.kind,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+        )
+        || !is_future(ctx, &e.ty)
+    {
+        return e;
+    }
+    // Named arguments are bound first: `{ let a = ..; f(a) }`.
+    let mut held: Vec<u32> = Vec::new();
+    let mut call = &e;
+    while let HirExprKind::Block(b) = &call.kind {
+        for s in &b.stmts {
+            if let HirStmt::Let { init, .. } = s {
+                held.extend(held_local(init));
+            }
+        }
+        let Some(t) = &b.trailing else { return e };
+        call = t;
+    }
+    let HirExprKind::Call { args, .. } = &call.kind else {
+        return e;
+    };
+    held.extend(args.iter().filter_map(held_local));
+    let span = expr.span;
+    held.into_iter().fold(e, |e, n| {
+        // `{ let #was = #own; #own = false; #was }`: this place gives it up.
+        let (own, was) = (format!("{OWN}{n}"), format!("#was{n}"));
+        let stmt = |kind| Stmt { kind, span };
+        let off = Expr {
+            kind: ExprKind::Literal(nabic_ast::Literal::Bool(false)),
+            span,
+        };
+        let owned = Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![
+                    stmt(StmtKind::Let {
+                        name: was.clone(),
+                        ty: None,
+                        init: path_expr(&own, span),
+                    }),
+                    stmt(StmtKind::Assign(path_expr(&own, span), off)),
+                ],
+                trailing: Some(Box::new(path_expr(&was, span))),
+                span,
+                label: None,
+            }),
+            span,
+        };
+        let kept = path_expr(&format!("{REL}{n}"), span);
+        let args = [owned, kept].map(nabic_ast::CallArg::Positional);
+        // Without a span: not the program's use of an internal method.
+        let call = crate::lower::expr::method_call_on(ctx, e, "holding", &args, Span::DUMMY);
+        HirExpr { span, ..call }
+    })
+}
+
+pub(crate) fn is_future(ctx: &LowerCtx<'_>, ty: &HirTy) -> bool {
+    matches!(ty, HirTy::Struct(sid) if matches!(
+        ctx.struct_def(*sid).name.split("__").next(),
+        Some("core::future::AsyncFuture" | "core::future::TryAsyncFuture")
+    ))
 }
 
 /// Close the releases owed since `mark` (err frames): on normal

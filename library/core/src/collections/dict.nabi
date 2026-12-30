@@ -874,6 +874,12 @@ const fn key_missing<K, V>(k: K) -> ! {
     panic(f"key {core::fmt::shown::<K>(k)} not found; use `d.get(k)` to get `{V::type_name()} | none`")
 }
 
+impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
+    /// `d[k] = v` for a value with a `drop` (`List::index_put`).
+    #[internal]
+    pub const fn index_put(self, k: K, v: V) -> V | none { self.insert(k, v) }
+}
+
 /// `d[k] = v` inserts or replaces.
 impl<K: Hash, V, S: BuildHasher> IndexSet<K, V> for Dict<K, V, S> {
     const fn index_set(self, k: K, v: V) {

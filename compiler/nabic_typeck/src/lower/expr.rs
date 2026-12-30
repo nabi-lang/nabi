@@ -54,6 +54,7 @@ use nabic_parser::Shape;
 pub(crate) fn lower_expr(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
     let owned = std::mem::take(&mut ctx.owned_next);
     let e = lower_expr_value(ctx, expr);
+    let e = crate::lower::affine::outlive(ctx, expr, e);
     if owned || !crate::lower::affine::makes(expr) {
         return e;
     }

@@ -766,6 +766,12 @@ impl<K: Ord, V> Index<K> for SortedDict<K, V> {
     }
 }
 
+impl<K: Ord, V> SortedDict<K, V> {
+    /// `d[k] = v` for a value with a `drop` (`List::index_put`).
+    #[internal]
+    pub const fn index_put(self, k: K, v: V) -> V | none { self.insert(k, v) }
+}
+
 /// `d[k] = v` inserts or replaces.
 impl<K: Ord, V> IndexSet<K, V> for SortedDict<K, V> {
     const fn index_set(self, k: K, v: V) { self.insert(k, v); }
