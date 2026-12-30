@@ -1032,6 +1032,7 @@ pub(crate) fn fold_chain(e: Expr) -> Result<Expr, Expr> {
             type_args,
             mut args,
             trailing_closure,
+            origin,
             ..
         } if matches!(receiver.kind, ExprKind::QuestionDot(..)) => {
             args.extend(trailing_closure.map(|c| CallArg::Positional(c.into_trailing())));
@@ -1041,6 +1042,7 @@ pub(crate) fn fold_chain(e: Expr) -> Result<Expr, Expr> {
                     method,
                     type_args,
                     args,
+                    origin,
                 },
             )
         }

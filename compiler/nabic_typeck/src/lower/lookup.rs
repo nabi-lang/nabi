@@ -461,6 +461,18 @@ impl LowerCtx<'_> {
         self.check_field_visible_at(sid, field, self.here());
     }
 
+    /// `check_field_visible` of a field as its use writes it, from there.
+    pub(crate) fn check_member<T: std::fmt::Display>(
+        &self,
+        sid: StructId,
+        field: &nabic_ast::Member<T>,
+        at: Span,
+    ) {
+        self.with_access(field.origin.as_ref(), |ctx| {
+            ctx.check_field_visible_at(sid, &field.to_string(), at);
+        });
+    }
+
     /// `check_field_visible`, a marked field's warning at `at`.
     pub(crate) fn check_field_visible_at(&self, sid: StructId, field: &str, at: Span) {
         // The struct's own methods still set and read its marked fields.

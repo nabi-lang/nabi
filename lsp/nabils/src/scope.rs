@@ -326,7 +326,7 @@ impl AstVisitor for Scopes {
                 for (name, value) in fields {
                     if let ExprKind::Path(p) = &value.kind
                         && p.segments.len() == 1
-                        && p.segments[0].name == *name
+                        && p.segments[0].name == **name
                     {
                         self.shorthands.push(value.span);
                     }

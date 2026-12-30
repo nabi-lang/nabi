@@ -733,8 +733,8 @@ impl Renames {
                     match &mut f.pat {
                         Some(x) => self.pat(x),
                         // `S { x }` binds `x`: spelled out when renamed.
-                        None if self.values.contains_key(&f.name) => {
-                            let mut name = f.name.clone();
+                        None if self.values.contains_key(&*f.name) => {
+                            let mut name = f.name.name.clone();
                             self.value(&mut name);
                             f.pat = Some(Pattern {
                                 kind: PatternKind::Binding { name, sub: None },

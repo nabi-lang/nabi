@@ -1196,11 +1196,17 @@ pub(crate) fn lower_path_call(
         return poison(span);
     }
     if generic_tuple && args.iter().all(|a| matches!(a, CallArg::Positional(_))) {
-        let fields: Vec<(String, Expr)> = args
+        let fields: Vec<(nabic_ast::Member, Expr)> = args
             .iter()
             .enumerate()
             .filter_map(|(i, a)| match a {
-                CallArg::Positional(e) => Some((i.to_string(), e.clone())),
+                CallArg::Positional(e) => Some((
+                    nabic_ast::Member {
+                        name: i.to_string(),
+                        origin: p.origin.clone(),
+                    },
+                    e.clone(),
+                )),
                 _ => None,
             })
             .collect();

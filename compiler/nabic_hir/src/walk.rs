@@ -636,7 +636,7 @@ pub fn free_places(params: &[nabic_ast::Param], body: &Expr) -> Vec<(String, Vec
             let mut cur = e;
             loop {
                 let (t, f) = match &cur.kind {
-                    ExprKind::Field(t, f) => (t, f.clone()),
+                    ExprKind::Field(t, f) => (t, f.name.clone()),
                     ExprKind::TupleField(t, i) => (t, i.to_string()),
                     _ => break,
                 };

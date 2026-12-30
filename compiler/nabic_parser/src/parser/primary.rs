@@ -846,7 +846,10 @@ impl Parser<'_> {
                                 let idx = self.tuple_index(part, span)?;
                                 expr = Expr {
                                     span: expr.span,
-                                    kind: ExprKind::TupleField(Box::new(expr), idx),
+                                    kind: ExprKind::TupleField(
+                                        Box::new(expr),
+                                        self.member(idx, at),
+                                    ),
                                 };
                             }
                             continue;
@@ -868,7 +871,7 @@ impl Parser<'_> {
                             origin,
                             written: true,
                         },
-                        None => ExprKind::Field(Box::new(expr), name),
+                        None => ExprKind::Field(Box::new(expr), self.member(name, at)),
                     };
                     expr = Expr { kind, span };
                 }
@@ -966,7 +969,7 @@ impl Parser<'_> {
                                 span: expr.span,
                                 kind: ExprKind::QuestionDot(
                                     Box::new(expr),
-                                    vec![AccessTail::TupleField(idx)],
+                                    vec![AccessTail::TupleField(self.member(idx, at))],
                                 ),
                             };
                             chain_open = true;
@@ -996,9 +999,10 @@ impl Parser<'_> {
                                 method: name,
                                 type_args,
                                 args,
+                                origin: self.origin_at(at),
                             }
                         }
-                        None => AccessTail::Field(name),
+                        None => AccessTail::Field(self.member(name, at)),
                     };
                     expr = Expr {
                         span: expr.span,
@@ -1361,7 +1365,7 @@ impl Parser<'_> {
                 }
             };
             if !self.cfg_drops(&attrs, marks) {
-                fields.push((name, value));
+                fields.push((self.member(name, at), value));
             }
             if !self.eat(&TokenKind::Comma) {
                 // `S { a: 1 b: 2 }`: a field follows without its `,`.
@@ -1369,11 +1373,12 @@ impl Parser<'_> {
                     (self.peek().clone(), self.peek_next())
                 {
                     let at = self.peek_span();
-                    let last = fields
-                        .last()
-                        .map_or_else(String::new, |(n, v): &(String, Expr)| {
+                    let last = fields.last().map_or_else(
+                        String::new,
+                        |(n, v): &(nabic_ast::Member, Expr)| {
                             format!("{n}: {}, ", self.text_in(v.span))
-                        });
+                        },
+                    );
                     self.error_help(
                         Code::SYNTAX,
                         at,

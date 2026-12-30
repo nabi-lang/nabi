@@ -987,8 +987,8 @@ impl Printer {
                 let mut parts: Vec<String> = fields
                     .iter()
                     .map(|(f, b)| {
-                        if f == b {
-                            f.clone()
+                        if **f == *b {
+                            b.clone()
                         } else {
                             format!("{f}: {b}")
                         }
@@ -1544,6 +1544,7 @@ impl Printer {
                         AccessTail::Method {
                             method,
                             type_args,
+                            origin: _,
                             args,
                         } => {
                             self.s(dot);
@@ -1656,7 +1657,7 @@ impl Printer {
                 self.list(fields, ", ", |p, (name, value)| {
                     let shorthand = matches!(&value.kind, ExprKind::Path(v)
                         if v.segments.len() == 1
-                            && v.segments[0].name == *name
+                            && v.segments[0].name == **name
                             && v.segments[0].generics.is_empty()
                             && !(p.whole && v.from_template()));
                     p.s(name);

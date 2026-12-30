@@ -645,7 +645,7 @@ fn write_hole(ctx: &mut LowerCtx<'_>, stmts: &mut Vec<HirStmt>, t: &Expr, h: Hol
             );
             let packed = lower_expr(ctx, &hook("fstr_pack", vec![text.clone(), text_only], at));
             let p = bind_hir(ctx, stmts, "#sp", packed, at);
-            let field = |i| mk(ExprKind::TupleField(Box::new(p.clone()), i), at);
+            let field = |i| mk(ExprKind::TupleField(Box::new(p.clone()), u32::into(i)), at);
             (field(0), field(1))
         }
     };

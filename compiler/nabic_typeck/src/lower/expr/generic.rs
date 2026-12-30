@@ -200,7 +200,7 @@ pub(crate) fn generic_positional_args(
                         Expr {
                             kind: ExprKind::TupleField(
                                 Box::new(crate::lower::throws::path_expr(&name, span)),
-                                u32::try_from(k).expect("tuple field overflow"),
+                                u32::try_from(k).expect("tuple field overflow").into(),
                             ),
                             span,
                         }

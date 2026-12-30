@@ -600,10 +600,14 @@ fn optional_type_suffix() {
 #[test]
 fn tuple_field_indices() {
     let p = parse("fn t() { return x.0.1; }");
-    let ExprKind::TupleField(inner, 1) = &return_expr(&p).kind else {
+    let ExprKind::TupleField(inner, nabic_ast::Member { name: 1, .. }) = &return_expr(&p).kind
+    else {
         panic!()
     };
-    assert!(matches!(inner.kind, ExprKind::TupleField(_, 0)));
+    assert!(matches!(
+        inner.kind,
+        ExprKind::TupleField(_, nabic_ast::Member { name: 0, .. })
+    ));
     for bad in ["x.1u8", "x.0x1", "x.1_0", "x.01", "x.1e1", "x?.1u8"] {
         assert_rejected(
             &format!("fn t() {{ return {bad}; }}"),

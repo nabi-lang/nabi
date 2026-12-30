@@ -198,13 +198,18 @@ pub(crate) fn apply_access_tail(
     span: nabic_diagnostic::Span,
 ) -> HirExpr {
     match tail {
-        nabic_ast::AccessTail::Field(name) => field_access(ctx, recv, name, span),
+        nabic_ast::AccessTail::Field(name) => {
+            let outer = ctx.set_access(name.origin.as_ref());
+            let e = field_access(ctx, recv, name, span);
+            ctx.access.replace(outer);
+            e
+        }
         nabic_ast::AccessTail::TupleField(idx) => match recv.ty.clone() {
-            HirTy::Tuple(parts) => match parts.get(*idx as usize) {
+            HirTy::Tuple(parts) => match parts.get(**idx as usize) {
                 Some(field_ty) => HirExpr {
                     kind: HirExprKind::TupleField {
                         target: Box::new(recv),
-                        index: *idx,
+                        index: **idx,
                         field_ty: field_ty.clone(),
                     },
                     ty: field_ty.clone(),
@@ -222,9 +227,17 @@ pub(crate) fn apply_access_tail(
                 format!("no field `{idx}` on type `{}`", ctx.ty_name(&other)),
             ),
         },
-        nabic_ast::AccessTail::Method { method, args, .. } => {
+        nabic_ast::AccessTail::Method {
+            method,
+            args,
+            origin,
+            ..
+        } => {
+            let outer = ctx.set_access(origin.as_ref());
             let call = method_call_on(ctx, recv, method, args, span);
-            unpack_call(ctx, call)
+            let call = unpack_call(ctx, call);
+            ctx.access.replace(outer);
+            call
         }
         nabic_ast::AccessTail::Index(i) => {
             let target = crate::lower::expr::splice(ctx, recv);
@@ -421,24 +434,26 @@ pub(crate) fn bind_irrefutable(
             AstPatternKind::Struct { path, .. } | AstPatternKind::EnumVariant { path, .. },
             HirTy::Struct(sid),
         ) if ctx
-            .canon_type(
-                &path
-                    .segments
-                    .iter()
-                    .map(|s| s.name.as_str())
-                    .collect::<Vec<_>>(),
-            )
+            .with_access(path.origin.as_ref(), |ctx| {
+                ctx.canon_type(
+                    &path
+                        .segments
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>(),
+                )
+            })
             .as_deref()
             == Some(enum_base_name(&ctx.struct_name(sid))) =>
         {
             crate::lower::pattern::struct_pattern_rest(ctx, pat, &value.ty);
             let expanded;
-            let parts: Vec<(String, Option<&AstPattern>)> = match &pat.kind {
+            let parts: Vec<(nabic_ast::Member, Option<&AstPattern>)> = match &pat.kind {
                 AstPatternKind::Struct { fields, .. } => fields
                     .iter()
                     .map(|f| (f.name.clone(), f.pat.as_ref()))
                     .collect(),
-                AstPatternKind::EnumVariant { args, .. } => {
+                AstPatternKind::EnumVariant { path, args } => {
                     expanded =
                         crate::lower::pattern::expand_rest(args, ctx.struct_def(sid).fields.len());
                     expanded
@@ -446,7 +461,11 @@ pub(crate) fn bind_irrefutable(
                         .unwrap_or(args)
                         .iter()
                         .enumerate()
-                        .map(|(i, a)| (i.to_string(), Some(a)))
+                        .map(|(i, a)| {
+                            let origin = path.origin.clone();
+                            let name = i.to_string();
+                            (nabic_ast::Member { name, origin }, Some(a))
+                        })
                         .collect()
                 }
                 _ => Vec::new(),
@@ -459,12 +478,12 @@ pub(crate) fn bind_irrefutable(
             });
             let def = ctx.struct_def(sid);
             for (fname, fpat) in parts {
-                let Some(idx) = def.fields.iter().position(|f| f.name == fname) else {
+                let Some(idx) = def.fields.iter().position(|f| f.name == *fname) else {
                     ctx.no_field(sid, &fname, span);
                     continue;
                 };
                 if !fpat.is_some_and(|p| matches!(p.kind, AstPatternKind::Wildcard)) {
-                    ctx.check_field_visible(sid, &fname);
+                    ctx.check_member(sid, &fname, ctx.here());
                 }
                 let field_ty = def.fields[idx].ty.clone();
                 let read = HirExpr {

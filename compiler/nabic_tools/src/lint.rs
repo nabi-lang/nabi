@@ -1124,7 +1124,7 @@ fn pat_binds(p: &Pattern, out: &mut Vec<(String, Span)>) {
             for f in fields {
                 match &f.pat {
                     Some(x) => pat_binds(x, out),
-                    None => out.push((f.name.clone(), p.span)),
+                    None => out.push((f.name.name.clone(), p.span)),
                 }
             }
         }

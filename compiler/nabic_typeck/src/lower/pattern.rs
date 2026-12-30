@@ -981,7 +981,7 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                     let field_tys = variant_arg_tys(&variant);
                     let mut args = vec![HirPattern::Wildcard; variant.named_fields.len()];
                     for fp in fields {
-                        let Some(i) = variant.named_fields.iter().position(|n| *n == fp.name)
+                        let Some(i) = variant.named_fields.iter().position(|n| *n == *fp.name)
                         else {
                             ctx.emit_error(
                                 Code::NO_FIELD,
@@ -1034,11 +1034,11 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
             let def = ctx.struct_def(struct_id);
             let mut lowered: Vec<(u32, HirPattern)> = Vec::new();
             for fp in fields {
-                let Some(idx) = def.fields.iter().position(|f| f.name == fp.name) else {
+                let Some(idx) = def.fields.iter().position(|f| f.name == *fp.name) else {
                     ctx.no_field(struct_id, &fp.name, pat.span);
                     continue;
                 };
-                ctx.check_field_visible(struct_id, &fp.name);
+                ctx.check_member(struct_id, &fp.name, ctx.here());
                 let field_ty = def.fields[idx].ty.clone();
                 let sub = if let Some(p) = &fp.pat {
                     lower_pattern(ctx, p, &field_ty)

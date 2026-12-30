@@ -172,10 +172,10 @@ impl Parser<'_> {
     #[allow(clippy::type_complexity)]
     pub(crate) fn parse_let_struct_fields(
         &mut self,
-    ) -> Option<(Path, Vec<(String, String)>, bool)> {
+    ) -> Option<(Path, Vec<(nabic_ast::Member, String)>, bool)> {
         let path = self.parse_path()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
-        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut fields = Vec::new();
         let mut rest = false;
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
             if matches!(self.peek(), TokenKind::DotDot) {
@@ -203,7 +203,7 @@ impl Parser<'_> {
                 self.bind_short(at, &field_name)
                     .unwrap_or_else(|| field_name.clone())
             };
-            fields.push((field_name, bind_name));
+            fields.push((self.member(field_name, at), bind_name));
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -319,7 +319,10 @@ impl Parser<'_> {
                     span,
                 })
             };
-            fields.push(FieldPattern { name, pat });
+            fields.push(FieldPattern {
+                name: self.member(name, at),
+                pat,
+            });
             if !self.eat(&TokenKind::Comma) {
                 break;
             }

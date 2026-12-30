@@ -177,7 +177,7 @@ fn field_path(e: &Expr) -> Option<(Cow<'_, str>, Span, Vec<String>)> {
     loop {
         match &b.kind {
             ExprKind::Field(x, f) => {
-                fields.push(f.clone());
+                fields.push(f.name.clone());
                 b = x;
             }
             ExprKind::TupleField(x, i) => {

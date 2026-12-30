@@ -91,7 +91,7 @@ pub(crate) fn hoist_target(ctx: &LowerCtx<'_>, e: &Expr, lets: &mut Vec<Stmt>) -
             ExprKind::Field(Box::new(hoist_target(ctx, base, lets)), name.clone())
         }
         ExprKind::TupleField(base, i) => {
-            ExprKind::TupleField(Box::new(hoist_target(ctx, base, lets)), *i)
+            ExprKind::TupleField(Box::new(hoist_target(ctx, base, lets)), i.clone())
         }
         ExprKind::Index(..) => return hoist_place(ctx, e, lets),
         other => other.clone(),
@@ -110,7 +110,7 @@ pub(crate) fn hoist_place(ctx: &LowerCtx<'_>, e: &Expr, lets: &mut Vec<Stmt>) ->
             ExprKind::Field(Box::new(hoist_place(ctx, base, lets)), name.clone())
         }
         ExprKind::TupleField(base, i) => {
-            ExprKind::TupleField(Box::new(hoist_place(ctx, base, lets)), *i)
+            ExprKind::TupleField(Box::new(hoist_place(ctx, base, lets)), i.clone())
         }
         ExprKind::Index(base, idx) => {
             let base = hoist_place(ctx, base, lets);
@@ -799,7 +799,7 @@ pub(crate) fn lower_assign(
                 struct_id: Option<StructId>,
                 field_index: u32,
             }
-            let mut chain: Vec<String> = Vec::new();
+            let mut chain: Vec<nabic_ast::Member> = Vec::new();
             let mut cur: &Expr = target;
             loop {
                 match &cur.kind {
@@ -808,7 +808,10 @@ pub(crate) fn lower_assign(
                         cur = inner;
                     }
                     ExprKind::TupleField(inner, i) => {
-                        chain.push(i.to_string());
+                        chain.push(nabic_ast::Member {
+                            name: i.to_string(),
+                            origin: i.origin.clone(),
+                        });
                         cur = inner;
                     }
                     _ => break,
@@ -899,7 +902,7 @@ pub(crate) fn lower_assign(
                     let Some(fty) = uk
                         .aliases
                         .iter()
-                        .find(|(n, _)| n == name)
+                        .find(|(n, _)| *n == **name)
                         .map(|(_, t)| t.clone())
                     else {
                         ctx.no_field(sid, name, span);
@@ -915,7 +918,7 @@ pub(crate) fn lower_assign(
                         );
                         return None;
                     }
-                    ctx.check_field_visible(sid, name);
+                    ctx.check_member(sid, name, ctx.here());
                     let v = lower_expected(ctx, value, fty.clone());
                     let v = coerce(ctx, &fty, v, &|| format!("union field `{name}`"));
                     let storage_ty = def.fields[0].ty.clone();
@@ -938,11 +941,11 @@ pub(crate) fn lower_assign(
                     });
                     break;
                 }
-                let Some(idx) = def.fields.iter().position(|f| f.name == *name) else {
+                let Some(idx) = def.fields.iter().position(|f| f.name == **name) else {
                     ctx.no_field(sid, name, span);
                     return None;
                 };
-                ctx.check_field_visible(sid, name);
+                ctx.check_member(sid, name, ctx.here());
                 steps.push(Step {
                     ty: step_ty.clone(),
                     struct_id: Some(sid),
@@ -950,7 +953,7 @@ pub(crate) fn lower_assign(
                 });
                 step_ty = def.fields[idx].ty.clone();
             }
-            let last_name = chain.last().cloned().unwrap_or_default();
+            let last_name = chain.last().map_or_else(String::new, |m| m.name.clone());
             let mut acc = match union_value {
                 // `u.f = x` with `u` a local: replace the whole union.
                 Some(u) if steps.is_empty() => {
@@ -1290,7 +1293,7 @@ pub(crate) fn replace_default_index(t: &Expr, d2: &Expr, k2: &Expr) -> Expr {
             ExprKind::Field(Box::new(replace_default_index(b, d2, k2)), f.clone())
         }
         ExprKind::TupleField(b, n) => {
-            ExprKind::TupleField(Box::new(replace_default_index(b, d2, k2)), *n)
+            ExprKind::TupleField(Box::new(replace_default_index(b, d2, k2)), n.clone())
         }
         k => k.clone(),
     };

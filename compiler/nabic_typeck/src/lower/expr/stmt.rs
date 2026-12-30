@@ -408,7 +408,7 @@ pub(crate) fn local_item_generics<'a>(item: &'a Item, out: &mut Vec<&'a str>) {
 pub(crate) fn lower_let_struct(
     ctx: &mut LowerCtx<'_>,
     path: &AstPath,
-    fields: &[(String, String)],
+    fields: &[(nabic_ast::Member, String)],
     ty: Option<&Ty>,
     init: &Expr,
     span: nabic_diagnostic::Span,
@@ -440,7 +440,7 @@ pub(crate) fn lower_let_struct(
 fn let_struct_fields(
     ctx: &mut LowerCtx<'_>,
     path: &AstPath,
-    fields: &[(String, String)],
+    fields: &[(nabic_ast::Member, String)],
     init: &Expr,
     init_ty: &HirTy,
     temp: LocalId,
@@ -489,12 +489,12 @@ fn let_struct_fields(
     };
     let def = ctx.struct_def(sid);
     for (field_name, bind_name) in fields {
-        let Some(idx) = def.fields.iter().position(|f| &f.name == field_name) else {
+        let Some(idx) = def.fields.iter().position(|f| f.name == **field_name) else {
             ctx.no_field(sid, field_name, span);
             ctx.declare(Some(bind_name.clone()), HirTy::Unknown);
             continue;
         };
-        ctx.check_field_visible(sid, field_name);
+        ctx.check_member(sid, field_name, ctx.here());
         let field_ty = def.fields[idx].ty.clone();
         let read = HirExpr {
             ty: field_ty.clone(),

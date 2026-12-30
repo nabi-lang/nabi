@@ -202,7 +202,7 @@ impl Parser<'_> {
                     for f in fields {
                         match &f.pat {
                             Some(p) => binders(p, out),
-                            None => out.push(f.name.clone()),
+                            None => out.push(f.name.name.clone()),
                         }
                     }
                 }

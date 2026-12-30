@@ -1,0 +1,24 @@
+// nabic-arg: --extern part=tests/cases/609_9_members/part
+// expect-exit: 0
+// expect-stdout:
+// 21 4 205
+// 201 one 3
+// 13 3 none
+// 8
+// 4607182418800017408
+
+// Fields and methods a template names are checked in the template's
+// module: `part` keeps them all private.
+
+fn main() {
+    let p = part::make(1, 2);
+    println(part::read!(p), part::both!(p), part::read!(part::build!(155)));
+    println(part::open!(part::make(2, 1)), part::pick!(p), part::pick!(part::make(3, 0)));
+    let r = part::make(1, 1);
+    part::bump!(r);
+    println(part::both!(r) + 7, part::maybe!(opt(true)) ?? 0, part::asked!(opt(false)));
+    println(part::pair!(3));
+    println(part::bits!(1.0));
+}
+
+fn opt(some: bool) -> part::P | none { if some { part::make(3, 3) } else { none } }

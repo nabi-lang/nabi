@@ -83,6 +83,14 @@ impl Parser<'_> {
         })
     }
 
+    /// `name`, a field's, as token `at` writes it.
+    pub(crate) fn member<T>(&self, name: T, at: usize) -> nabic_ast::Member<T> {
+        nabic_ast::Member {
+            name,
+            origin: self.origin_at(at),
+        }
+    }
+
     /// Token `at` names a variable or an item; `short`: in `S { x }`.
     pub(crate) fn use_at(&mut self, at: usize, short: bool) {
         if self.tokens.get(at).is_some_and(|t| t.mark != 0) {

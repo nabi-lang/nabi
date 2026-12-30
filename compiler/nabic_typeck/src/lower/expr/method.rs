@@ -1501,8 +1501,8 @@ pub(crate) fn check_method_info_visible(ctx: &LowerCtx<'_>, info: &MethodInfo, m
                 "method `{method}` is private to module `{}` and cannot be called from `{}` \
                  (add `{}` to expose it)",
                 module_display(&info.module),
-                module_display(&ctx.current_module),
-                crate::lower::resolve::needed_vis(&ctx.current_module, &info.module).0
+                module_display(&ctx.access_module()),
+                crate::lower::resolve::needed_vis(&ctx.access_module(), &info.module).0
             ),
         );
     }

@@ -110,6 +110,8 @@ fn head_origin(expr: &Expr) -> Option<&nabic_ast::Origin> {
             _ => None,
         },
         ExprKind::MethodCall { origin, .. } => origin.as_ref(),
+        ExprKind::Field(_, m) => m.origin.as_ref(),
+        ExprKind::TupleField(_, m) => m.origin.as_ref(),
         _ => None,
     }
 }
@@ -308,7 +310,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
         }
         ExprKind::TupleField(target, index) => {
             let target_h = lower_expected(ctx, target, HirTy::Unknown);
-            let i = *index as usize;
+            let i = **index as usize;
             match target_h.ty.clone() {
                 HirTy::Tuple(ts) => match ts.get(i) {
                     Some(field_ty) => HirExpr {
@@ -316,7 +318,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
                         span,
                         kind: HirExprKind::TupleField {
                             target: Box::new(target_h),
-                            index: *index,
+                            index: **index,
                             field_ty: field_ty.clone(),
                         },
                     },
@@ -338,7 +340,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
                                 kind: HirExprKind::FieldRead {
                                     target: Box::new(target_h),
                                     struct_id: sid,
-                                    field_index: *index,
+                                    field_index: **index,
                                     field_ty: f.ty.clone(),
                                 },
                             }

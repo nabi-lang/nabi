@@ -508,7 +508,7 @@ pub(crate) fn unplace(ctx: &LowerCtx<'_>, e: &Expr) -> Option<Expr> {
             return ctx.places.get(&l).map(|place| respan(place, e.span));
         }
         ExprKind::Field(x, f) => ExprKind::Field(Box::new(unplace(ctx, x)?), f.clone()),
-        ExprKind::TupleField(x, i) => ExprKind::TupleField(Box::new(unplace(ctx, x)?), *i),
+        ExprKind::TupleField(x, i) => ExprKind::TupleField(Box::new(unplace(ctx, x)?), i.clone()),
         ExprKind::Index(x, i) => ExprKind::Index(Box::new(unplace(ctx, x)?), i.clone()),
         _ => return None,
     };

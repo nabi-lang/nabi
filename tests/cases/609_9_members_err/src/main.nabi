@@ -1,0 +1,23 @@
+// nabic-arg: --extern part=tests/cases/609_9_members_err/part
+// expect-error: 17:9: field `x` of `part::P` is private to module `part`
+// expect-error: 18:9: method `get` is private to module `part`
+// expect-error: 19:9: field `x` of `part::P` is private to module `part`
+// expect-error: 20:9: field `v` of `S` is private to module `<root>`
+// expect-error: 21:9: method `quiet` is private to module `<root>` and cannot be called from `part`
+
+// A macro lends its access to no argument, and has none to what its
+// caller keeps private.
+struct S { v: i64; }
+impl S { fn quiet(self) -> i64 { self.v } }
+
+fn main() {
+    let p = part::make(1);
+    let s = S { v: 1 };
+    println(
+        part::same!(p.x),
+        part::same!(p.get()),
+        part::field!(p, x),
+        part::value!(s),
+        part::call!(s),
+    );
+}

@@ -267,7 +267,7 @@ pub enum StmtKind {
     /// pairs; `rest` for a trailing `..`.
     LetStruct {
         path: Path,
-        fields: Vec<(String, String)>,
+        fields: Vec<(Member, String)>,
         rest: bool,
         ty: Option<Ty>,
         init: Expr,
@@ -473,9 +473,9 @@ pub enum ExprKind {
     Cast(Box<Expr>, Ty),
     Is(Box<Expr>, Pattern),
     /// `expr.field`.
-    Field(Box<Expr>, String),
+    Field(Box<Expr>, Member),
     /// Tuple field access: `expr.0`, `expr.1` ...
-    TupleField(Box<Expr>, u32),
+    TupleField(Box<Expr>, Member<u32>),
     /// `expr.method(args...)`
     MethodCall {
         receiver: Box<Expr>,
@@ -544,7 +544,7 @@ pub enum ExprKind {
     AsyncYieldBlock(Block),
     StructInit {
         path: Path,
-        fields: Vec<(String, Expr)>,
+        fields: Vec<(Member, Expr)>,
         spread: Option<Box<Expr>>,
     },
     /// `f.(a, b)`: `f` applied to each element of the
@@ -584,12 +584,14 @@ pub enum SpecPiece {
 
 #[derive(Clone, Debug)]
 pub enum AccessTail {
-    Field(String),
-    TupleField(u32),
+    Field(Member),
+    TupleField(Member<u32>),
     Method {
         method: String,
         type_args: Vec<Ty>,
         args: Vec<CallArg>,
+        /// As `ExprKind::MethodCall`'s.
+        origin: Option<Origin>,
     },
     Index(Box<Expr>),
 }
@@ -699,7 +701,7 @@ pub enum PatternKind {
 
 #[derive(Clone, Debug)]
 pub struct FieldPattern {
-    pub name: String,
+    pub name: Member,
     pub pat: Option<Pattern>,
 }
 
@@ -721,6 +723,33 @@ pub struct Origin {
     /// The expansion the template wrote it in (`Token::mark`); 0: the
     /// compiler's own path.
     pub mark: u32,
+}
+
+/// A field's name or index where it is used, and the template that wrote it
+/// there: that one's module is what may see the field.
+#[derive(Clone, Debug)]
+pub struct Member<T = String> {
+    pub name: T,
+    pub origin: Option<Origin>,
+}
+
+impl<T> std::ops::Deref for Member<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.name
+    }
+}
+
+impl<T> From<T> for Member<T> {
+    fn from(name: T) -> Self {
+        Self { name, origin: None }
+    }
+}
+
+impl<T: std::fmt::Display> std::fmt::Display for Member<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)
+    }
 }
 
 impl Origin {
