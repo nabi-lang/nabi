@@ -1,0 +1,39 @@
+// expect-exit: 0
+// expect-stdout:
+// t 0
+// t 2
+// w 0 0
+// w 0 1
+// w 1 0
+// w 1 1
+// a 0
+// a 2
+// d 0
+// d 2
+
+// `return@f` in a template leaves the closure of the template's own call,
+// in an argument that of the caller's.
+fn each(n: i64, f: fn(i64) -> ()) { for i in 0..n { f(i); } }
+struct R { n: i64; }
+impl R { fn each(self, f: fn(i64) -> ()) { for i in 0..self.n { f(i); } } }
+
+#[impl_macro(odd)] @macro {
+    (@e: expr) => { R { n: 3 }.each |x| { if x == 1 { return@each; } @e(x); } }
+}
+#[impl_macro(same)] @macro { (@e: expr) => { @e; } }
+
+trait Show { fn show(self); }
+#[impl_derive(Show)] @derive {
+    impl Show for @Self {
+        fn show(self) { each(3) |x| { if x == 1 { return@each; } println("d", x); } }
+    }
+}
+#[derive(Show)] struct S;
+
+fn main() {
+    let show = |x: i64| println("t", x);
+    odd!(show);
+    each(2) |y| { each(2) |z| { same!(println("w", y, z)); } }
+    each(3) |x| { same!({ if x == 1 { return@each; } }); println("a", x); }
+    S.show();
+}

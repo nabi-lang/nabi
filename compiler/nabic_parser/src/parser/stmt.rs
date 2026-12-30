@@ -84,14 +84,6 @@ impl Parser<'_> {
     /// so `none => return 0,` wraps one in a block.
     pub(crate) fn parse_arm_body(&mut self) -> Option<Expr> {
         let span = self.peek_span();
-        let label = |p: &mut Self| {
-            if let TokenKind::Label(name) = p.peek().clone() {
-                p.bump();
-                Some(name)
-            } else {
-                None
-            }
-        };
         let value = |p: &mut Self| {
             if matches!(
                 p.peek(),
@@ -119,7 +111,7 @@ impl Parser<'_> {
             }
             TokenKind::Break => {
                 self.bump();
-                let label = label(self);
+                let label = self.label();
                 StmtKind::Break {
                     label,
                     value: value(self)?,
@@ -127,7 +119,9 @@ impl Parser<'_> {
             }
             TokenKind::Continue => {
                 self.bump();
-                StmtKind::Continue { label: label(self) }
+                StmtKind::Continue {
+                    label: self.label(),
+                }
             }
             TokenKind::Throw => {
                 self.bump();
@@ -612,12 +606,7 @@ impl Parser<'_> {
             TokenKind::Break => {
                 self.bump();
                 // Optional `'label` after `break`.
-                let label = if let TokenKind::Label(name) = self.peek().clone() {
-                    self.bump();
-                    Some(name)
-                } else {
-                    None
-                };
+                let label = self.label();
                 let value = if matches!(self.peek(), TokenKind::Semi | TokenKind::RBrace) {
                     None
                 } else {
@@ -634,12 +623,7 @@ impl Parser<'_> {
             }
             TokenKind::Continue => {
                 self.bump();
-                let label = if let TokenKind::Label(name) = self.peek().clone() {
-                    self.bump();
-                    Some(name)
-                } else {
-                    None
-                };
+                let label = self.label();
                 self.stmt_semi()?;
                 Some((
                     Stmt {

@@ -647,7 +647,8 @@ impl Parser<'_> {
     /// innermost closure, which must be the trailing closure of a call
     /// to `name`. Whether there is one.
     pub(crate) fn return_label(&mut self, at: Span) -> bool {
-        let glued = self.peek_span().start == at.end;
+        // A macro's tokens are all at its call.
+        let glued = [at.start, at.end].contains(&self.peek_span().start);
         if !glued || self.peek() != &TokenKind::At {
             return false;
         }
@@ -656,12 +657,19 @@ impl Parser<'_> {
             return false;
         };
         self.bump(); // `@`
+        let from = self.pos;
         let span = self.bump_name().span;
+        let label = self.callee_at(from, &name);
         let inner = self.ret_frames.last().and_then(|f| f.label.as_deref());
-        if inner == Some(name.as_str()) {
+        if inner == Some(label.as_str()) {
             return true;
         }
         let help = match inner {
+            Some(l) if nabic_core::mark::written(l) == name => {
+                "a macro is between the closure and this `return`, and each names only its own \
+                 calls: here, write `return`"
+                    .to_owned()
+            }
             Some(l) => format!(
                 "the innermost closure here is the trailing closure of `{l}`: write `return@{l}`"
             ),

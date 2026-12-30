@@ -954,6 +954,15 @@ fn callee_name(e: &Expr) -> Option<String> {
     }
 }
 
+/// What `return@name` names in the trailing closure of a call to `p`.
+fn path_label(p: &Path) -> Option<String> {
+    let name = &p.segments.last()?.name;
+    Some(match &p.origin {
+        Some(o) if o.mark != 0 => nabic_core::mark::marked(name, o.mark, &o.module),
+        _ => name.clone(),
+    })
+}
+
 /// A path expression's last segment.
 fn path_name(e: &Expr) -> Option<String> {
     match &e.kind {

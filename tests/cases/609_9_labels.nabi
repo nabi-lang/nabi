@@ -1,0 +1,27 @@
+// expect-exit: 0
+// expect-stdout:
+// k 1
+// 3 3 1 77
+
+// A label a template writes is its own: `break 'a` in an argument leaves
+// the caller's `'a`.
+#[impl_macro(twice)] @macro {
+    (@e: expr) => { { let n = 0; 'a: loop { n += 1; if n > 3 { break; } @e; } n } }
+}
+#[impl_macro(skip)] @macro {
+    (@e: expr) => {
+        { let n = 0; 'a: for _i in 0..3 { for j in 0..3 { if j == 1 { continue 'a; } n += 1; @e; } } n }
+    }
+}
+#[impl_macro(block)] @macro { (@e: expr) => { 'a: { if @e > 3 { break 'a 1; } 2 } } }
+
+fn main() {
+    let k = 0;
+    'a: loop { k += 1; if k > 2 { break; } println(twice!({ if k == 1 { break 'a; } })); }
+    println("k", k);
+    let s = 0;
+    let t = 0;
+    'a: loop { t += 1; if t > 2 { break; } s = skip!({ if t == 1 { continue 'a; } }); }
+    let v = 'a: { let v = block!({ if t == 3 { break 'a 77; } 1 }); v };
+    println(s, t, block!({ let r = 'a: { if t > 1 { break 'a 5; } 0 }; r }), v);
+}

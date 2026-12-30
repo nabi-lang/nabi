@@ -794,6 +794,11 @@ impl Expander<'_> {
                 }
             }
             "attribute" => self.t.attr_args.clone(),
+            _ if crate::parser::macros::names_return(&self.def.body, k) => {
+                self.emit_plain(k, ctx);
+                self.emit_plain(k + 1, ctx);
+                return k + 2;
+            }
             _ => {
                 self.err(k, format!("unknown template token `@{full}`"));
                 return j;

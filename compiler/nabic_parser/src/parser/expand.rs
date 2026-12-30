@@ -200,6 +200,12 @@ impl Parser<'_> {
         // Its blocks are in the function around the call.
         p.fn_names.clone_from(&self.fn_names);
         p.fn_owner.clone_from(&self.fn_owner);
+        // An argument's `return@f` leaves the closure around the call.
+        p.ret_frames
+            .extend(self.ret_frames.last().map(|f| RetFrame {
+                label: f.label.clone(),
+                bare: Vec::new(),
+            }));
         let r = parse(&mut p);
         self.diagnostics.append(&mut p.diagnostics);
         // With the calls inside it expanded too.

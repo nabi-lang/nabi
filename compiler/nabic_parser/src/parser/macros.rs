@@ -620,6 +620,14 @@ fn emit(
                     k += 2;
                     continue;
                 }
+                if names_return(template, k) {
+                    out.extend(
+                        (template[k..k + 2].iter())
+                            .map(|t| site.template(t.kind.clone(), t.origin.as_ref())),
+                    );
+                    k += 2;
+                    continue;
+                }
                 // Not a metavariable, `@for` or `@concat`: the shape tokens
                 // (`@Self`, `@field`, `@apply_if`, ..) belong to the
                 // type-driven forms, not a macro.
@@ -654,6 +662,15 @@ fn emit(
         out.push(t2);
         k += 1;
     }
+}
+
+/// Whether the `@` at `k` is that of a `return@name`.
+pub(crate) fn names_return(template: &[Token], k: usize) -> bool {
+    k.checked_sub(1).is_some_and(|i| {
+        let t = &template[i];
+        t.kind == TokenKind::Return
+            && (t.span.end == template[k].span.start || t.span == template[k].span)
+    })
 }
 
 /// `@use_site(path)`: the path, looked up where the macro is called.

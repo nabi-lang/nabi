@@ -48,6 +48,22 @@ impl Parser<'_> {
         Some(self.bind_at(at, &name))
     }
 
+    /// Consume the loop or block label at the cursor.
+    pub(crate) fn label(&mut self) -> Option<String> {
+        let TokenKind::Label(name) = self.peek().clone() else {
+            return None;
+        };
+        let at = self.pos;
+        self.bump();
+        Some(self.bind_at(at, &name))
+    }
+
+    /// The name of a call at `at`, as `return@name` in its trailing closure
+    /// gives it.
+    pub(crate) fn callee_at(&self, at: usize, name: &str) -> String {
+        (self.tokens.get(at)).map_or_else(|| name.to_owned(), |t| t.bound(name))
+    }
+
     /// The `x` of `S { x }`, token `at`, binds a variable; `None`: under
     /// its own name.
     pub(crate) fn bind_short(&mut self, at: usize, name: &str) -> Option<String> {
@@ -114,16 +130,16 @@ impl Parser<'_> {
         let mut out = tokens.to_vec();
         for (&at, &short) in &self.names.at {
             let Some(t) = out.get_mut(at) else { continue };
-            let TokenKind::Ident(n) = &t.kind else {
+            let (TokenKind::Ident(n) | TokenKind::Label(n)) = &t.kind else {
                 continue;
             };
             if self.names.bound.contains(&t.bound(n)) {
                 let kind = if t.mark % 2 == 0 { "mac" } else { "meta" };
-                t.kind = TokenKind::Ident(if short {
-                    format!("{n}: {n}__{kind}")
-                } else {
-                    format!("{n}__{kind}")
-                });
+                t.kind = match &t.kind {
+                    TokenKind::Label(_) => TokenKind::Label(format!("{n}__{kind}")),
+                    _ if short => TokenKind::Ident(format!("{n}: {n}__{kind}")),
+                    _ => TokenKind::Ident(format!("{n}__{kind}")),
+                };
             }
         }
         out
