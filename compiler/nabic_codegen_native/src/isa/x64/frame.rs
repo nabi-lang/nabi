@@ -160,27 +160,32 @@ impl Em<'_> {
 
     pub(crate) fn copy(&mut self, dst: Mem, src: Mem, size: u32, zero: bool) {
         if size > 128 {
-            // A qword loop, not `rep movsb` / `rep stosb`: Rosetta runs
+            // 64 bytes a turn, not `rep movsb` / `rep stosb`: Rosetta runs
             // those a byte at a time.
             self.scratch();
             if !zero {
                 self.lea(R10, src);
             }
             self.lea(R11, dst);
-            self.mov_imm(RCX, u64::from(size / 8));
+            let x = Xmm(XMM0);
             if zero {
-                self.alu(Alu::Xor, false, RAX, RAX);
+                self.a.sse(Sse::Pxor, x, Xrm::X(x));
             }
+            self.mov_imm(RCX, u64::from(size / 64));
             let top = self.a.pos();
+            self.copy_16s(0, 4, zero);
             if !zero {
-                self.a.mov(Sz::Q, Gpr(RAX), Rm::m(R10, 0));
-                self.a.alu_ri8(Alu::Add, Sz::Q, Rm::r(R10), 8);
+                self.a.alu_ri8(Alu::Add, Sz::Q, Rm::r(R10), 64);
             }
-            self.a.mov_st(Sz::Q, Rm::m(R11, 0), Gpr(RAX));
-            self.a.alu_ri8(Alu::Add, Sz::Q, Rm::r(R11), 8);
+            self.a.alu_ri8(Alu::Add, Sz::Q, Rm::r(R11), 64);
             self.a.dec(Sz::D, Gpr(RCX));
             self.a.jcc(Cond::NE, Some(top));
-            self.copy_words(size % 8, zero);
+            let n = size % 64 / 16;
+            self.copy_16s(0, n, zero);
+            if zero && size % 16 != 0 {
+                self.alu(Alu::Xor, false, RAX, RAX);
+            }
+            self.copy_words(16 * n as i32, size % 16, zero);
             return;
         }
         if !zero {
@@ -191,13 +196,25 @@ impl Em<'_> {
         if zero {
             self.alu(Alu::Xor, false, RAX, RAX);
         }
-        self.copy_words(size, zero);
+        self.copy_words(0, size, zero);
         self.wrote(dst, size);
     }
 
-    /// `[r11 + i] = [r10 + i]` (or zero) for `size` bytes.
-    pub(crate) fn copy_words(&mut self, size: u32, zero: bool) {
-        let mut off = 0i32;
+    /// `[r11 + i] = [r10 + i]` (or `xmm0`, zero) for `n` times 16 bytes
+    /// from `off` on.
+    fn copy_16s(&mut self, off: i32, n: u32, zero: bool) {
+        let x = Xmm(XMM0);
+        for i in 0..n as i32 {
+            let at = |b: u32| Addr::Bd(Gpr(b), off + 16 * i);
+            if !zero {
+                self.a.sse(Sse::Movdqu, x, Xrm::M(at(R10)));
+            }
+            self.a.sse_st(Sse::MovdquSt, at(R11), x);
+        }
+    }
+
+    /// `[r11 + i] = [r10 + i]` (or zero) for `size` bytes from `off` on.
+    pub(crate) fn copy_words(&mut self, mut off: i32, size: u32, zero: bool) {
         let mut rest = size;
         for (n, k) in [(8u32, K::I64), (4, K::I32), (2, K::I16), (1, K::I8)] {
             while rest >= n {
