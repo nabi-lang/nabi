@@ -31,7 +31,7 @@ const FIXED: [&str; 6] = [
 ];
 
 /// The difference that is a leak in a `FIXED` probe, in 1/1000 of its
-/// time. One branch on each byte of a key costs over 2%, a skipped digit
+/// time. One branch on each byte of a key costs over 1%, a skipped digit
 /// of a scalar 1.5%.
 const FIXED_SIZE: f64 = 8.0;
 
