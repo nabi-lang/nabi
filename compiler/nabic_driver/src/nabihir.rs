@@ -12,6 +12,7 @@
 //!          varint n | n x (str function | str summary)
 //!          varint n | n x (str function | varint flags
 //!                          | varint keeps_none | varint returns)
+//!          [varint n | n x str static]        (absent before 0.2.19)
 //! ```
 //!
 //! `str` is a `PrefixVarInt` length + UTF-8. The body is every
@@ -19,7 +20,7 @@
 //! for diagnostics), then the `.wit` files `ffi::wit` reads, then the
 //! use-after-hand-off summaries a cut body can't show, then what calls of
 //! the archive's functions do (`nabic_ir_common::Summary`, sorted by
-//! function).
+//! function), then the statics that hold their values from the start.
 // Source rather than binary sections: monomorphization works on
 // AST anyway, and a binary tree would only save the cheap parse.
 
@@ -65,6 +66,9 @@ pub struct Nabihir {
     /// What calls of the archive's functions do, sorted by function
     /// (`nabic_mir::summary::export`).
     pub facts: Vec<(String, Summary)>,
+    /// The statics whose initializer was evaluated: they have a value in
+    /// the archive and no `.init`.
+    pub fixed: Vec<String>,
 }
 
 /// The cache folder of `compiler_id`'s memos.
@@ -219,6 +223,10 @@ impl Nabihir {
             put_varint(&mut out, s.keeps_none);
             put_varint(&mut out, s.returns);
         }
+        put_varint(&mut out, self.fixed.len() as u64);
+        for s in &self.fixed {
+            put_str(&mut out, s);
+        }
         out
     }
 
@@ -249,6 +257,7 @@ impl Nabihir {
             files: Vec::new(),
             summaries: Vec::new(),
             facts: Vec::new(),
+            fixed: Vec::new(),
         };
         for _ in 0..r.varint()? {
             out.features.push(r.str()?);
@@ -276,6 +285,11 @@ impl Nabihir {
                 ..Summary::default()
             };
             out.facts.push((f, s));
+        }
+        if r.pos < b.len() {
+            for _ in 0..r.varint()? {
+                out.fixed.push(r.str()?);
+            }
         }
         Ok(out)
     }
@@ -356,6 +370,12 @@ impl Nabihir {
                 let _ = write!(s, " returns:{:#x}", x.returns);
             }
             s.push('\n');
+        }
+        if !self.fixed.is_empty() {
+            s.push_str("\n--- fixed statics\n");
+        }
+        for f in &self.fixed {
+            let _ = writeln!(s, "{f}");
         }
         s
     }
@@ -783,12 +803,14 @@ mod tests {
                     },
                 ),
             ],
+            fixed: vec!["dep::LIMIT".into()],
         };
         let mut b = r.encode();
         let back = Nabihir::decode(&b).unwrap();
         assert_eq!(back.text(), r.text());
         assert_eq!(back.facts, r.facts);
         assert_eq!(back.sha256, r.sha256);
+        assert_eq!(back.fixed, r.fixed);
         assert_eq!(back.fact("dep::g"), Some(r.facts[1].1));
         assert_eq!(back.fact("dep::h"), None);
         assert!(

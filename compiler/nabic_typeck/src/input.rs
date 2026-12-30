@@ -80,6 +80,8 @@ pub struct HirInput {
     /// The use-after-hand-off summaries of the prebuilt libraries'
     /// functions (their NABIHIR): `(function, summary)`.
     pub summaries: Vec<(String, String)>,
+    /// The prebuilt libraries' statics that need no initializer run.
+    pub fixed: nabic_core::HashSet<String>,
     /// The program is a lone script (an anonymous package), not a
     /// package: a `use` of a package it lacks says how a script gets one.
     pub script: Option<Script>,

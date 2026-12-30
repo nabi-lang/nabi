@@ -1,0 +1,12 @@
+// nabic-arg: --extern base=tests/cases/509_dep_static_value/base
+// expect-exit: 0
+// expect-stdout:
+// 12
+// 1000 n3 012 5 9 10
+
+// Another package's static whose value was known when it was built has no
+// initializer to run: named here, or by a macro of that package.
+fn main() {
+    println(base::OPEN);
+    println(base::reach!());
+}

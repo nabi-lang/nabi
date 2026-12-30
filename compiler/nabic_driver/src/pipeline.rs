@@ -154,6 +154,11 @@ pub fn compile_source(
             .filter(|(f, _)| nabic_mir::Link::owns(&lib, &subject(f)))
             .cloned()
             .collect();
+        let fixed = (m.hir.statics.iter())
+            .filter(|s| !s.is_extern && s.init_fn.is_none())
+            .filter(|s| nabic_mir::Link::owns(&lib, &s.name))
+            .map(|s| s.name.clone())
+            .collect();
         m.interface = Some(nabihir::Nabihir {
             producer: nabihir::producer(),
             hash,
@@ -171,6 +176,7 @@ pub fn compile_source(
             files: interface,
             summaries,
             facts: Vec::new(),
+            fixed,
         });
     }
     Ok(p)
@@ -667,6 +673,10 @@ pub(crate) fn compile_unit_in(
         summaries: prebuilt
             .iter()
             .flat_map(|p| p.nabihir.summaries.iter().cloned())
+            .collect(),
+        fixed: prebuilt
+            .iter()
+            .flat_map(|p| p.nabihir.fixed.iter().cloned())
             .collect(),
         script: config.anonymous.then(|| nabic_typeck::Script {
             file: script_file.then(|| path.display().to_string()),

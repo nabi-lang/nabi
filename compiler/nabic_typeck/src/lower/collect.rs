@@ -921,6 +921,9 @@ fn finish<'a>(c: Collected<'a>, programs: [&'a Program; 2], at: &Stage<'a>) -> H
             s.init = c.clone();
             continue;
         }
+        if input.fixed.contains(&s.name) {
+            continue;
+        }
         let init = lazy_init_fn_name(&s.name);
         s.init_fn = functions.iter().find(|f| f.name == init).map(|f| f.id);
     }
