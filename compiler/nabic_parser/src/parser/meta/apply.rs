@@ -1005,17 +1005,10 @@ impl Parser<'_> {
             MetaKind::Attribute => format!("expanded from this `#[{}]`", def.name),
             MetaKind::Macro => format!("expanded from this `{}!` macro", def.name),
         };
-        let mut p = Parser::new(&tokens, self.file.clone());
-        p.ext = self.ext.clone();
-        p.meta = Arc::clone(&self.meta);
-        p.literals = Arc::clone(&self.literals);
-        p.cfg.clone_from(&self.cfg);
-        // Use-site tokens look meta names up as the use site does; the
-        // template's carry their definition's origin.
-        p.package.clone_from(&self.package);
-        p.meta_imports.clone_from(&self.meta_imports);
-        p.meta_stack.clone_from(&self.meta_stack);
-        p.meta_stack.push(key);
+        let mut p = self.child(&tokens, key);
+        // Its bodies are in the function around the item.
+        p.fn_names.clone_from(&self.fn_names);
+        p.fn_owner.clone_from(&self.fn_owner);
         let mut items = Vec::new();
         while !p.at_eof() {
             let from = p.pos;

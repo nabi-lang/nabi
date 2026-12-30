@@ -1,0 +1,22 @@
+// expect-exit: 0
+// expect-stdout:
+// 14 18 23
+
+// A `fn` or type in a method that a derive or macro writes for a type
+// declared in a function body is found by the rest of that method.
+trait V { fn v(self) -> i64; }
+#[impl_derive(V)] @derive {
+    impl V for @Self { fn v(self) -> i64 {
+        struct T { n: i64; } impl T { fn up(self) -> i64 { fn two() -> i64 { 2 } self.n + two() } }
+        fn plus(a: i64) -> i64 { a + 1 } plus(self.K) + T { n: 10 }.up() } }
+}
+#[impl_macro(mk)] @macro { (@n: ident) => {
+    struct @n { K: i64; }
+    impl @n { fn w(self) -> i64 { fn plus(a: i64) -> i64 { a + 2 } struct T { n: i64; } plus(self.K) + T { n: 20 }.n } }
+} }
+fn other() -> i64 { #[derive(V)] struct L { K: i64; } L { K: 5 }.v() }
+fn main() {
+    #[derive(V)] struct L { K: i64; }
+    mk!(M);
+    println(L { K: 1 }.v(), other(), M { K: 1 }.w());
+}

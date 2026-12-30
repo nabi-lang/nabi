@@ -179,6 +179,11 @@ impl Parser<'_> {
         }
         let mut stmts = Vec::new();
         for (k, mut item) in items.into_iter().enumerate() {
+            // From a body inside an expansion: its uses have its name.
+            if item.is_local() || item.name().is_some_and(|n| n.contains('/')) {
+                self.lifted.push(item);
+                continue;
+            }
             let span = item.span();
             let (vis, name) = match &mut item {
                 Item::Struct(x) => (x.vis, Some(&mut x.name)),
