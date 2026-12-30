@@ -103,6 +103,7 @@ impl Parser<'_> {
         // misordered or repeated one is reported and kept.
         const MODS: [&str; 3] = ["unsafe", "async", "yield"];
         let start = self.peek_span();
+        let from = self.pos;
         let mut seen: Vec<(usize, Span)> = Vec::new();
         loop {
             let rank = match self.peek() {
@@ -225,7 +226,7 @@ impl Parser<'_> {
             None
         };
 
-        Some(FnDef {
+        let mut def = FnDef {
             vis,
             attrs,
             name,
@@ -239,7 +240,9 @@ impl Parser<'_> {
             throws,
             where_clause,
             span: start,
-        })
+        };
+        self.settle_fn(&mut def, from);
+        Some(def)
     }
 
     /// `fn printf(fmt: str, ...)`: C variadic marker, kept as
@@ -331,7 +334,7 @@ impl Parser<'_> {
                     self.error(Code::SYNTAX, s, "const-generic name expected");
                     break;
                 };
-                self.bump();
+                let name = self.bind_name().unwrap_or(name);
                 self.expect(&TokenKind::Colon, "`:`");
                 if let Some(ty) = self.parse_type() {
                     if !const_param_ty(&ty) {
@@ -358,7 +361,7 @@ impl Parser<'_> {
                     self.expected_name(s, "generic param name");
                     break;
                 };
-                self.bump();
+                let name = self.bind_name().unwrap_or(name);
                 let bounds = if self.eat(&TokenKind::Colon) {
                     self.parse_bounds()
                 } else {
@@ -573,8 +576,7 @@ impl Parser<'_> {
             let name = self.fresh_destructure_temp();
             self.param_pats.push((name.clone(), pat));
             name
-        } else if let TokenKind::Ident(n) = self.peek().clone() {
-            self.bump();
+        } else if let Some(n) = self.bind_name() {
             n
         } else {
             let s = self.peek_span();

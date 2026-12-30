@@ -459,14 +459,11 @@ impl Parser<'_> {
                     };
                     return Some((Stmt { kind, span: start }, false));
                 }
-                let name = if let TokenKind::Ident(n) = self.peek() {
-                    n.clone()
-                } else {
+                let Some(name) = self.bind_name() else {
                     let s = self.peek_span();
                     self.expected_name(s, "binding name");
                     return None;
                 };
-                self.bump();
                 // `let whole @ (a, b) = init;` -> `let whole = init;` then
                 // a destructure of `whole`.
                 let sub = if self.eat(&TokenKind::At) {

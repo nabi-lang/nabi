@@ -216,14 +216,14 @@ pub(crate) fn inherit_throws(m: &FnDef, td: &nabic_ast::TraitDef) -> Option<FnDe
 pub(crate) fn set_origin(t: &mut Ty, module: &str) {
     match &mut t.kind {
         AstTyKind::Path(p) => {
-            p.origin.get_or_insert_with(|| module.to_owned());
+            p.origin.get_or_insert_with(|| module.into());
             for g in p.segments.iter_mut().flat_map(|s| &mut s.generics) {
                 set_origin(g, module);
             }
         }
         AstTyKind::AnyTrait(bounds) => {
             for p in bounds {
-                p.origin.get_or_insert_with(|| module.to_owned());
+                p.origin.get_or_insert_with(|| module.into());
             }
         }
         AstTyKind::Sum(parts) | AstTyKind::Tuple(parts) => {
@@ -667,7 +667,7 @@ pub(crate) fn impl_consts(
     let module = impl_module(i);
     let trait_def = i.trait_path.as_ref().and_then(|tp| {
         let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
-        let key = names.trait_key(&segs, tp.origin.as_deref().unwrap_or(&module), i.span);
+        let key = names.trait_key(&segs, tp.home().unwrap_or(&module), i.span);
         let fits = |t: &nabic_ast::TraitDef| {
             t.name == key || (!key.contains("::") && leaf_name(&t.name) == key)
         };
@@ -766,7 +766,7 @@ pub(crate) fn impl_consts(
             let all_params = args.len() == params.len()
                 && args.iter().zip(&params).all(|(a, n)| {
                     matches!(&a.kind, AstTyKind::Path(ap)
-                        if ap.segments.len() == 1 && ap.segments[0].name == *n)
+                        if ap.param() == Some(*n))
                 });
             if let HirTy::Prim(prim) = resolve_ty(&i.self_ty) {
                 Some(prim.name().to_owned())

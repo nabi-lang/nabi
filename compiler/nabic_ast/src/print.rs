@@ -18,7 +18,10 @@ use std::fmt::Write as _;
 /// A file: its inner attributes, items, then top-level statements.
 #[must_use]
 pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String {
-    let mut p = Printer::default();
+    let mut p = Printer {
+        whole: true,
+        ..Printer::default()
+    };
     // Block-local items print from the copy their block
     // keeps, every name as written.
     let mut back = crate::rename::Renames::default();
@@ -26,6 +29,19 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
         let leaf = nabic_core::local::leaf(n).into_owned();
         back.types.insert(n.to_owned(), leaf.clone());
         back.values.insert(n.to_owned(), leaf);
+    }
+    // Lifted nested fns, by lifted name: they print where they were
+    // written. A template's is called by it.
+    let nested = |i: &Item| match i {
+        Item::Fn(f) if f.name.contains('/') => {
+            Some(f.name.rsplit("::").next().unwrap_or_default().to_owned())
+        }
+        _ => None,
+    };
+    let nested: Vec<Option<String>> = items.iter().map(nested).collect();
+    for n in nested.iter().flatten() {
+        let leaf = nabic_core::local::leaf(n).into_owned();
+        back.values.insert(n.clone(), leaf);
     }
     let renamed;
     let (items, stmts) = if back.is_empty() {
@@ -41,17 +57,17 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
         renamed = (items, stmts);
         (renamed.0.as_slice(), renamed.1.as_slice())
     };
-    // Lifted nested fns print where they were written.
-    let (lifted, items): (Vec<&Item>, Vec<&Item>) = items
-        .iter()
-        .filter(|i| !i.is_local())
-        .partition(|i| matches!(i, Item::Fn(f) if f.name.contains('/')));
-    for i in lifted {
-        if let Item::Fn(f) = i {
-            let leaf = f.name.rsplit("::").next().unwrap_or_default();
-            p.lifted.insert(leaf.to_owned(), f.clone());
+    let mut top: Vec<&Item> = Vec::new();
+    for (i, lifted) in items.iter().zip(nested) {
+        match (i, lifted) {
+            _ if i.is_local() => {}
+            (Item::Fn(f), Some(n)) => {
+                p.lifted.insert(n, f.clone());
+            }
+            _ => top.push(i),
         }
     }
+    let items = top;
     for a in attrs {
         p.attr(a);
         p.nl();
@@ -70,7 +86,7 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
         p.stmt(s);
         p.nl();
     }
-    p.out
+    nabic_core::mark::plain(&p.out)
 }
 
 /// One expression, on one level of indentation.
@@ -117,6 +133,8 @@ pub fn print_attr_arg(a: &AttrArg) -> String {
 #[derive(Default)]
 struct Printer {
     out: String,
+    /// Printing a file: a template's names print marked, for `plain`.
+    whole: bool,
     indent: usize,
     /// Lifted nested fns by lifted name.
     lifted: nabic_core::HashMap<String, FnDef>,
@@ -857,7 +875,13 @@ impl Printer {
             if i > 0 {
                 self.s("::");
             }
-            self.name(&seg.name);
+            match p
+                .head()
+                .filter(|_| i == 0 && self.whole && p.from_template())
+            {
+                Some(name) => self.s(&nabic_core::mark::used(&name)),
+                None => self.name(&seg.name),
+            }
             if !seg.generics.is_empty() {
                 self.s(if turbofish { "::<" } else { "<" });
                 let at = self.out.len();
@@ -998,7 +1022,7 @@ impl Printer {
                 if let Some((lifted, false)) = crate::nested_marker_of(f)
                     && let Some(mut def) = self.lifted.get(lifted).cloned()
                 {
-                    def.name.clone_from(&f.name);
+                    def.name = nabic_core::local::leaf(&f.name).into_owned();
                     self.fn_def(&def);
                 }
             }
@@ -1082,6 +1106,7 @@ impl Printer {
     /// `e`, grouped when its text meets `group`.
     fn grouped_if(&mut self, e: &Expr, group: impl Fn(&str) -> bool) {
         let mut p = Self {
+            whole: self.whole,
             out: String::new(),
             indent: self.indent,
             lifted: self.lifted.clone(),
@@ -1632,7 +1657,8 @@ impl Printer {
                     let shorthand = matches!(&value.kind, ExprKind::Path(v)
                         if v.segments.len() == 1
                             && v.segments[0].name == *name
-                            && v.segments[0].generics.is_empty());
+                            && v.segments[0].generics.is_empty()
+                            && !(p.whole && v.from_template()));
                     p.s(name);
                     if !shorthand {
                         p.s(": ");
@@ -1743,7 +1769,12 @@ impl Printer {
         match &p.kind {
             PatternKind::Wildcard => self.s("_"),
             PatternKind::Binding { name, sub } => {
-                self.name(name);
+                // More likely a variant or a type than a binding.
+                if name.starts_with(char::is_uppercase) {
+                    self.name(&nabic_core::mark::written(name));
+                } else {
+                    self.name(name);
+                }
                 if let Some(sub) = sub {
                     self.s(" @ ");
                     self.pat(sub);

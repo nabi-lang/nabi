@@ -80,10 +80,9 @@ impl Parser<'_> {
                 let mut bindings: Vec<UsingBinding> = Vec::new();
                 loop {
                     let span = self.peek_span();
-                    let (name, pat) = match self.peek().clone() {
-                        TokenKind::Ident(name) if self.peek_next() == Some(TokenKind::Eq) => {
-                            self.bump();
-                            (name, None)
+                    let (name, pat) = match self.peek() {
+                        TokenKind::Ident(_) if self.peek_next() == Some(TokenKind::Eq) => {
+                            (self.bind_name()?, None)
                         }
                         _ => {
                             let pat = self.with_struct_expr(true, Self::parse_pattern_atom)?;
@@ -1331,6 +1330,7 @@ impl Parser<'_> {
             }
             let attrs = self.cfg_only_attrs("a struct literal field");
             let marks = (self.pending_stmts.len(), self.lifted.len());
+            let at = self.pos;
             let name = if let Some(n) = self.peek_name() {
                 self.bump_name();
                 n
@@ -1344,6 +1344,7 @@ impl Parser<'_> {
             let value = if self.eat(&TokenKind::Colon) {
                 self.with_struct_expr(true, Self::parse_expr)?
             } else {
+                self.use_at(at, true);
                 Expr {
                     span: self.peek_span(),
                     kind: ExprKind::Path(Path {
@@ -1352,7 +1353,7 @@ impl Parser<'_> {
                             generics: Vec::new(),
                         }],
                         span: self.peek_span(),
-                        origin: None,
+                        origin: self.origin_at(at),
                     }),
                 }
             };
@@ -1496,7 +1497,7 @@ fn after_stmt(stmt: Stmt, e: Expr) -> Expr {
 /// Renames each binding of `pat` not in `used` to `_name`.
 fn quiet_unused(pat: &mut Pattern, used: &nabic_core::HashSet<&str>) {
     let quiet = |n: &mut String| {
-        if !n.starts_with('_') && !used.contains(n.as_str()) {
+        if !n.starts_with('_') && !used.contains(&*nabic_core::mark::written(n)) {
             n.insert(0, '_');
         }
     };

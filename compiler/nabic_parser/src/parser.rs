@@ -17,6 +17,7 @@ mod impls;
 mod imports;
 mod item;
 mod macros;
+mod marks;
 mod pattern;
 mod primary;
 mod stmt;
@@ -113,6 +114,13 @@ pub struct Parser<'a> {
     cfg_off: Vec<Attribute>,
     /// Lifted names given out so far.
     lifted_names: nabic_core::HashSet<String>,
+    /// The name each block-local item a template declares goes by in its
+    /// block (`nabic_core::mark`), by its lifted name.
+    declared: nabic_core::HashMap<String, String>,
+    /// Expansions numbered so far (`next_mark`).
+    marks: u32,
+    /// The variables among the tokens, for an expansion's text.
+    names: marks::Names,
     /// The next primary starts a statement: if it is block-like, `(` / `[`
     /// after it begin a new statement (`while c {} (a, b)`), not a call.
     stmt_head: bool,
@@ -369,6 +377,9 @@ impl<'a> Parser<'a> {
             fn_owner: None,
             cfg_off: Vec::new(),
             lifted_names: nabic_core::HashSet::default(),
+            declared: nabic_core::HashMap::default(),
+            marks: 0,
+            names: marks::Names::default(),
             docs_used: nabic_core::HashSet::default(),
             docs_dropped: nabic_core::HashMap::default(),
             unparsed: Vec::new(),
@@ -792,18 +803,9 @@ impl Parser<'_> {
 
     /// The code of the tokens inside `span`, spaced as written.
     fn text_in(&self, span: Span) -> String {
-        let mut out = String::new();
-        let mut end = None;
-        for t in self.tokens.iter().filter(|t| {
+        tokens_text(self.tokens.iter().filter(|t| {
             t.span.file == span.file && t.span.start >= span.start && t.span.end <= span.end
-        }) {
-            if end.is_some_and(|e| e < t.span.start) {
-                out.push(' ');
-            }
-            out.push_str(&t.kind.text());
-            end = Some(t.span.end);
-        }
-        out
+        }))
     }
 
     fn error_help(
@@ -885,6 +887,20 @@ impl Parser<'_> {
             tops,
         }
     }
+}
+
+/// `tokens` on one line, spaced as in the source.
+fn tokens_text<'t>(tokens: impl IntoIterator<Item = &'t Token>) -> String {
+    let mut out = String::new();
+    let mut end = None;
+    for t in tokens {
+        if end.is_some_and(|e| e < t.span.start) {
+            out.push(' ');
+        }
+        out.push_str(&t.kind.text());
+        end = Some(t.span.end);
+    }
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

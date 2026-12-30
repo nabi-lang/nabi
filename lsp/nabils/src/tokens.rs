@@ -469,7 +469,7 @@ impl AstVisitor for Names<'_> {
     fn expr(&mut self, e: &Expr) {
         match &e.kind {
             ExprKind::Path(p) => {
-                let [seg] = p.segments.as_slice() else {
+                let Some(name) = p.local() else {
                     return;
                 };
                 let hit = self
@@ -477,7 +477,7 @@ impl AstVisitor for Names<'_> {
                     .iter()
                     .rev()
                     .flat_map(|s| s.iter().rev())
-                    .find(|(n, _)| *n == seg.name);
+                    .find(|(n, _)| *n == name);
                 if let Some(&(_, ty)) = hit {
                     let at = e.span.start as usize;
                     let mods = if self.assigned.contains(&at) {

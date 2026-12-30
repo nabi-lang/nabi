@@ -126,6 +126,52 @@ fn debug_info_names_block_local_items() {
     assert!(!info.contains("(\"f/"), "{backend}: a lifted name:\n{info}");
 }
 
+/// `-g`: what a macro or derive binds goes by the name its template
+/// writes.
+#[test]
+fn debug_info_names_template_locals_as_written() {
+    let env = setup();
+    let Some(dump) = ["llvm-dwarfdump", "dwarfdump"]
+        .into_iter()
+        .find(|t| Command::new(t).arg("--version").output().is_ok())
+    else {
+        return;
+    };
+    let src = "trait Sum { fn sum(self) -> i64; }\n#[impl_derive(Sum)] @derive {\n    \
+               impl Sum for @Self { fn sum(self) -> i64 {\n        let total = 1;\n        \
+               match self { @for_variants { @variant.pattern => {\n            \
+               @for_variant_fields { total += @field; }\n        } } }\n        total\n    \
+               } }\n}\n#[derive(Sum)] enum E { A { width: i64; }, B }\n\
+               #[impl_macro(add)] @macro { (@e: expr) => { { let item = @e; item + 1 } } }\n\
+               fn main() { println(add!(E::A { width: 2 }.sum()), E::B.sum()); }\n";
+    let dir = scratch("debug_template");
+    fs::write(dir.join("main.nabi"), src).unwrap();
+    let exe = dir.join("out");
+    ok(&build(
+        &env,
+        &dir.join("main.nabi"),
+        &["-O0", "-g", "-o", exe.to_str().unwrap()],
+    ));
+    let dsym = dir.join("out.dSYM");
+    let target = if dsym.exists() { dsym } else { exe };
+    let info = Command::new(dump)
+        .arg("--debug-info")
+        .arg(&target)
+        .output()
+        .unwrap();
+    let info = text(&info.stdout);
+    for name in ["item", "total", "width"] {
+        assert!(
+            info.contains(&format!("(\"{name}\")")),
+            "no `{name}`:\n{info}"
+        );
+        assert!(
+            !info.contains(&format!("(\"{name}__")),
+            "not `{name}`:\n{info}"
+        );
+    }
+}
+
 pub(crate) fn check_debuggee(dump: &str, target: &Path, backend: &str) {
     let info = Command::new(dump)
         .arg("--debug-info")

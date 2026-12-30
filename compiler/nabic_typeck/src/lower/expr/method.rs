@@ -94,7 +94,7 @@ pub(crate) fn receiver_write(
     match &root.kind {
         ExprKind::Path(p) if p.segments.len() == 1 => {
             let name = p.segments[0].name.as_str();
-            if ctx.lookup(name).is_some() {
+            if p.local().is_some_and(|n| ctx.lookup(&n).is_some()) {
                 return;
             }
             if let Some(full) = ctx.resolve_in(&[name], false) {

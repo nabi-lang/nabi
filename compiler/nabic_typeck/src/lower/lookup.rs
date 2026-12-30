@@ -251,7 +251,9 @@ impl LowerCtx<'_> {
             }
             return self.resolve_any_fn(&segments[1..]);
         }
-        if let [name] = segments {
+        if let [name] = segments
+            && self.access.borrow().is_none()
+        {
             // An empty key: a `use` of the name hides outer nested fns.
             let nested = self.nested_fns.iter().rev().find_map(|m| m.get(*name));
             if let Some(k) = nested.filter(|k| !k.is_empty()) {

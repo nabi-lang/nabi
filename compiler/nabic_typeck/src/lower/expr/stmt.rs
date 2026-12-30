@@ -237,21 +237,20 @@ pub(crate) struct Free {
 impl AstVisitor for Free {
     fn expr(&mut self, e: &Expr) {
         if let ExprKind::Path(p) = &e.kind {
-            match p.segments.as_slice() {
-                [seg] if !self.scopes.iter().flatten().any(|n| *n == seg.name) => {
-                    self.values.push((seg.name.clone(), e.span));
-                }
+            let Some(head) = p.head() else { return };
+            if p.segments.len() > 1 {
                 // `T::N`: reads the type `T`.
-                [head, _, ..] => self.types.push((head.name.clone(), e.span)),
-                _ => {}
+                self.types.push((head.into_owned(), e.span));
+            } else if !self.scopes.iter().flatten().any(|n| *n == head) {
+                self.values.push((head.into_owned(), e.span));
             }
         }
     }
     fn ty(&mut self, t: &Ty) {
         if let nabic_ast::TyKind::Path(p) = &t.kind
-            && let [seg] = p.segments.as_slice()
+            && let Some(name) = p.local()
         {
-            self.types.push((seg.name.clone(), t.span));
+            self.types.push((name.into_owned(), t.span));
         }
     }
     fn bind(&mut self, name: &str) {
@@ -427,21 +426,42 @@ pub(crate) fn lower_let_struct(
         local: temp_local,
         init: init_h,
     });
+    let outer = path.home().map(|m| ctx.set_access(Some(m)));
+    let known = let_struct_fields(ctx, path, fields, init, &init_ty, temp_local, span, stmts);
+    if let Some(outer) = outer {
+        ctx.access.replace(outer);
+    }
+    known.then_some(init_ty)
+}
+
+/// The fields of `lower_let_struct`'s value `temp`; `false`: not that
+/// struct.
+#[allow(clippy::too_many_arguments)]
+fn let_struct_fields(
+    ctx: &mut LowerCtx<'_>,
+    path: &AstPath,
+    fields: &[(String, String)],
+    init: &Expr,
+    init_ty: &HirTy,
+    temp: LocalId,
+    span: nabic_diagnostic::Span,
+    stmts: &mut Vec<HirStmt>,
+) -> bool {
     let segs: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
-    let named = pattern_struct(ctx, path, &init_ty);
-    let sid = match (&init_ty, named) {
+    let named = pattern_struct(ctx, path, init_ty);
+    let sid = match (init_ty, named) {
         (HirTy::Unknown, _) => {
             // Init failed (reported); bind the names so later uses don't cascade
             // into "cannot find value".
             for (_, bind) in fields {
                 ctx.declare(Some(bind.clone()), HirTy::Unknown);
             }
-            return None;
+            return false;
         }
         (HirTy::Struct(sid), Some(n)) if *sid == n => *sid,
         // `let Q { .. } = P { x: 1.0 }` (`type Q = P<f64>`) fixes open arguments.
         (HirTy::Struct(_), Some(n))
-            if crate::lower::infer::unify(ctx, &init_ty, &HirTy::Struct(n)) =>
+            if crate::lower::infer::unify(ctx, init_ty, &HirTy::Struct(n)) =>
         {
             n
         }
@@ -449,7 +469,7 @@ pub(crate) fn lower_let_struct(
         _ => {
             if matches!(init_ty, HirTy::Enum(_)) && named.is_none() {
                 ctx.at_span(path.span, |ctx| {
-                    crate::lower::desugar::refutable(ctx, &init_ty, path.span, init.span);
+                    crate::lower::desugar::refutable(ctx, init_ty, path.span, init.span);
                 });
             } else {
                 ctx.emit_error(
@@ -457,14 +477,14 @@ pub(crate) fn lower_let_struct(
                     format!(
                         "struct pattern `{}` does not match the value's type `{}`",
                         segs.join("::"),
-                        ctx.ty_name(&init_ty)
+                        ctx.ty_name(init_ty)
                     ),
                 );
             }
             for (_, bind) in fields {
                 ctx.declare(Some(bind.clone()), HirTy::Unknown);
             }
-            return None;
+            return false;
         }
     };
     let def = ctx.struct_def(sid);
@@ -483,7 +503,7 @@ pub(crate) fn lower_let_struct(
                 target: Box::new(HirExpr {
                     ty: init_ty.clone(),
                     span,
-                    kind: HirExprKind::Local(temp_local),
+                    kind: HirExprKind::Local(temp),
                 }),
                 struct_id: sid,
                 field_index: u32::try_from(idx).expect("field idx overflow"),
@@ -492,7 +512,7 @@ pub(crate) fn lower_let_struct(
         };
         stmts.push(ctx.declare_var(bind_name, field_ty, read, span));
     }
-    Some(init_ty)
+    true
 }
 
 /// `let (a, b, ..rest) [: T] = init;` -> fresh tuple local plus per-name
@@ -1031,9 +1051,7 @@ pub(crate) fn guard_flow(ctx: &mut LowerCtx<'_>, expr: &Expr, e: &HirExpr) {
         .contains(&(std::ptr::from_ref(expr) as usize));
     match &expr.kind {
         ExprKind::Path(p) => {
-            if let (true, [seg]) = (sink, p.segments.as_slice())
-                && let Some(l) = ctx.lookup(&seg.name)
-            {
+            if sink && let Some(l) = p.local().and_then(|n| ctx.lookup(&n)) {
                 ctx.guard_lets.retain(|x| x.0 != l);
             }
         }

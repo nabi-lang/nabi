@@ -89,7 +89,7 @@ impl Renames {
 
     /// A path's first segment `first` replaced by its `use` path.
     fn put_path(&self, p: &mut Path) {
-        let Some(path) = p.segments.first().and_then(|s| self.paths.get(&s.name)) else {
+        let Some(path) = p.head().and_then(|n| self.paths.get(&*n)) else {
             return;
         };
         let first = p.segments.remove(0);
@@ -111,6 +111,15 @@ impl Renames {
         if let Some(to) = self.types.get(n.as_str()) {
             n.clone_from(to);
         }
+    }
+
+    /// The first segment of `p` by `names`: the name then says it all.
+    fn put(names: &HashMap<String, String>, p: &mut Path) {
+        let Some(to) = p.head().and_then(|n| names.get(&*n)) else {
+            return;
+        };
+        p.segments[0].name.clone_from(to);
+        p.origin = None;
     }
 
     fn value(&self, n: &mut String) {
@@ -242,11 +251,7 @@ impl Renames {
                 self.ty_(&mut a.ty);
             }
             // `use E::A` of a local `enum E`.
-            Item::Use(u) => {
-                if let Some(first) = u.tree.prefix.segments.first_mut() {
-                    self.ty(&mut first.name);
-                }
-            }
+            Item::Use(u) => Self::put(&self.types, &mut u.tree.prefix),
             Item::Mod(_) | Item::Extern(_) => {}
         }
     }
@@ -292,7 +297,7 @@ impl Renames {
         Some(inner)
     }
 
-    fn fn_def(&self, f: &mut FnDef) {
+    pub fn fn_def(&self, f: &mut FnDef) {
         // A nested fn's marker names the lifted fn; it holds nothing else.
         if crate::nested_marker_of(f).is_some() {
             return;
@@ -414,9 +419,7 @@ impl Renames {
     /// A path in the type namespace: its first segment, and its generic
     /// arguments.
     fn ty_path(&self, p: &mut Path) {
-        if let Some(first) = p.segments.first_mut() {
-            self.ty(&mut first.name);
-        }
+        Self::put(&self.types, p);
         self.put_path(p);
         self.path_args(p);
     }
@@ -454,11 +457,8 @@ impl Renames {
     /// A path in an expression: a lone name is a value, a longer path
     /// starts with a type (`S::new`, `E::A`).
     fn value_path(&self, p: &mut Path) {
-        match p.segments.as_mut_slice() {
-            [one] => self.value(&mut one.name),
-            [first, ..] => self.ty(&mut first.name),
-            [] => {}
-        }
+        let lone = p.segments.len() == 1;
+        Self::put(if lone { &self.values } else { &self.types }, p);
         self.put_path(p);
         self.path_args(p);
     }

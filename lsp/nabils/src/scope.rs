@@ -283,8 +283,8 @@ impl AstVisitor for Scopes {
     fn expr(&mut self, e: &Expr) {
         self.exprs.push(e.span);
         match &e.kind {
-            ExprKind::Path(p) if p.segments.len() == 1 => {
-                if let Some(b) = self.resolve(&p.segments[0].name) {
+            ExprKind::Path(p) => {
+                if let Some(b) = p.local().and_then(|n| self.resolve(&n)) {
                     self.uses.push((e.span, b));
                     if let Some(i) = self.targets.iter().position(|t| *t == e.span) {
                         self.targets.swap_remove(i);

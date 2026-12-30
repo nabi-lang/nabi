@@ -104,9 +104,9 @@ pub(crate) fn lower_expr(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
 /// called path, a struct literal's path, a method name.
 fn head_origin(expr: &Expr) -> Option<&str> {
     match &expr.kind {
-        ExprKind::Path(p) | ExprKind::StructInit { path: p, .. } => p.origin.as_deref(),
+        ExprKind::Path(p) | ExprKind::StructInit { path: p, .. } => p.home(),
         ExprKind::Call { callee, .. } => match &callee.kind {
-            ExprKind::Path(p) => p.origin.as_deref(),
+            ExprKind::Path(p) => p.home(),
             _ => None,
         },
         ExprKind::MethodCall { origin, .. } => origin.as_deref(),

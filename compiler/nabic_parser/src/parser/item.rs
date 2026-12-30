@@ -98,7 +98,8 @@ impl Parser<'_> {
             self.vanished = first.is_none();
             return first;
         }
-        let item = self.parse_item_inner()?;
+        let mut item = self.parse_item_inner()?;
+        self.settle_item(&mut item, from);
         // `pkg` / `sup` / `nabi` are path roots and `any` is the any
         // type, so no module or type may take those names.
         let name = match &item {

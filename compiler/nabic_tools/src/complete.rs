@@ -221,7 +221,7 @@ fn call_params(f: &FnDef, method: bool) -> Vec<String> {
         .iter()
         .filter(|p| !(method && p.name == "self"))
         .filter(|p| p.default.is_none() && !p.variadic && !p.name.starts_with('#'))
-        .map(|p| p.name.clone())
+        .map(|p| nabic_core::mark::written(&p.name).into_owned())
         .collect()
 }
 
@@ -240,7 +240,7 @@ fn hir_params(a: &Analysis, f: &HirFunction, method: bool) -> Vec<String> {
     f.params
         .iter()
         .filter(|p| !(p.name.starts_with('#') || method && p.name == "self"))
-        .map(|p| p.name.clone())
+        .map(|p| nabic_core::mark::written(&p.name).into_owned())
         .collect()
 }
 

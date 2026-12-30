@@ -81,10 +81,7 @@ pub(crate) fn lit_operand_help(
         let (ExprKind::Path(p), HirTy::Prim(to)) = (&side.0.kind, other.1) else {
             continue;
         };
-        let local = match &p.segments[..] {
-            [one] => ctx.lookup(&one.name),
-            _ => None,
-        };
+        let local = p.local().and_then(|n| ctx.lookup(&n));
         if local.is_some_and(|l| lit_local_help(ctx, l, side.1, *to)) {
             return true;
         }

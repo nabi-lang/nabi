@@ -250,10 +250,17 @@ pub(crate) fn compile_unit(
         || compile_unit_in(source, path, config, prebuilt, lib, files),
         Result::is_ok,
     );
-    r.map(|mut p| {
-        p.reuse = reuse;
-        p
-    })
+    match r {
+        Ok(mut p) => {
+            p.warnings.iter_mut().for_each(NabiDiagnostic::as_written);
+            p.reuse = reuse;
+            Ok(p)
+        }
+        Err(mut diags) => {
+            diags.iter_mut().for_each(NabiDiagnostic::as_written);
+            Err(diags)
+        }
+    }
 }
 
 pub(crate) fn compile_unit_in(
@@ -1035,15 +1042,9 @@ pub(crate) fn tier_modules(items: &[(String, nabic_ast::Item)]) -> Vec<String> {
 
 /// `d` as source writes the root's tier-named modules (`std`, not `std@`).
 fn unshadow(d: &mut NabiDiagnostic) {
-    let fix = |s: &mut String| {
+    d.each_text(&mut |s| {
         if s.contains(nabic_typeck::SHADOW) {
             *s = nabic_typeck::unshadowed(s);
         }
-    };
-    fix(&mut d.message);
-    d.notes.iter_mut().for_each(fix);
-    if let Some(p) = d.primary.as_mut() {
-        fix(&mut p.message);
-    }
-    d.secondary.iter_mut().for_each(|l| fix(&mut l.message));
+    });
 }

@@ -9,6 +9,7 @@ pub mod hash;
 pub mod leb;
 pub mod lint;
 pub mod local;
+pub mod mark;
 pub mod pool;
 pub mod suggest;
 pub mod term;

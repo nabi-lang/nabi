@@ -1037,7 +1037,7 @@ fn path_of(segs: &[String], span: Span) -> Path {
             })
             .collect(),
         span,
-        origin: module,
+        origin: module.map(Into::into),
     }
 }
 

@@ -218,7 +218,7 @@ pub(crate) fn fn_sig(f: &FnDef, full: bool) -> String {
             if p.by_ref {
                 x.push_str("ref ");
             }
-            x.push_str(&p.name);
+            x.push_str(&nabic_core::mark::written(&p.name));
             if let Some(t) = &p.ty {
                 x.push_str(": ");
                 // `xs: ...T` is `xs: Slice<T>`.

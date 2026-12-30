@@ -6,6 +6,7 @@ use nabic_ast::{
     AccessTail, Block, CallArg, EnumVariantKind, Expr, ExprKind, FnDef, ImplItem, Item, Pattern,
     PatternKind, Stmt, StmtKind, StructKind, TraitItem, Ty, TyKind,
 };
+use std::borrow::Cow;
 
 /// Callbacks for `walk_*`. Scope events follow lexical rules: a `let` binds
 /// after its initializer; match / for / closure binders are scoped to
@@ -614,14 +615,11 @@ pub fn free_places(params: &[nabic_ast::Param], body: &Expr) -> Vec<(String, Vec
             !self.scopes.iter().any(|s| s.iter().any(|b| b == name))
         }
     }
-    const fn root_name(e: &Expr) -> Option<&str> {
+    fn root_name(e: &Expr) -> Option<Cow<'_, str>> {
         match &e.kind {
-            ExprKind::Path(p) => match p.segments.as_slice() {
-                [seg] => Some(seg.name.as_str()),
-                _ => None,
-            },
+            ExprKind::Path(p) => p.local(),
             // A method body's closure captures the receiver.
-            ExprKind::SelfLower => Some("self"),
+            ExprKind::SelfLower => Some(Cow::Borrowed("self")),
             _ => None,
         }
     }
@@ -649,9 +647,9 @@ pub fn free_places(params: &[nabic_ast::Param], body: &Expr) -> Vec<(String, Vec
             if let ExprKind::Field(t, _) | ExprKind::TupleField(t, _) = &e.kind {
                 self.inner.push(&raw const **t);
             }
-            if self.free(name) {
+            if self.free(&name) {
                 fields.reverse();
-                self.out.push((name.to_owned(), fields));
+                self.out.push((name.into_owned(), fields));
             }
         }
         fn bind(&mut self, name: &str) {

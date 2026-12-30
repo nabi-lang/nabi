@@ -185,7 +185,7 @@ impl LowerCtx<'_> {
             return None;
         }
         let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
-        let module = p.origin.as_deref().unwrap_or(module);
+        let module = p.home().unwrap_or(module);
         self.env
             .names
             .canon(&segs, module, &[], self.here())

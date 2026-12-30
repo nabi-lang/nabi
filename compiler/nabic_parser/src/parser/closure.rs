@@ -164,13 +164,16 @@ impl Parser<'_> {
 
     /// A capture-list name: a variable, or a method's `self`.
     pub(crate) fn capture_name(&mut self) -> Option<String> {
-        let name = match self.peek() {
-            TokenKind::Ident(n) => n.clone(),
-            TokenKind::SelfLower => "self".to_owned(),
-            _ => return None,
+        if self.eat(&TokenKind::SelfLower) {
+            return Some("self".to_owned());
+        }
+        let at = self.pos;
+        let TokenKind::Ident(name) = self.peek().clone() else {
+            return None;
         };
         self.bump();
-        Some(name)
+        self.use_at(at, false);
+        Some(self.tokens.get(at)?.bound(&name))
     }
 
     /// `async ||` / `yield ||` / `async yield ||` closure.

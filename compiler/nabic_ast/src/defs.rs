@@ -4,6 +4,7 @@
 use crate::{AttrArg, AttrBody, Attribute, Item, Literal};
 use nabic_core::Visibility;
 use nabic_diagnostic::Span;
+use std::borrow::Cow;
 
 #[derive(Clone, Debug)]
 pub struct FnDef {
@@ -706,10 +707,32 @@ pub struct FieldPattern {
 pub struct Path {
     pub segments: Vec<PathSegment>,
     pub span: Span,
-    /// The module a meta template (or the compiler) that wrote the first
-    /// segment is defined in: the path resolves and is access-checked
-    /// there. `None`: where it is written.
-    pub origin: Option<String>,
+    /// The meta template (or the compiler) that wrote the first segment.
+    /// `None`: the path resolves where it is written.
+    pub origin: Option<Origin>,
+}
+
+/// Where a path no source at its place holds comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// The template's module: the path resolves and is access-checked
+    /// there.
+    pub module: String,
+    /// The expansion the template wrote it in (`Token::mark`); 0: the
+    /// compiler's own path.
+    pub mark: u32,
+}
+
+impl From<&str> for Origin {
+    fn from(module: &str) -> Self {
+        module.to_owned().into()
+    }
+}
+
+impl From<String> for Origin {
+    fn from(module: String) -> Self {
+        Self { module, mark: 0 }
+    }
 }
 
 impl Path {
@@ -720,6 +743,49 @@ impl Path {
             segments,
             span,
             origin: None,
+        }
+    }
+
+    /// The module it resolves in, when that is not where it is written.
+    #[must_use]
+    pub fn home(&self) -> Option<&str> {
+        self.origin.as_ref().map(|o| o.module.as_str())
+    }
+
+    /// Whether a template wrote it, to name what its module sees or what
+    /// the template itself binds: never something of the caller's scope.
+    #[must_use]
+    pub fn from_template(&self) -> bool {
+        self.origin.as_ref().is_some_and(|o| o.mark != 0)
+    }
+
+    /// The first segment as a name in scope at this place would be called
+    /// (`nabic_core::mark`); `None`: the compiler's path, to an item.
+    #[must_use]
+    pub fn head(&self) -> Option<Cow<'_, str>> {
+        let name = &self.segments.first()?.name;
+        match &self.origin {
+            None => Some(Cow::Borrowed(name)),
+            Some(o) if o.mark != 0 => Some(Cow::Owned(nabic_core::mark::marked(
+                name, o.mark, &o.module,
+            ))),
+            Some(_) => None,
+        }
+    }
+
+    /// The local variable a lone name is, if there is one.
+    #[must_use]
+    pub fn local(&self) -> Option<Cow<'_, str>> {
+        (self.segments.len() == 1).then(|| self.head()).flatten()
+    }
+
+    /// The type parameter a lone name is, if there is one. A template's
+    /// own are unmarked once its item is parsed.
+    #[must_use]
+    pub fn param(&self) -> Option<&str> {
+        match self.segments.as_slice() {
+            [s] if s.generics.is_empty() && !self.from_template() => Some(&s.name),
+            _ => None,
         }
     }
 }

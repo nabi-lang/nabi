@@ -1,0 +1,68 @@
+// expect-exit: 0
+// forbid-warning: unused variable
+// forbid-warning: `red`
+// expect-stdout:
+// 49 11 200 100
+// 6 5 7
+// 7 42 1
+// 108 2115 9 1
+// 3 5 9 15 8
+// 0 1 2 limit
+// 2 1 2 9 3
+// 1 1 0 3 1 1 5 5 2 3 4 5 9
+
+// A name a template writes and does not bind is an item where the macro is
+// defined, whatever the caller's locals are called: a value, a callee, a
+// type, a path's head, a receiver, in an f-string, a pattern or `S { x }`,
+// through macros inside macros. An argument stays the caller's.
+const limit: i64 = 10;
+const k: i64 = 7;
+struct P { v: i64; }
+struct Q { v: i64; }
+enum Color { Red, Green(i64), Blue }
+use Color::*;
+type Id = i64;
+
+fn helper() -> i64 { 42 }
+fn twice(x: i64) -> i64 { x * 2 }
+fn make() -> P { P { v: 5 } }
+
+#[impl_macro(value)] @macro { () => { helper() + k } }
+#[impl_macro(plus)] @macro { (@e: expr) => { @e + limit } }
+#[impl_macro(call)] @macro { (@e: expr) => { twice(@e) } }
+#[impl_macro(types)] @macro { (@e: expr) => { { let q: Id = @e; let p: P = P { v: q }; p.v } } }
+#[impl_macro(receiver)] @macro { () => { make().v } }
+#[impl_macro(method)] @macro { () => { k.to_str() } }
+#[impl_macro(text)] @macro { (@e: expr) => { f"{k} {helper()} {@e}" } }
+#[impl_macro(inner)] @macro { (@e: expr) => { { let x = 100; x + @e + k } } }
+#[impl_macro(outer)] @macro { (@e: expr) => { { let x = 1000; inner!(x + @e) + x + k } } }
+#[impl_macro(arms)] @macro { (@e: expr) => { match @e { v if v > 0 => v + k, v => k - v - k } } }
+#[impl_macro(short)] @macro { (@e: expr) => { { let v = @e + 1; let q = P { v }; let P { v } = q; v } } }
+#[impl_macro(field)] @macro { (@e: expr) => { { let v = 3; Q { v: @e + v }.v } } }
+#[impl_macro(closure)] @macro { (@e: expr) => { { let f = |x: i64| x + @e + k; f(1) } } }
+#[impl_macro(sum)] @macro { (@e: expr) => { { let s = 0; for i in 0..3 { s += i * @e; } s } } }
+#[impl_macro(payload)] @macro { (@e: expr) => { if let Color::Green(n) = @e { n } else { 0 } } }
+#[impl_macro(index)] @macro { (@e: expr) => { match @e { Red => 0, Green(n) => n, Blue => 2 } } }
+#[impl_macro(guard)] @macro { () => { match 10 { x if x == limit => "limit", _ => "other" } } }
+
+// Statements into the caller's block: only what the caller names is its.
+#[impl_macro(swap)] @macro { (@a: ident, @b: ident) => { let t = @a; @a = @b; @b = t; } }
+#[impl_macro(bind)] @macro { (@a: ident, @e: expr) => { let t = @e; let @a = t; } }
+
+fn main() {
+    let limit = 1; let k = 1; let helper = || 0; let make = 3; let Id = 1; let P = 1;
+    let Red = 5; let Green = 5; let t = 2; let x = 1; let v = 2; let i = 5; let n = 8;
+    let twice = |x: i64| x * 100;
+    println(value!(), plus!(limit), call!(twice(k)), twice(1));
+    println(types!(i + 1), receiver!(), method!());
+    println(text!(k));
+    println(inner!(x), outer!(x), arms!(v), arms!(0 - x));
+    println(short!(v), field!(v), closure!(x), sum!(i), payload!(Color::Green(n)));
+    println(index!(Color::Red), index!(Color::Green(x)), index!(Color::Blue), guard!());
+    let a = 1; let b = 2;
+    swap!(a, b);
+    bind!(u, t);
+    bind!(w, t + 7);
+    println(a, b, u, w, t + k);
+    println(limit, k, helper(), make, Id, P, Red, Green, t, a + x, b + 3, i, n + k);
+}

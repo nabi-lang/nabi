@@ -218,11 +218,7 @@ fn qpath_shape(
         .iter()
         .map(|s| s.name.as_str())
         .collect();
-    let module = q
-        .trait_path
-        .origin
-        .as_deref()
-        .unwrap_or(&ctx.current_module);
+    let module = q.trait_path.home().unwrap_or(&ctx.current_module);
     let key = ctx.env.names.trait_key(&segs, module, ctx.here());
     picked(ctx, &t, &q.item, Some(&key), &[], span)
 }

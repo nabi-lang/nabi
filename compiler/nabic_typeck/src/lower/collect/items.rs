@@ -1164,7 +1164,7 @@ pub(crate) fn collect<'a>(
         let consts = impl_const_lists.remove(&idx).unwrap_or_default();
         let trait_name: Option<String> = impl_def.trait_path.as_ref().map(|tp| {
             let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
-            names.trait_key(&segs, tp.origin.as_deref().unwrap_or(&module), here)
+            names.trait_key(&segs, tp.home().unwrap_or(&module), here)
         });
         // A generic trait impl, or a generic inherent impl on a structural
         // type or on some instances of a base (`impl<V> P<str, V>`): matched

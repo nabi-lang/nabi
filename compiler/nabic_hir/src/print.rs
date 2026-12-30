@@ -21,7 +21,8 @@ fn header(out: &mut String, name: &str, f: &HirFunction) {
         if i > 0 {
             out.push_str(", ");
         }
-        let _ = write!(out, "{}: {}", p.name, ty_str(&p.ty));
+        let name = nabic_core::mark::written(&p.name);
+        let _ = write!(out, "{name}: {}", ty_str(&p.ty));
     }
     let _ = write!(out, ") -> {}", ty_str(&f.ret_ty));
 }

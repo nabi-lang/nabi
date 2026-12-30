@@ -212,10 +212,9 @@ pub fn solve_const(
         )
     };
     match &e.kind {
-        nabic_ast::ExprKind::Path(p)
-            if p.segments.len() == 1 && names.contains(&p.segments[0].name) =>
-        {
-            Some((p.segments[0].name.clone(), want))
+        nabic_ast::ExprKind::Path(p) => {
+            let name = p.param().filter(|n| names.contains(*n))?;
+            Some((name.to_owned(), want))
         }
         nabic_ast::ExprKind::Block(b) if b.stmts.is_empty() => {
             solve_const(b.trailing.as_deref()?, want, names)

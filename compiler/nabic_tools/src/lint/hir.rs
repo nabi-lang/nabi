@@ -316,7 +316,7 @@ impl Cx<'_> {
                     if msg.starts_with("value of type `") {
                         continue;
                     }
-                    let name = demangle(name);
+                    let name = &*nabic_core::mark::written(name);
                     let (head, fix) = split(&msg, name);
                     let at = name_span(self.texts, *at, name).unwrap_or(*at);
                     let unused = self

@@ -516,8 +516,8 @@ pub(crate) fn pick_generic_by_bounds<'e>(
             let Some(nabic_ast::TyKind::Path(path)) = p.ty.as_ref().map(|t| &t.kind) else {
                 continue;
             };
-            if let [seg] = path.segments.as_slice() {
-                subst.insert(seg.name.clone(), ty.clone());
+            if let Some(name) = path.param() {
+                subst.insert(name.to_owned(), ty.clone());
             }
         }
         let module = module_of(&def.name);

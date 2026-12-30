@@ -27,7 +27,7 @@ fn stamp(t: &mut Ty, module: &str, params: &[&str]) {
         AstTyKind::Path(p) => {
             let param = matches!(p.segments.as_slice(), [s] if params.contains(&s.name.as_str()));
             if p.origin.is_none() && !param {
-                p.origin = Some(module.to_owned());
+                p.origin = Some(module.into());
             }
             for s in &mut p.segments {
                 s.generics.iter_mut().for_each(&mut rec);
@@ -357,7 +357,7 @@ pub(crate) fn assoc_defaults(
         let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
         let Some(td) = traits.get(
             names
-                .trait_key(&segs, tp.origin.as_deref().unwrap_or(&module), i.span)
+                .trait_key(&segs, tp.home().unwrap_or(&module), i.span)
                 .as_str(),
         ) else {
             continue;
@@ -570,7 +570,7 @@ pub(crate) fn impl_param_types(
         let segs: Vec<&str> = tp.segments.iter().map(|s| s.name.as_str()).collect();
         let Some(td) = traits.get(
             names
-                .trait_key(&segs, tp.origin.as_deref().unwrap_or(&module), i.span)
+                .trait_key(&segs, tp.home().unwrap_or(&module), i.span)
                 .as_str(),
         ) else {
             continue;

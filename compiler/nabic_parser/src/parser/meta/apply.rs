@@ -990,11 +990,11 @@ impl Parser<'_> {
             out: Vec::new(),
             diags: Vec::new(),
             where_all: Vec::new(),
-            locals: Locals::scan(&def.body),
+            mark: self.next_mark(false),
         };
         ex.expand(0, def.body.len(), Ctx::default());
         let (mut tokens, diags) = (ex.out, ex.diags);
-        place_declared(&mut tokens);
+        place_declared(&mut tokens, ex.mark, false);
         let failed = !diags.is_empty();
         self.diagnostics.extend(diags);
         if failed {
@@ -1041,8 +1041,8 @@ impl Parser<'_> {
             ));
         }
         // The text with the macro calls in it expanded.
+        let shown = self.adopt(&mut p, &tokens);
         let (file, at) = (&self.file, target.at);
-        let shown = splice(&tokens, std::mem::take(&mut p.spliced));
         self.expanded.push(format!(
             "// {what} ({file}:{}:{})\n{}",
             at.line,
@@ -1156,8 +1156,10 @@ pub(crate) fn use_site_path(arg: &[Token]) -> Option<Vec<Token>> {
 }
 
 /// An expansion's own items land at the use site, so the
-/// names it declares there are looked up there too.
-pub(crate) fn place_declared(tokens: &mut [Token]) {
+/// names it declares there are looked up there too. A name passed to
+/// expansion `mark` from the template around it stays that template's in
+/// a block (`in_block`), whose items are its own.
+pub(crate) fn place_declared(tokens: &mut [Token], mark: u32, in_block: bool) {
     let mut depth = 0i32;
     let mut names = HashSet::default();
     for k in 0..tokens.len() {
@@ -1173,18 +1175,22 @@ pub(crate) fn place_declared(tokens: &mut [Token]) {
                         | TokenKind::Trait
                         | TokenKind::Mod
                 ) || matches!(kind, TokenKind::Ident(w) if matches!(w.as_str(), "union" | "type" | "const" | "static"));
-                if let (true, Some(TokenKind::Ident(n))) =
-                    (declares, tokens.get(k + 1).map(|t| &t.kind))
+                if let (true, Some(t)) = (declares, tokens.get(k + 1))
+                    && let TokenKind::Ident(n) = &t.kind
+                    && (t.mark == mark || !in_block)
                 {
-                    names.insert(n.clone());
+                    names.insert((n.clone(), t.mark));
                 }
             }
             _ => {}
         }
     }
     for t in tokens.iter_mut() {
-        if matches!(&t.kind, TokenKind::Ident(n) if names.contains(n)) {
+        if t.mark != 0
+            && matches!(&t.kind, TokenKind::Ident(n) if names.contains(&(n.clone(), t.mark)))
+        {
             t.origin = None;
+            t.mark = 0;
         }
     }
 }

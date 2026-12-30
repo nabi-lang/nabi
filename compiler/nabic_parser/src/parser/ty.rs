@@ -462,7 +462,8 @@ impl Parser<'_> {
 
     pub(crate) fn parse_path_inner(&mut self, allow_generics: bool) -> Option<Path> {
         let start = self.peek_span();
-        let origin = self.tokens.get(self.pos).and_then(Token::origin_module);
+        let at = self.pos;
+        let origin = self.origin_at(at);
         let mut segments = Vec::new();
         // `::std::fs`: the empty first segment roots it at the packages.
         if self.at_global_path() {
@@ -515,6 +516,9 @@ impl Parser<'_> {
                     break;
                 }
             }
+        }
+        if segments.len() == 1 {
+            self.use_at(at, false);
         }
         Some(Path {
             segments,

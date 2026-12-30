@@ -54,7 +54,7 @@ impl Cx<'_> {
     pub(crate) fn name_lint(&mut self, what: &str, name: &str, span: Span, kind: u8) {
         // An item in a block by its own name.
         let leaf = nabic_core::local::leaf(name);
-        let name = demangle(&leaf);
+        let name = &*nabic_core::mark::written(&leaf);
         let (ok, lint, fixed, style) = match kind {
             0 => (
                 is_snake(name),

@@ -805,7 +805,7 @@ fn lower_fn(
     for l in &f.locals {
         builder.locals.push(LocalDecl {
             id: l.id,
-            name: l.name.clone(),
+            name: (l.name.as_deref()).map(|n| nabic_core::mark::bare(n).to_owned()),
             ty: builder.ty(&l.ty),
         });
     }

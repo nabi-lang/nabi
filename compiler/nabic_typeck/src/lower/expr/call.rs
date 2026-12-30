@@ -942,9 +942,7 @@ pub(crate) fn lower_call(
         return call_value(ctx, callee_h, args, span);
     };
     // A local of `fn(...)` / closure type shadows items.
-    if let [s] = p.segments.as_slice()
-        && let Some(local) = ctx.lookup(&s.name)
-    {
+    if let Some(local) = p.local().and_then(|n| ctx.lookup(&n)) {
         let callee_h = read_var(ctx, local, callee.span);
         return call_value(ctx, callee_h, args, span);
     }
@@ -972,10 +970,10 @@ pub(crate) fn plain_fresh_future(ctx: &LowerCtx<'_>, args: &[CallArg]) -> bool {
     // A local such a future went into, named nowhere else, at the loop
     // depth it was made at (another pass would hand the same one over).
     if let ExprKind::Path(p) = &e.kind
-        && let [s] = p.segments.as_slice()
+        && let Some(n) = p.local()
     {
         return ctx
-            .lookup(&s.name)
+            .lookup(&n)
             .and_then(|l| ctx.sole_fresh.get(&l))
             .is_some_and(|&depth| depth == ctx.breakables.len());
     }
@@ -998,7 +996,7 @@ pub(crate) fn fresh_future(ctx: &LowerCtx<'_>, e: &Expr) -> bool {
             let [s] = p.segments.as_slice() else {
                 return false;
             };
-            if ctx.lookup(&s.name).is_some() {
+            if p.local().is_some_and(|n| ctx.lookup(&n).is_some()) {
                 return false;
             }
             let Some(key) = ctx.resolve_fn_name(&[s.name.as_str()]) else {
@@ -1476,7 +1474,7 @@ pub(crate) fn static_call_on_base(
                 return false;
             };
             let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
-            let module = p.origin.as_deref().unwrap_or(&gi.module);
+            let module = p.home().unwrap_or(&gi.module);
             env.names.canon(&segs, module, &[], span).as_deref() == Some(full)
         })
         .filter_map(|gi| gi.methods.get(method))

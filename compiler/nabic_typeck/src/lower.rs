@@ -953,8 +953,8 @@ impl<'a> LowerCtx<'a> {
 
     /// Where the name being resolved was written, for a path made of its
     /// segments (`AstPath::origin`).
-    fn origin(&self) -> Option<String> {
-        self.access.borrow().as_deref().map(str::to_owned)
+    fn origin(&self) -> Option<nabic_ast::Origin> {
+        self.access.borrow().as_deref().map(Into::into)
     }
 
     /// Block `use`s in reach: none for a name from a definition.
@@ -970,6 +970,18 @@ impl<'a> LowerCtx<'a> {
     /// the current one) until the returned value is put back.
     fn set_access(&self, origin: Option<&str>) -> Option<std::rc::Rc<str>> {
         self.access.replace(origin.map(std::rc::Rc::from))
+    }
+
+    /// `f` with the name a pattern binds as written, looked up where its
+    /// template is defined when an expansion bound it.
+    fn at_home<R>(&self, name: &str, f: impl FnOnce(&Self, &str) -> R) -> R {
+        let Some(module) = nabic_core::mark::module(name) else {
+            return f(self, name);
+        };
+        let outer = self.set_access(Some(module));
+        let r = f(self, &nabic_core::mark::written(name));
+        self.access.replace(outer);
+        r
     }
 
     /// The source text under `span`, for help that quotes the user's code.

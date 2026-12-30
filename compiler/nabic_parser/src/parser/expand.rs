@@ -183,7 +183,8 @@ impl Parser<'_> {
             );
             return None;
         }
-        let (out, diags) = macros::expand_macro(def, call, start);
+        let mark = self.next_mark(true);
+        let (out, diags) = macros::expand_macro(def, call, start, mark, braced);
         self.diagnostics.extend(diags);
         let out = out?;
         let range = self.last_call;
@@ -195,19 +196,14 @@ impl Parser<'_> {
         } else {
             out
         };
-        let mut p = Parser::new(&toks, self.file.clone());
-        p.ext = self.ext.clone();
-        p.meta = std::sync::Arc::clone(&self.meta);
-        p.literals = std::sync::Arc::clone(&self.literals);
-        p.cfg.clone_from(&self.cfg);
-        p.package.clone_from(&self.package);
-        p.meta_imports.clone_from(&self.meta_imports);
-        p.meta_stack.clone_from(&self.meta_stack);
-        p.meta_stack.push(key);
+        let mut p = self.child(&toks, key);
+        // Its blocks are in the function around the call.
+        p.fn_names.clone_from(&self.fn_names);
+        p.fn_owner.clone_from(&self.fn_owner);
         let r = parse(&mut p);
-        self.diagnostics.extend(p.diagnostics);
+        self.diagnostics.append(&mut p.diagnostics);
         // With the calls inside it expanded too.
-        let shown = meta::splice(&toks, std::mem::take(&mut p.spliced));
+        let shown = self.adopt(&mut p, &toks);
         if self.meta_stack.is_empty() {
             self.expanded.push(format!(
                 "// expanded from {name}!\n{}",

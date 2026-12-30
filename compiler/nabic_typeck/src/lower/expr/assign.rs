@@ -551,7 +551,9 @@ pub(crate) fn lower_assign(
         }
         ExprKind::Path(p) if p.segments.len() == 1 => {
             let name = &p.segments[0].name;
-            if let Some(local) = ctx.lookup(name) {
+            let bound = p.local().and_then(|n| Some((ctx.lookup(&n)?, n)));
+            if let Some((local, name)) = &bound {
+                let (local, name) = (*local, &**name);
                 guard_sink(ctx, value);
                 if ctx.value_captured.contains(&local) {
                     ctx.emit_error(
@@ -672,7 +674,8 @@ pub(crate) fn lower_assign(
                     diags.remove(tail + at);
                 }
             }
-            Some(ctx.declare_var(name, v.ty.clone(), v, span))
+            let bound = p.local().unwrap_or(std::borrow::Cow::Borrowed(name));
+            Some(ctx.declare_var(&bound, v.ty.clone(), v, span))
         }
         // `ref self` names the caller's slot; `self = v` writes it (from a
         // `[ref self]` closure too, through the shared cell).
@@ -1336,7 +1339,7 @@ fn one_lookup(
             args: args.into_iter().map(CallArg::Positional).collect(),
             trailing_closure: None,
             // The methods are internal to `Dict`'s module.
-            origin: Some("core::collections::dict".to_owned()),
+            origin: Some("core::collections::dict".into()),
             written: false,
         },
     };

@@ -470,6 +470,31 @@ pub struct NabiDiagnostic {
 }
 
 impl NabiDiagnostic {
+    /// Pass every text it shows through `f`.
+    pub fn each_text(&mut self, f: &mut dyn FnMut(&mut String)) {
+        f(&mut self.message);
+        self.notes.iter_mut().for_each(&mut *f);
+        for l in (self.primary.as_deref_mut().into_iter()).chain(&mut self.secondary) {
+            f(&mut l.message);
+        }
+        for x in self.fixes.iter_mut() {
+            f(&mut x.text);
+            f(&mut x.title);
+        }
+        for d in self.more.iter_mut().flat_map(|m| m.iter_mut()) {
+            d.each_text(f);
+        }
+    }
+
+    /// Show the names an expansion binds as the source writes them.
+    pub fn as_written(&mut self) {
+        self.each_text(&mut |s| {
+            if nabic_core::mark::is_marked(s) {
+                *s = nabic_core::mark::written(s).into_owned();
+            }
+        });
+    }
+
     /// An error at `here` (`Span::DUMMY`: no location).
     #[must_use]
     pub fn error(code: Code, here: Span, message: impl Into<String>) -> Self {

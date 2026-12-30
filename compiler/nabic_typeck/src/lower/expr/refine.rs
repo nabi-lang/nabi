@@ -39,7 +39,10 @@ fn param_of(ctx: &LowerCtx<'_>, e: &Expr) -> Option<(String, HirTy)> {
     let [seg] = p.segments.as_slice() else {
         return None;
     };
-    if !seg.generics.is_empty() || ctx.lookup(&seg.name).is_some() {
+    if !seg.generics.is_empty() || p.local().is_some_and(|n| ctx.lookup(&n).is_some()) {
+        return None;
+    }
+    if p.from_template() {
         return None;
     }
     let t = if seg.name == "Self" {

@@ -11,6 +11,7 @@ use nabic_ast::{Expr, ExprKind, FnDef, ImplItem, Item, PatternKind, Stmt, StmtKi
 use nabic_core::{HashMap, HashSet};
 use nabic_diagnostic::{Code, NabiDiagnostic, Span};
 use nabic_hir::walk::{AstVisitor, walk_fn};
+use std::borrow::Cow;
 
 /// A lost write: where, the headline, the help and an edit.
 struct Lost {
@@ -170,7 +171,7 @@ impl V {
 
 /// The variable a field place `p.f.g` starts at, its span and the fields
 /// (`f`, `g`).
-fn field_path(e: &Expr) -> Option<(&str, Span, Vec<String>)> {
+fn field_path(e: &Expr) -> Option<(Cow<'_, str>, Span, Vec<String>)> {
     let mut fields = Vec::new();
     let mut b = e;
     loop {
@@ -183,13 +184,13 @@ fn field_path(e: &Expr) -> Option<(&str, Span, Vec<String>)> {
                 fields.push(i.to_string());
                 b = x;
             }
-            ExprKind::Path(p) if p.segments.len() == 1 && !fields.is_empty() => {
+            ExprKind::Path(p) if !fields.is_empty() => {
                 fields.reverse();
-                return Some((&p.segments[0].name, b.span, fields));
+                return Some((p.local()?, b.span, fields));
             }
             ExprKind::SelfLower if !fields.is_empty() => {
                 fields.reverse();
-                return Some(("self", b.span, fields));
+                return Some((Cow::Borrowed("self"), b.span, fields));
             }
             _ => return None,
         }
@@ -359,13 +360,13 @@ impl AstVisitor for V {
                 if let Some((n, root, fields)) = field_path(e)
                     && self.field_roots.insert(key(root))
                 {
-                    let n = n.to_owned();
                     self.read(&n, root, fields);
                 }
             }
-            ExprKind::Path(p) if p.segments.len() == 1 => {
-                if !self.field_roots.contains(&key(e.span)) {
-                    let n = p.segments[0].name.clone();
+            ExprKind::Path(p) => {
+                if let Some(n) = p.local()
+                    && !self.field_roots.contains(&key(e.span))
+                {
                     self.read(&n, e.span, Vec::new());
                 }
             }
@@ -426,7 +427,7 @@ impl AstVisitor for V {
             return;
         };
         self.skip.insert(key(root));
-        let Some(i) = self.resolve(name) else {
+        let Some(i) = self.resolve(&name) else {
             return;
         };
         let text = nabic_ast::print::print_stmt(s);

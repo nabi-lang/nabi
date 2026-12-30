@@ -12,7 +12,7 @@ where
     let limit = if len < 3 { 0 } else { len.div_ceil(3) };
     let mut best: Option<(usize, &str)> = None;
     for c in candidates {
-        if c == name || c.is_empty() || c.starts_with("__") || c.contains(['#', '/']) {
+        if c == name || c.is_empty() || c.starts_with("__") || c.contains(['#', '/', '\u{1}']) {
             continue;
         }
         let d = edit_distance(name, c);
