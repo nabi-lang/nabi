@@ -19,11 +19,11 @@ cd examples/grep && nabi run -- 'fn \w+' ../../library
 grep [-i] [-c] [-l] <pattern> [path..]
 ```
 
-| Flag | |
-|---|---|
-| `-i` | ignore case |
-| `-c` | print `path:count` per file |
-| `-l` | print only the names of matching files |
+| Flag |                                                  |
+| ---- | ------------------------------------------------ |
+| `-i` | ignore case                                      |
+| `-c` | print `path:count` per file                      |
+| `-l` | print only the names of matching files           |
 | `--` | end of flags, for a pattern that starts with `-` |
 
 The paths default to `.`. Hidden directories, `target/` and binary files

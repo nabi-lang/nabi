@@ -36,16 +36,16 @@ ls.send({
 Messages are JSON-RPC objects (or their JSON text) without the
 `Content-Length` framing of stdio.
 
-| API | |
-|---|---|
-| `start(wasm, options)` | Compiles and starts the module. `wasm` is a URL, a path (node), a `Response`, bytes or a `WebAssembly.Module`. Options: `onMessage(msg)`, `onError(err)`, `onStderr(line)` (default `console.warn`), `files` (as `addFiles`). |
-| `send(msg)` | Handles one message. Replies come through `onMessage` before `send` returns; diagnostics come when the check runs. |
-| `idle()` | Runs the checks that wait for edits to settle now, instead of on the timer. |
-| `addFiles({ path: text })` | Writes files (absolute paths). A check reads them when it reaches them: a module of the program, a manifest. |
-| `addPackage(name, files, root = "src/lib.nabi")` | Writes `files` under `/nabi/packages/<name>/` and mounts the package as `name` for every check. Returns its directory. |
-| `addExtern(name, root)` | Mounts the package whose root file is `root` as `name`. |
-| `readFile(path)` | The text of a file in memory, such as the target of a definition in the library (`file:///nabi/lib/...`). |
-| `dispose()` | Stops the timer. |
+| API                                              |                                                                                                                                                                                                                               |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start(wasm, options)`                           | Compiles and starts the module. `wasm` is a URL, a path (node), a `Response`, bytes or a `WebAssembly.Module`. Options: `onMessage(msg)`, `onError(err)`, `onStderr(line)` (default `console.warn`), `files` (as `addFiles`). |
+| `send(msg)`                                      | Handles one message. Replies come through `onMessage` before `send` returns; diagnostics come when the check runs.                                                                                                            |
+| `idle()`                                         | Runs the checks that wait for edits to settle now, instead of on the timer.                                                                                                                                                   |
+| `addFiles({ path: text })`                       | Writes files (absolute paths). A check reads them when it reaches them: a module of the program, a manifest.                                                                                                                  |
+| `addPackage(name, files, root = "src/lib.nabi")` | Writes `files` under `/nabi/packages/<name>/` and mounts the package as `name` for every check. Returns its directory.                                                                                                        |
+| `addExtern(name, root)`                          | Mounts the package whose root file is `root` as `name`.                                                                                                                                                                       |
+| `readFile(path)`                                 | The text of a file in memory, such as the target of a definition in the library (`file:///nabi/lib/...`).                                                                                                                     |
+| `dispose()`                                      | Stops the timer.                                                                                                                                                                                                              |
 
 Hover, definition, completion, diagnostics, document symbols, formatting,
 semantic tokens, rename and the other requests of `nabi lsp` work as
