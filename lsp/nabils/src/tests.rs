@@ -192,16 +192,21 @@ fn on_doc(id: u32, method: &str, uri: &str) -> Json {
     request(id, method, Json::obj([("textDocument", doc(uri))]))
 }
 
-/// Every framed message of the server's output.
+/// Every whole message of the server's output. A server still running
+/// may be between a header and its body.
 fn messages(out: &[u8]) -> Vec<Json> {
-    let mut rest = std::str::from_utf8(out).unwrap();
+    let mut rest = out;
     let mut msgs = Vec::new();
-    while let Some(i) = rest.find("\r\n\r\n") {
-        let len: usize = rest[..i]
+    while let Some(i) = rest.windows(4).position(|w| w == b"\r\n\r\n") {
+        let len: usize = std::str::from_utf8(&rest[..i])
+            .unwrap()
             .trim_start_matches("Content-Length: ")
             .parse()
             .unwrap();
-        msgs.push(Json::parse(&rest[i + 4..i + 4 + len]).unwrap());
+        let Some(body) = rest.get(i + 4..i + 4 + len) else {
+            break;
+        };
+        msgs.push(Json::parse(std::str::from_utf8(body).unwrap()).unwrap());
         rest = &rest[i + 4 + len..];
     }
     msgs
