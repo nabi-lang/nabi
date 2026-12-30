@@ -4,6 +4,7 @@
 //! CLI front can host them.
 
 pub mod analysis;
+pub mod compat;
 pub mod complete;
 pub mod cursor;
 pub mod doc;

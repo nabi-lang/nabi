@@ -25,18 +25,19 @@ pub(crate) fn api_token(g: &Global, registry: Option<&str>) -> Result<(String, S
 }
 
 /// `nabi publish [--native <file>] [--index-dir <dir> | --registry <url>]
-/// [--dry-run]`: print the index line and commit it to `--index-dir` or
-/// publish it through the API; `--dry-run` only checks.
+/// [--dry-run] [--allow-breaking]`: print the index line and commit it to
+/// `--index-dir` or publish it through the API; `--dry-run` only checks.
 pub(crate) fn cmd_publish(g: &Global, args: &[String]) -> Result<i32, String> {
     let (vals, sw, pos) = flags(
         args,
         &["--index-dir", "--registry", "--native"],
-        &["--dry-run"],
+        &["--dry-run", "--allow-breaking"],
     )?;
     if let Some(p) = pos.first() {
         return Err(format!("unexpected argument `{p}`"));
     }
     let write = !sw.iter().any(|s| s == "--dry-run");
+    let allow = sw.iter().any(|s| s == "--allow-breaking");
     let index = val(&vals, "--index-dir").map(Path::new);
     let reg = val(&vals, "--registry");
     if index.is_some() && reg.is_some() {
@@ -68,7 +69,11 @@ pub(crate) fn cmd_publish(g: &Global, args: &[String]) -> Result<i32, String> {
         // Checked on a dry run too.
         let meta = registry::meta(&dir, &m)?;
         if let Some(i) = index {
-            registry::publish(i, &e, write)?;
+            registry::publish(i, &e, false)?;
+        }
+        compat::before_publish(g, &dir, &m, &e, reg, index, allow)?;
+        if let Some(i) = index.filter(|_| write) {
+            registry::publish(i, &e, true)?;
         }
         let rel = registry::path(&e.name);
         (e.to_line(), meta, e.name, e.version.to_string(), rel, "")

@@ -34,7 +34,7 @@ pub(crate) mod sig;
 mod api;
 mod highlight;
 mod kit;
-mod model;
+pub(crate) mod model;
 mod nav;
 mod page;
 
@@ -60,6 +60,9 @@ pub enum Format {
     Nabion,
     /// The package's API as JSON (`api`).
     Json,
+    /// The API as `crate::compat` compares it: for `nabi compat` and
+    /// `nabi publish`, which run `nabi doc` for it; no option of users'.
+    Compat,
 }
 
 impl Format {
@@ -70,6 +73,7 @@ impl Format {
             "html" => Some(Self::Html),
             "nabion" => Some(Self::Nabion),
             "json" => Some(Self::Json),
+            "compat" => Some(Self::Compat),
             _ => None,
         }
     }
@@ -155,7 +159,7 @@ pub fn generate(
 }
 
 /// Write the API of the user package `name` of `result` as `format`
-/// (not `Html`) into `out/<name>.api.<nabion|json>`; returns that file.
+/// (`Nabion` or `Json`) into `out/<name>.api.<nabion|json>`; returns that file.
 pub fn api(
     result: &CompileResult,
     name: &str,
@@ -186,7 +190,7 @@ pub fn api(
 }
 
 /// The source files of `result` that `scope` documents.
-fn files_of<'a>(result: &'a CompileResult, name: &str, scope: &Scope) -> Vec<File<'a>> {
+pub(crate) fn files_of<'a>(result: &'a CompileResult, name: &str, scope: &Scope) -> Vec<File<'a>> {
     // Each package's directory: above the `src/` of its root file.
     let mut bases: Vec<(String, PathBuf)> = Vec::new();
     let mount = |p: &str| {

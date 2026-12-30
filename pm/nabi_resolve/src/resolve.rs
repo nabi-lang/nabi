@@ -256,6 +256,17 @@ pub fn resolve(home: &Path, ctx: &Context, opts: &Options) -> Result<Graph, Stri
     graph_of(home, ctx, opts, old)
 }
 
+/// The files of the registry package `e` of the index `url`, fetched when
+/// they are not cached (`Resolver::source_dir`).
+pub fn source(
+    home: &Path,
+    url: &str,
+    e: &registry::Entry,
+    opts: &Options,
+) -> Result<PathBuf, String> {
+    Resolver::new(home, Path::new("."), opts, Lock::default())?.source_dir(&e.name, e, url)
+}
+
 /// Every member of `ws` resolved together, the lock written to
 /// `lock_path`; that lock.
 fn resolve_workspace(

@@ -71,6 +71,24 @@ impl Version {
         }
     }
 
+    /// The first version `^` of this one does not take: `2.0.0` of
+    /// `1.4.2`, `0.3.0` of `0.2.5`, `0.0.4` of `0.0.3`.
+    #[must_use]
+    pub const fn next_breaking(&self) -> Self {
+        match self.triple() {
+            (0, 0, pa) => Self::new(0, 0, pa.saturating_add(1)),
+            (0, mi, _) => Self::new(0, mi.saturating_add(1), 0),
+            (ma, ..) => Self::new(ma.saturating_add(1), 0, 0),
+        }
+    }
+
+    /// Whether this and `o` are of one series, which `^` of the lower
+    /// spans (pre-releases by the version they lead to).
+    #[must_use]
+    pub fn compatible(&self, o: &Self) -> bool {
+        self.next_breaking() == o.next_breaking()
+    }
+
     const fn triple(&self) -> (u64, u64, u64) {
         (self.major, self.minor, self.patch)
     }
@@ -350,6 +368,28 @@ mod tests {
             "", "^", ">=x", "1.2.3.4", ">1.*", "~*", "1.*.3", "^1.2-rc", "1,", "abc",
         ] {
             assert!(Req::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn series() {
+        for (a, next) in [
+            ("1.4.2", "2.0.0"),
+            ("0.2.5", "0.3.0"),
+            ("0.0.3", "0.0.4"),
+            ("2.0.0-rc.1", "3.0.0"),
+        ] {
+            assert_eq!(v(a).next_breaking(), v(next), "{a}");
+        }
+        for (a, b, same) in [
+            ("1.4.2", "1.9.0", true),
+            ("1.4.2", "2.0.0", false),
+            ("0.2.0", "0.2.9", true),
+            ("0.2.0", "0.3.0", false),
+            ("0.0.1", "0.0.2", false),
+            ("0.2.1-rc.1", "0.2.0", true),
+        ] {
+            assert_eq!(v(a).compatible(&v(b)), same, "{a} {b}");
         }
     }
 
