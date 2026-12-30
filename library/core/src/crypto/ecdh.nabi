@@ -1,0 +1,81 @@
+//! ECDH on the NIST curves P-256 and P-384 (SP 800-56A, RFC 8446
+//! 7.4.2): the shared secret is the x coordinate, big-endian, as wide
+//! as the curve. For a new protocol take `x25519`; these curves are for
+//! peers that have no other.
+//!
+//! The scalar multiplication is the constant-time one of `ecdsa`.
+
+use core::crypto::Secret;
+use core::crypto::ecdsa::{EcCurve, SigningKey, VerifyingKey};
+
+/// A private key: a secret scalar on a curve, in secret storage. It has
+/// one owner (`let b = a` moves it); `wipe` and its release clear it.
+pub struct PrivateKey {
+    k: SigningKey;
+}
+
+impl !Sync for PrivateKey {}
+
+/// A public key: a point on a curve, never the identity.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PublicKey {
+    p: VerifyingKey;
+}
+
+impl PrivateKey {
+    /// The key of a big-endian scalar of at most the curve's size,
+    /// `1 <= d < q`. Random bytes of the curve's size are out of range
+    /// with probability 2^-32 (P-256): draw again on `ValueError`.
+    pub fn from_bytes<B: AsBytes>(curve: EcCurve, bytes: B) throws (ValueError) -> PrivateKey {
+        let k = try SigningKey::from_bytes(curve, bytes) catch _ { throw ValueError::new("bad ECDH private key"); };
+        PrivateKey { k }
+    }
+
+    /// The key's curve.
+    pub const fn curve(self) -> EcCurve { self.k.curve() }
+
+    /// The public key that pairs with this one.
+    pub const fn public_key(self) -> PublicKey { PublicKey { p: self.k.verifying_key() } }
+
+    /// The shared secret with `peer`; throws `ValueError` when it is on
+    /// another curve.
+    pub fn diffie_hellman(self, peer: PublicKey) throws (ValueError) -> Secret {
+        if peer.curve() != self.curve() { throw ValueError::new("ECDH keys on different curves"); }
+        self.k.agree(peer.p)
+    }
+
+    /// Overwrite the key with zeros now (every copy shares it).
+    pub fn wipe(self) { self.k.wipe(); }
+}
+
+/// Wiped where it is released.
+impl Drop for PrivateKey {
+    fn drop(ref self) { self.wipe(); }
+}
+
+/// The scalar not shown.
+impl Debug for PrivateKey {
+    const fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(f"PrivateKey {{ curve: {self.curve():?}, .. }}")
+    }
+}
+
+impl PublicKey {
+    /// From a SEC1 uncompressed point (`0x04 || x || y`); throws
+    /// `ValueError` unless it is on `curve`.
+    pub fn from_sec1<B: AsBytes>(curve: EcCurve, bytes: B) throws (ValueError) -> PublicKey {
+        PublicKey { p: try VerifyingKey::from_sec1(curve, bytes) }
+    }
+
+    /// The key's curve.
+    pub const fn curve(self) -> EcCurve { self.p.curve() }
+
+    /// The SEC1 uncompressed point.
+    pub const fn to_sec1(self) -> List<u8> { self.p.to_sec1() }
+}
+
+impl Debug for PublicKey {
+    const fn fmt(self, ref f: Formatter) throws (FmtError) {
+        try f.write_str(f"PublicKey {{ curve: {self.curve():?}, .. }}")
+    }
+}

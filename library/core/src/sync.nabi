@@ -46,17 +46,19 @@ const fn word(v: i32) -> GcBuf<i32> {
 // and whoever may have made `w` ready unparks only when it is set (an
 // unpark takes the process-wide parking lock).
 
-/// Park the task on `w`'s key and flag it; re-check after this.
-fn park_on(w: GcBuf<i32>, ctx: core::future::Context) {
-    core::task::park(key(w), ctx.waker());
+/// Park the task on `w`'s key and flag it; re-check after this. Returns
+/// what `unpark_ready` wants.
+fn park_on(w: GcBuf<i32>, ctx: core::future::Context) -> bool {
+    let made = core::task::park(key(w), ctx.waker());
     atomic_xchg(w, 1, 1, SeqCst);
+    made
 }
 
 /// Undo `park_on` for a wait the re-check found ready: whoever made it
 /// ready may have looked at the flag before it was set, and unparks
 /// nobody.
-fn unpark_ready(w: GcBuf<i32>, ctx: core::future::Context) {
-    core::task::unpark_mine(key(w), ctx.waker());
+fn unpark_ready(w: GcBuf<i32>, ctx: core::future::Context, made: bool) {
+    core::task::unpark_mine(key(w), ctx.waker(), made);
 }
 
 fn unpark_parked(w: GcBuf<i32>) {
@@ -461,9 +463,9 @@ impl<T> core::future::Future for LockFuture<T> {
         }
         // Park first, then mark "waiters" (2): an unlock after this sees
         // the 2 and unparks us.
-        core::task::park(key(m.state), ctx.waker());
+        let made = core::task::park(key(m.state), ctx.waker());
         if atomic_xchg(m.state, 0, 2, SeqCst) == 0 {
-            core::task::unpark_mine(key(m.state), ctx.waker());
+            core::task::unpark_mine(key(m.state), ctx.waker(), made);
             return core::future::Poll::Ready(MutexGuard { mutex: m, noted: false });
         }
         core::future::Poll::Pending
@@ -661,9 +663,9 @@ impl<T> core::future::Future for ReadFuture<T> {
         if let g: RwLockReadGuard<T> = self.lock.try_read() {
             return core::future::Poll::Ready(g);
         }
-        park_on(self.lock.state, ctx);
+        let made = park_on(self.lock.state, ctx);
         if let g: RwLockReadGuard<T> = self.lock.try_read() {
-            unpark_ready(self.lock.state, ctx);
+            unpark_ready(self.lock.state, ctx, made);
             return core::future::Poll::Ready(g);
         }
         core::future::Poll::Pending
@@ -689,9 +691,9 @@ impl<T> core::future::Future for WriteFuture<T> {
         if let g: RwLockWriteGuard<T> = self.lock.try_write() {
             return core::future::Poll::Ready(g);
         }
-        park_on(self.lock.state, ctx);
+        let made = park_on(self.lock.state, ctx);
         if let g: RwLockWriteGuard<T> = self.lock.try_write() {
-            unpark_ready(self.lock.state, ctx);
+            unpark_ready(self.lock.state, ctx, made);
             return core::future::Poll::Ready(g);
         }
         core::future::Poll::Pending
@@ -962,11 +964,11 @@ impl<T> core::future::Future for CondvarWait<T> {
                 return core::future::Poll::Ready(MutexGuard { mutex: m, noted: false });
             }
             if st[0] == 1 {
-                park_on(self.cv.seq, ctx);
+                let made = park_on(self.cv.seq, ctx);
                 if atomic_load(self.cv.seq, 0, SeqCst) == st[1] {
                     return core::future::Poll::Pending;
                 }
-                unpark_ready(self.cv.seq, ctx);
+                unpark_ready(self.cv.seq, ctx, made);
                 st[0] = 2;
             }
             let lf = m.lock_async();
@@ -1150,9 +1152,9 @@ impl core::future::Future for AcquireFuture {
         if self.sem.take() {
             return core::future::Poll::Ready(SemaphorePermit { sem: self.sem });
         }
-        park_on(self.sem.state, ctx);
+        let made = park_on(self.sem.state, ctx);
         if self.sem.take() {
-            unpark_ready(self.sem.state, ctx);
+            unpark_ready(self.sem.state, ctx, made);
             return core::future::Poll::Ready(SemaphorePermit { sem: self.sem });
         }
         core::future::Poll::Pending
@@ -1277,9 +1279,9 @@ impl core::future::Future for BarrierWait {
             if atomic_load(s, 0, SeqCst) != st[1] {
                 return core::future::Poll::Ready(false);
             }
-            park_on(s, ctx);
+            let made = park_on(s, ctx);
             if atomic_load(s, 0, SeqCst) != st[1] {
-                unpark_ready(s, ctx);
+                unpark_ready(s, ctx, made);
                 return core::future::Poll::Ready(false);
             }
             core::future::Poll::Pending

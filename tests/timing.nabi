@@ -10,7 +10,7 @@
 //   timing [scale=1] [only=prefix,prefix]
 use core::crypto::{constant_time_eq, hardware_paths, HashAlgorithm, Hmac, Aead, AeadAlgorithm, EcCurve, Secret};
 use core::crypto::{Blake2b, Blake3};
-use core::crypto::{x25519, ed25519, ecdsa, pbkdf2};
+use core::crypto::{x25519, ed25519, ecdh, ecdsa, pbkdf2};
 use core::crypto::mlkem::DecapsulationKey768;
 use std::random;
 use std::env;
@@ -269,6 +269,20 @@ fn main() {
     let e_sk = [e_low];
     probe("ecdsa_p256_sign", 4000 * k, |c: bool, i: usize| { e_sk[0] = if c { e_rand[i % n_keys] } else { e_low }; }, |_c, _i| {
         e_sk[0].sign(HashAlgorithm::Sha256, msg).len() > 0
+    });
+
+    // 2^255 + 1, all inner digits zero. Not 1: the accumulator then stays
+    // the identity to the last digit, and CPUs that predict loaded values
+    // (Apple M6) run that faster, |t| 50.
+    let sparse = one.clone();
+    sparse[0] = 0x80u8;
+    let dh_low = try! ecdh::PrivateKey::from_bytes(EcCurve::P256, sparse);
+    let dh_rand: List<ecdh::PrivateKey> = [];
+    for _ in 0..n_keys { dh_rand.push(try! ecdh::PrivateKey::from_bytes(EcCurve::P256, random::bytes(32))); }
+    let dh_peer = dh_rand[0].public_key();
+    let dh_sk = [dh_low];
+    probe("ecdh_p256", 4000 * k, |c: bool, i: usize| { dh_sk[0] = if c { dh_rand[i % n_keys] } else { dh_low }; }, |_c, _i| {
+        (try! dh_sk[0].diffie_hellman(dh_peer)).len() > 0
     });
 
     let ed_fixed = try! ed25519::SigningKey::from_seed(low);
