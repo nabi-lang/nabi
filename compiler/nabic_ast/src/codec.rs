@@ -263,7 +263,9 @@ codec_enum!(AccessTail {
     Method {
         method,
         type_args,
-        args, origin },
+        args,
+        origin
+    },
     Index(x0),
 });
 codec_enum!(CallArg {
