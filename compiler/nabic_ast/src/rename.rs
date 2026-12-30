@@ -11,18 +11,26 @@
 
 use crate::{
     AccessTail, Block, CallArg, CaptureSpec, ConstExpr, EnumVariantKind, Expr, ExprKind,
-    FStringPart, FnDef, GenericParam, Generics, ImplItem, Item, LitArg, Param, Path, Pattern,
-    PatternKind, QPath, SpecPiece, Stmt, StmtKind, StructKind, TraitItem, Ty, TyKind, UseTree,
-    UseTreeKind, WherePred,
+    FStringPart, FnDef, GenericParam, Generics, ImplItem, Item, LitArg, Origin, Param, Path,
+    Pattern, PatternKind, QPath, SpecPiece, Stmt, StmtKind, StructKind, TraitItem, Ty, TyKind,
+    UseTree, UseTreeKind, WherePred,
 };
 use nabic_core::HashMap;
 
+/// `name`, which `t` binds, as a use of it is called (`Path::head`).
+fn bound(name: &str, t: &UseTree) -> String {
+    match &t.by {
+        Some(o) if o.mark != 0 => nabic_core::mark::marked(name, o.mark, &o.module),
+        _ => name.to_owned(),
+    }
+}
+
 /// The names a `use` tree binds (a glob's are unknown here).
-pub fn use_names<'a>(t: &'a UseTree, out: &mut Vec<&'a str>) {
+pub fn use_names(t: &UseTree, out: &mut Vec<String>) {
     match &t.kind {
         UseTreeKind::Simple(alias) => {
             let last = t.prefix.segments.last().map(|s| s.name.as_str());
-            out.extend(alias.as_deref().or(last));
+            out.extend(alias.as_deref().or(last).map(|n| bound(n, t)));
         }
         UseTreeKind::Group(ts) => ts.iter().for_each(|t| use_names(t, out)),
         UseTreeKind::Glob | UseTreeKind::GlobRecursive => {}
@@ -30,23 +38,23 @@ pub fn use_names<'a>(t: &'a UseTree, out: &mut Vec<&'a str>) {
 }
 
 /// The `(name, path)` pairs a `use` tree binds under `parent`, and the
-/// prefixes of its globs.
+/// prefixes of its globs, with the template that wrote each.
 pub fn use_paths(
     t: &UseTree,
     parent: &[String],
     out: &mut Vec<(String, Vec<String>)>,
-    globs: &mut Vec<Vec<String>>,
+    globs: &mut Vec<(Vec<String>, Option<Origin>)>,
 ) {
     let mut path = parent.to_vec();
     path.extend(t.prefix.segments.iter().map(|s| s.name.clone()));
     match &t.kind {
         UseTreeKind::Simple(alias) => {
-            if let Some(name) = alias.clone().or_else(|| path.last().cloned()) {
-                out.push((name, path));
+            if let Some(name) = alias.as_ref().or_else(|| path.last()) {
+                out.push((bound(name, t), path));
             }
         }
         UseTreeKind::Group(ts) => ts.iter().for_each(|t| use_paths(t, &path, out, globs)),
-        UseTreeKind::Glob => globs.push(path),
+        UseTreeKind::Glob => globs.push((path, t.by.clone().filter(|o| o.mark != 0))),
         UseTreeKind::GlobRecursive => {}
     }
 }
@@ -339,7 +347,7 @@ impl Renames {
                 use_names(&u.tree, &mut used);
             }
         }
-        if let Some(inner) = self.without(used) {
+        if let Some(inner) = self.without(used.iter().map(String::as_str)) {
             return inner.block(b);
         }
         b.stmts.iter_mut().for_each(|s| self.stmt(s));

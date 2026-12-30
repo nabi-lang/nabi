@@ -829,7 +829,8 @@ impl Parser<'_> {
                 }
                 TokenKind::Dot => {
                     self.bump();
-                    let origin = self.tokens.get(self.pos).and_then(Token::origin_module);
+                    let at = self.pos;
+                    let origin = self.origin_at(at);
                     let name = match self.peek().clone() {
                         _ if self.peek_name().is_some() => {
                             let n = self.peek_name().unwrap_or_default();

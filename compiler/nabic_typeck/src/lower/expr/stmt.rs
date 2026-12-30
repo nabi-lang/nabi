@@ -158,7 +158,7 @@ pub(crate) fn declare_nested_fns(ctx: &mut LowerCtx<'_>, block: &Block) {
                 let mut names = Vec::new();
                 nabic_ast::rename::use_names(&u.tree, &mut names);
                 if let Some(m) = ctx.nested_fns.last_mut() {
-                    m.extend(names.into_iter().map(|n| (n.to_owned(), String::new())));
+                    m.extend(names.into_iter().map(|n| (n, String::new())));
                 }
             }
         }
@@ -426,7 +426,7 @@ pub(crate) fn lower_let_struct(
         local: temp_local,
         init: init_h,
     });
-    let outer = path.home().map(|m| ctx.set_access(Some(m)));
+    let outer = (path.origin.as_ref()).map(|o| ctx.set_access(Some(o)));
     let known = let_struct_fields(ctx, path, fields, init, &init_ty, temp_local, span, stmts);
     if let Some(outer) = outer {
         ctx.access.replace(outer);
@@ -793,8 +793,8 @@ pub(crate) fn lower_stmt_inner(ctx: &mut LowerCtx<'_>, stmt: &Stmt) -> Option<Hi
             // Function-local `use`: visible in the current scope only.
             let mut entries = Vec::new();
             crate::uses::flatten_tree_for_local(&u.tree, &ctx.current_module, &mut entries);
-            for e in entries {
-                ctx.add_local_use(e);
+            for (mark, e) in entries {
+                ctx.local_uses.add(mark, e);
             }
             None
         }

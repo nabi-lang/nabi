@@ -140,7 +140,7 @@ impl LowerCtx<'_> {
         self.env.names.canon(
             segments,
             &self.access_module(),
-            self.reach_uses(),
+            &self.reach_uses(),
             self.here(),
         )
     }
@@ -169,7 +169,7 @@ impl LowerCtx<'_> {
             let key = self.env.names.canon_variant(
                 segments,
                 &self.access_module(),
-                self.reach_uses(),
+                &self.reach_uses(),
                 self.here(),
             )?;
             let (e, v) = key.rsplit_once("::")?;
@@ -226,7 +226,7 @@ impl LowerCtx<'_> {
         match resolve_name(
             segments,
             &self.access_module(),
-            self.reach_uses(),
+            &self.reach_uses(),
             &self.env.names.uses,
             &set,
         ) {
@@ -277,7 +277,7 @@ impl LowerCtx<'_> {
         match resolve_name(
             segments,
             &self.access_module(),
-            self.reach_uses(),
+            &self.reach_uses(),
             &self.env.names.uses,
             &set,
         ) {

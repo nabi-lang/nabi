@@ -485,7 +485,7 @@ pub enum ExprKind {
         trailing_closure: Option<Box<Expr>>,
         /// As `Path::origin`, for the method name: its traits are those
         /// in scope there.
-        origin: Option<String>,
+        origin: Option<Origin>,
         /// Written in the source (not made by the compiler): only the
         /// traits in scope give the method.
         written: bool,
@@ -721,6 +721,18 @@ pub struct Origin {
     /// The expansion the template wrote it in (`Token::mark`); 0: the
     /// compiler's own path.
     pub mark: u32,
+}
+
+impl Origin {
+    /// What bound `name`, when an expansion did.
+    #[must_use]
+    pub fn of(name: &str) -> Option<Self> {
+        let (mark, module) = nabic_core::mark::origin(name)?;
+        Some(Self {
+            module: module.to_owned(),
+            mark,
+        })
+    }
 }
 
 impl From<&str> for Origin {
@@ -1066,6 +1078,9 @@ pub struct UseDef {
 #[derive(Clone, Debug)]
 pub struct UseTree {
     pub prefix: Path,
+    /// The template that wrote the name it binds, or its `*`: only what
+    /// that expansion wrote sees it.
+    pub by: Option<Origin>,
     /// One span per prefix segment, for diagnostics that name one.
     pub spans: Vec<Span>,
     pub kind: UseTreeKind,

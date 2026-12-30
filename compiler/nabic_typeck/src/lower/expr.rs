@@ -102,14 +102,14 @@ pub(crate) fn lower_expr(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
 
 /// The definition module of the name `expr` resolves first: a path, a
 /// called path, a struct literal's path, a method name.
-fn head_origin(expr: &Expr) -> Option<&str> {
+fn head_origin(expr: &Expr) -> Option<&nabic_ast::Origin> {
     match &expr.kind {
-        ExprKind::Path(p) | ExprKind::StructInit { path: p, .. } => p.home(),
+        ExprKind::Path(p) | ExprKind::StructInit { path: p, .. } => p.origin.as_ref(),
         ExprKind::Call { callee, .. } => match &callee.kind {
-            ExprKind::Path(p) => p.home(),
+            ExprKind::Path(p) => p.origin.as_ref(),
             _ => None,
         },
-        ExprKind::MethodCall { origin, .. } => origin.as_deref(),
+        ExprKind::MethodCall { origin, .. } => origin.as_ref(),
         _ => None,
     }
 }

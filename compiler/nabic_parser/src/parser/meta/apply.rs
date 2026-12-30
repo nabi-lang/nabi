@@ -437,12 +437,14 @@ impl Parser<'_> {
                     .collect();
                 (!kept.is_empty()).then(|| nabic_ast::UseTree {
                     prefix: t.prefix,
+                    by: t.by,
                     spans: t.spans,
                     kind: nabic_ast::UseTreeKind::Group(kept),
                 })
             }
             kind => Some(nabic_ast::UseTree {
                 prefix: t.prefix,
+                by: t.by,
                 spans: t.spans,
                 kind,
             }),

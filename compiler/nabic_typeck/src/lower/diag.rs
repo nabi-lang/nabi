@@ -211,10 +211,10 @@ impl<'a> LowerCtx<'a> {
         self.emit_error(code, msg);
         // A name a meta template wrote is looked up where the template is.
         let help = match self.access.borrow().as_deref() {
-            Some(m) => Some(format!(
+            Some(o) => Some(format!(
                 "the meta template that wrote this name looks it up in module `{}`; to look \
                  it up where the meta block is used, write `@use_site(..)` around it",
-                module_display(m)
+                module_display(&o.module)
             )),
             None => help,
         };

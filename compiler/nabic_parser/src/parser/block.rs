@@ -308,7 +308,10 @@ impl Parser<'_> {
             let mut used = Vec::new();
             nabic_ast::rename::use_names(&u.tree, &mut used);
             for n in used {
-                if r.types.contains_key(n) || r.values.contains_key(n) || nested.contains(&n) {
+                if r.types.contains_key(&n)
+                    || r.values.contains_key(&n)
+                    || nested.contains(&n.as_str())
+                {
                     self.error_help(
                         Code::IMPORT_CONFLICT,
                         s.span,
@@ -339,7 +342,11 @@ impl Parser<'_> {
             let (mut named, mut globs) = (Vec::new(), Vec::new());
             nabic_ast::rename::use_paths(&u.tree, &[], &mut named, &mut globs);
             // `use E::*` of a local enum: its variants.
-            for mut prefix in globs {
+            for (mut prefix, by) in globs {
+                let bound = |n: &str| match &by {
+                    Some(o) => nabic_core::mark::marked(n, o.mark, &o.module),
+                    None => n.to_owned(),
+                };
                 let variants = block.stmts.iter().find_map(|s| match &s.kind {
                     StmtKind::Item(Item::Enum(e)) if prefix == [e.name.clone()] => Some(
                         e.variants
@@ -352,18 +359,22 @@ impl Parser<'_> {
                 if let Some(vs) = variants {
                     named.extend(
                         vs.into_iter()
-                            .map(|v| (v.clone(), vec![prefix[0].clone(), v])),
+                            .map(|v| (bound(&v), vec![prefix[0].clone(), v])),
                     );
                     continue;
                 }
-                if let Some(head) = prefix.first().and_then(|h| uses.paths.get(h)) {
+                if let Some(head) = prefix.first().and_then(|h| uses.paths.get(&bound(h))) {
                     prefix.splice(0..1, head.clone());
                 }
-                module_globs.push(prefix.join("::"));
+                module_globs.push(bound(&prefix.join("::")));
             }
             for (name, mut path) in named {
                 // `use a::b; use b::c;`
-                if let Some(head) = uses.paths.get(&path[0]).cloned() {
+                if let Some(head) = uses
+                    .paths
+                    .get(&nabic_core::mark::like(&path[0], &name))
+                    .cloned()
+                {
                     path.splice(0..1, head);
                 }
                 uses.paths.insert(name, path);

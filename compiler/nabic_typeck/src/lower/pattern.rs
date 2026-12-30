@@ -398,7 +398,7 @@ pub(crate) fn lower_pattern_inner(
     // sub-patterns set their own.
     let origin = match &pat.kind {
         AstPatternKind::Struct { path, .. } | AstPatternKind::EnumVariant { path, .. } => {
-            path.home()
+            path.origin.as_ref()
         }
         _ => None,
     };

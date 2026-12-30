@@ -241,7 +241,7 @@ pub(crate) fn lower_assoc_const(
     let saved_subst = std::mem::replace(&mut ctx.ty_subst, std::borrow::Cow::Owned(subst));
     let saved_module = std::mem::replace(&mut ctx.current_module, imp.module.clone());
     let saved_self = ctx.self_ty.replace(ty.clone());
-    let saved_uses = std::mem::replace(&mut ctx.local_uses, vec![Vec::new()]);
+    let saved_uses = std::mem::take(&mut ctx.local_uses);
     let saved_scopes = std::mem::replace(&mut ctx.scopes, vec![HashMap::default()]);
     // A trait's const may be defined by the inherent one of its name
     // (`const EPSILON: f64 = f64::EPSILON;`): not a cycle.
@@ -598,7 +598,7 @@ pub(crate) fn lower_path(
         let ty = resolve_ty_with_structs(&ty, &ctx.env.defs, None, sc);
         // The value's names (and field privacy) are the defining module's.
         let saved_module = std::mem::replace(&mut ctx.current_module, module);
-        let saved_uses = std::mem::replace(&mut ctx.local_uses, vec![Vec::new()]);
+        let saved_uses = std::mem::take(&mut ctx.local_uses);
         let saved_scopes = std::mem::replace(&mut ctx.scopes, vec![HashMap::default()]);
         let Some(v) = crate::lower::consteval::guard(ctx, &full, span, |ctx| {
             let v = lower_expected(ctx, &value, ty.clone());

@@ -88,6 +88,7 @@ impl Parser<'_> {
     pub(crate) fn parse_use_tree(&mut self) -> Option<nabic_ast::UseTree> {
         // Path prefix - every form starts with at least one segment.
         let prefix_start = self.peek_span();
+        let origin = self.origin_at(self.pos);
         let mut segments: Vec<PathSegment> = Vec::new();
         let mut spans = Vec::new();
         // `use ::std::fs;`: from the packages, past any local `std`.
@@ -156,8 +157,9 @@ impl Parser<'_> {
         let prefix = Path {
             segments,
             span: prefix_start,
-            origin: None,
+            origin,
         };
+        let mut by = self.origin_at(self.pos - 1);
         // Disambiguate the trailing form.
         let kind = match self.peek().clone() {
             TokenKind::Star | TokenKind::StarStar => {
@@ -166,6 +168,7 @@ impl Parser<'_> {
                 } else {
                     nabic_ast::UseTreeKind::Glob
                 };
+                by = self.origin_at(self.pos);
                 self.bump();
                 if matches!(self.peek(), TokenKind::As) {
                     let s = self.peek_span();
@@ -194,6 +197,7 @@ impl Parser<'_> {
             }
             TokenKind::As => {
                 self.bump();
+                by = self.origin_at(self.pos);
                 let alias = if let TokenKind::Ident(n) = self.peek().clone() {
                     self.bump();
                     n
@@ -227,6 +231,7 @@ impl Parser<'_> {
                 }
                 return Some(nabic_ast::UseTree {
                     prefix,
+                    by,
                     spans,
                     kind: nabic_ast::UseTreeKind::Simple(None),
                 });
@@ -235,6 +240,7 @@ impl Parser<'_> {
         };
         Some(nabic_ast::UseTree {
             prefix,
+            by,
             spans,
             kind,
         })

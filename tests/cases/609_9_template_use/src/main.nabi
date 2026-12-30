@@ -1,0 +1,30 @@
+// nabic-arg: --extern kit=tests/cases/609_9_template_use/kit
+// expect-exit: 0
+// expect-stdout:
+// 3 102
+// 206 110
+// 15 7
+// 111
+// 25 12
+
+// A `use` in a template serves the template's names, from its module, and
+// takes no name of an argument.
+use kit::Grow;
+
+const STEP: i64 = 50;
+fn grow(x: i64) -> i64 { x + 100 }
+struct Box { n: i64; }
+
+#[derive(kit::Grow)]
+struct Pair { a: i64; b: i64; }
+
+fn main() {
+    println(kit::grown!(1), kit::grown!(grow(0)));
+    println(kit::all!(2), kit::all!(4));
+    println(kit::glob!(Box { n: 3 }.n), kit::named!(5));
+    println(kit::nested!(grow(3)) + kit::grown!(0));
+    println(Pair { a: 10, b: 11 }.grow_it(), {
+        use kit::deep::grow as g;
+        g(kit::grown!(g(6)))
+    });
+}

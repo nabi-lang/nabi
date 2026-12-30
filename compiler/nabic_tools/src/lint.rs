@@ -1282,8 +1282,10 @@ impl AstVisitor for Cx<'_> {
                     .extend(path.segments.iter().map(|s| s.name.clone()));
             }
             StmtKind::Item(i) => {
+                // The caller of a macro cannot move the template's.
                 if let Item::Use(u) = i
                     && self.in_fn > 0
+                    && !u.tree.prefix.from_template()
                 {
                     self.findings.push(Finding {
                         lint: "local_use",
@@ -1490,7 +1492,11 @@ mod tests {
         )
         .unwrap();
         let root = dir.join("src/main.nabi");
-        let main = format!("{main}pub fn k() -> i32 {{ 1 }}\n");
+        // The caller of `t!` cannot move the `use` of its template.
+        let main = format!(
+            "{main}pub fn k() -> i32 {{ t!() }}\n\n\
+             #[impl_macro(t)]\n@macro {{ () => {{ {{ use a::f; f() }} }} }}\n"
+        );
         std::fs::write(&root, &main).unwrap();
         let mut s = nabic_interface::Session::new();
         s.add_bootstrap_file(lib.join("core/src/lib.nabi"));

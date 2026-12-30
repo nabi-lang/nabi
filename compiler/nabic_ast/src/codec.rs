@@ -477,6 +477,7 @@ codec_struct!(UseDef {
 });
 codec_struct!(UseTree {
     prefix,
+    by,
     spans,
     kind
 });

@@ -587,7 +587,7 @@ pub(crate) fn field_default(
 ) -> HirExpr {
     let module = module_of(enum_base_name(owner));
     let saved_module = std::mem::replace(&mut ctx.current_module, module);
-    let saved_uses = std::mem::replace(&mut ctx.local_uses, vec![Vec::new()]);
+    let saved_uses = std::mem::take(&mut ctx.local_uses);
     let saved_scopes = std::mem::replace(&mut ctx.scopes, vec![HashMap::default()]);
     let what = format!("the default of field `{field}`");
     let v = crate::lower::infer::scoped(ctx, |ctx| {

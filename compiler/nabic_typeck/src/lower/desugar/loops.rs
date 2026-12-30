@@ -506,7 +506,7 @@ pub(crate) fn lower_for_iter(
     });
     let lp = for_next_loop(ctx, label, pat, next, body, span);
     ctx.err_frames.pop();
-    let outer = ctx.set_access(Some(GEN_MODULE));
+    let outer = ctx.set_access(Some(&GEN_MODULE.into()));
     let closed = method_call_on(ctx, hir_local(it, &it_ty, span), "close", &[], span);
     ctx.access.replace(outer);
     HirExpr {

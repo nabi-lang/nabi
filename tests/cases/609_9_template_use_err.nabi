@@ -1,0 +1,14 @@
+// expect-error: 12:23: cannot find function `far` in this scope
+// expect-error: 13:14: method `twice` comes from trait `m::Twice`, which is not in scope
+
+mod m {
+    pub fn far() -> i64 { 1 }
+    pub trait Twice { fn twice(self) -> i64; }
+    impl Twice for i64 { fn twice(self) -> i64 { self * 2 } }
+}
+#[impl_macro(with)] @macro { (@e: expr) => { { use m::{Twice, far}; far().twice() + @e } } }
+
+fn main() {
+    println(with!(1), with!(far()));
+    let _x = with!(1.twice());
+}

@@ -137,7 +137,7 @@ impl LowerCtx<'_> {
         // A type path names what the module it comes from sees;
         // its arguments carry their own origins.
         let origin = match &ty.kind {
-            AstTyKind::Path(p) => p.home(),
+            AstTyKind::Path(p) => p.origin.as_ref(),
             _ => None,
         };
         let outer = self.set_access(origin);

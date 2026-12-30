@@ -57,6 +57,23 @@ pub fn module(name: &str) -> Option<&str> {
     Some(tag.split_once(':').filter(|_| !tag.starts_with('='))?.1)
 }
 
+/// The expansion and the module of the template that bound `name`.
+#[must_use]
+pub fn origin(name: &str) -> Option<(u32, &str)> {
+    let module = module(name)?;
+    let (_, tag) = name.split_once(OPEN)?;
+    Some((tag.split_once(':')?.0.parse().ok()?, module))
+}
+
+/// `name` as what wrote `other` writes it.
+#[must_use]
+pub fn like(name: &str, other: &str) -> String {
+    match origin(other) {
+        Some((mark, module)) => marked(name, mark, module),
+        None => name.to_owned(),
+    }
+}
+
 /// `text` with every name as the source writes it.
 #[must_use]
 pub fn written(text: &str) -> Cow<'_, str> {
@@ -189,6 +206,11 @@ mod tests {
         assert_ne!(x, marked("x", 13, "a::b"));
         assert_eq!(module(&x), Some("a::b"));
         assert_eq!(module("x"), None);
+        assert_eq!(origin(&x), Some((12, "a::b")));
+        assert_eq!(
+            (like("y", &x), like("y", "z")),
+            (marked("y", 12, "a::b"), "y".to_owned())
+        );
         assert_eq!(written(&x), "x");
         assert_eq!(written(&format!("`{x}2` and `{x}.f`")), "`x2` and `x.f`");
         let f = generated("radius", "0");
