@@ -1,8 +1,9 @@
 // Timing-leak check of core::crypto (timing.rs): dudect-style.
 // Each probe runs an operation on inputs of two classes in random order
-// and prints `<probe> <t>`, the largest Welch t of the two timing
-// distributions over several crop levels. |t| stays small when the time
-// does not depend on the class. The `control` probe is an early-exit
+// and prints `<probe> <t> <size>`: the largest Welch t of the two timing
+// distributions over several crop levels, and there the difference of the
+// means in 1/1000 of the time. |t| stays small when the time does not
+// depend on the class. The `control` probe is an early-exit
 // compare that must show a leak, so a quiet result means something.
 // The first line names the primitives on CPU instructions here
 // (`hardware aes sha256`, `hardware none`); timing.rs runs the AES and
@@ -16,8 +17,9 @@ use std::random;
 use std::env;
 
 /// Welch's t of the samples of class 0 against class 1, among those below
-/// `cut` (all of them for `cut` < 0).
-fn welch(xs: List<i64>, cls: List<bool>, cut: i64) -> f64 {
+/// `cut` (all of them for `cut` < 0), and the difference of the means in
+/// 1/1000; both without a sign.
+fn welch(xs: List<i64>, cls: List<bool>, cut: i64) -> (f64, f64) {
     let n0 = 0.0;
     let n1 = 0.0;
     let s0 = 0.0;
@@ -29,26 +31,27 @@ fn welch(xs: List<i64>, cls: List<bool>, cut: i64) -> f64 {
         let x = xs[i] as f64;
         if cls[i] { n1 += 1.0; s1 += x; q1 += x * x; } else { n0 += 1.0; s0 += x; q0 += x * x; }
     }
-    if n0 < 2.0 || n1 < 2.0 { return 0.0; }
+    if n0 < 2.0 || n1 < 2.0 { return (0.0, 0.0); }
     let m0 = s0 / n0;
     let m1 = s1 / n1;
     let v0 = (q0 - n0 * m0 * m0) / (n0 - 1.0);
     let v1 = (q1 - n1 * m1 * m1) / (n1 - 1.0);
     let d = v0 / n0 + v1 / n1;
-    if d <= 0.0 { return 0.0; }
-    (m0 - m1) / d.sqrt()
+    if d <= 0.0 || m0 <= 0.0 { return (0.0, 0.0); }
+    (((m0 - m1) / d.sqrt()).abs(), 1000.0 * (m0 - m1).abs() / m0)
 }
 
 /// Largest |t| over the uncropped samples and the crops at the 50, 75,
-/// 90, 95 and 99th percentile, as dudect does against heavy tails.
-fn leak(xs: List<i64>, cls: List<bool>) -> f64 {
+/// 90, 95 and 99th percentile, as dudect does against heavy tails, and
+/// how far apart the means are there, in 1/1000.
+fn leak(xs: List<i64>, cls: List<bool>) -> (f64, f64) {
     let sorted: List<i64> = [];
     for x in xs { sorted.push(x); }
     sorted.sort();
-    let worst = welch(xs, cls, -1).abs();
+    let worst = welch(xs, cls, -1);
     for p in [50usize, 75, 90, 95, 99] {
-        let t = welch(xs, cls, sorted[sorted.len() * p / 100]).abs();
-        if t > worst { worst = t; }
+        let at = welch(xs, cls, sorted[sorted.len() * p / 100]);
+        if at.0 > worst.0 { worst = at; }
     }
     worst
 }
@@ -74,7 +77,8 @@ fn probe(name: str, n: usize, prep: fn(bool, usize), op: fn(bool, usize) -> bool
         if r { sink += 1; }
         if i >= n / 10 { xs.push(dt); cls.push(c); }
     }
-    println(f"{name} {leak(xs, cls):.2} (sink {sink % 2})");
+    let (t, size) = leak(xs, cls);
+    println(f"{name} {t:.2} {size:.2} (sink {sink % 2})");
 }
 
 /// Whether `only=` lets probe `name` run (the control always does).
@@ -232,7 +236,10 @@ fn main() {
     // Keyed hashes and PBKDF2: one fixed random key or password vs
     // random ones, as for SHA-256 above: an all-zero BLAKE2b key put
     // |t| at 14 to 21 on a shared x86_64 runner, with no key-dependent
-    // branch or index in the code. (Argon2id's second half reads memory
+    // branch or index in the code. On AMD Zen 3 and 4 each key has a time
+    // of its own, up to 0.3% off either way, for the same instructions
+    // (random vs random keys: |t| under 4): timing.rs judges these probes
+    // by size too. (Argon2id's second half reads memory
     // at password-dependent addresses by design: no probe.)
     probe("blake3_keyed", 100000 * k, pick_key_fixed, |_c, _i| {
         (try! Blake3::keyed_hash(kk, msg)).len() > 0
