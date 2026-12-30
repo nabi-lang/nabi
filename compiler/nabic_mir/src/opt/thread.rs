@@ -750,4 +750,22 @@ mod tests {
         f.blocks[4].terminator = branch(2, 5, 5);
         assert!(!run(&mut f, 64));
     }
+
+    /// `if p { J(true) } else { J(p) }; J(x): if x { return } return`, no
+    /// loop anywhere.
+    #[test]
+    fn outside_a_loop_an_empty_join_is_skipped() {
+        let mut f = tagged();
+        let into = |o| Terminator::Goto {
+            target: BlockId(4),
+            args: vec![o],
+        };
+        f.blocks[2] = block(2, vec![], into(Operand::Const(ConstVal::Bool(true))));
+        f.blocks[3] = block(3, vec![], into(Operand::Copy(LocalId(0))));
+        f.blocks[4] = block(4, vec![], branch(2, 5, 6));
+        f.blocks[4].params = vec![LocalId(2)];
+        f.blocks.push(block(6, vec![], Terminator::Return(None)));
+        assert!(run(&mut f, 64));
+        assert_eq!(lands(&f, 2), 5);
+    }
 }

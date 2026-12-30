@@ -24,11 +24,11 @@ impl Em<'_> {
         self.b(l);
     }
 
-    /// `cbz` / `cbnz` (`nz`) `w<r>` to `l`.
-    pub(crate) fn cbz(&mut self, nz: bool, r: u32, l: Label) {
+    /// `cbz` / `cbnz` (`nz`) `x<r>` (`x`) or `w<r>` to `l`.
+    pub(crate) fn cbz(&mut self, x: bool, nz: bool, r: u32, l: Label) {
         self.flush(None);
         let at = self.pos();
-        self.ins(enc::cbz(nz, R(r), 0));
+        self.ins(enc::cbz(x, nz, R(r), 0));
         self.fixes.push((at, Fix::C(l)));
     }
 
@@ -67,13 +67,24 @@ impl Em<'_> {
                 let to_f = matches!(next, Some(Inst::Label(n)) if n == f);
                 if self.short {
                     // Straight to the target; `t` next: inverted to `f`.
+                    if let Some((r, x, ne)) = self.zero.take() {
+                        if to_t {
+                            self.cbz(x, !ne, r, *f);
+                        } else {
+                            self.cbz(x, ne, r, *t);
+                            if !to_f {
+                                self.b(*f);
+                            }
+                        }
+                        return;
+                    }
                     let flags = self.flags.take();
                     let r = flags.is_none().then(|| self.reg(*c, K::I8, false, &[]));
                     match (flags, r) {
                         (Some(cond), _) if to_t => self.bcond(cond.inv(), *f),
                         (Some(cond), _) => self.bcond(cond, *t),
-                        (_, Some(r)) if to_t => self.cbz(false, r, *f),
-                        (_, r) => self.cbz(true, r.unwrap_or(ZR), *t),
+                        (_, Some(r)) if to_t => self.cbz(false, false, r, *f),
+                        (_, r) => self.cbz(false, true, r.unwrap_or(ZR), *t),
                     }
                     if !to_t && !to_f {
                         self.b(*f);
@@ -87,7 +98,7 @@ impl Em<'_> {
                 } else {
                     let r = self.reg(*c, K::I8, false, &[]);
                     self.flush(None);
-                    self.ins(enc::cbz(false, R(r), 2));
+                    self.ins(enc::cbz(false, false, R(r), 2));
                 }
                 self.b(*t);
                 if !matches!(next, Some(Inst::Label(n)) if n == f) {
@@ -344,6 +355,18 @@ impl Em<'_> {
                     if *cc == Cc::Eq { Cond::EQ } else { Cond::NE }
                 } else {
                     let ra = self.low(*a, *k, *signed, &[]);
+                    // With zero, for the branch alone: `cbz`.
+                    if self.opt
+                        && self.short
+                        && *b == V::I(0)
+                        && matches!(cc, Cc::Eq | Cc::Ne)
+                        && matches!(next, Some(Inst::Br { c: V::M(m), .. }) if m == dst)
+                        && matches!(dst, Mem::Frame(s, o)
+                            if self.waits.get(&(*s, *o)) == Some(&(1, 1)))
+                    {
+                        self.zero = Some((ra, sf(*k), *cc == Cc::Ne));
+                        return;
+                    }
                     let imm = matches!(b, V::I(v) if self.cmp_imm(*k, *signed, ra, *v));
                     if !imm {
                         let rb = if b == a {
@@ -620,7 +643,7 @@ impl Em<'_> {
         self.ins(enc::add_imm(AddOp::Add, true, R(X12), R(X12), 0, false));
         self.ins(enc::ldst(LDRB, X12, R(X12), 0));
         let at = self.a.pos();
-        self.a.push(enc::cbz(false, R(X12), 0));
+        self.a.push(enc::cbz(false, false, R(X12), 0));
         at
     }
 
@@ -665,7 +688,7 @@ impl Em<'_> {
         // stlxr w12, src, [x14]; cbnz w12, the ldaxr
         self.ins(enc::stxr(sz, ord.rel(), R(X12), R(src), R(X14)));
         let back: i64 = if src == X10 { 2 } else { 3 };
-        self.ins(enc::cbz(true, R(X12), -back));
+        self.ins(enc::cbz(false, true, R(X12), -back));
         self.clobber(X12);
     }
 
@@ -689,7 +712,7 @@ impl Em<'_> {
         self.a.push(enc::b_cond(Cond::NE, 4));
         // stlxr w12, x10, [x14]; cbnz w12, the ldaxr
         self.ins(enc::stxr(sz, ord.rel(), R(X12), R(X10), R(X14)));
-        self.ins(enc::cbz(true, R(X12), -4));
+        self.ins(enc::cbz(false, true, R(X12), -4));
         self.clobber(X12);
         // b past the clrex
         self.a.push(enc::b(false, 2));

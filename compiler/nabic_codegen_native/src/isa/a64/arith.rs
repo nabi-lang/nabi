@@ -204,6 +204,11 @@ impl Em<'_> {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ovf(&mut self, op: Bin, k: K, signed: bool, dst: Mem, a: V, b: V, fail: Label) {
+        // A constant second: it may be an immediate.
+        let (a, b) = match (a, b) {
+            (V::I(_), V::M(_)) if self.opt && op != Bin::Sub => (b, a),
+            _ => (a, b),
+        };
         // Above `-O0` operands stay where they are and an add / sub
         // writes the destination's register at once: the fail path, a
         // panic, reads none of them.
@@ -230,6 +235,27 @@ impl Em<'_> {
             let cond = ovf_cond(op, signed);
             self.bcond(cond, fail);
             self.store_ext(rd, dst, k, w);
+            return;
+        }
+        // By 2^n: no bit may be among the top n.
+        if let (true, K::I64, Bin::Mul, false, V::I(imm)) = (self.opt, k, op, signed, b)
+            && imm > 1
+            && (imm as u64).is_power_of_two()
+        {
+            let n = imm.trailing_zeros();
+            let top = enc::add_reg(
+                AddOp::Subs,
+                true,
+                enc::ZR,
+                enc::ZR,
+                R(x9),
+                Shift::Lsr,
+                64 - n,
+            );
+            self.ins(top);
+            self.bcond(Cond::NE, fail);
+            self.ins(enc::lsl(true, R(rd), R(x9), n));
+            self.store(rd, dst, k);
             return;
         }
         let x10 = if self.opt {
@@ -267,6 +293,11 @@ impl Em<'_> {
                     self.ins(c);
                 } else {
                     self.ins(enc::dp3(Dp3::Umulh, true, x12, a, b, enc::ZR));
+                    if self.short {
+                        self.cbz(true, true, X12, fail);
+                        self.store(out, dst, k);
+                        return;
+                    }
                     self.ins(enc::cmp(true, x12, enc::ZR));
                 }
                 self.bcond(Cond::NE, fail);

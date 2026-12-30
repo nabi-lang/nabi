@@ -11,6 +11,7 @@ pub fn run(f: &mut MirFunction, pw: u32) -> bool {
     changed |= set_tests(f, pw);
     changed |= diamonds(f);
     changed |= branches(f);
+    changed |= chosen(f, pw);
     changed |= thread(f);
     changed |= unreachable(f);
     changed |= merge(f);
@@ -309,6 +310,109 @@ fn branches(f: &mut MirFunction) -> bool {
             b.terminator = Terminator::Goto { target, args };
             changed = true;
         }
+    }
+    changed
+}
+
+/// `if c then J(1) else J(0)` is `J(c as T)`: no branch to guess. The
+/// other way round (`false` and `true` as well), of `!c`.
+fn chosen(f: &mut MirFunction, pw: u32) -> bool {
+    // `(on true, on false)` as a type and whether `c` is negated.
+    let pick = |f: &MirFunction, p: LocalId, t: &Operand, e: &Operand| {
+        let (Operand::Const(t), Operand::Const(e)) = (t, e) else {
+            return None;
+        };
+        let MirTy::Prim(p) = f.locals[p.0 as usize].ty else {
+            return None;
+        };
+        match (t, e) {
+            (ConstVal::Bool(t), ConstVal::Bool(e)) if t != e => return Some((p, *e)),
+            _ if !(p.is_signed_int() || p.is_unsigned_int()) || p.bit_width(pw) > 64 => {
+                return None;
+            }
+            _ => {}
+        }
+        match (
+            crate::opt::int_val(t, p, pw)?,
+            crate::opt::int_val(e, p, pw)?,
+        ) {
+            (1, 0) => Some((p, false)),
+            (0, 1) => Some((p, true)),
+            _ => None,
+        }
+    };
+    let mut idx: Option<HashMap<u32, usize>> = None;
+    let mut changed = false;
+    for bi in 0..f.blocks.len() {
+        let Terminator::If {
+            cond: cond @ Operand::Copy(_),
+            then_bb,
+            then_args,
+            else_bb,
+            else_args,
+        } = &f.blocks[bi].terminator
+        else {
+            continue;
+        };
+        if then_bb != else_bb || then_args.is_empty() {
+            continue;
+        }
+        let idx = idx.get_or_insert_with(|| crate::opt::index(f));
+        let Some(&to) = idx.get(&then_bb.0) else {
+            continue;
+        };
+        let picks: Option<Vec<_>> = (f.blocks[to].params.iter())
+            .zip(then_args.iter().zip(else_args))
+            .map(|(p, (t, e))| {
+                if t == e {
+                    Some(None)
+                } else {
+                    pick(f, *p, t, e).map(Some)
+                }
+            })
+            .collect();
+        let Some(picks) = picks else {
+            continue;
+        };
+        let (cond, target, mut args) = (cond.clone(), *then_bb, then_args.clone());
+        let set = |f: &mut MirFunction, ty: PrimTy, rvalue: RValue| {
+            let l = crate::opt::fresh_local(f, MirTy::Prim(ty));
+            f.blocks[bi]
+                .stmts
+                .push(Statement::Assign { target: l, rvalue });
+            Operand::Copy(l)
+        };
+        let mut not: Option<Operand> = None;
+        for (a, p) in args.iter_mut().zip(picks) {
+            let Some((ty, negated)) = p else {
+                continue;
+            };
+            let c = if negated {
+                not.get_or_insert_with(|| {
+                    let rv = RValue::UnaryOp {
+                        op: PrimOp::LogicalNot,
+                        op_ty: MirTy::Prim(PrimTy::Bool),
+                        operand: cond.clone(),
+                    };
+                    set(f, PrimTy::Bool, rv)
+                })
+                .clone()
+            } else {
+                cond.clone()
+            };
+            *a = if ty == PrimTy::Bool {
+                c
+            } else {
+                let rv = RValue::Cast {
+                    source: c,
+                    from_ty: MirTy::Prim(PrimTy::Bool),
+                    to_ty: MirTy::Prim(ty),
+                };
+                set(f, ty, rv)
+            };
+        }
+        f.blocks[bi].terminator = Terminator::Goto { target, args };
+        changed = true;
     }
     changed
 }

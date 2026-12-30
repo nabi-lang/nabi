@@ -466,9 +466,12 @@ pub const fn b_cond(cond: Cond, d: i64) -> Ins {
 
 /// `cbz` / `cbnz` (`nz`) `wt, .+4d`.
 #[must_use]
-pub const fn cbz(nz: bool, rt: R, d: i64) -> Ins {
+pub const fn cbz(sf: bool, nz: bool, rt: R, d: i64) -> Ins {
     let w = if nz { 0x3500_0000 } else { 0x3400_0000 };
-    ins(w | (((d as u32) & 0x7ffff) << 5) | rt.0, F::Cbz)
+    ins(
+        w | ((sf as u32) << 31) | (((d as u32) & 0x7ffff) << 5) | rt.0,
+        F::Cbz,
+    )
 }
 
 /// `blr xn`.

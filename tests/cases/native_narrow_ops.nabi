@@ -1,0 +1,68 @@
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at *:
+// expect-stderr: attempt to multiply with overflow
+// expect-stdout:
+// -5 7 -2147483648 | -12 -35 -1 -5 | -2 0
+// true false true false
+// 8589934590 18446744073709551614
+// 1 0 0 1 255
+// ab b- a- --
+// 4 11 9 12
+// -1 1 0 -128
+
+// 32-bit operations on values whose registers hold more than 32 bits,
+// comparisons with zero that branch, products by powers of two at the
+// edge of `u64`, and choices between 1 and 0.
+#[inline(never)]
+fn narrow(a: i32, b: i32) -> str {
+    let d = a / b;
+    let r = a % b;
+    f"{a} {b} {i32::MIN} | {a - b} {a * b} {d - 1} {r} | {a >> 2} {(a as i64 + 2147483651i64) >> 31}"
+}
+
+#[inline(never)]
+fn below(xs: List<i32>, i: usize, k: i32) -> bool { xs[i] < k }
+
+#[inline(never)]
+fn twice(a: u64) -> u64 { 2u64 * a }
+
+#[inline(never)]
+fn one(c: bool) -> u8 { if c { 1u8 } else { 0u8 } }
+
+#[inline(never)]
+fn zero(c: bool) -> i64 { if c { 0i64 } else { 1i64 } }
+
+#[inline(never)]
+fn wrap(c: bool) -> u8 { one(c).wrapping_sub(if c { 0u8 } else { 1u8 }) }
+
+#[inline(never)]
+fn either(a: bool, b: bool) -> str {
+    let x = if a && b { "ab" } else if a { "a-" } else if b { "b-" } else { "--" };
+    x
+}
+
+#[inline(never)]
+fn mix(a: bool, b: bool, last: u64, v: u64) -> u64 {
+    if a || b { return v + last; }
+    if !a && last == 5u64 && v % 2u64 == 0u64 { return 4u64; }
+    v * 3u64
+}
+
+#[inline(never)]
+fn sign(x: i8) -> i32 {
+    if x == 0i8 { return 0; }
+    if x == -128i8 { return -128; }
+    if x < 0i8 { -1 } else { 1 }
+}
+
+fn main() {
+    println(narrow(-5, 7));
+    let xs: List<i32> = [-1, 5, i32::MIN];
+    println(f"{below(xs, 0, 0)} {below(xs, 1, -3)} {below(xs, 2, i32::MIN + 1)} {below(xs, 2, i32::MIN)}");
+    println(f"{twice(4294967295u64)} {twice(9223372036854775807u64)}");
+    println(f"{one(true)} {one(false)} {zero(true)} {zero(false)} {wrap(false)}");
+    println(f"{either(true, true)} {either(false, true)} {either(true, false)} {either(false, false)}");
+    println(f"{mix(false, false, 5u64, 8u64)} {mix(true, false, 3u64, 8u64)} {mix(false, false, 5u64, 3u64)} {mix(false, true, 5u64, 7u64)}");
+    println(f"{sign(-7i8)} {sign(9i8)} {sign(0i8)} {sign(-128i8)}");
+    println(f"{twice(9223372036854775808u64)}");
+}

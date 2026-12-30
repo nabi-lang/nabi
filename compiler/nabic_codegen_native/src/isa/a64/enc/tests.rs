@@ -115,8 +115,8 @@ fn cases() -> Vec<Ins> {
         b_cond(Cond::NE, 2),
         b_cond(Cond::LO, 0),
         b_cond(Cond::VS, -1),
-        cbz(false, r(9), 2),
-        cbz(true, r(12), -3),
+        cbz(false, false, r(9), 2),
+        cbz(false, true, r(12), -3),
         blr(r(16)),
         ret(),
         ldst(LDRX, 9, SP, 0),
@@ -334,6 +334,8 @@ fn cases() -> Vec<Ins> {
         fmadd(false, v(16), v(17), v(18), v(19)),
         neon3(Neon3::Fmla, 3, v(0), v(1), v(2)),
         neon3(Neon3::Fmla, 2, v(31), v(1), v(2)),
+        cbz(true, true, r(12), -3),
+        cbz(true, false, r(0), 2),
     ]
 }
 
@@ -658,6 +660,8 @@ const WANT: &[(u32, &str)] = &[
     (0x1f12_4e30, "fmadd\ts16, s17, s18, s19"),
     (0x4e62_cc20, "fmla\tv0.2d, v1.2d, v2.2d"),
     (0x4e22_cc3f, "fmla\tv31.4s, v1.4s, v2.4s"),
+    (0xb5ff_ffac, "cbnz\tx12, 0x4e8"),
+    (0xb400_0040, "cbz\tx0, 0x500"),
 ];
 
 #[test]
@@ -694,7 +698,7 @@ fn listing_follows_patches() {
     assert_eq!(a.lines(&l, false), [] as [(u32, std::string::String); 0]);
     let mut a = Asm::new(true);
     a.push(b_cond(Cond::NE, 0));
-    a.push(cbz(false, R(9), 0));
+    a.push(cbz(false, false, R(9), 0));
     a.push(b(false, 0));
     a.patch19(0, 2);
     a.patch19(1, -1);

@@ -162,6 +162,9 @@ struct Em<'a> {
     next_rel: Option<(RelKind, u32)>,
     /// A comparison left its result in the flags for the next `Br`.
     flags: Option<Cond>,
+    /// Instead of the flags: a register compared with zero, whether all of
+    /// it (`x`), and whether the `Br` asks for not zero.
+    zero: Option<(u32, bool, bool)>,
     /// An `ands` set the flags by this part for the `Cmp` with zero next.
     tested: Option<Mem>,
     ra: Alloc,
@@ -256,6 +259,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             waits: waits.clone(),
             next_rel: None,
             flags: None,
+            zero: None,
             tested: None,
             ra: ra.clone(),
             va: f.va_save,
@@ -660,6 +664,7 @@ mod tests {
             waits: Waits::default(),
             next_rel: None,
             flags: None,
+            zero: None,
             tested: None,
             ra: Alloc::default(),
             va: 0,
