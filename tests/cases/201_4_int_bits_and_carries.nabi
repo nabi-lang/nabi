@@ -1,0 +1,34 @@
+// expect-exit: 0
+// expect-stdout:
+// 12871303513656485529
+// 11336 510274632 9223372036854775808 9223372036854775807 240 -1 9 9223372036854775808
+// (18446744073709551615, true) (4294967295, true) true
+// 0x12 z=false c=true
+
+// Single bits, runs of bits, carries and mixed signs: every pair of 8-bit
+// numbers hashed (the sums were computed in Python), then wider ones.
+fn w8(h: u64, v: i64) -> u64 { h.wrapping_mul(1099511628211) ^ v as u64 }
+fn o(x: u8 | none) -> i64 { match x { none => -999, v: u8 => v as i64 } }
+fn oi(x: i8 | none) -> i64 { match x { none => -999, v: i8 => v as i64 } }
+fn main() {
+  let h = 7u64;
+  for i in 0..256 { let a = i as u8; let s = a.cast_signed();
+    h = w8(h, a.reverse_bits() as i64); h = w8(h, s.reverse_bits() as i64);
+    for n in 0u32..8 { h = w8(h, a.bit(n) as i64); h = w8(h, a.with_bit(n, true) as i64); h = w8(h, s.with_bit(n, false) as i64);
+      for l in 0u32..=(8 - n) { h = w8(h, a.bits(n, l) as i64); h = w8(h, s.bits(n, l) as i64); h = w8(h, a.with_bits(n, l, 0xa5) as i64); } }
+    for j in 0..256 { let b = j as u8; let t = b.cast_signed();
+      h = w8(h, a.wrapping_add_signed(t) as i64); h = w8(h, o(a.checked_add_signed(t))); h = w8(h, a.saturating_add_signed(t) as i64);
+      for c in [false, true] { let (r, k) = a.carrying_add(b, c); h = w8(h, r as i64 * 2 + k as i64); let (r, k) = a.borrowing_sub(b, c); h = w8(h, r as i64 * 2 + k as i64); }
+      if b != 0 { h = w8(h, a.div_ceil(b) as i64); } h = w8(h, a.is_multiple_of(b) as i64); h = w8(h, o(a.checked_next_multiple_of(b)));
+      h = w8(h, s.wrapping_add_unsigned(b) as i64); h = w8(h, oi(s.checked_add_unsigned(b))); h = w8(h, oi(s.checked_sub_unsigned(b)));
+      h = w8(h, s.saturating_add_unsigned(b) as i64); h = w8(h, s.saturating_sub_unsigned(b) as i64); h = w8(h, s.wrapping_sub_unsigned(b) as i64);
+  } }
+  println(h);
+  println(0x1234u16.reverse_bits(), 0x12345678u32.reverse_bits(), 1u64.reverse_bits(), (-2i64).reverse_bits(), 0xffff0000u32.bits(12, 8), (-1i64).bits(0, 64), 5u64.with_bits(0, 64, 9), 0u64.with_bit(63, true));
+  println(u64::MAX.carrying_add(u64::MAX, true), 0u32.borrowing_sub(0, true), usize::MAX.checked_add_signed(-1) == usize::MAX - 1);
+  // An 8-bit `adc`.
+  let (sum, carry) = 0x9au8.carrying_add(0x77, true);
+  println(f"{sum:#04x} z={sum == 0} c={carry}");
+  const TOP: u8 = 0xa5u8.bits(4, 4);
+  assert(TOP == 10);
+}

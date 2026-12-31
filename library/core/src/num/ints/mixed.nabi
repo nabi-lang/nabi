@@ -1,0 +1,149 @@
+// Arithmetic of the fixed-width integers with a number of the other
+// signedness, with a carry, and up to a multiple.
+
+#[impl_macro(int_mixed_unsigned)] @macro {
+    (@rep[sep = ","] { @t: ty as @s: ty }) => {
+        @for @t {
+            impl @t {
+                /// The signed number of the same bits.
+                #[must_use]
+                pub const fn cast_signed(self) -> @s { self as @s }
+
+                /// `self + rhs`, wrapping around at the bounds.
+                #[must_use]
+                pub const fn wrapping_add_signed(self, rhs: @s) -> @t { self.wrapping_add(rhs as @t) }
+
+                /// `self + rhs` wrapped, and whether it went past the bounds.
+                #[must_use]
+                pub const fn overflowing_add_signed(self, rhs: @s) -> (@t, bool) {
+                    let r = self.wrapping_add(rhs as @t);
+                    (r, if rhs < 0 { r > self } else { r < self })
+                }
+
+                /// `self + rhs`, or `none` past the bounds.
+                #[must_use]
+                pub const fn checked_add_signed(self, rhs: @s) -> @t | none {
+                    let (r, over) = self.overflowing_add_signed(rhs);
+                    if over { none } else { r }
+                }
+
+                /// `self + rhs`, the nearest bound when it is past one.
+                #[must_use]
+                pub const fn saturating_add_signed(self, rhs: @s) -> @t {
+                    let (r, over) = self.overflowing_add_signed(rhs);
+                    if !over { r } else if rhs < 0 { 0 } else { @t::MAX }
+                }
+
+                /// `self + rhs + carry` wrapped, and the carry out of the
+                /// highest bit: one digit of a longer addition.
+                #[must_use]
+                pub const fn carrying_add(self, rhs: @t, carry: bool) -> (@t, bool) {
+                    let a = self.wrapping_add(rhs);
+                    let r = a.wrapping_add(carry as @t);
+                    (r, a < self || r < a)
+                }
+
+                /// `self - rhs - borrow` wrapped, and whether it borrowed:
+                /// one digit of a longer subtraction.
+                #[must_use]
+                pub const fn borrowing_sub(self, rhs: @t, borrow: bool) -> (@t, bool) {
+                    let a = self.wrapping_sub(rhs);
+                    let r = a.wrapping_sub(borrow as @t);
+                    (r, self < rhs || a < borrow as @t)
+                }
+
+                /// `self / rhs` rounded up; panics when `rhs` is 0.
+                #[must_use]
+                #[track_caller]
+                pub const fn div_ceil(self, rhs: @t) -> @t { self / rhs + (self % rhs != 0) as @t }
+
+                /// Is `self` a multiple of `rhs`? Only 0 is one of 0.
+                #[must_use]
+                pub const fn is_multiple_of(self, rhs: @t) -> bool { if rhs == 0 { self == 0 } else { self % rhs == 0 } }
+
+                /// The lowest multiple of `rhs` that is at least `self`, or
+                /// `none` past the bound or when `rhs` is 0.
+                #[must_use]
+                pub const fn checked_next_multiple_of(self, rhs: @t) -> @t | none {
+                    if rhs == 0 { return none; }
+                    let over = self % rhs;
+                    if over == 0 { self } else { self.checked_add(rhs - over) }
+                }
+
+                /// The lowest multiple of `rhs` that is at least `self`;
+                /// panics past the bound or when `rhs` is 0.
+                #[must_use]
+                #[track_caller]
+                pub const fn next_multiple_of(self, rhs: @t) -> @t {
+                    self.checked_next_multiple_of(rhs) ?? panic(f"no multiple of {rhs} from {self} up fits")
+                }
+            }
+        }
+    }
+}
+
+int_mixed_unsigned!(u8 as i8, u16 as i16, u32 as i32, u64 as i64, usize as isize);
+
+#[impl_macro(int_mixed_signed)] @macro {
+    (@rep[sep = ","] { @t: ty as @u: ty }) => {
+        @for @t {
+            impl @t {
+                /// The unsigned number of the same bits.
+                #[must_use]
+                pub const fn cast_unsigned(self) -> @u { self as @u }
+
+                /// `self + rhs`, wrapping around at the bounds.
+                #[must_use]
+                pub const fn wrapping_add_unsigned(self, rhs: @u) -> @t { self.wrapping_add(rhs as @t) }
+
+                /// `self - rhs`, wrapping around at the bounds.
+                #[must_use]
+                pub const fn wrapping_sub_unsigned(self, rhs: @u) -> @t { self.wrapping_sub(rhs as @t) }
+
+                /// `self + rhs` wrapped, and whether it went past the bound.
+                #[must_use]
+                pub const fn overflowing_add_unsigned(self, rhs: @u) -> (@t, bool) {
+                    let r = self.wrapping_add(rhs as @t);
+                    (r, r < self)
+                }
+
+                /// `self - rhs` wrapped, and whether it went past the bound.
+                #[must_use]
+                pub const fn overflowing_sub_unsigned(self, rhs: @u) -> (@t, bool) {
+                    let r = self.wrapping_sub(rhs as @t);
+                    (r, r > self)
+                }
+
+                /// `self + rhs`, or `none` past the bound.
+                #[must_use]
+                pub const fn checked_add_unsigned(self, rhs: @u) -> @t | none {
+                    let (r, over) = self.overflowing_add_unsigned(rhs);
+                    if over { none } else { r }
+                }
+
+                /// `self - rhs`, or `none` past the bound.
+                #[must_use]
+                pub const fn checked_sub_unsigned(self, rhs: @u) -> @t | none {
+                    let (r, over) = self.overflowing_sub_unsigned(rhs);
+                    if over { none } else { r }
+                }
+
+                /// `self + rhs`, `MAX` when it is past it.
+                #[must_use]
+                pub const fn saturating_add_unsigned(self, rhs: @u) -> @t {
+                    let (r, over) = self.overflowing_add_unsigned(rhs);
+                    if over { @t::MAX } else { r }
+                }
+
+                /// `self - rhs`, `MIN` when it is past it.
+                #[must_use]
+                pub const fn saturating_sub_unsigned(self, rhs: @u) -> @t {
+                    let (r, over) = self.overflowing_sub_unsigned(rhs);
+                    if over { @t::MIN } else { r }
+                }
+            }
+        }
+    }
+}
+
+int_mixed_signed!(i8 as u8, i16 as u16, i32 as u32, i64 as u64, isize as usize);

@@ -1,0 +1,12 @@
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at *201_4_int_bit_out_of_range.nabi:10:17:
+// expect-stderr: no 5 bits from bit 4 in a number of 8 bits
+// expect-stdout:
+// 10
+
+fn main() {
+    let b = 0xa5u8;
+    for n in [4u32, 5] {
+        println(b.bits(4, n));
+    }
+}
