@@ -1131,9 +1131,29 @@ pub(crate) fn collect<'a>(
                         .items
                         .iter()
                         .filter_map(|i| match i {
-                            nabic_ast::TraitItem::AssocType { name, bounds, .. } => {
-                                Some((name.clone(), bounds.clone()))
-                            }
+                            nabic_ast::TraitItem::AssocType {
+                                name,
+                                generics,
+                                bounds,
+                                ..
+                            } if generics.params.is_empty() => Some((name.clone(), bounds.clone())),
+                            _ => None,
+                        })
+                        .collect(),
+                    gats: t
+                        .items
+                        .iter()
+                        .filter_map(|i| match i {
+                            nabic_ast::TraitItem::AssocType {
+                                name,
+                                generics,
+                                bounds,
+                                ..
+                            } if !generics.params.is_empty() => Some(crate::lower::Gat {
+                                name: name.clone(),
+                                generics: generics.clone(),
+                                bounds: bounds.clone(),
+                            }),
                             _ => None,
                         })
                         .collect(),
@@ -1264,6 +1284,7 @@ pub(crate) fn collect<'a>(
                 .and_then(|tp| tp.segments.last())
                 .map_or_default(|s| s.generics.clone()),
             assoc: impl_assoc_list(impl_def),
+            gats: impl_gats(impl_def),
             generics: impl_def.generics.clone(),
             where_clause: impl_def.where_clause.clone(),
             self_ty: impl_def.self_ty.clone(),

@@ -1,0 +1,41 @@
+// expect-exit: 0
+// expect-stdout:
+// 2 2
+// 3
+// 2 1
+// hi
+
+// A family of containers chosen by one type.
+trait Family {
+    type Of<T>;
+    fn one<T>(x: T) -> Self::Of<T>;
+    fn count<T>(c: Self::Of<T>) -> usize;
+}
+struct Lists {}
+impl Family for Lists {
+    type Of<T> = List<T>;
+    fn one<T>(x: T) -> List<T> { [x] }
+    fn count<T>(c: Self::Of<T>) -> usize { c.len() }
+}
+struct Boxed<T> { v: T; }
+struct Boxes {}
+impl Family for Boxes {
+    type Of<U> = Boxed<U>;
+    fn one<T>(x: T) -> Self::Of<T> { Boxed { v: x } }
+    fn count<T>(c: Of<T>) -> usize { 1 }
+}
+fn two<F: Family>(f: F) -> usize {
+    let a: F::Of<i32> = F::one(1i32);
+    let b = F::one("x");
+    F::count::<i32>(a) + F::count::<str>(b)
+}
+struct Holder<F: Family> { names: F::Of<str>; ids: F::Of<i32>; }
+fn main() {
+    println(f"{two(Lists {})} {two(Boxes {})}");
+    let l: <Lists as Family>::Of<i32> = [1, 2, 3];
+    println(f"{l.len()}");
+    let h: Holder<Lists> = Holder { names: ["a", "b"], ids: [1] };
+    println(f"{h.names.len()} {h.ids[0]}");
+    let b: Boxes::Of<str> = Boxed { v: "hi" };
+    println(b.v);
+}

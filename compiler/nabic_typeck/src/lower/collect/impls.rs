@@ -31,6 +31,7 @@ pub(crate) fn ast_ty_needs(
         }
         AstTyKind::QPath(q) => std::iter::once(&q.self_ty)
             .chain(q.trait_path.segments.iter().flat_map(|s| &s.generics))
+            .chain(&q.args)
             .collect(),
         AstTyKind::AnyTrait(bounds) => bounds
             .iter()
@@ -386,6 +387,7 @@ pub(crate) fn generic_trait_impl(
             .and_then(|tp| tp.segments.last())
             .map_or_default(|s| s.generics.clone()),
         assoc: impl_assoc_list(impl_def),
+        gats: impl_gats(impl_def),
         generics: impl_def.generics.clone(),
         where_clause: impl_def.where_clause.clone(),
         self_ty: impl_def.self_ty.clone(),
@@ -567,13 +569,84 @@ pub(crate) fn impl_head(
     (target, Some(TraitRef::new(tn.clone(), args, assoc)))
 }
 
+/// `type X<A>`, as declared.
+fn assoc_head(name: &str, generics: &nabic_ast::Generics) -> String {
+    let own: Vec<&str> = generics.params.iter().map(generic_name).collect();
+    if own.is_empty() {
+        format!("type {name}")
+    } else {
+        format!("type {name}<{}>", own.join(", "))
+    }
+}
+
+/// What to add to impl `i` for the associated type `name` it lacks.
+fn missing_assoc_help(
+    t: &nabic_ast::TraitDef,
+    i: &nabic_ast::ImplDef,
+    name: &str,
+    generics: &nabic_ast::Generics,
+) -> String {
+    let head = assoc_head(name, generics);
+    let ty = if generics.params.is_empty() {
+        assoc_from_sigs(t, i, name)
+    } else {
+        None
+    };
+    if let Some(ty) = ty {
+        return format!(
+            "the trait declares `{head}` with no default: add `{head} = {ty};` to the impl"
+        );
+    }
+    format!(
+        "the trait declares `{head}` with no default: add `{head} = ..;` to the impl, naming the \
+         type it stands for here"
+    )
+}
+
+/// `type X<A> = ..;` in impl `i` takes as many parameters as in trait `t`.
+fn gat_arity(
+    t: &nabic_ast::TraitDef,
+    name: &str,
+    want: &nabic_ast::Generics,
+    i: &nabic_ast::ImplDef,
+    diags: &mut Vec<nabic_diagnostic::NabiDiagnostic>,
+) {
+    let got = i.items.iter().find_map(|it| match it {
+        AstImplItem::AssocType {
+            name: n,
+            generics,
+            ty,
+        } if n == name => Some((generics.params.len(), ty.span)),
+        _ => None,
+    });
+    let Some((got, at)) = got.filter(|g| g.0 != want.params.len()) else {
+        return;
+    };
+    let n = want.params.len();
+    let s = if n == 1 { "" } else { "s" };
+    let decl = assoc_head(name, want);
+    diags.push(
+        nabic_diagnostic::NabiDiagnostic::error(
+            Code::GENERIC_ARGUMENTS,
+            at,
+            format!(
+                "associated type `{}::{name}` takes {n} parameter{s}, the impl gives it {got}",
+                leaf_name(&t.name)
+            ),
+        )
+        .with_help(format!("write `{decl} = ..;`")),
+    );
+}
+
 /// An impl's `type X = T;` items, in order.
 pub(crate) fn impl_assoc_list(impl_def: &nabic_ast::ImplDef) -> Vec<(String, Ty)> {
     impl_def
         .items
         .iter()
         .filter_map(|i| match i {
-            AstImplItem::AssocType { name, ty } => Some((name.clone(), ty.clone())),
+            AstImplItem::AssocType { name, generics, ty } if generics.params.is_empty() => {
+                Some((name.clone(), ty.clone()))
+            }
             _ => None,
         })
         .collect()
@@ -688,8 +761,12 @@ pub(crate) fn impl_consts(
     });
     if let Some(t) = trait_def.filter(|_| !i.negative) {
         for ti in &t.items {
+            if let nabic_ast::TraitItem::AssocType { name, generics, .. } = ti {
+                gat_arity(t, name, generics, i, pre_diags);
+            }
             let nabic_ast::TraitItem::AssocType {
                 name,
+                generics,
                 default: None,
                 ..
             } = ti
@@ -711,16 +788,7 @@ pub(crate) fn impl_consts(
                             impl_def_display(&i.self_ty)
                         ),
                     )
-                    .with_help(match assoc_from_sigs(t, i, name) {
-                        Some(ty) => format!(
-                            "the trait declares `type {name}` with no default: add \
-                             `type {name} = {ty};` to the impl"
-                        ),
-                        None => format!(
-                            "the trait declares `type {name}` with no default: add \
-                             `type {name} = ..;` to the impl, naming the type it stands for here"
-                        ),
-                    }),
+                    .with_help(missing_assoc_help(t, i, name, generics)),
                 );
             }
         }

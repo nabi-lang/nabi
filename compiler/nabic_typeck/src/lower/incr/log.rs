@@ -498,5 +498,11 @@ codec_struct!(TraitInfo {
     generics,
     super_tys,
     assoc,
+    gats,
     consts
+});
+codec_struct!(Gat {
+    name,
+    generics,
+    bounds
 });

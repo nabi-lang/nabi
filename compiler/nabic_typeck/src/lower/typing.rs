@@ -220,6 +220,24 @@ impl LowerCtx<'_> {
                     }
                 }
                 if let [seg] = p.segments.as_slice()
+                    && !seg.generics.is_empty()
+                    && self.self_ty.is_some()
+                    && self.assoc_names.contains(&seg.name)
+                    && self.canon_type(&[&seg.name]).is_none()
+                {
+                    let mut sp = p.clone();
+                    sp.segments.insert(
+                        0,
+                        nabic_ast::PathSegment {
+                            name: "Self".to_owned(),
+                            generics: Vec::new(),
+                        },
+                    );
+                    if let Some(t) = self.projection(&sp) {
+                        return t;
+                    }
+                }
+                if let [seg] = p.segments.as_slice()
                     && seg.generics.is_empty()
                 {
                     if let Some(t) = p.param().and_then(|n| self.ty_subst.get(n)) {
@@ -375,7 +393,8 @@ impl LowerCtx<'_> {
             self.here(),
             |t| self.resolve_ty_inner(t),
         );
-        self.project_or_report(&base, &q.item, Some(&[key]), &[want], true)
+        let own: Vec<HirTy> = q.args.iter().map(|t| self.resolve_ty_inner(t)).collect();
+        self.project_or_report(&base, (&q.item, &own), Some(&[key]), &[want], true)
     }
 
     /// `T::Item` / `List<i32>::IntoIter`, resolved once the
@@ -383,7 +402,7 @@ impl LowerCtx<'_> {
     /// (`J::Item`). `None`: not a projection.
     pub(crate) fn projection(&self, p: &AstPath) -> Option<HirTy> {
         let (last, prefix) = p.segments.split_last()?;
-        if prefix.is_empty() || !last.generics.is_empty() {
+        if prefix.is_empty() {
             return None;
         }
         let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
@@ -415,8 +434,14 @@ impl LowerCtx<'_> {
                 self.resolve_ty_inner(&ty)
             }
         };
+        let own: Vec<HirTy> = (last.generics.iter())
+            .map(|t| self.resolve_ty_inner(t))
+            .collect();
         let mut open = Vec::new();
         collect_unknown_paths(&base, &mut open);
+        for t in &own {
+            collect_unknown_paths(t, &mut open);
+        }
         if !open.is_empty() {
             let mut path: Vec<String> = pre.iter().map(|s| (*s).to_owned()).collect();
             path.push(last.name.clone());
@@ -432,7 +457,7 @@ impl LowerCtx<'_> {
             [n] => self.bound_wants(n),
             _ => Vec::new(),
         };
-        Some(self.project_or_report(&base, &last.name, via.as_deref(), &with_args, false))
+        Some(self.project_or_report(&base, (&last.name, &own), via.as_deref(), &with_args, false))
     }
 
     /// The bounds written on type parameter `name`, as trait refs: what
@@ -451,21 +476,22 @@ impl LowerCtx<'_> {
     }
 
     /// `project`, reporting a miss. `strict`: only `traits`; else they are
-    /// preferred over any impl. `args`: required leading trait arguments.
+    /// preferred over any impl. `args`: required leading trait arguments;
+    /// `own`: the associated type's.
     pub(crate) fn project_or_report(
         &self,
         base: &HirTy,
-        name: &str,
+        (name, own): (&str, &[HirTy]),
         traits: Option<&[String]>,
         args: &[TraitRef],
         strict: bool,
     ) -> HirTy {
         let hit = match traits {
-            Some(t) if strict => self.project(base, name, Some(t), args),
+            Some(t) if strict => self.project_with(base, name, own, Some(t), args),
             Some(t) => self
-                .project(base, name, Some(t), args)
-                .or_else(|| self.project(base, name, None, &[])),
-            None => self.project(base, name, None, &[]),
+                .project_with(base, name, own, Some(t), args)
+                .or_else(|| self.project_with(base, name, own, None, &[])),
+            None => self.project_with(base, name, own, None, &[]),
         };
         hit.unwrap_or_else(|| {
             let via = match traits {
@@ -492,35 +518,47 @@ impl LowerCtx<'_> {
         traits: Option<&[String]>,
         args: &[TraitRef],
     ) -> Option<HirTy> {
+        self.project_with(base, name, &[], traits, args)
+    }
+
+    /// `project` of an associated type given its own arguments `own`.
+    pub(crate) fn project_with(
+        &self,
+        base: &HirTy,
+        name: &str,
+        own: &[HirTy],
+        traits: Option<&[String]>,
+        args: &[TraitRef],
+    ) -> Option<HirTy> {
         if let HirTy::Param(p) = base {
             // No bound gives it: a blanket impl over the bounds may
             // (`I: Iterator` has `IntoIterator::IntoIter`).
-            if let Some(t) = bounds::project(self, *p, name, traits, args) {
+            if let Some(t) = bounds::project(self, *p, name, own, traits, args) {
                 return Some(t);
             }
         }
         // An open literal: as the type it holds, `Self` there staying
         // the literal (`<#var as Add>::Output`).
         if let Some(d) = infer::literal_default(self, base) {
-            let r = self.project(&d, name, traits, args)?;
+            let r = self.project_with(&d, name, own, traits, args)?;
             return Some(if r == d { base.clone() } else { r });
         }
         let key = (
             base.clone(),
-            name.to_owned(),
+            bounds::own_key(name, own),
             traits.map(<[String]>::to_vec),
         );
         if self.env.sink.projecting.borrow().contains(&key) {
             // A cycle: this candidate adds nothing (filtered as unknown).
             return Some(HirTy::Unknown);
         }
-        let hit = self.project_impls(base, name, traits, args, key);
+        let hit = self.project_impls(base, name, own, traits, args, key);
         // Open literals inside (`Range<{float}>` of `lo..2.0`) that no impl
         // takes as they are: as the types they hold.
         if hit.is_none() && infer::has_var(self, base) {
             let z = infer::zonk(self, base);
             if z != *base && !infer::has_var(self, &z) {
-                return self.project(&z, name, traits, args);
+                return self.project_with(&z, name, own, traits, args);
             }
         }
         hit
@@ -531,6 +569,7 @@ impl LowerCtx<'_> {
         &self,
         base: &HirTy,
         name: &str,
+        own: &[HirTy],
         traits: Option<&[String]>,
         args: &[TraitRef],
         key: (HirTy, String, Option<Vec<String>>),
@@ -552,17 +591,53 @@ impl LowerCtx<'_> {
                 })
             })
         };
+        // `X<A>`, or `X` left without the arguments it takes.
+        let gat = |t: &str| self.env.trait_of(t)?.gats.iter().find(|g| g.name == name);
+        let bad = |t: &str| match gat(t) {
+            Some(g) => !bounds::own_fit(self, t, g, own),
+            None => !bounds::no_own(self, t, name, own),
+        };
         self.env.sink.projecting.borrow_mut().push(key);
-        let mut hits: Vec<HirTy> = self
-            .concrete_impls(base)
-            .filter(|r| wanted(&r.path) && args_fit(&r.path, &r.args))
-            .filter_map(|r| r.binds.iter().find(|(n, _)| n == name))
-            .map(|(_, t)| t.clone())
-            .collect();
-        let keep = |gi: &Impl| wanted(&gi.trait_key) && gi.assoc.iter().any(|(n, _)| n == name);
+        let mut hits: Vec<HirTy> = Vec::new();
+        for r in self.concrete_impls(base) {
+            let Some((_, t)) = (r.binds.iter())
+                .find(|(n, _)| n == name)
+                .filter(|_| wanted(&r.path) && args_fit(&r.path, &r.args))
+            else {
+                continue;
+            };
+            if bad(&r.path) {
+                self.env.sink.projecting.borrow_mut().pop();
+                return Some(HirTy::Unknown);
+            }
+            hits.push(t.clone());
+        }
+        for (gi, r) in self.env.impls.concrete_on(base) {
+            let Some((.., ty)) = (gi.gats.iter())
+                .find(|g| g.0 == name)
+                .filter(|_| wanted(&r.path) && args_fit(&r.path, &r.args))
+            else {
+                continue;
+            };
+            if bad(&gi.trait_key) {
+                self.env.sink.projecting.borrow_mut().pop();
+                return Some(HirTy::Unknown);
+            }
+            let mut subst = TySubst::default();
+            bounds::own_subst(name, own, &mut subst);
+            let mut rcx = LowerCtx::new(self.env, &subst, Some(base.clone()), self.here());
+            rcx.current_module.clone_from(&gi.module);
+            hits.push(rcx.resolve_ast_ty(ty));
+        }
+        let keep = |gi: &Impl| {
+            wanted(&gi.trait_key)
+                && (gi.assoc.iter().any(|(n, _)| n == name) || gi.gats.iter().any(|g| g.0 == name))
+        };
         let generic = self.generic_impls(base, Pick::Where(&keep), 0);
-        for (gi, subst) in generic {
-            let Some((_, ty)) = gi.assoc.iter().find(|(n, _)| n == name) else {
+        for (gi, mut subst) in generic {
+            let plain = gi.assoc.iter().find(|(n, _)| n == name).map(|x| &x.1);
+            let with = || gi.gats.iter().find(|g| g.0 == name).map(|x| &x.2);
+            let Some(ty) = plain.or_else(with) else {
                 continue;
             };
             // A parameter only the trait arguments name (`N` of
@@ -574,6 +649,13 @@ impl LowerCtx<'_> {
             });
             if open {
                 continue;
+            }
+            if bad(&gi.trait_key) {
+                self.env.sink.projecting.borrow_mut().pop();
+                return Some(HirTy::Unknown);
+            }
+            if plain.is_none() {
+                bounds::own_subst(name, own, &mut subst);
             }
             let mut rcx = LowerCtx::new(self.env, &subst, None, self.here());
             rcx.current_module.clone_from(&gi.module);

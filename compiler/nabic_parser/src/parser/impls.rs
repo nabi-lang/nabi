@@ -93,6 +93,30 @@ impl Parser<'_> {
         })
     }
 
+    /// `type X<T: Bound> = ..;` in an impl: the trait has the bounds.
+    fn no_impl_bounds(&mut self, name: &str, g: &Generics) {
+        for p in &g.params {
+            let nabic_ast::GenericParam::Type {
+                name: t,
+                bounds,
+                default,
+            } = p
+            else {
+                continue;
+            };
+            if let Some(b) = bounds.first().or(default.as_ref()) {
+                self.error_help(
+                    Code::INVALID_GENERIC_PARAMS,
+                    b.span,
+                    format!(
+                        "the parameter `{t}` of associated type `{name}` is declared in the trait"
+                    ),
+                    format!("write only its name here: `type {name}<{t}> = ..;`"),
+                );
+            }
+        }
+    }
+
     /// An impl's items through its `}`.
     pub(crate) fn parse_impl_items(&mut self) -> Option<Vec<ImplItem>> {
         let mut items = Vec::new();
@@ -128,11 +152,14 @@ impl Parser<'_> {
                         self.error(Code::SYNTAX, s, "associated-type name expected");
                         String::new()
                     };
+                    let generics = self.parse_generic_params();
+                    self.no_impl_bounds(&assoc_name, &generics);
                     self.expect(&TokenKind::Eq, "`=`")?;
                     let aty = self.parse_type()?;
                     self.expect(&TokenKind::Semi, "`;`")?;
                     items.push(ImplItem::AssocType {
                         name: assoc_name,
+                        generics,
                         ty: aty,
                     });
                 }
@@ -325,6 +352,7 @@ impl Parser<'_> {
                     self.expected_name(s, "associated type name");
                     return None;
                 };
+                let generics = self.parse_generic_params();
                 // Optional bounds (`: A + B`) and default (`= T`).
                 let mut bounds = if self.eat(&TokenKind::Colon) {
                     self.parse_bounds()
@@ -360,6 +388,7 @@ impl Parser<'_> {
                 let _ = attrs;
                 Some(TraitItem::AssocType {
                     name,
+                    generics,
                     bounds,
                     default,
                 })

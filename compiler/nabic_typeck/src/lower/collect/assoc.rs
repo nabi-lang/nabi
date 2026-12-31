@@ -25,7 +25,8 @@ fn stamp(t: &mut Ty, module: &str, params: &[&str]) {
     let mut rec = |t: &mut Ty| stamp(t, module, params);
     match &mut t.kind {
         AstTyKind::Path(p) => {
-            let param = matches!(p.segments.as_slice(), [s] if params.contains(&s.name.as_str()));
+            let param = matches!(p.segments.as_slice(), [s]
+                if s.name.starts_with('#') || params.contains(&s.name.as_str()));
             if p.origin.is_none() && !param {
                 p.origin = Some(module.into());
             }
@@ -106,7 +107,64 @@ pub(crate) fn impl_assoc_types(impl_def: &nabic_ast::ImplDef) -> HashMap<String,
         .items
         .iter()
         .filter_map(|i| match i {
-            AstImplItem::AssocType { name, ty } => Some((name.clone(), ty.clone())),
+            AstImplItem::AssocType { name, generics, ty } => {
+                let n = generics.params.len();
+                Some((assoc_key(name, n), gat_value(name, generics, ty)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Parameter `i` of associated type `name`, whatever an impl calls it.
+pub(crate) fn gat_param(name: &str, i: usize) -> String {
+    format!("#{name}.{i}")
+}
+
+/// What `impl_assoc_types` maps `name` with `n` parameters from.
+pub(crate) fn assoc_key(name: &str, n: usize) -> String {
+    if n == 0 {
+        name.to_owned()
+    } else {
+        format!("{name}<{n}>")
+    }
+}
+
+/// The name `assoc_key` made `key` from.
+pub(crate) fn assoc_name(key: &str) -> &str {
+    key.split('<').next().unwrap_or(key)
+}
+
+pub(crate) fn generic_name(gp: &nabic_ast::GenericParam) -> &str {
+    match gp {
+        nabic_ast::GenericParam::Type { name, .. }
+        | nabic_ast::GenericParam::Const { name, .. } => name,
+    }
+}
+
+/// `T` of `type Item<A> = T;`, its parameters named by `gat_param`.
+fn gat_value(name: &str, generics: &nabic_ast::Generics, ty: &Ty) -> Ty {
+    let mut ty = ty.clone();
+    if !generics.params.is_empty() {
+        let map = (generics.params.iter().enumerate())
+            .map(|(i, gp)| {
+                let to = path_ty_named(&gat_param(name, i), ty.span);
+                (generic_name(gp).to_owned(), to)
+            })
+            .collect();
+        subst_assoc_ty(&mut ty, &map);
+    }
+    ty
+}
+
+/// An impl's associated types with parameters.
+pub(crate) fn impl_gats(impl_def: &nabic_ast::ImplDef) -> Vec<(String, usize, Ty)> {
+    (impl_def.items.iter())
+        .filter_map(|i| match i {
+            AstImplItem::AssocType { name, generics, ty } if !generics.params.is_empty() => {
+                let n = generics.params.len();
+                Some((name.clone(), n, gat_value(name, generics, ty)))
+            }
             _ => None,
         })
         .collect()
@@ -296,7 +354,8 @@ pub(crate) fn add_self_assoc_sigs(program: &mut Program) {
                                 subst_assoc_ty(t, &assoc);
                             }
                         }
-                        let mut names: Vec<String> = assoc.keys().cloned().collect();
+                        let mut names: Vec<String> =
+                            assoc.keys().map(|k| assoc_name(k).to_owned()).collect();
                         names.sort_unstable();
                         mark(d, names);
                     }
@@ -368,20 +427,30 @@ pub(crate) fn assoc_defaults(
         for ti in &td.items {
             let nabic_ast::TraitItem::AssocType {
                 name,
+                generics,
                 default: Some(d),
                 ..
             } = ti
             else {
                 continue;
             };
-            if have.contains_key(name) {
+            if have.contains_key(&assoc_key(name, generics.params.len())) {
                 continue;
             }
-            let mut ty = d.clone();
+            let mut ty = gat_value(name, generics, d);
             names.absolutize(&mut ty, &module_of(&td.name), &module, &params, i.span);
             subst_assoc_ty(&mut ty, &params);
             added.push(AstImplItem::AssocType {
                 name: name.clone(),
+                generics: nabic_ast::Generics {
+                    params: (0..generics.params.len())
+                        .map(|i| nabic_ast::GenericParam::Type {
+                            name: gat_param(name, i),
+                            bounds: Vec::new(),
+                            default: None,
+                        })
+                        .collect(),
+                },
                 ty,
             });
         }
@@ -772,7 +841,7 @@ pub(crate) fn subst_assoc_sig(def: &mut FnDef, assoc: &HashMap<String, Ty>) {
 }
 
 /// Replace `X` and `Self::X` by `assoc[X]` (associated types, generic
-/// alias parameters).
+/// alias parameters), and `X<A>` by what it stands for with `A`.
 pub(crate) fn subst_assoc_ty(ty: &mut Ty, assoc: &HashMap<String, Ty>) {
     match &mut ty.kind {
         AstTyKind::Path(p) => {
@@ -783,6 +852,25 @@ pub(crate) fn subst_assoc_ty(ty: &mut Ty, assoc: &HashMap<String, Ty>) {
             };
             if let Some(t) = name.and_then(|n| assoc.get(&n)) {
                 *ty = t.clone();
+                return;
+            }
+            let with_args = match p.segments.as_mut_slice() {
+                [s] if !s.generics.is_empty() => Some(s),
+                [s, x] if s.name == "Self" && !x.generics.is_empty() => Some(x),
+                _ => None,
+            };
+            if let Some(s) = with_args
+                && let Some(t) = assoc.get(&assoc_key(&s.name, s.generics.len()))
+            {
+                let args = (s.generics.iter_mut().enumerate())
+                    .map(|(i, g)| {
+                        subst_assoc_ty(g, assoc);
+                        (gat_param(&s.name, i), g.clone())
+                    })
+                    .collect();
+                let mut t = t.clone();
+                subst_assoc_ty(&mut t, &args);
+                *ty = t;
                 return;
             }
             // `Item::IntoIter` -> `List<T>::IntoIter` (a projection on
@@ -830,6 +918,7 @@ pub(crate) fn subst_assoc_ty(ty: &mut Ty, assoc: &HashMap<String, Ty>) {
             for s in &mut q.trait_path.segments {
                 s.generics.iter_mut().for_each(|g| subst_assoc_ty(g, assoc));
             }
+            q.args.iter_mut().for_each(|g| subst_assoc_ty(g, assoc));
         }
         AstTyKind::Tuple(ps) => ps.iter_mut().for_each(|t| subst_assoc_ty(t, assoc)),
         AstTyKind::Array(e, len) => {
@@ -845,10 +934,11 @@ pub(crate) fn subst_assoc_ty(ty: &mut Ty, assoc: &HashMap<String, Ty>) {
                 },
                 nabic_ast::ConstExpr::Literal(_) => None,
             };
-            if let Some(AstTyKind::Const(c)) =
-                name.and_then(|s| assoc.get(&s.name)).map(|t| &t.kind)
-            {
-                *len = c.clone();
+            match name.and_then(|s| assoc.get(&s.name)).map(|t| &t.kind) {
+                Some(AstTyKind::Const(c)) => *len = c.clone(),
+                // Given as a const parameter or item: `[T; N]` with `N`.
+                Some(AstTyKind::Path(p)) => *len = nabic_ast::ConstExpr::Path(p.clone()),
+                _ => {}
             }
         }
         AstTyKind::Fn(args, ret, _) => {

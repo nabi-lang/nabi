@@ -150,6 +150,7 @@ codec_struct!(QPath {
     self_ty,
     trait_path,
     item,
+    args,
     member
 });
 codec_enum!(ExprKind {
@@ -428,6 +429,7 @@ codec_enum!(TraitItem {
     Method(x0),
     AssocType {
         name,
+        generics,
         bounds,
         default
     },
@@ -448,7 +450,7 @@ codec_struct!(ImplDef {
 });
 codec_enum!(ImplItem {
     Method(x0),
-    AssocType { name, ty },
+    AssocType { name, generics, ty },
     Const(x0),
 });
 codec_struct!(ConstDef {

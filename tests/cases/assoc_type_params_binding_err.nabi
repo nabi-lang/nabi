@@ -1,0 +1,6 @@
+// expect-error: associated type `Family::Of` takes parameters: a bound can't fix it
+trait Family { type Of<T: Clone>; type Plain; }
+struct A {}
+impl Family for A { type Of<T> = List<T>; type Plain = i32; }
+fn g<F: Family<Of = i32>>(a: F) {}
+fn main() {}

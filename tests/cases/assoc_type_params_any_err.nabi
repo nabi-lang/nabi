@@ -1,0 +1,4 @@
+// expect-error: its signature uses `Self::Of`, a different family of types for each implementor
+trait Family { type Of<T>; fn w(self) -> Of<i32>; }
+fn d(x: any Family) { let y = x.w(); }
+fn main() {}

@@ -417,7 +417,7 @@ pub(crate) fn check_impl_header(
         .items
         .iter()
         .filter_map(|ii| match ii {
-            AstImplItem::AssocType { name, ty } if !declared.contains(&name.as_str()) => {
+            AstImplItem::AssocType { name, ty, .. } if !declared.contains(&name.as_str()) => {
                 Some((name.as_str(), ty))
             }
             _ => None,

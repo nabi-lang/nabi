@@ -133,8 +133,8 @@ pub(crate) fn check_impl_rules(
         // each signature that names it.
         let missing = traits.get(key.as_str()).is_some_and(|td| {
             td.items.iter().any(|ti| {
-                matches!(ti, nabic_ast::TraitItem::AssocType { name, default: None, .. }
-                    if !impl_assoc_types(i).contains_key(name))
+                matches!(ti, nabic_ast::TraitItem::AssocType { name, generics, default: None, .. }
+                    if !impl_assoc_types(i).contains_key(&assoc_key(name, generics.params.len())))
             })
         });
         if !missing {
@@ -143,14 +143,15 @@ pub(crate) fn check_impl_rules(
         if let Some(td) = traits.get(key.as_str()) {
             ctx.self_ty = Some(target);
             check_assoc_bounds(&ctx, td, i);
+            check_gat_bounds(&ctx, i, &impl_module(i), &key, td);
         }
     }
 }
 
 /// A concrete impl's method takes and returns the types the
 /// trait declares, with `Self`, the trait's parameters and associated
-/// types replaced by the impl's. Generic methods and unresolved types are left
-/// to the call sites.
+/// types replaced by the impl's. Unresolved types are left to the call
+/// sites.
 pub(crate) fn check_impl_returns(
     ctx: &LowerCtx<'_>,
     info: &TraitInfo,
@@ -178,8 +179,10 @@ pub(crate) fn check_impl_returns(
         return;
     }
     let assoc = impl_assoc_types(i);
+    let mut gats = impl_assoc_types_from(i, &ctx.current_module);
+    gats.retain(|n, _| assoc_name(n) != n);
     let mut subst: HashMap<String, HirTy> = info.params.iter().cloned().zip(args).collect();
-    for (name, ty) in &assoc {
+    for (name, ty) in assoc.iter().filter(|(n, _)| assoc_name(n) == *n) {
         subst.insert(name.clone(), quiet(&|| ctx.resolve_ast_ty(ty)));
     }
     // A supertrait's associated types (`Item` in `DoubleEndedIterator`)
@@ -219,23 +222,41 @@ pub(crate) fn check_impl_returns(
         let Some(tm) = info.decls.get(leaf) else {
             continue;
         };
-        if !m.generics.params.is_empty() || !tm.generics.params.is_empty() {
+        // A generic method's own parameters: one opaque type for the impl's
+        // name and the trait's.
+        let mut own = subst.clone();
+        let mut theirs = subst.clone();
+        let pairs = m.generics.params.iter().zip(&tm.generics.params);
+        let typed = |g: &nabic_ast::GenericParam| {
+            matches!(g, nabic_ast::GenericParam::Type { name, .. }
+                if !name.starts_with(nabic_ast::SOME_PARAM_PREFIX))
+        };
+        if m.generics.params.len() != tm.generics.params.len()
+            || !pairs.clone().all(|(a, b)| typed(a) && typed(b))
+        {
             continue;
+        }
+        for (a, b) in pairs {
+            let t =
+                crate::lower::bounds::opaque_param(ctx.env, generic_name(a).to_owned(), Vec::new());
+            own.insert(generic_name(a).to_owned(), t.clone());
+            theirs.insert(generic_name(b).to_owned(), t);
         }
         let mut def = m.clone();
         subst_assoc_sig(&mut def, &assoc);
         let mine_of = |t: &Ty| {
             quiet(&|| {
-                let mut rc = LowerCtx::new(ctx.env, &subst, Some(target.clone()), m.span);
+                let mut rc = LowerCtx::new(ctx.env, &own, Some(target.clone()), m.span);
                 rc.current_module.clone_from(&ctx.current_module);
                 rc.resolve_ast_ty(t)
             })
         };
         let theirs_of = |t: &Ty| {
             quiet(&|| {
-                let mut rc = LowerCtx::new(ctx.env, &subst, Some(target.clone()), m.span);
+                let mut rc = LowerCtx::new(ctx.env, &theirs, Some(target.clone()), m.span);
                 rc.current_module.clone_from(&info.module);
                 let mut t = t.clone();
+                subst_assoc_ty(&mut t, &gats);
                 expr::strip_self_assoc(&mut t);
                 rc.resolve_ast_ty(&t)
             })
@@ -310,20 +331,31 @@ pub(crate) fn check_impl_returns(
 }
 
 /// The bounds a trait declares on its associated types
-/// (`type Label: Display;`), as `(name, the impl's type, bound key)`.
+/// (`type Label: Display;`), as `(name, the impl's type, bound key)`;
+/// `with`: of those with parameters, or of those without.
 pub(crate) fn assoc_bound_goals<'i>(
     ctx: &LowerCtx<'_>,
     td: &nabic_ast::TraitDef,
     i: &'i nabic_ast::ImplDef,
+    with: bool,
 ) -> Vec<(String, &'i Ty, String)> {
     let trait_module = module_of(&td.name);
     let mut out = Vec::new();
     for item in &td.items {
-        let nabic_ast::TraitItem::AssocType { name, bounds, .. } = item else {
+        let nabic_ast::TraitItem::AssocType {
+            name,
+            generics,
+            bounds,
+            ..
+        } = item
+        else {
             continue;
         };
+        if generics.params.is_empty() == with {
+            continue;
+        }
         let Some(ty) = i.items.iter().find_map(|it| match it {
-            AstImplItem::AssocType { name: n, ty } if n == name => Some(ty),
+            AstImplItem::AssocType { name: n, ty, .. } if n == name => Some(ty),
             _ => None,
         }) else {
             continue;
@@ -364,7 +396,7 @@ pub(crate) fn check_assoc_bounds(
     td: &nabic_ast::TraitDef,
     i: &nabic_ast::ImplDef,
 ) {
-    for (name, ty, bound) in assoc_bound_goals(ctx, td, i) {
+    for (name, ty, bound) in assoc_bound_goals(ctx, td, i, false) {
         let t = ctx.resolve_ast_ty(ty);
         if !matches!(t, HirTy::Unknown) && !ctx.has_trait(&t, &bound) {
             assoc_bound_error(ctx, &td.name, &name, &ctx.ty_name(&t), &bound, "");
@@ -444,7 +476,7 @@ pub(crate) fn check_generic_supers(
             ),
         );
     }
-    for (name, ty, bound) in td.map_or_default(|td| assoc_bound_goals(ctx, td, i)) {
+    for (name, ty, bound) in td.map_or_default(|td| assoc_bound_goals(ctx, td, i, false)) {
         let Some(t) = canon_ast_ty(ctx, module, &vars, ty) else {
             continue;
         };
@@ -453,6 +485,83 @@ pub(crate) fn check_generic_supers(
             let every = format!(" for every `{params}` the impl allows");
             let shown = t.to_string().replace("#r.", "");
             assoc_bound_error(ctx, key, &name, &shown, &bound, &every);
+        }
+    }
+    if let Some(td) = td {
+        check_gat_bounds(ctx, i, module, key, td);
+    }
+}
+
+/// `type Item<A> = T;` meets the trait's `type Item<A: Bound>: Bounds;` for
+/// every `A`, and for every parameter the impl allows.
+pub(crate) fn check_gat_bounds(
+    ctx: &LowerCtx<'_>,
+    i: &nabic_ast::ImplDef,
+    module: &str,
+    key: &str,
+    td: &nabic_ast::TraitDef,
+) {
+    let home = module_of(&td.name);
+    for (name, ty, bound) in assoc_bound_goals(ctx, td, i, true) {
+        let mut vars: HashMap<String, String> = HashMap::default();
+        let mut assume: HashMap<String, Vec<String>> = HashMap::default();
+        let mut add = |n: &str, bounds: &[Ty], module: &str, vars: &HashMap<String, String>| {
+            let Some(v) = vars.get(n) else { return };
+            for b in bounds {
+                if let AstTyKind::Path(bp) = &b.kind {
+                    let segs: Vec<&str> = bp.segments.iter().map(|s| s.name.as_str()).collect();
+                    let k = ctx.env.names.trait_key(&segs, module, ctx.here());
+                    assume.entry(v.clone()).or_default().push(k);
+                }
+            }
+        };
+        for gp in &i.generics.params {
+            let n = generic_name(gp);
+            vars.insert(n.to_owned(), format!("#r.{n}"));
+            if let nabic_ast::GenericParam::Type { bounds, .. } = gp {
+                add(n, bounds, module, &vars);
+            }
+        }
+        for w in &i.where_clause {
+            if let AstTyKind::Path(p) = &w.ty.kind
+                && let Some(n) = p.param()
+            {
+                add(n, &w.bounds, module, &vars);
+            }
+        }
+        // Its own parameters: the impl's names, the trait's bounds.
+        let mine = i.items.iter().find_map(|it| match it {
+            AstImplItem::AssocType {
+                name: n, generics, ..
+            } if *n == name => Some(generics),
+            _ => None,
+        });
+        let theirs = td.items.iter().find_map(|it| match it {
+            nabic_ast::TraitItem::AssocType {
+                name: n, generics, ..
+            } if *n == name => Some(generics),
+            _ => None,
+        });
+        let (Some(mine), Some(theirs)) = (mine, theirs) else {
+            continue;
+        };
+        let mut shown = Vec::new();
+        for (gp, tp) in mine.params.iter().zip(&theirs.params) {
+            let n = generic_name(gp);
+            vars.insert(n.to_owned(), format!("#r.{n}"));
+            shown.push(n.strip_prefix('#').map_or(n, |_| generic_name(tp)));
+            if let nabic_ast::GenericParam::Type { bounds, .. } = tp {
+                add(n, bounds, &home, &vars);
+            }
+        }
+        let Some(t) = canon_ast_ty(ctx, module, &vars, ty) else {
+            continue;
+        };
+        let t = rigid(&t);
+        if !entails(ctx, &t, &bound, &assume, 0) {
+            let every = format!(" for every `{}`", shown.join(", "));
+            let t = t.to_string().replace("#r.", "");
+            assoc_bound_error(ctx, key, &name, &t, &bound, &every);
         }
     }
 }
