@@ -35,10 +35,7 @@ impl FnBuilder<'_> {
                 // temporary copied there.
                 if let HirExprKind::ArrayInit { elem_ty, elements } = &init.kind {
                     let mir_elem_ty = self.ty(elem_ty);
-                    let elem_ops: Vec<Operand> = elements
-                        .iter()
-                        .map(|e| self.lower_expr_to_operand(e))
-                        .collect();
+                    let elem_ops = self.operands(elements);
                     self.push_stmt(Statement::Assign {
                         target: *local,
                         rvalue: RValue::ArrayInit {
@@ -188,7 +185,7 @@ impl FnBuilder<'_> {
             } => self.lower_floored_mod(lhs, rhs, e.span),
             HirExprKind::PrimBinOp { op, lhs, rhs } => {
                 let op_ty = self.ty(&lhs.ty);
-                let lhs_op = self.lower_expr_to_operand(lhs);
+                let lhs_op = self.operand_before(lhs, &[rhs]);
                 let rhs_op = self.lower_expr_to_operand(rhs);
                 // An overflow / division check reports this position.
                 self.push_loc(e.span);
@@ -215,7 +212,7 @@ impl FnBuilder<'_> {
                 }
                 let c_callback = self.fnv.c_externs.contains(callee);
                 let mut arg_ops = Vec::with_capacity(args.len());
-                for a in args {
+                for (i, a) in args.iter().enumerate() {
                     // A named fn passed to C: its own (thin) address.
                     if let (true, HirExprKind::FnRef(id), HirTy::Fn(ps, r, _)) =
                         (c_callback, &a.kind, &a.ty)
@@ -232,7 +229,7 @@ impl FnBuilder<'_> {
                         arg_ops.push(Operand::Copy(l));
                         continue;
                     }
-                    arg_ops.push(self.lower_expr_to_operand(a));
+                    arg_ops.push(self.operand_at(args, i));
                 }
                 let ret_ty = self.fn_ret_tys.get(callee).cloned().unwrap_or(MirTy::Unit);
                 RValue::Call {
@@ -286,13 +283,14 @@ impl FnBuilder<'_> {
                 args,
                 ret_ty,
             } => {
-                let callee_op = self.lower_expr_to_operand(callee);
                 if callee.ty.is_c_fn() {
+                    let later: Vec<&HirExpr> = args.iter().collect();
+                    let callee_op = self.operand_before(callee, &later);
                     // A C function pointer: no env, the C ABI.
                     let stdcall = matches!(&callee.ty, HirTy::Fn(_, _, b) if b.stdcall);
                     return RValue::CallIndirect {
                         callee: callee_op,
-                        args: args.iter().map(|a| self.lower_expr_to_operand(a)).collect(),
+                        args: self.operands(args),
                         arg_tys: args.iter().map(|a| self.ty(&a.ty)).collect(),
                         ret_ty: self.ty(ret_ty),
                         abi: Abi::C {
@@ -301,6 +299,7 @@ impl FnBuilder<'_> {
                         },
                     };
                 }
+                let callee_op = self.lower_expr_to_operand(callee);
                 self.call_fn_value(callee_op, args, ret_ty)
             }
             HirExprKind::Cast {
@@ -375,7 +374,7 @@ impl FnBuilder<'_> {
                     .borrow_mut()
                     .entry(*body_fn)
                     .or_insert_with(|| self.fnv.fresh_id());
-                let args = args.iter().map(|a| self.lower_expr_to_operand(a)).collect();
+                let args = self.operands(args);
                 RValue::Call {
                     callee: ctor,
                     args,
@@ -427,6 +426,35 @@ impl FnBuilder<'_> {
         match break_param {
             Some(p) => Operand::Copy(p),
             None => Operand::Const(ConstVal::Unit),
+        }
+    }
+
+    /// `es` in order, each with the value it has at its turn.
+    pub(crate) fn operands(&mut self, es: &[HirExpr]) -> Vec<Operand> {
+        (0..es.len()).map(|i| self.operand_at(es, i)).collect()
+    }
+
+    /// `es[i]`, with the ones after it still to come.
+    pub(crate) fn operand_at(&mut self, es: &[HirExpr], i: usize) -> Operand {
+        let v = self.lower_expr_to_operand(&es[i]);
+        self.kept(v, es[i + 1..].iter())
+    }
+
+    /// `e`, with `later` still to come.
+    pub(crate) fn operand_before(&mut self, e: &HirExpr, later: &[&HirExpr]) -> Operand {
+        let v = self.lower_expr_to_operand(e);
+        self.kept(v, later.iter().copied())
+    }
+
+    /// `v`, copied if it is a variable something in `later` writes: an
+    /// operand reads its variable where it is used.
+    fn kept<'e>(&mut self, v: Operand, mut later: impl Iterator<Item = &'e HirExpr>) -> Operand {
+        match v {
+            Operand::Copy(l) if later.any(|e| big::writes(e, &(l, Vec::new()))) => {
+                let ty = self.locals[l.0 as usize].ty.clone();
+                self.set(ty, RValue::Use(v))
+            }
+            v => v,
         }
     }
 
@@ -569,10 +597,7 @@ impl FnBuilder<'_> {
             HirExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, &e.ty),
             HirExprKind::StructInit { struct_id, fields } => {
                 let result_ty = self.ty(&e.ty);
-                let field_ops: Vec<Operand> = fields
-                    .iter()
-                    .map(|f| self.lower_expr_to_operand(f))
-                    .collect();
+                let field_ops = self.operands(fields);
                 let dst = self.fresh_local(result_ty.clone());
                 self.push_stmt(Statement::Assign {
                     target: dst,
@@ -703,8 +728,9 @@ impl FnBuilder<'_> {
                     let field_ops: Vec<Operand> = args
                         .iter()
                         .zip(field_tys.iter())
-                        .map(|(a, ft)| {
-                            let raw = self.lower_expr_to_operand(a);
+                        .enumerate()
+                        .map(|(i, (a, ft))| {
+                            let raw = self.operand_at(args, i);
                             self.cast_to(raw, &self.ty(&a.ty), ft)
                         })
                         .collect();
@@ -733,10 +759,7 @@ impl FnBuilder<'_> {
                 let mir_elem_ty = self.ty(elem_ty);
                 let n = u32::try_from(elements.len()).unwrap_or(0);
                 let array_ty = MirTy::Array(Box::new(mir_elem_ty.clone()), n);
-                let elem_ops: Vec<Operand> = elements
-                    .iter()
-                    .map(|e| self.lower_expr_to_operand(e))
-                    .collect();
+                let elem_ops = self.operands(elements);
                 let dst = self.fresh_local(array_ty);
                 self.push_stmt(Statement::Assign {
                     target: dst,
@@ -802,7 +825,7 @@ impl FnBuilder<'_> {
                 ty,
                 volatile,
             } => {
-                let addr = self.lower_expr_to_operand(addr);
+                let addr = self.operand_before(addr, &[value]);
                 let value = self.lower_expr_to_operand(value);
                 self.push_stmt(Statement::RawStore {
                     addr,
@@ -839,7 +862,7 @@ impl FnBuilder<'_> {
                 Operand::Copy(dst)
             }
             HirExprKind::BufGet { buf, index, elem } => {
-                let buf = self.lower_expr_to_operand(buf);
+                let buf = self.operand_before(buf, &[index]);
                 let index = self.lower_expr_to_operand(index);
                 let elem_ty = self.ty(elem);
                 // A buffer of `()` stores nothing.
@@ -865,9 +888,12 @@ impl FnBuilder<'_> {
                 elem,
                 order,
             } => {
-                let buf = self.lower_expr_to_operand(buf);
-                let index = self.lower_expr_to_operand(index);
-                let args = args.iter().map(|a| self.lower_expr_to_operand(a)).collect();
+                let mut later: Vec<&HirExpr> = args.iter().collect();
+                later.push(index);
+                let buf = self.operand_before(buf, &later);
+                later.pop();
+                let index = self.operand_before(index, &later);
+                let args = self.operands(args);
                 let elem_ty = self.ty(elem);
                 let dst = self.fresh_local(elem_ty.clone());
                 self.push_stmt(Statement::Assign {
@@ -889,8 +915,8 @@ impl FnBuilder<'_> {
                 value,
                 elem,
             } => {
-                let buf = self.lower_expr_to_operand(buf);
-                let index = self.lower_expr_to_operand(index);
+                let buf = self.operand_before(buf, &[index, value]);
+                let index = self.operand_before(index, &[value]);
                 let value = self.lower_expr_to_operand(value);
                 let elem_ty = self.ty(elem);
                 if elem_ty != MirTy::Unit {
@@ -938,10 +964,7 @@ impl FnBuilder<'_> {
             }
             HirExprKind::Tuple { fields } => {
                 let result_ty = self.ty(&e.ty);
-                let field_ops: Vec<Operand> = fields
-                    .iter()
-                    .map(|f| self.lower_expr_to_operand(f))
-                    .collect();
+                let field_ops = self.operands(fields);
                 let field_ops = self.carrier_fields(&e.ty, fields, field_ops, &result_ty);
                 let dst = self.fresh_local(result_ty.clone());
                 self.push_stmt(Statement::Assign {
@@ -1113,7 +1136,7 @@ impl FnBuilder<'_> {
         span: nabic_diagnostic::Span,
     ) -> RValue {
         let op_ty = self.ty(&lhs.ty);
-        let a = self.lower_expr_to_operand(lhs);
+        let a = self.operand_before(lhs, &[rhs]);
         let b = self.lower_expr_to_operand(rhs);
         self.push_loc(span);
         let rem = RValue::BinOp {

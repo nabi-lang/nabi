@@ -557,7 +557,7 @@ pub(crate) fn call_generic_positional(
         }
         lowered.push(r);
     }
-    let mut reads: Vec<(String, Vec<String>)> = Vec::new();
+    let mut reads: Vec<ArgRead> = Vec::new();
     let mut deferred: Vec<(usize, &Expr)> = Vec::new();
     for a in args {
         let (CallArg::Positional(e) | CallArg::Ref(e)) = a else {
@@ -570,7 +570,7 @@ pub(crate) fn call_generic_positional(
             ref_mismatch(ctx, is_ref, i, callee, e);
         }
         if !is_ref {
-            reads.extend(crate::walk::free_places(&[], e));
+            reads.extend(arg_reads(i, e));
         }
         let mut hint = expected_arg_hint(ctx, def, &subst, &expected_subst, hint_self, i, e);
         if !bind_thrown(
