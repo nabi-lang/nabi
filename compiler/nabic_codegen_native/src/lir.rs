@@ -996,11 +996,14 @@ pub const fn scalar(size: u32) -> Option<K> {
 /// comes out zero-extended.
 #[must_use]
 pub fn stays_small(op: Bin, k: K, signed: bool, b: V) -> bool {
+    if k.size() >= 4 || signed {
+        return false;
+    }
     let fits = match b {
         V::I(i) => (0..1i64 << k.bits()).contains(&i),
         V::M(_) => true,
     };
-    k.size() < 4 && !signed && fits && matches!(op, Bin::And | Bin::Or | Bin::Xor | Bin::Shr)
+    fits && matches!(op, Bin::And | Bin::Or | Bin::Xor | Bin::Shr)
 }
 
 /// `i` scales an `I64` index by `2^s` (`s <= max`) into a slot part that
