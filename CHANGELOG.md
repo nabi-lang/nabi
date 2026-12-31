@@ -3,7 +3,7 @@
 ## 0.2.19 (2026-12-31)
 
 <!-- begin summary -->
-Summary: Values with a `drop` are released exactly once wherever they go, TLS connects to PostgreSQL 17 and older, async code is faster, and `nabi compat` shows what a new version of a package breaks.
+Summary: A value with a `drop` that is taken out of a container, given to a task or never named is released where its owner leaves, TLS connects to PostgreSQL 17 and older, async code is faster, and `nabi compat` shows what a new version of a package breaks.
 <!-- end summary -->
 
 <!-- begin highlights -->
@@ -15,6 +15,7 @@ Summary: Values with a `drop` are released exactly once wherever they go, TLS co
 - Async code runs faster, and native code is smaller (#475)
 - `nabi compat` lists what the public API breaks for users of a published version, and `nabi publish` stops on such a change in a compatible version (#475)
 - Names in a macro or derive template no longer mix with the caller's variables and labels (#474)
+- Values left in a container are still not released, nor are ones given to a function value the compiler does not know, or to a task cancelled before it starts (#477)
 <!-- end highlights -->
 
 ### Added
