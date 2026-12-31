@@ -1,0 +1,122 @@
+// expect-exit: 0
+// expect-stdout:
+// low high low high
+// neg zero pos
+// a b c d
+// digit upper lower other
+// surrogates skipped: x y
+// 0 1 2 3
+// small big
+// wide: neg low high, 0 1
+// nested: 1 2 3 4
+// kept: 1 2
+
+// Ranges that leave no gap cover a fixed-width integer or `char`: no `_`.
+fn half(b: u8) -> str {
+    match b {
+        0x00..=0x7f => "low",
+        0x80..=0xff => "high",
+    }
+}
+
+fn sign(n: i32) -> str {
+    match n {
+        ..0 => "neg",
+        0 => "zero",
+        1.. => "pos",
+    }
+}
+
+fn quarter(a: u16) -> str {
+    match a {
+        0xc000.. => "d",
+        0x4000..0x8000 => "b",
+        ..0x4000 => "a",
+        0x8000..=0xbfff => "c",
+    }
+}
+
+fn class(c: char) -> str {
+    match c {
+        '0'..='9' => "digit",
+        'A'..='Z' => "upper",
+        'a'..='z' => "lower",
+        '\0'..'0' | ':'..'A' | '['..'a' | '{'.. => "other",
+    }
+}
+
+fn plane(c: char) -> str {
+    match c {
+        '\0'..='\u{d7ff}' => "x",
+        '\u{e000}'..='\u{10ffff}' => "y",
+    }
+}
+
+fn two(b: u8) -> u8 {
+    match b & 3 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3..=255 => 3,
+    }
+}
+
+// `usize` ends where the target says, so its last range is open.
+fn size(n: usize) -> str {
+    match n {
+        0..10 => "small",
+        10.. => "big",
+    }
+}
+
+fn wide(n: i128) -> str {
+    match n {
+        -170141183460469231731687303715884105728..0 => "neg",
+        0..=0xffff_ffff_ffff_ffff => "low",
+        0x1_0000_0000_0000_0000..=170141183460469231731687303715884105727 => "high",
+    }
+}
+
+fn uwide(n: u128) -> i32 {
+    match n {
+        0..=9 => 0,
+        10.. => 1,
+    }
+}
+
+enum Op {
+    Load(u8, bool),
+    Jump { to: i8 },
+}
+
+fn nested(o: Op) -> i32 {
+    match o {
+        Op::Load(0..=99, true) => 1,
+        Op::Load(100.., true) => 2,
+        Op::Load(_, false) => 3,
+        Op::Jump { to: -128..=-1 } | Op::Jump { to: 0..=127 } => 4,
+    }
+}
+
+// A `_` after every value is covered stays allowed.
+fn kept(b: u8) -> i32 {
+    match b {
+        0..=127 => 1,
+        128..=255 => 2,
+        _ => 3,
+    }
+}
+
+fn main() {
+    println(f"{half(0)} {half(255)} {half(127)} {half(128)}");
+    println(f"{sign(-2147483648)} {sign(0)} {sign(2147483647)}");
+    println(f"{quarter(0)} {quarter(0x4000)} {quarter(0x8000)} {quarter(0xffff)}");
+    println(f"{class('7')} {class('Q')} {class('q')} {class('힣')}");
+    println(f"surrogates skipped: {plane('a')} {plane('\u{10ffff}')}");
+    println(f"{two(4)} {two(5)} {two(6)} {two(7)}");
+    println(f"{size(9)} {size(10)}");
+    println(f"wide: {wide(-1)} {wide(5)} {wide(0x1_0000_0000_0000_0000)}, {uwide(9)} {uwide(10)}");
+    let f = [Op::Load(99, true), Op::Load(100, true), Op::Load(1, false), Op::Jump { to: -1 }];
+    println(f"nested: {nested(f[0])} {nested(f[1])} {nested(f[2])} {nested(f[3])}");
+    println(f"kept: {kept(1)} {kept(200)}");
+}
