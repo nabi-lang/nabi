@@ -221,7 +221,8 @@ impl Em<'_> {
         }
         // A 32-bit operation zero-extends its result, and reads only the
         // low halves of its operands: they need no extension.
-        let ext = (self.opt && k == K::I32).then_some(false);
+        let clean = k == K::I32 || crate::lir::stays_small(op, k, signed, b);
+        let ext = (self.opt && clean).then_some(false);
         let signed_in = signed && k != K::I32;
         let target = self.dst_r(dst);
         if let V::I(imm) = b {
@@ -466,8 +467,9 @@ impl Em<'_> {
                     return;
                 }
                 let r = self.reg(a, from, signed, &[]);
-                // Widened: extended as the destination's own bits.
-                let ext = (to.size() > from.size()).then_some(signed);
+                // Not cut: extended as the destination's own bits.
+                let whole = to.size() > from.size() || (to.size() == from.size() && !signed);
+                let ext = whole.then_some(signed);
                 self.store_ext(r, dst, to, ext);
             }
             Conv::ToBool => {

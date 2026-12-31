@@ -25,6 +25,7 @@ mod cfg;
 mod counted;
 mod escape;
 mod fence;
+mod fields;
 mod fill;
 mod flat;
 mod inline;
@@ -232,6 +233,7 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         if rebuild::run(f, &t) {
             clean(f, pw, k);
         }
+        fields::run(f);
         false
     };
     each(&mut m.functions, |i, f| {

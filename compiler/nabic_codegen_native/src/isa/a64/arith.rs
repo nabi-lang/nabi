@@ -432,8 +432,9 @@ impl Em<'_> {
             }
             Conv::Int { signed } if self.opt => {
                 let r = self.reg(a, from, signed, &[]);
-                // Widened: extended as the destination's own bits.
-                let ext = (to.size() > from.size()).then_some(signed);
+                // Not cut: extended as the destination's own bits.
+                let whole = to.size() > from.size() || (to.size() == from.size() && !signed);
+                let ext = whole.then_some(signed);
                 self.store_ext(r, dst, to, ext);
             }
             Conv::Int { signed } => {
