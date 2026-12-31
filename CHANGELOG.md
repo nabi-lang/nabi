@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.2.19 (2026-12-31)
+
+<!-- begin summary -->
+Summary: Values with a `drop` are released exactly once wherever they go, TLS connects to PostgreSQL 17 and older, async code is faster, and `nabi compat` shows what a new version of a package breaks.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- **Programs with `drop`: update.** Files, sockets and other values with a `drop` could leak when they were taken out of a container, given to a task, replaced or never named, and a task could find a parameter it captured already released (#477)
+- Code that uses a value after it was taken out of a container and given away, or never closes one that must be closed, compiled before and is now an error (E0133, E0134) (#477)
+- TLS exchanges keys on P-256 and P-384 too, which PostgreSQL 17 and older need (#473)
+- Async code runs faster, and native code is smaller (#475)
+- `nabi compat` lists what the public API breaks for users of a published version, and `nabi publish` stops on such a change in a compatible version (#475)
+- Names in a macro or derive template no longer mix with the caller's variables and labels (#474)
+<!-- end highlights -->
+
+### Added
+
+- TLS exchanges keys on P-256 and P-384 with peers that have no X25519, such as PostgreSQL 17 and older (#473)
+- `core::crypto::ecdh`, key exchange on P-256 and P-384 (#473)
+- Trailing closures and `::<T>` after `?.` (#474)
+- `nabi compat` lists what the public API breaks for users of a published version, and `nabi publish` stops on breaking changes in a compatible version unless `--allow-breaking` is given (#475)
+- Lint `spawn_borrows`, for a task that may outlive the value it borrows (#477)
+
+### Changed
+
+- Messages show names in macros and pattern parameters as written (#474)
+- Async code runs faster: frames are cleared and copied 64 bytes at a time, and channels, `select` and `await` do less work (#475)
+- Native code is smaller and runs fewer instructions: no needless sign extension, fewer branches on `&&`, `||` and 1-or-0 choices (#475)
+- Popped, received and joined values are followed like any other, so using one after it moved is E0133, and one that must be closed is E0134 when it is not (#477)
+
+### Fixed
+
+- A task that was woken while it waited on a channel or lock could, rarely, keep a little memory until it ended (#473)
+- A name in a macro or derive template could be taken for the caller's local variable or loop label of the same name, with a wrong result and no error (#474)
+- A `fn` or `use` inside a template's block was not found by the rest of the template (#474)
+- A macro of another package could not read its own package's private fields, or call private methods it generates (#474)
+- Using a `pub static` with a constant value from another package failed to link (#474)
+- `f(1) |x| { .. } ?? 0` took `?? 0` into the closure (#474)
+- A macro template's method with a type parameter `T` in the impl of a type that has a `T` too (#475)
+- `@Self::f()` in a derive template for a generic type (#475)
+- A `use` a macro template writes at module level starts in the template's module (#475)
+- A value with a `drop` that nothing names, or that was taken out of a container, a channel, a task or a thread, is released where its owner leaves (#477)
+- A parameter captured by a task or a thread is no longer released by the caller while the task runs (#477)
+- `task::within` no longer loses what a future returns just as the time runs out, such as bytes read from a socket (#477)
+- A variable narrowed by `if !(v is none)` can be used after the `if`, and a store through a narrowed variable releases the old value (#477)
+- An `async fn` call that is not awaited at once releases the unnamed values it was given when it is done (#477)
+- Named arguments written out of order are released like any other (#477)
+- The value `insert`, `replace`, `d[k] = v` or `list[i] = v` takes out is released when the new one was made in the same function (#477)
+- `nabi fmt` no longer panics on a `mod` written inside a `use` group (#477)
+
+<!-- silent: #472 -->
+
 ## 0.2.18 (2026-12-29)
 
 <!-- begin summary -->
