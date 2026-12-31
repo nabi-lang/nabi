@@ -1,0 +1,37 @@
+// expect-exit: 0
+// expect-stdout:
+// 7 8 9 10
+// 21 22
+// 5
+
+// An associated const of a primitive type reads names of the module its
+// impl is in, private ones too.
+const N: i32 = 7;
+
+trait Kind { const K: i32; }
+
+impl Kind for i16 { const K: i32 = N; }
+impl Kind for bool { const K: i32 = N + 1; }
+impl Kind for char { const K: i32 = N + 2; }
+impl Kind for str { const K: i32 = N + 3; }
+
+mod audio {
+    #[derive(Clone, Copy)]
+    pub enum Format { S16 = 21, F32 = 22, }
+    const S16: Format = Format::S16;
+    pub trait Sample { const FORMAT: Format; }
+    impl Sample for i16 { const FORMAT: Format = S16; }
+    impl Sample for f32 { const FORMAT: Format = Format::F32; }
+
+    pub trait Other { const K: i32; }
+    const N: i32 = 5;
+    impl Other for i16 { const K: i32 = N; }
+}
+
+fn format<T: audio::Sample>() -> i32 { T::FORMAT as i32 }
+
+fn main() {
+    println(f"{<i16 as Kind>::K} {bool::K} {char::K} {str::K}");
+    println(f"{format::<i16>()} {format::<f32>()}");
+    println(f"{<i16 as audio::Other>::K}");
+}
