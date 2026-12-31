@@ -1,0 +1,67 @@
+// expect-exit: 0
+// expect-stdout:
+// local
+//   drop 1
+//   cancelled
+// given to a call
+//   drop 2
+//   cancelled
+// kept by a call
+//   drop 3
+//   cancelled
+// select
+//   drop 4
+//   drop 5
+//   0 4
+// select in a task
+//   drop 6
+//   drop 7
+//   cancelled
+// runs
+//   drop 9
+//   9
+// end
+
+// What a task or a `select` candidate captured is released when it never
+// starts.
+
+use core::task;
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+fn make(n: i32) -> P { P { n: n } }
+async fn body(p: P) -> i32 { println(f"  ran {p.n}"); p.n }
+async fn keep(p: P) -> P { println(f"  ran {p.n}"); p }
+async fn main() {
+    println("local"); {
+        let p = make(1);
+        let t = task::spawn_local(async { println(f"  ran {p.n}"); });
+        t.cancel();
+        (try await t.join()) catch e { println("  cancelled"); };
+    }
+    println("given to a call"); {
+        let t = task::spawn_local(body(make(2)));
+        t.cancel();
+        _ = (try await t.join()) catch e { println("  cancelled"); 0 };
+    }
+    println("kept by a call"); {
+        let t = task::spawn_local(keep(make(3)));
+        t.cancel();
+        let q: P | none = (try await t.join()) catch e { println("  cancelled"); none };
+    }
+    println("select"); {
+        let a = make(4); let b = make(5);
+        let (i, v) = await task::select([async { a.n }, async { println("  ran b"); b.n }]);
+        println(f"  {i} {v}");
+    }
+    println("select in a task"); {
+        let a = make(6); let b = make(7);
+        let t = task::spawn_local(task::select([async { a.n }, async { b.n }]));
+        t.cancel();
+        _ = (try await t.join()) catch e { println("  cancelled"); (0, 0) };
+    }
+    println("runs"); {
+        let a = make(9);
+        println(f"  {await task::spawn_local(async { a.n })}");
+    }
+    println("end");
+}

@@ -29,10 +29,12 @@
 
 mod borrowed;
 mod flow;
+mod given;
 mod release;
 mod spawned;
 
 pub(crate) use crate::lower::affine::borrowed::borrowed;
+pub(crate) use crate::lower::affine::given::{Helpers, helpers};
 pub(crate) use crate::lower::affine::release::*;
 pub(crate) use crate::lower::affine::spawned::spawned;
 pub(crate) use nabic_hir_check::is_hole_temp;
@@ -367,6 +369,8 @@ struct Edits {
     unset: HashSet<usize>,
     /// Places a value moves out of: the flags to clear there.
     clears: HashMap<usize, Vec<LocalId>>,
+    /// Calls of function values: what each gives, cleared there.
+    gifts: HashMap<usize, given::Gifts>,
 }
 
 fn addr(e: &HirExpr) -> usize {
@@ -1401,6 +1405,7 @@ pub(crate) fn check(
     env: &Env<'_>,
     functions: &mut [HirFunction],
     sums: Sums,
+    helpers: &Helpers,
     export: bool,
 ) -> Vec<(String, String)> {
     if env.names.lang_item("drop_method").is_empty() {
@@ -1408,7 +1413,7 @@ pub(crate) fn check(
     }
     let no_subst = HashMap::default();
     let ctx = LowerCtx::new(env, &no_subst, None, Span::DUMMY);
-    let (out, edits) = {
+    let (out, edits, sums, sigs) = {
         let extras = env.sink.extras.borrow();
         let all: Vec<&HirFunction> = functions.iter().chain(extras.iter()).collect();
         let c = Checker {
@@ -1468,18 +1473,25 @@ pub(crate) fn check(
             Vec::new()
         };
         env.sink.diagnostics.borrow_mut().extend(diags);
-        (out, edits)
+        let sigs = all.iter().map(|f| (f.id, given::Sig::of(f))).collect();
+        (out, edits, Sums(c.sums.into_inner()), sigs)
+    };
+    let mut thunks = given::Thunks::new(helpers, sigs, sums);
+    let mut rewrite = |f: &mut HirFunction| {
+        let none = Edits::default();
+        let e = edits.get(&f.id).unwrap_or(&none);
+        let Some(b) = &f.body else { return };
+        let gifts = given::in_order(&ctx, b, &e.gifts);
+        apply(f, e);
+        thunks.body(&ctx, f, gifts);
     };
     for f in functions.iter_mut() {
-        if let Some(e) = edits.get(&f.id) {
-            apply(f, e);
-        }
+        rewrite(f);
     }
     for f in env.sink.extras.borrow_mut().iter_mut() {
-        if let Some(e) = edits.get(&f.id) {
-            apply(f, e);
-        }
+        rewrite(f);
     }
+    env.sink.extras.borrow_mut().extend(thunks.finish());
     out
 }
 

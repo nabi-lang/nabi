@@ -27,6 +27,11 @@ pub(pkg) fn cancel_requested(ctx: Context) -> bool {
     }
 }
 
+/// The poll of a frame whose task was cancelled before it started: it
+/// only releases what it captured (`Future::never_run`).
+#[lang("never_ran_fn")]
+pub(pkg) const fn never_ran(ctx: Context) -> bool { ctx.pdata is none }
+
 /// A frame left by the cancel is about to poll inside its cleanups.
 #[lang("cleanup_running_fn")]
 pub(pkg) fn cleanup_running(ctx: Context) {
