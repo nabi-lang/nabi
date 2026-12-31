@@ -3,7 +3,9 @@
 
 pub mod niche;
 
+mod big;
 mod control;
+mod elem;
 mod expr;
 mod pattern;
 mod place;
@@ -19,8 +21,8 @@ use nabic_hir::{
     HirBlock, HirExpr, HirExprKind, HirFunction, HirMatchArm, HirModule, HirPattern, HirStmt, HirTy,
 };
 use nabic_ir_common::{
-    Abi, BlockId, ConstVal, FnFacts, FunctionId, Linkage, LocalId, PrimOp, PrimTy as IrPrimTy,
-    PrimTy,
+    Abi, BlockId, ConstVal, FnFacts, FnRole, FunctionId, Linkage, LocalId, PrimOp,
+    PrimTy as IrPrimTy, PrimTy,
 };
 
 #[must_use]
@@ -128,13 +130,19 @@ pub fn lower(module: &HirModule, target: &Target, heap_names: bool) -> MirModule
             !unlowered.contains(&f.id) && reached.as_ref().is_none_or(|r| r.contains(&f.id))
         })
         .collect();
+    let sigs = big::sigs(module, target);
     let ret_tys: HashMap<FunctionId, MirTy> = lowered
         .iter()
-        .map(|f| (f.id, lower_ty(&f.ret_ty, module, target)))
+        .map(|f| {
+            let ty = sigs
+                .get(&f.id)
+                .map_or_else(|| lower_ty(&f.ret_ty, module, target), |s| s.ret.clone());
+            (f.id, ty)
+        })
         .collect();
     let mut functions: Vec<MirFunction> = lowered
         .iter()
-        .map(|f| lower_fn(f, module, target, &ret_tys, &fnv))
+        .map(|f| lower_fn(f, module, target, &ret_tys, &sigs, &fnv))
         .collect();
     let ptrs = PtrTypes::new(module);
     for (f, hf) in functions.iter_mut().zip(&lowered) {
@@ -220,7 +228,7 @@ pub fn lower(module: &HirModule, target: &Target, heap_names: bool) -> MirModule
             .entry(id)
             .or_insert_with(|| fnv.fresh_id());
     }
-    finish_fn_values(&mut functions, &fnv);
+    finish_fn_values(&mut functions, &sigs, &fnv);
     if let Some(roots) = &roots {
         let mut roots = roots.clone();
         roots.extend(
@@ -300,6 +308,20 @@ fn debug_types(
             };
             if let Some(d) = d {
                 out.locals.insert((f.id, l.id), d);
+            }
+        }
+    }
+    let mine: HashMap<FunctionId, &HirFunction> =
+        module.functions.iter().map(|f| (f.id, f)).collect();
+    for f in functions {
+        let Some(h) = mine.get(&f.id) else { continue };
+        for (p, l) in h.params.iter().zip(&f.params) {
+            // Its address instead (`big`).
+            if p.local != *l && f.locals[l.0 as usize].name.is_some() {
+                let d = out.locals.remove(&(f.id, p.local)).unwrap_or_else(|| {
+                    DebugTy::Mir(lower_ty(&h.locals[p.local.0 as usize].ty, module, target))
+                });
+                out.locals.insert((f.id, *l), DebugTy::At(Box::new(d)));
             }
         }
     }
@@ -504,7 +526,11 @@ impl PtrTypes {
     }
 }
 
-fn finish_fn_values(functions: &mut Vec<MirFunction>, fnv: &FnValues) {
+fn finish_fn_values(
+    functions: &mut Vec<MirFunction>,
+    sigs: &HashMap<FunctionId, big::Sig>,
+    fnv: &FnValues,
+) {
     let at: HashMap<FunctionId, usize> = functions
         .iter()
         .enumerate()
@@ -548,7 +574,10 @@ fn finish_fn_values(functions: &mut Vec<MirFunction>, fnv: &FnValues) {
             ty: MirTy::GcRef,
         }];
         let mut params = vec![LocalId(0)];
-        for t in &f.param_tys {
+        let sig = sigs.get(target);
+        let tys = sig.map_or(&f.param_tys, |s| &s.tys);
+        let full = sig.map_or(&f.ret_ty, |s| &s.full).clone();
+        for t in tys {
             let id = LocalId(u32::try_from(locals.len()).expect("too many locals"));
             locals.push(LocalDecl {
                 id,
@@ -557,23 +586,28 @@ fn finish_fn_values(functions: &mut Vec<MirFunction>, fnv: &FnValues) {
             });
             params.push(id);
         }
-        let ret = LocalId(u32::try_from(locals.len()).expect("too many locals"));
-        locals.push(LocalDecl {
-            id: ret,
-            name: None,
-            ty: f.ret_ty.clone(),
-        });
-        let unit = matches!(f.ret_ty, MirTy::Unit);
-        let call = Statement::Assign {
-            target: ret,
-            rvalue: RValue::Call {
-                callee: f.id,
-                args: params[1..].iter().map(|l| Operand::Copy(*l)).collect(),
-                ret_ty: f.ret_ty.clone(),
-            },
+        let (stmts, ret) = if let Some(sig) = sig {
+            big::wrapper_body(f.id, sig, &params[1..], &mut locals)
+        } else {
+            let ret = LocalId(u32::try_from(locals.len()).expect("too many locals"));
+            locals.push(LocalDecl {
+                id: ret,
+                name: None,
+                ty: f.ret_ty.clone(),
+            });
+            let call = Statement::Assign {
+                target: ret,
+                rvalue: RValue::Call {
+                    callee: f.id,
+                    args: params[1..].iter().map(|l| Operand::Copy(*l)).collect(),
+                    ret_ty: f.ret_ty.clone(),
+                },
+            };
+            let unit = matches!(f.ret_ty, MirTy::Unit);
+            (vec![call], (!unit).then_some(Operand::Copy(ret)))
         };
         let mut param_tys = vec![MirTy::GcRef];
-        param_tys.extend(f.param_tys.iter().cloned());
+        param_tys.extend(tys.iter().cloned());
         let w = MirFunction {
             id: *wrapper,
             def_id: None,
@@ -583,11 +617,11 @@ fn finish_fn_values(functions: &mut Vec<MirFunction>, fnv: &FnValues) {
             blocks: vec![BasicBlock {
                 id: BlockId(0),
                 params: Vec::new(),
-                stmts: vec![call],
-                terminator: Terminator::Return((!unit).then_some(Operand::Copy(ret))),
+                stmts,
+                terminator: Terminator::Return(ret),
             }],
             param_tys,
-            ret_ty: f.ret_ty.clone(),
+            ret_ty: full,
             span: f.span,
             facts: FnFacts::default(),
             strips: Vec::new(),
@@ -797,9 +831,11 @@ fn lower_fn(
     module: &HirModule,
     target: &Target,
     ret_tys: &HashMap<FunctionId, MirTy>,
+    sigs: &HashMap<FunctionId, big::Sig>,
     fnv: &FnValues,
 ) -> MirFunction {
-    let mut builder = FnBuilder::new(module, target, ret_tys, fnv);
+    let mut builder = FnBuilder::new(module, target, ret_tys, sigs, fnv);
+    builder.coro = f.is_async || f.is_generator;
 
     // Mirror HIR locals so HIR LocalId == MIR LocalId.
     for l in &f.locals {
@@ -809,6 +845,14 @@ fn lower_fn(
             ty: builder.ty(&l.ty),
         });
     }
+
+    builder.has_big = builder.locals.iter().any(|l| builder.is_big(&l.ty));
+    if let (true, false, Some(body)) = (builder.has_big, builder.coro, &f.body) {
+        let made = |n: &Option<String>| n.as_ref().is_none_or(|n| n.starts_with('#'));
+        builder.temps = f.locals.iter().map(|l| made(&l.name)).collect();
+        builder.placed = builder.placed_in(body);
+    }
+    let sig = sigs.get(&f.id);
 
     // An extern's `fn` parameter is a C function pointer (thin); the
     // runtime's `nabi_thread_spawn` takes the fat `{code, env}` value.
@@ -823,14 +867,23 @@ fn lower_fn(
             (t, _) => builder.ty(t),
         })
         .collect();
-    let params: Vec<LocalId> = f.params.iter().map(|p| p.local).collect();
+    let mut params: Vec<LocalId> = f.params.iter().map(|p| p.local).collect();
 
+    if f.body.is_some() {
+        builder.current = builder.new_block();
+    }
+    if let Some(sig) = sig {
+        builder.own = Some(big::Own {
+            sig,
+            params: &f.params,
+        });
+        params = builder.big_params(f, sig);
+    }
     if let Some(body) = &f.body {
-        let entry = builder.new_block();
-        builder.current = entry;
         let returned = builder.lower_block(body, true);
         if !returned {
-            let term = if matches!(builder.ty(&f.ret_ty), MirTy::Unit) {
+            let unit = sig.map_or_else(|| builder.ty(&f.ret_ty), |s| s.ret.clone()) == MirTy::Unit;
+            let term = if unit {
                 Terminator::Return(None)
             } else {
                 Terminator::Unreachable
@@ -838,6 +891,7 @@ fn lower_fn(
             builder.terminate(term);
         }
     }
+    builder.forget_big();
     // No body -> no blocks -> emit declaration form in codegen.
 
     MirFunction {
@@ -847,8 +901,8 @@ fn lower_fn(
         params,
         locals: builder.locals,
         blocks: reachable_blocks(builder.blocks),
-        param_tys,
-        ret_ty: lower_ty(&f.ret_ty, module, target),
+        param_tys: sig.map_or(param_tys, big::Sig::params),
+        ret_ty: sig.map_or_else(|| lower_ty(&f.ret_ty, module, target), |s| s.ret.clone()),
         span: f.span,
         facts: f.facts.clone(),
         strips: Vec::new(),
@@ -902,6 +956,23 @@ struct FnBuilder<'a> {
     module: &'a HirModule,
     target: &'a Target,
     fn_ret_tys: &'a HashMap<FunctionId, MirTy>,
+    /// The functions taking a big parameter (`big`), and this one's.
+    sigs: &'a HashMap<FunctionId, big::Sig>,
+    own: Option<big::Own<'a>>,
+    /// Parameters that are where a pointer says: the local holding it.
+    at: HashMap<LocalId, LocalId>,
+    /// Packed results of calls that wrote their arguments in place.
+    back: HashMap<LocalId, big::Back>,
+    /// Some local is big.
+    has_big: bool,
+    /// Big locals used by their address, so changed there.
+    placed: HashSet<LocalId>,
+    /// Temporaries the compiler made, by local.
+    temps: Vec<bool>,
+    /// Statements with nothing left to do (`elem`).
+    done: HashSet<*const HirStmt>,
+    /// A coroutine's body: its locals move between its frame and slots.
+    coro: bool,
     fnv: &'a FnValues,
     loop_stack: Vec<LoopFrame>,
     /// Set of block ids that have been explicitly terminated. Once a
@@ -918,6 +989,7 @@ impl<'a> FnBuilder<'a> {
         module: &'a HirModule,
         target: &'a Target,
         fn_ret_tys: &'a HashMap<FunctionId, MirTy>,
+        sigs: &'a HashMap<FunctionId, big::Sig>,
         fnv: &'a FnValues,
     ) -> Self {
         Self {
@@ -927,6 +999,15 @@ impl<'a> FnBuilder<'a> {
             module,
             target,
             fn_ret_tys,
+            sigs,
+            own: None,
+            at: HashMap::default(),
+            back: HashMap::default(),
+            has_big: false,
+            placed: HashSet::default(),
+            temps: Vec::new(),
+            done: HashSet::default(),
+            coro: false,
             fnv,
             loop_stack: Vec::new(),
             terminated: nabic_core::HashSet::default(),
@@ -989,16 +1070,20 @@ impl<'a> FnBuilder<'a> {
     /// becomes the implicit return value. Returns `true` if the block
     /// ended in a terminating statement.
     fn lower_block(&mut self, b: &HirBlock, _is_fn_body: bool) -> bool {
-        for s in &b.stmts {
-            if self.lower_stmt(s) {
+        for k in 0..b.stmts.len() {
+            if self.block_stmt(b, k) {
                 return true;
             }
         }
         if let Some(t) = &b.trailing {
             self.push_loc(t.span);
-            let op = self.lower_expr_to_operand(t);
+            let op = self.big_return(t);
             // A unit trailing expression returns no value.
-            let term = if matches!(self.ty(&t.ty), MirTy::Unit) {
+            let unit = match self.own {
+                Some(o) => o.sig.ret == MirTy::Unit,
+                None => matches!(self.ty(&t.ty), MirTy::Unit),
+            };
+            let term = if unit {
                 Terminator::Return(None)
             } else {
                 Terminator::Return(Some(op))
@@ -1027,8 +1112,8 @@ impl<'a> FnBuilder<'a> {
 
     fn lower_scope(&mut self, b: &HirBlock) -> (Operand, bool) {
         let first_temp = self.locals.len();
-        for s in &b.stmts {
-            if self.lower_stmt(s) {
+        for k in 0..b.stmts.len() {
+            if self.block_stmt(b, k) {
                 return (Operand::Const(ConstVal::Unit), true);
             }
         }

@@ -227,7 +227,7 @@ impl Info<'_> {
             DebugTy::Mir(t) => return self.ty(t),
             // Shown as the value; the variable's location goes through
             // the reference.
-            DebugTy::Cell(elem) => return self.debug_ty(elem),
+            DebugTy::Cell(elem) | DebugTy::At(elem) => return self.debug_ty(elem),
             // A pointer to the object: its header, then the elements (as
             // many as its size holds).
             DebugTy::Buf(name, elem) => {

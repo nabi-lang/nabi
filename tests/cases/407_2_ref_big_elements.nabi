@@ -1,0 +1,87 @@
+// gc-stress: 50
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/407_2_ref_big_elements.nabi:86:54:
+// expect-stderr: index out of bounds
+// expect-stdout:
+// false
+// 2 [1, 2, 3, 2] 10 n1 213 5 1
+// 0/c0/7 5/c3!/125 100/c2/188 3/c3/123 4 9 4 4 
+// false
+// 0 [1, 2, 3, 2] 23 n1 221 5 2
+// 0/c0/7 5/c3!/125 3/c0!/10 100/c3/240 4 9 5 4 
+// true
+// 2 [1, 2, 3, 2] 40 n1 229 5 2
+// 10/c0!!/17 100/c3!/222 9/c0!/16 100/c3/240 9 9 5 4 
+// false
+// 0 [1, 2, 3, 2] 61 n3 237 5 3
+// 100/c0!!/159 100/c3!/222 9/c0!/23 104/c3!!/226 9 9 5 5 
+// false
+// 2 [1, 2, 3, 2] 86 n3 245 5 4
+// 100/c0!!/178 100/c3!/220 9/c0!/23 104/c3!!/224 9 9 5 10 
+// 100 82 77
+// 2 [1, 2, 3, 2] 86 n3 245 5 4
+// 104/c3!!/224 77/c3!/197 9/c0!/23 100/c0!!/178 9 9 5 10 
+// 1 1
+// 2 [1, 2, 3, 2] 86 n3 245 5 4
+// 1/c3!!/121 79/c3!/199 11/c0!/25 0/c0!!/78 9 9 5 10 
+// 11 16
+// 1 [1, 2, 3, 2] 86 n3 245 5 4
+// 1/c3!!/121 79/c3!/199 16/c0!/46 0/c0!!/72 9 58 5 10 
+// 599 8
+// 2 12 8
+// 11 111 200 5 7 125
+// 21 121 200 3 9 10
+// 229 329 200 104 13 226
+// 413 513 200 104 15 224
+
+// Elements inside big values changed in place (`lower::elem`), where an
+// index, an argument or another element reads what the change writes.
+struct Cell { v: u32; w: [u32; 40]; name: str; }
+struct Grid { cells: [Cell; 4]; sel: usize; map: [usize; 4]; rows: [[u32; 40]; 4]; deep: [[[u32; 20]; 3]; 2]; log: List<str>; t: (u32, [Cell; 2]); }
+#[derive(Error, Debug)]
+struct Bad { v: u32; }
+impl core::fmt::Display for Bad { fn fmt(self, ref f: core::fmt::Formatter) throws { try f.write_str("bad"); } }
+impl Cell {
+    fn up(ref self, k: u32) -> u32 { self.v += k; self.w[1] = self.v; self.v }
+    fn mix(ref self, o: Cell) -> u32 { self.v = 100; self.w[2] += o.w[2] + 1; o.v + self.v }
+    fn fail(ref self, k: u32) throws -> u32 { self.v += 1; if k == 0 { throw Bad { v: self.v }; } self.v += k; self.v }
+    fn sum(self) -> u32 { let s = 0u32; for x in self.w { s += x; } s + self.v }
+    fn with(self, v: u32) -> Cell { self.v = v; self }
+}
+impl Grid {
+    fn next(ref self) -> usize { self.sel = (self.sel + 1) % 4; self.sel }
+    fn go(ref self, i: usize) throws -> u32 {
+        self.cells[i].v = self.cells[i].v + self.cells[(i + 1) % 4].v + 1;
+        self.cells[self.sel].w[self.map[i]] += 7;
+        self.map[self.map[0]] = 2;
+        self.cells[self.map[1]].v = 9;
+        let p = self.next(); let q0 = self.next(); self.cells[p].w[q0] = self.next() as u32;
+        self.cells[self.next()].v += self.next() as u32;
+        let a = self.cells[i].up(self.cells[i].up(3));
+        let o = self.cells[i]; let b = self.cells[i].mix(o);
+        let c = self.cells[(i + 1) % 4].mix(self.cells[i]);
+        self.rows[i][3] = self.rows[i][3] + self.next() as u32; self.rows[i][self.sel] += self.rows[i][3];
+        self.deep[1][2][5] = 5; self.deep[i % 2][self.sel % 3][i] += self.deep[1][2][5];
+        self.t.1[1].w[3] += 4; self.t.1[i % 2].name = f"n{i}"; self.t.0 += self.t.1[1].w[3]; let q = self.t.1[1].up(2);
+        self.cells[i] = self.cells[(i + 2) % 4]; self.cells[i].name = self.cells[i].name + "!";
+        let d = try self.cells[i].fail(i as u32);
+        self.log.push(f"{a} {b} {c} {d} {q} {self.cells[i].sum()}");
+        a + b + c + d
+    }
+    fn user(ref self, i: usize, keep: bool) -> u32 { let t = self.cells[i]; t.v = 77; if !keep { return self.cells[i].v; } self.cells[i] = t; t.v = 5; self.cells[i].v + t.v }
+    fn swap(ref self, a: usize, b: usize) { let t = self.cells[a]; self.cells[a] = self.cells[b]; self.cells[b] = t; }
+    fn cond(ref self, i: usize) -> u32 { let r = match self.cells[i].v { 0..=9 => self.cells[i].up(1), _ => { self.cells[i].v = 0; 1 } }; for k in 0..4usize { if k == i { continue; } self.cells[k].v += r; if k == 2 { break; } } r }
+}
+fn cell(n: u32) -> Cell { Cell { v: n, w: [n; 40], name: f"c{n}" } }
+fn dump(g: Grid) { println(f"{g.sel} {g.map:?} {g.t.0} {g.t.1[1].name} {g.t.1[1].sum()} {g.deep[1][2][5]} {g.log.len()}"); for c in g.cells { print(f"{c.v}/{c.name}/{c.sum()} "); } for r in g.rows { print(f"{r[0] + r[1] + r[2] + r[3]} "); } println(""); }
+fn main() {
+    let g = Grid { cells: [cell(0), cell(1), cell(2), cell(3)], sel: 0, map: [1, 0, 3, 2], rows: [[1; 40]; 4], deep: [[[0; 20]; 3]; 2], log: [], t: (1, [cell(4), cell(5)]) };
+    for i in [1usize, 2, 0, 3, 3] { let r = try? g.go(i); println(f"{r is none}"); dump(g); }
+    println(f"{g.user(1, false)} {g.user(1, true)} {g.cells[1].v}"); g.swap(0, 3); dump(g);
+    println(f"{g.cond(0)} {g.cond(3)}"); dump(g);
+    let h = g; h.cells[2].up(5); let p = h.next(); let q = h.next(); h.cells[p].w[q] = h.next() as u32; h.rows[1][1] = 50; println(f"{g.cells[2].v} {h.cells[2].v}"); dump(h);
+    let lines: [[u32; 300]; 3] = [[0; 300]; 3]; for y in 0..3usize { for x in 0..300usize { lines[y][x] = (x * y) as u32; lines[y][x] += 1; } } println(f"{lines[2][299]} {lines[1][7]}");
+    let f = [ref g] |i: usize| { g.cells[i].up(1); g.rows[i][2] = 8; g.sel }; println(f"{f(2)} {g.cells[2].v} {g.rows[2][2]}");
+    for l in g.log { println(l); }
+    println(f"{g.cells[1].with(3).v} {g.cells[1].v} {g.cells[g.sel + 9].v}");
+}

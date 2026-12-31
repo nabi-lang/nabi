@@ -1,0 +1,31 @@
+// expect-exit: 0
+// expect-stdout:
+// f1 f2 : f1 f2 : f1 f2 : f0 f1 f0 : f0 f1 : f1 f2 : 6 1 4 7 9
+
+// Each index of an assignment's target runs once, left to right.
+struct Ch { vol: u32; env: [u32; 4]; }
+struct G { ch: [Ch; 4]; g: [[u32; 4]; 4]; }
+
+fn f(i: usize) -> usize {
+    print(f"f{i} ");
+    i
+}
+
+fn main() {
+    let g = G { ch: [Ch { vol: 0, env: [0; 4] }; 4], g: [[0; 4]; 4] };
+    g.g[f(1)][f(2)] = 3;
+    print(": ");
+    g.g[f(1)][f(2)] += 3;
+    print(": ");
+    g.ch[f(1)].env[f(2)] = 7;
+    print(": ");
+    let l: List<[[u32; 2]; 2]> = [[[0; 2]; 2]];
+    l[f(0)][f(1)][f(0)] = 1;
+    print(": ");
+    let m: List<Ch> = [g.ch[0]];
+    m[f(0)].env[f(1)] = 4;
+    print(": ");
+    let rows = [[0u32; 4]; 4];
+    rows[f(1)][f(2)] = 9;
+    println(f": {g.g[1][2]} {l[0][1][0]} {m[0].env[1]} {g.ch[1].env[2]} {rows[1][2]}");
+}

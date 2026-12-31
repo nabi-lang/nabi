@@ -168,6 +168,23 @@ fn inert(e: &Expr) -> bool {
     }
 }
 
+/// Whether an index before the last one in place `e` calls something.
+fn calls_inside(e: &Expr) -> bool {
+    let (mut e, mut last) = (e, true);
+    loop {
+        match &e.kind {
+            ExprKind::Field(x, _) | ExprKind::TupleField(x, _) => e = x,
+            ExprKind::Index(x, i) => {
+                if !last && !inert(i) && nabic_ast::as_index_default(i).is_none() {
+                    return true;
+                }
+                (e, last) = (x, false);
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// A variable or a field chain on one, indexed at most once at the end
 /// by a trivial index: nothing in it runs before the store.
 fn plain(e: &Expr) -> bool {
@@ -541,6 +558,24 @@ pub(crate) fn lower_assign(
 ) -> Option<HirStmt> {
     if let Some(place) = unplace(ctx, target) {
         return lower_assign(ctx, &place, value, span);
+    }
+    // `xs[f()][i] = v` reads `xs[f()]` and writes it back: `f` runs once.
+    if calls_inside(target) {
+        let mut stmts = Vec::new();
+        let once = hoist_target(ctx, target, &mut stmts);
+        if !stmts.is_empty() {
+            stmts.push(assign_stmt(once, value.clone()));
+            let block = Expr {
+                kind: ExprKind::Block(Block {
+                    stmts,
+                    trailing: None,
+                    span,
+                    label: None,
+                }),
+                span,
+            };
+            return Some(HirStmt::Expr(lower_expr(ctx, &block)));
+        }
     }
     match &target.kind {
         // Bare-name assignment (local, else `static`).
