@@ -183,7 +183,9 @@ pub(crate) fn ty_compatible(expected: &HirTy, actual: &HirTy) -> bool {
         (HirTy::Sum(vs), a) if !matches!(a, HirTy::Sum(_)) => sum_variant_index(vs, a).is_some(),
         (HirTy::Tuple(a), HirTy::Tuple(b)) | (HirTy::Sum(a), HirTy::Sum(b)) => all(a, b),
         (HirTy::Array(a, n), HirTy::Array(b, m)) => n == m && ty_compatible(a, b),
-        (HirTy::GcBuf(a), HirTy::GcBuf(b)) => ty_compatible(a, b),
+        (HirTy::GcBuf(a), HirTy::GcBuf(b)) | (HirTy::Rest(a), HirTy::Rest(b)) => {
+            ty_compatible(a, b)
+        }
         // No fn subtyping, except `fn() + Send` into `fn()`.
         // A `fn() -> !` isn't a `fn() -> R` (different return ABI); only
         // `adapt_never_fn` makes one from a named fn.
@@ -220,7 +222,7 @@ pub(crate) fn ty_exact(a: &HirTy, b: &HirTy) -> bool {
         (HirTy::Unknown | HirTy::Any, _) | (_, HirTy::Unknown | HirTy::Any) => true,
         (HirTy::Tuple(a), HirTy::Tuple(b)) | (HirTy::Sum(a), HirTy::Sum(b)) => all(a, b),
         (HirTy::Array(a, n), HirTy::Array(b, m)) => n == m && ty_exact(a, b),
-        (HirTy::GcBuf(a), HirTy::GcBuf(b)) => ty_exact(a, b),
+        (HirTy::GcBuf(a), HirTy::GcBuf(b)) | (HirTy::Rest(a), HirTy::Rest(b)) => ty_exact(a, b),
         (HirTy::Fn(..), HirTy::Fn(..) | HirTy::Closure { .. }) => ty_compatible(a, b),
         (HirTy::Throws { ok: o1, err: e1 }, HirTy::Throws { ok: o2, err: e2 }) => {
             ty_exact(o1, o2) && ty_exact(e1, e2)

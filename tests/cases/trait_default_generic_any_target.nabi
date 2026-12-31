@@ -1,0 +1,35 @@
+// expect-exit: 0
+// expect-stdout:
+// "q" true
+// 2 "a"
+// "q" "i"
+// 'c' 9
+// 0 2
+// 0 ()
+// 1 "i" ["i", "i"]
+// 1 9 [9, 9]
+// 1 "b" ["b", "b"]
+// 1 2 [2, 2]
+// 1 () [(), ()]
+// 1 (5, 1) ["a", "a"] ["i", "i"]
+
+trait W {
+    type E: Debug;
+    fn e(self) -> Self::E;
+    fn w<T: Debug>(self, xs: T) -> str { f"{xs:?} {self.e():?}" }
+    fn all(self) -> List<Self::E> { [self.e(), self.e()] }
+    fn pair(self) -> (Self, i32) { (self, 1) }
+}
+impl W for i32 { type E = str; fn e(self) -> str { "i" } }
+impl W for str { type E = i32; fn e(self) -> i32 { 9 } }
+struct Z;
+impl W for Z { type E = bool; fn e(self) -> bool { true } }
+impl W for (i32, str) { type E = str; fn e(self) -> str { self.1 } }
+impl W for [i32; 2] { type E = i32; fn e(self) -> i32 { self[1] } }
+impl W for () { type E = (); fn e(self) -> () { () } }
+fn g<X: W>(x: X) -> str { f"{x.w(1)} {x.all():?}" }
+fn main() {
+    println(Z.w("q")); println((1i32, "a").w(2)); println(5i32.w("q")); println("s".w('c')); let a: [i32; 2] = [1, 2]; println(a.w(0)); println(().w(0));
+    println(g(5i32)); println(g("s")); println(g((1i32, "b"))); println(g(a)); println(g(()));
+    println(f"{(1i32, "p").pair().1} {5i32.pair():?} {(1i32, "a").all():?} {5i32.all():?}");
+}

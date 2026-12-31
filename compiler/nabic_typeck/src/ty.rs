@@ -47,16 +47,11 @@ pub fn resolve_ty(ty: &Ty) -> HirTy {
         TyKind::QPath(q) => HirTy::Path(vec!["<..>".to_owned(), q.item.clone()]),
         TyKind::Never => HirTy::Never,
         TyKind::Nest(x) => resolve_ty(x),
+        TyKind::Rest(x) => HirTy::Rest(Box::new(resolve_ty(x))),
         // Only a trait argument; as a type it names nothing.
         TyKind::Binding(name, _) => HirTy::Path(vec![format!("{name} = ..")]),
         TyKind::Sum(parts) => written_sum(parts, |_| false, resolve_ty),
-        TyKind::Tuple(parts) => {
-            if parts.is_empty() {
-                HirTy::Unit
-            } else {
-                HirTy::Tuple(parts.iter().map(resolve_ty).collect())
-            }
-        }
+        TyKind::Tuple(parts) => HirTy::tuple(parts.iter().map(resolve_ty).collect()),
         // Plain `any` = `any ()`: tag + payload, no bound.
         TyKind::Any => HirTy::AnyTrait(Vec::new()),
         TyKind::AnyTrait(bounds) => HirTy::any(
@@ -78,7 +73,7 @@ pub fn resolve_ty(ty: &Ty) -> HirTy {
         }
         // Name-free resolution (prim probes) drops `+ Send` bounds.
         TyKind::Fn(args, ret, _) => HirTy::Fn(
-            args.iter().map(resolve_ty).collect(),
+            HirTy::list(args.iter().map(resolve_ty).collect()),
             Box::new(resolve_ty(ret)),
             crate::FnBounds::default(),
         ),

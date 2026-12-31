@@ -1,0 +1,6 @@
+// expect-error: overlap on `(A, B)`
+
+trait Show { fn show(self) -> str; }
+impl<H, T: Tuple> Show for (H, ..T) { fn show(self) -> str { "a" } }
+impl<A, B> Show for (A, B) { fn show(self) -> str { "b" } }
+fn main() {}

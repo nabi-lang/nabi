@@ -313,7 +313,8 @@ codec_struct!(FnSig {
     param_tys,
     param_names,
     param_refs,
-    variadic
+    variadic,
+    pack
 });
 
 codec_struct!(RefOut {

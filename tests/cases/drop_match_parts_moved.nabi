@@ -1,0 +1,30 @@
+// expect-exit: 0
+// expect-stdout:
+// r
+// drop p
+// -
+// k p
+// drop p
+// -
+// z
+// drop q
+// -
+// drop p
+// m4
+// m4
+// drop q
+// drop p
+// -
+// p
+
+struct Loud { n: str }
+impl Drop for Loud { fn drop(ref self) { println(f"drop {self.n}"); } }
+struct Two { a: Loud; b: Loud; }
+fn l(n: str) -> Loud { Loud { n: n } }
+fn keep(x: Loud) -> Loud { x }
+fn m1() -> Loud { match (l("p"), l("q")) { (x, y) => x } }
+fn m2() { let t = (l("p"), l("q")); match t { (x, y) if y.n == "z" => println("no"), (x, y) => { let k = x; println(f"k {k.n}"); } } }
+fn m3() { let t = Two { a: l("p"), b: l("q") }; match t { Two { a: x, b: y } => { let z = keep(y); println("z"); } } }
+fn m4(c: bool) { let t = (l("p"), l("q")); match t { (x, y) => if c { let k = x; } } println("m4"); }
+fn m5() { for t in [(l("p"), l("q"))] { match t { (x, y) => println(x.n) } } }
+fn main() { { let r = m1(); println("r"); } println("-"); m2(); println("-"); m3(); println("-"); m4(true); m4(false); println("-"); m5(); }

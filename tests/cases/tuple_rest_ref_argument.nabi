@@ -1,0 +1,4 @@
+// expect-error: `xs: ..T` takes values, not `ref` arguments
+
+fn g<T: Tuple>(xs: ..T) {}
+fn main() { let v = 1; g(ref v); }

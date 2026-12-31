@@ -201,7 +201,7 @@ impl Parser<'_> {
                     let prev_cast = std::mem::replace(&mut p.in_cast_type, false);
                     let mut ok = true;
                     while !matches!(p.peek(), TokenKind::RParen | TokenKind::Eof) {
-                        let Some(t) = p.parse_type() else {
+                        let Some(t) = p.parse_type_or_rest() else {
                             ok = false;
                             break;
                         };
@@ -218,7 +218,9 @@ impl Parser<'_> {
                     return None;
                 }
                 self.expect(&TokenKind::RParen, "`)`")?;
-                if tys.len() == 1 && !trailing_comma {
+                self.rest_is_last(&tys);
+                let one = matches!(tys.as_slice(), [t] if !matches!(t.kind, TyKind::Rest(_)));
+                if one && !trailing_comma {
                     return tys.pop();
                 }
                 TyKind::Tuple(tys)
@@ -242,6 +244,33 @@ impl Parser<'_> {
             }
         };
         Some(Ty { kind, span: start })
+    }
+
+    /// A type, or `..T` among a tuple's or a `fn` type's.
+    fn parse_type_or_rest(&mut self) -> Option<Ty> {
+        let span = self.peek_span();
+        if !self.eat(&TokenKind::DotDot) {
+            return self.parse_type();
+        }
+        let t = self.parse_type()?;
+        Some(Ty {
+            kind: TyKind::Rest(Box::new(t)),
+            span,
+        })
+    }
+
+    /// `..T` ends its list.
+    pub(crate) fn rest_is_last(&mut self, tys: &[Ty]) {
+        let Some((_, init)) = tys.split_last() else {
+            return;
+        };
+        if let Some(t) = init.iter().find(|t| matches!(t.kind, TyKind::Rest(_))) {
+            self.error(
+                Code::INVALID_SIGNATURE,
+                t.span,
+                "`..T` must come last: it stands for every element from there on",
+            );
+        }
     }
 
     /// `(..) -> R` of a `fn` type, after `fn`.
@@ -346,7 +375,12 @@ impl Parser<'_> {
                     }
                     _ => None,
                 };
-                let Some(t) = p.parse_type() else {
+                let t = if close == TokenKind::RParen {
+                    p.parse_type_or_rest()
+                } else {
+                    p.parse_type()
+                };
+                let Some(t) = t else {
                     ok = false;
                     break;
                 };

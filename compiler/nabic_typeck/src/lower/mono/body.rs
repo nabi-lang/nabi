@@ -381,7 +381,7 @@ fn bind_open_literals(ctx: &LowerCtx<'_>, t: &HirTy, w: &HirTy) {
         HirTy::Struct(id) => ctx.struct_args(*id).iter().for_each(rec),
         HirTy::Enum(id) => ctx.enum_args(*id).iter().for_each(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().for_each(rec),
-        HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
+        HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => rec(e),
         _ => {}
     }
 }
@@ -589,7 +589,11 @@ pub(crate) fn check_fn_body(
         Some(t) if hir_expr_diverges(&t) => block.trailing = Some(t),
         // `fn f() -> i32 { if c { return 1; } }`: a unit-valued tail
         // means some path falls off the end.
-        Some(t) if t.ty == HirTy::Unit && !matches!(ret, HirTy::Unknown | HirTy::Unit) => {
+        Some(t)
+            if t.ty == HirTy::Unit
+                && !matches!(ret, HirTy::Unknown | HirTy::Unit)
+                && !matches!(&ret, HirTy::Sum(ts) if ts.contains(&HirTy::Unit)) =>
+        {
             ctx.emit_error(Code::MISMATCHED_TYPES, falls_off());
             block.trailing = Some(t);
         }

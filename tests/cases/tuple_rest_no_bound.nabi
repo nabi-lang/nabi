@@ -1,0 +1,4 @@
+// expect-error: `..T` needs a tuple type, and `T` may be any type
+
+fn c<T>(t: (i32, ..T)) {}
+fn main() {}

@@ -1,0 +1,4 @@
+// expect-error: this pattern needs the length of `(i32, ..T)`, which ends in any number of elements
+
+fn a<T: Tuple>(t: (i32, ..T)) { let (x, y) = t; }
+fn main() {}

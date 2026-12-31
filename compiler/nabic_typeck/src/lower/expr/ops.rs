@@ -695,6 +695,7 @@ pub(crate) fn lower_infix_typed(
             | HirTy::Enum(_)
             | HirTy::Prim(PrimTy::Str)
             | HirTy::Tuple(_)
+            | HirTy::Unit
             | HirTy::Array(..)
             | HirTy::Param(_)
     ) || !op.is_ascii()

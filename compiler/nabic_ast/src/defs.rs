@@ -241,6 +241,8 @@ pub struct Param {
     pub by_ref: bool,
     pub default: Option<Expr>,
     pub variadic: bool,
+    /// `xs: ..T`: takes the arguments from its place on as the tuple `T`.
+    pub pack: bool,
     pub span: Span,
 }
 
@@ -895,6 +897,9 @@ pub enum TyKind {
     Sum(Vec<Ty>),
     /// Tuple `(A, B)`.
     Tuple(Vec<Ty>),
+    /// `..T`, last in a tuple type or a `fn` type's parameters: the
+    /// elements of the tuple `T`.
+    Rest(Box<Ty>),
     /// Function type `fn(A, B) -> R [+ Send + Sync]`. A throwing one has
     /// a `Throws` return type.
     Fn(Vec<Ty>, Box<Ty>, FnTyBounds),

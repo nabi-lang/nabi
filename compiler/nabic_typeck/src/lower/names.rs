@@ -383,7 +383,10 @@ impl TypeNames {
                 p.segments.extend(tail);
             }
             AstTyKind::Sum(ts) | AstTyKind::Tuple(ts) => ts.iter_mut().for_each(rec),
-            AstTyKind::Array(e, _) | AstTyKind::Nest(e) | AstTyKind::Binding(_, e) => rec(e),
+            AstTyKind::Array(e, _)
+            | AstTyKind::Nest(e)
+            | AstTyKind::Rest(e)
+            | AstTyKind::Binding(_, e) => rec(e),
             AstTyKind::QPath(q) => {
                 rec(&mut q.self_ty);
                 let mut tp = Ty {

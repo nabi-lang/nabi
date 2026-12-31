@@ -1,0 +1,71 @@
+// expect-exit: 0
+// expect-stdout:
+// t1
+// drop a
+// t2
+// drop b
+// drop a
+// t3
+// drop b
+// drop a
+// t4
+// t5
+// drop a
+// t6
+// drop b
+// drop a
+// t7
+// drop b
+// drop a
+// t8 a
+// drop b
+// drop a
+// t2
+// drop w2
+// drop v2
+// m p
+// drop q
+// drop p
+// m1 end
+// hit
+// m2 end q2
+// drop q2
+// m3
+// drop r
+// q
+// drop r
+// m5
+// drop c
+// m5
+// drop d
+// drop z
+// m6
+// end
+// drop w
+// drop v
+
+struct Loud { n: str }
+impl Drop for Loud { fn drop(ref self) { println(f"drop {self.n}"); } }
+struct Two { a: Loud; b: Loud; }
+fn t1(xs: (Loud, i64)) { println("t1"); }
+fn t2(xs: (Loud, Loud)) { println("t2"); }
+fn t3(xs: Two) { println("t3"); }
+fn t4(xs: [Loud; 2]) { println("t4"); }
+fn t5(xs: Loud | none) { println("t5"); }
+fn t6(x: Loud, y: Loud) { println("t6"); }
+fn t7(xs: (Loud, Loud)) { let (a, b) = xs; println("t7"); }
+fn t8(xs: (Loud, Loud)) { println(f"t8 {xs.0.n}"); }
+fn l(n: str) -> Loud { Loud { n: n } }
+fn main() {
+    t1((l("a"), 1)); t2((l("a"), l("b"))); t3(Two { a: l("a"), b: l("b") }); t4([l("a"), l("b")]); t5(l("a")); t6(l("a"), l("b")); t7((l("a"), l("b"))); t8((l("a"), l("b")));
+    let v = (l("v"), l("w")); t2(v);
+    { let v = (l("v2"), l("w2")); }
+    m1(); m2(); m3(); m4(); { let q = m4(); println("q"); } m5(true); m5(false); m6();
+    println("end");
+}
+fn m1() { let a = l("p"); let b = l("q"); match (a, b) { (x, y) => println(f"m {x.n}") } println("m1 end"); }
+fn m2() { let a = 1; let b = l("q2"); match (a, b.n) { (1, "q2") => println("hit"), _ => {} } println(f"m2 end {b.n}"); }
+fn m3() { let xs: List<(Loud, i64)> = []; xs.push((l("x"), 1)); println("m3"); }
+fn m4() -> (Loud, i64) { (l("r"), 1) }
+fn m5(c: bool) { let t = if c { (l("c"), 1) } else { (l("d"), 2) }; println("m5"); }
+fn m6() { (l("z"), 1); println("m6"); }

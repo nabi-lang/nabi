@@ -146,14 +146,15 @@ impl Held {
 }
 
 /// An unnamed value `e` makes may need an owner: a call's result, a
-/// struct literal. The value of a block or a branch may be a variable of
+/// struct or tuple literal. The value of a block or a branch may be a variable of
 /// the program, which keeps it.
 pub(crate) fn makes(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Call { .. }
         | ExprKind::MethodCall { .. }
         | ExprKind::Await(_)
-        | ExprKind::StructInit { .. } => true,
+        | ExprKind::StructInit { .. }
+        | ExprKind::Tuple(_) => true,
         ExprKind::Try { operand, .. } => makes(operand),
         ExprKind::NullishCoalesce(a, b) => {
             makes(a) && (makes(b) || matches!(b.kind, ExprKind::Literal(_)))

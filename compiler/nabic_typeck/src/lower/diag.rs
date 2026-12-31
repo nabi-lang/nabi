@@ -641,6 +641,7 @@ impl<'a> LowerCtx<'a> {
         }
         match ty {
             HirTy::GcBuf(t) => format!("GcBuf<{}>", self.ty_text(t, full)),
+            HirTy::Rest(t) => format!("..{}", self.ty_text(t, full)),
             HirTy::Never => "!".to_owned(),
             HirTy::Struct(_) | HirTy::Enum(_) => {
                 let (name, generic_args) = match ty {

@@ -1,0 +1,4 @@
+// expect-error: `T` can be any tuple: its elements must come last
+
+fn k<T: Tuple>(t: T) { let z = (..t, 1); }
+fn main() {}

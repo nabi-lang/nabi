@@ -199,6 +199,7 @@ pub(crate) fn any_method_call(
         param_refs: Vec::new(),
         param_tys,
         variadic: false,
+        pack: false,
     };
     let (lowered, lets) = lower_args_for(ctx, &sig, method, Some(recv_h), args, span);
     let id = any_dispatcher(ctx, &recv_ty, &provider, method, &sig, span);
@@ -237,6 +238,7 @@ pub(crate) fn any_fmt(
         param_refs: Vec::new(),
         param_tys: vec![recv_h.ty.clone()],
         variadic: false,
+        pack: false,
     };
     let id = any_dispatcher(ctx, &recv_h.ty, provider, "fmt", &sig, span);
     let text = HirExpr {
@@ -476,7 +478,10 @@ pub(crate) fn strip_self_assoc(ty: &mut Ty) {
             strip_self_assoc(ok);
             strip_self_assoc(err);
         }
-        AstTyKind::Array(elem, _) | AstTyKind::Nest(elem) | AstTyKind::Binding(_, elem) => {
+        AstTyKind::Array(elem, _)
+        | AstTyKind::Nest(elem)
+        | AstTyKind::Rest(elem)
+        | AstTyKind::Binding(_, elem) => {
             strip_self_assoc(elem);
         }
         AstTyKind::QPath(q) => {

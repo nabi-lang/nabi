@@ -774,7 +774,7 @@ impl Renames {
                 self.ty_(ret);
                 bounds.auto.iter_mut().for_each(|p| self.ty_path(p));
             }
-            TyKind::Nest(x) | TyKind::Binding(_, x) => self.ty_(x),
+            TyKind::Nest(x) | TyKind::Rest(x) | TyKind::Binding(_, x) => self.ty_(x),
             TyKind::Throws { ok, err } => {
                 self.ty_(ok);
                 self.ty_(err);

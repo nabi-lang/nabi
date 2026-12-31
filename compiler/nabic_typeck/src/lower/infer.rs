@@ -152,7 +152,7 @@ pub fn has_var(ctx: &LowerCtx<'_>, t: &HirTy) -> bool {
         HirTy::Struct(id) => ctx.struct_args(*id).iter().any(rec),
         HirTy::Enum(id) => ctx.enum_args(*id).iter().any(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
-        HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
+        HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => rec(e),
         HirTy::Fn(a, r, _) => a.iter().any(rec) || rec(r),
         HirTy::Closure { args, ret, env, .. } => args.iter().any(rec) || rec(ret) || rec(env),
         HirTy::Throws { ok, err } => rec(ok) || rec(err),
@@ -186,10 +186,11 @@ pub fn zonk(ctx: &LowerCtx<'_>, t: &HirTy) -> HirTy {
                 .map_or_else(|| t.clone(), HirTy::Enum)
         }
         HirTy::Sum(ps) => HirTy::sum(all(ps)),
-        HirTy::Tuple(ps) => HirTy::Tuple(all(ps)),
+        HirTy::Tuple(ps) => HirTy::tuple(all(ps)),
+        HirTy::Rest(t) => HirTy::Rest(Box::new(rec(t))),
         HirTy::Array(e, n) => HirTy::Array(Box::new(rec(e)), *n),
         HirTy::GcBuf(e) => HirTy::GcBuf(Box::new(rec(e))),
-        HirTy::Fn(a, r, b) => HirTy::Fn(all(a), Box::new(rec(r)), b.clone()),
+        HirTy::Fn(a, r, b) => HirTy::Fn(HirTy::list(all(a)), Box::new(rec(r)), b.clone()),
         HirTy::Closure {
             args,
             ret,
@@ -225,7 +226,7 @@ pub(crate) fn unsolved(ctx: &LowerCtx<'_>, t: &HirTy) -> bool {
         HirTy::Struct(id) => ctx.struct_args(*id).iter().any(rec),
         HirTy::Enum(id) => ctx.enum_args(*id).iter().any(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
-        HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
+        HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => rec(e),
         HirTy::Fn(a, r, _) => a.iter().any(rec) || rec(r),
         HirTy::Closure { args, ret, env, .. } => args.iter().any(rec) || rec(ret) || rec(env),
         HirTy::Throws { ok, err } => rec(ok) || rec(err),
@@ -272,10 +273,11 @@ pub fn resolve(ctx: &LowerCtx<'_>, t: &HirTy) -> HirTy {
                 .map_or_else(|| t.clone(), HirTy::Enum)
         }
         HirTy::Sum(ps) => HirTy::sum(all(ps)),
-        HirTy::Tuple(ps) => HirTy::Tuple(all(ps)),
+        HirTy::Tuple(ps) => HirTy::tuple(all(ps)),
+        HirTy::Rest(t) => HirTy::Rest(Box::new(rec(t))),
         HirTy::Array(e, n) => HirTy::Array(Box::new(rec(e)), *n),
         HirTy::GcBuf(e) => HirTy::GcBuf(Box::new(rec(e))),
-        HirTy::Fn(a, r, b) => HirTy::Fn(all(a), Box::new(rec(r)), b.clone()),
+        HirTy::Fn(a, r, b) => HirTy::Fn(HirTy::list(all(a)), Box::new(rec(r)), b.clone()),
         HirTy::Closure {
             args,
             ret,
@@ -476,8 +478,17 @@ fn fn_sig(ty: &HirTy) -> Option<(&[HirTy], &HirTy)> {
 
 fn unify_weak(ctx: &LowerCtx<'_>, lhs: &HirTy, rhs: &HirTy, weak: bool) -> bool {
     let rec = |l: &HirTy, r: &HirTy| unify_weak(ctx, l, r, weak);
+    // `(A, ..T)` against `(A, B, C)`: `T` is `(B, C)`.
     let all = |ls: &[HirTy], rs: &[HirTy]| {
-        ls.len() == rs.len() && ls.iter().zip(rs).all(|(l, r)| rec(l, r))
+        let n = match (ls.last(), rs.last()) {
+            (Some(HirTy::Rest(_)), _) if rs.len() + 1 >= ls.len() => ls.len() - 1,
+            (_, Some(HirTy::Rest(_))) if ls.len() + 1 >= rs.len() => rs.len() - 1,
+            _ if ls.len() == rs.len() => ls.len(),
+            _ => return false,
+        };
+        let rest = |ts: &[HirTy]| HirTy::tuple(ts[n..].to_vec());
+        ls[..n].iter().zip(&rs[..n]).all(|(l, r)| rec(l, r))
+            && (n == ls.len() && n == rs.len() || rec(&rest(ls), &rest(rs)))
     };
     match (lhs, rhs) {
         _ if lhs == rhs => true,
@@ -671,7 +682,7 @@ fn zonk_has(ctx: &LowerCtx<'_>, t: &HirTy, v: usize) -> bool {
             HirTy::Struct(id) => ctx.struct_args(*id).iter().any(rec),
             HirTy::Enum(id) => ctx.enum_args(*id).iter().any(rec),
             HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
-            HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
+            HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => rec(e),
             HirTy::Fn(a, r, _) => a.iter().any(rec) || rec(r),
             HirTy::Closure { args, ret, env, .. } => args.iter().any(rec) || rec(ret) || rec(env),
             HirTy::Throws { ok, err } => rec(ok) || rec(err),
@@ -1031,7 +1042,7 @@ pub(crate) fn drop_var_instances(structs: &mut [HirStructDef], enums: &mut [HirE
                 HirTy::Struct(id) => open_s.get(id.0 as usize).copied().unwrap_or(false),
                 HirTy::Enum(id) => open_e.get(id.0 as usize).copied().unwrap_or(false),
                 HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
-                HirTy::Array(elem, _) | HirTy::GcBuf(elem) => rec(elem),
+                HirTy::Array(elem, _) | HirTy::GcBuf(elem) | HirTy::Rest(elem) => rec(elem),
                 HirTy::Fn(params, ret, _) => params.iter().any(rec) || rec(ret),
                 HirTy::Closure { args, ret, env, .. } => {
                     args.iter().any(rec) || rec(ret) || rec(env)

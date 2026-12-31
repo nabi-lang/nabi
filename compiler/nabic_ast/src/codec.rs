@@ -100,6 +100,7 @@ codec_struct!(Param {
     by_ref,
     default,
     variadic,
+    pack,
     span
 });
 codec_struct!(Block {
@@ -338,6 +339,7 @@ codec_enum!(TyKind {
     QPath(x0),
     Sum(x0),
     Tuple(x0),
+    Rest(x0),
     Fn(x0, x1, x2),
     Nest(x0),
     Binding(x0, x1),

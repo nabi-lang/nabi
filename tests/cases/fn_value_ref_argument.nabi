@@ -1,0 +1,4 @@
+// expect-error: a `fn` value takes no `ref` arguments
+
+fn a(x: i32) {}
+fn main() { let f = a; let v = 1i32; f(ref v); }

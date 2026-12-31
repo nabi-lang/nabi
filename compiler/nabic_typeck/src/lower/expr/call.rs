@@ -664,7 +664,10 @@ pub fn ast_ty_mentions(ty: &Ty, name: &str) -> bool {
         AstTyKind::Sum(ts) | AstTyKind::Tuple(ts) => ts.iter().any(rec),
         AstTyKind::Fn(a, r, _) => a.iter().any(rec) || rec(r),
         AstTyKind::Throws { ok, err } => rec(ok) || rec(err),
-        AstTyKind::Array(e, _) | AstTyKind::Nest(e) | AstTyKind::Binding(_, e) => rec(e),
+        AstTyKind::Array(e, _)
+        | AstTyKind::Nest(e)
+        | AstTyKind::Rest(e)
+        | AstTyKind::Binding(_, e) => rec(e),
         AstTyKind::QPath(q) => rec(&q.self_ty),
         AstTyKind::Const(nabic_ast::ConstExpr::Path(p)) => {
             matches!(p.segments.as_slice(), [s] if s.name == name)
@@ -773,12 +776,14 @@ pub(crate) fn call_value(
         ctx.help_last(Some("pass the arguments by position".to_owned()));
         return h;
     }
-    if args.iter().any(|a| !matches!(a, CallArg::Positional(_))) {
-        return ctx.error_expr(
-            Code::SPREAD_ARGUMENT,
+    if args.iter().any(|a| matches!(a, CallArg::Ref(_))) {
+        let h = ctx.error_expr(
+            Code::REF_ARGUMENT,
             span,
-            "spread arguments need a statically known callee".to_owned(),
+            "a `fn` value takes no `ref` arguments: its type has no `ref` parameters".to_owned(),
         );
+        ctx.help_last(Some("remove `ref`".to_owned()));
+        return h;
     }
     let sig = FnSig {
         id: FunctionId(u32::MAX),
@@ -788,8 +793,24 @@ pub(crate) fn call_value(
         param_names: (0..arg_tys.len()).map(|i| format!("#{}", i + 1)).collect(),
         param_refs: Vec::new(),
         variadic: false,
+        pack: false,
     };
-    let (lowered, lets) = lower_args_for(ctx, &sig, "the function value", None, args, span);
+    let (lowered, mut lets) = lower_args_for(ctx, &sig, "the function value", None, args, span);
+    // The callee runs before the tuples its arguments spread.
+    let callee_h = if lets.is_empty() || matches!(callee_h.kind, HirExprKind::Local(_)) {
+        callee_h
+    } else {
+        let ty = callee_h.ty.clone();
+        let local = ctx.declare(None, ty.clone());
+        lets.insert(
+            0,
+            HirStmt::Let {
+                local,
+                init: callee_h,
+            },
+        );
+        hir_local(local, &ty, span)
+    };
     let kind = match env {
         None => HirExprKind::CallIndirect {
             callee: Box::new(callee_h),
@@ -1240,6 +1261,7 @@ pub(crate) fn lower_path_call(
             param_names: def.fields.iter().map(|f| f.name.clone()).collect(),
             param_refs: Vec::new(),
             variadic: false,
+            pack: false,
         };
         let (fields, lets) = lower_args_for(ctx, &sig, &display, None, args, span);
         return with_lets(
@@ -1319,6 +1341,7 @@ pub(crate) fn lower_path_call(
                     param_names: (0..slots.len()).map(|i| format!("#{}", i + 1)).collect(),
                     param_refs: Vec::new(),
                     variadic: false,
+                    pack: false,
                 };
                 let (a, l) = lower_args_for(ctx, &sig, &display, None, args, span);
                 lets = l;

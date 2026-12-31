@@ -290,7 +290,7 @@ impl Parser<'_> {
                     && p.ty
                         .as_ref()
                         .is_some_and(|t| matches!(t.kind, TyKind::Fn(..)));
-                (p.default.is_none() && !p.variadic && !closure_slot).then_some(p)
+                (p.default.is_none() && !p.variadic && !p.pack && !closure_slot).then_some(p)
             });
             if let Some(p) = late {
                 let msg = format!(
@@ -307,6 +307,24 @@ impl Parser<'_> {
         }
         let last = params.len().saturating_sub(1);
         for (i, p) in params.iter_mut().enumerate() {
+            if p.pack && (i != last || p.by_ref || p.default.is_some()) {
+                let msg = if i != last {
+                    format!(
+                        "`{}: ..T` takes every argument from its place on, so it must be the last \
+                         parameter",
+                        p.name
+                    )
+                } else if p.by_ref {
+                    format!("`{}: ..T` cannot be `ref`: it is a new tuple", p.name)
+                } else {
+                    format!(
+                        "`{}: ..T` needs no default: without arguments it is `()`",
+                        p.name
+                    )
+                };
+                self.error(Code::INVALID_SIGNATURE, p.span, msg);
+                p.pack = false;
+            }
             if !p.variadic {
                 continue;
             }
@@ -555,6 +573,7 @@ impl Parser<'_> {
                 by_ref,
                 default: None,
                 variadic: false,
+                pack: false,
                 span: start,
             });
         }
@@ -591,11 +610,13 @@ impl Parser<'_> {
         };
         // `xs: ...T` - `...` precedes the element type; the
         // param is marked `variadic` (its type becomes `Slice<T>`).
+        let mut pack = false;
         let (ty, variadic) = if self.eat(&TokenKind::Colon) {
-            if self.eat(&TokenKind::DotDot) && self.eat(&TokenKind::Dot) {
-                // `...T` - three dots. Lexed as `..` then `.`.
-                let elem = self.parse_type()?;
-                (Some(elem), true)
+            if self.eat(&TokenKind::DotDot) {
+                // `...T` - three dots. Lexed as `..` then `.`. Two: `..T`.
+                let many = self.eat(&TokenKind::Dot);
+                pack = !many;
+                (Some(self.parse_type()?), many)
             } else if self.at_some_type() {
                 // `x: some Tr`: an anonymous type parameter.
                 (Some(self.parse_some_type()?), false)
@@ -617,6 +638,7 @@ impl Parser<'_> {
             by_ref,
             default,
             variadic,
+            pack,
             span: start,
         })
     }
@@ -688,7 +710,7 @@ pub(crate) fn desugar_rethrows(params: &mut [Param], generics: &mut Generics) ->
                 walk(ok, generics, errs);
                 walk(err, generics, errs);
             }
-            TyKind::Array(t, _) | TyKind::Nest(t) | TyKind::Binding(_, t) => {
+            TyKind::Array(t, _) | TyKind::Nest(t) | TyKind::Rest(t) | TyKind::Binding(_, t) => {
                 walk(t, generics, errs);
             }
             TyKind::Const(_)

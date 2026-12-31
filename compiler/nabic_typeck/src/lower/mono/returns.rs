@@ -99,7 +99,7 @@ pub(crate) fn has_unknown(t: &HirTy) -> bool {
     match t {
         HirTy::Unknown => true,
         HirTy::Sum(ts) | HirTy::Tuple(ts) => ts.iter().any(has_unknown),
-        HirTy::Array(t, _) | HirTy::GcBuf(t) => has_unknown(t),
+        HirTy::Array(t, _) | HirTy::GcBuf(t) | HirTy::Rest(t) => has_unknown(t),
         HirTy::Fn(ps, r, _) => ps.iter().any(has_unknown) || has_unknown(r),
         HirTy::Closure { args, ret, env, .. } => {
             args.iter().any(has_unknown) || has_unknown(ret) || has_unknown(env)

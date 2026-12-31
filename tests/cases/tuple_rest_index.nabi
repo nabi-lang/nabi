@@ -1,0 +1,4 @@
+// expect-error: `(i32, ..T)` may end before element 1: `T` can be any tuple
+
+fn b<T: Tuple>(t: (i32, ..T)) { let x = t.1; }
+fn main() {}
