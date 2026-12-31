@@ -1,8 +1,10 @@
 //! `match`, patterns and exhaustiveness.
 
+mod bits;
 mod exhaust;
 mod int;
 
+pub(crate) use crate::lower::pattern::bits::*;
 pub(crate) use crate::lower::pattern::exhaust::*;
 pub(crate) use crate::lower::pattern::int::*;
 
@@ -507,13 +509,14 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
         }
         // A literal / range on a sum tests the one member it can match
         // (`'a'` on `char | none`).
-        AstPatternKind::Literal(_) | AstPatternKind::Range { .. }
+        AstPatternKind::Literal(_) | AstPatternKind::Range { .. } | AstPatternKind::Bits { .. }
             if matches!(scrut_ty, HirTy::Sum(_)) =>
         {
             let HirTy::Sum(vs) = scrut_ty else {
                 unreachable!()
             };
             let fits = |v: &HirTy| match (&pat.kind, lib_int(ctx, v)) {
+                (AstPatternKind::Bits { text, .. }, _) => bits_fit(text, v),
                 (AstPatternKind::Literal(lit), Some(n)) => lib_int_takes(n, lit),
                 (AstPatternKind::Literal(lit), None) => literal_to_const(ctx, lit, v).is_some(),
                 (AstPatternKind::Range { start, end, .. }, n) => {
@@ -591,6 +594,11 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
                 }
                 None => mismatch(ctx, "this literal pattern".to_owned()),
             }
+        }
+        AstPatternKind::Bits { text, fields } => {
+            let ty = crate::lower::infer::zonk(ctx, scrut_ty);
+            bits_pattern(ctx, text, fields, &ty, pat.span)
+                .unwrap_or_else(|| mismatch(ctx, "a bit pattern".to_owned()))
         }
         AstPatternKind::TypeCheck { binder, ty } => {
             // `name: T`: narrow a sum scrutinee to variant `T` (or, on a non-sum

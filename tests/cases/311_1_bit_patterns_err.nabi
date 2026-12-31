@@ -1,0 +1,22 @@
+// expect-error: bit pattern `0b01_ddd` has 5 bits, but `u8` has 8
+// expect-error: write all 8 bits
+// expect-error: a bit pattern can't match a value of type `usize`
+// expect-error: non-exhaustive match on `u8`: `0b10??_????` not covered
+// expect-error: non-exhaustive match on `(u8, bool)`: `(0b0???_????, false)` not covered
+// expect-error: unreachable match arm 2
+// expect-error: unreachable match arm 3
+// expect-error: can't destructure a value of type `u8` here
+// expect-error: bit pattern `0bhh_ll` has 4 bits
+
+fn main() {
+    let (b, n) = (1u8, 1usize);
+    match b { 0b01_ddd => d, _ => 0 };
+    match n { 0bdddddddd => 1, _ => 0 };
+    match b { 0b0???_???? => 1, 0b11??_???? => 2 };
+    match (b, true) { (0b1???_????, _) => 1, (0b0???_????, true) => 2 };
+    match b { 0b1???_???? => 1, 0x80..=0x8f => 2, _ => 3 };
+    match b { 0..=0x7f => 1, 0x80..=0xbf => 2, 0b?0??_???? => 2, _ => 3 };
+    let 0b1???_hhhh = b;
+    let 0bhh_ll = b;
+    println(h, l);
+}

@@ -599,6 +599,30 @@ pub(crate) fn bind_irrefutable(
             }
         }
         (AstPatternKind::Wildcard, _) | (_, HirTy::Unknown) => {}
+        // `let 0bhhhh_llll = byte;`: no fixed bit, so it always matches.
+        (AstPatternKind::Bits { text, fields }, ty) => {
+            let ty = crate::lower::infer::zonk(ctx, &ty);
+            match crate::lower::pattern::bits_pattern(ctx, text, fields, &ty, pat.span) {
+                Some(HirPattern::Bits(b)) if b.mask == 0 => {
+                    stmts.push(HirStmt::Let {
+                        local: b.whole,
+                        init: value,
+                    });
+                    for (init, p) in b.fields {
+                        if let HirPattern::Binding { local, .. } = p {
+                            stmts.push(HirStmt::Let { local, init });
+                        }
+                    }
+                }
+                // Its width was wrong, and said so.
+                Some(HirPattern::Wildcard) => {
+                    for name in crate::lower::pattern::pattern_bound_names(pat) {
+                        ctx.declare(Some(name), HirTy::Unknown);
+                    }
+                }
+                _ => refutable(ctx, &ty, pat.span, span),
+            }
+        }
         // `let (a: i32, b: str) = ..`: an annotated element is a slot of
         // that type, not a runtime test.
         (AstPatternKind::TypeCheck { binder, ty }, have) => {

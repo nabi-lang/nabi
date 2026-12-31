@@ -1,6 +1,7 @@
 //! Definitions shared by the compiler and the `nabi` tool.
 
 pub mod alloc;
+pub mod bits;
 pub mod cli;
 pub mod codec;
 pub mod completions;

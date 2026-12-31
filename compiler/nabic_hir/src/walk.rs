@@ -514,7 +514,9 @@ pub fn walk_pat(v: &mut impl AstVisitor, p: &Pattern) {
                 v.bind_at(b, p.span);
             }
         }
-        PatternKind::Tuple(parts) | PatternKind::Slice(parts) => {
+        PatternKind::Tuple(parts)
+        | PatternKind::Slice(parts)
+        | PatternKind::Bits { fields: parts, .. } => {
             for x in parts {
                 walk_pat(v, x);
             }

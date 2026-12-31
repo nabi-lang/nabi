@@ -1,0 +1,103 @@
+// expect-exit: 0
+// expect-stdout:
+// nop
+// ld b, (hl)
+// ld (hl), a
+// halt
+// alu 2 b
+// ld h, n
+// rst 56
+// other db
+// addi x5, x6, -1 / sw x7, 2044(x2) / lui x1, 74565
+// neg 3 pos 65 nan
+// hi 10 lo 11
+// some 5, none, other
+// 0 0 1 1 2 3 3 3
+// 255 1
+// ld n into 6
+
+const NAMES: [str; 8] = ["b", "c", "d", "e", "h", "l", "(hl)", "a"];
+
+fn reg(r: u8) -> str { NAMES[r as usize] }
+
+// `0` and `1` are fixed, letters name bits, `?` may be either.
+fn decode(op: u8) -> str {
+    match op {
+        0b0000_0000 => "nop",
+        0x76 => "halt",
+        0b01_ddd_sss => f"ld {reg(d)}, {reg(s)}",
+        0b10_ooo_sss => f"alu {o} {reg(s)}",
+        0b00_ddd_110 => f"ld {reg(d)}, n",
+        0b11_ttt_111 => f"rst {t * 8}",
+        0b11_??????  | 0b00_?????? => f"other {op:x}",
+    }
+}
+
+// A letter in two places joins its bits, highest first.
+fn riscv(i: u32) -> str {
+    match i {
+        0biiiiiiiiiiii_sssss_000_ddddd_0010011 => {
+            let imm = ((i << 20) as i32) >> 20;
+            f"addi x{d}, x{s}, {imm}"
+        }
+        0biiiiiii_tttttsssss_010_iiiii_0100011 => f"sw x{t}, {i}(x{s})",
+        0biiiiiiiiiiiiiiiiiiii_ddddd_0110111 => f"lui x{d}, {i}",
+        _ => "?",
+    }
+}
+
+fn signed(b: i8) -> str {
+    match b {
+        -128 => "nan",
+        0b1nnnnnnn => f"neg {128 - n as i32}",
+        0b0nnnnnnn => f"pos {n}",
+    }
+}
+
+enum Cmd { Raw(u8), End }
+
+fn nested(c: Cmd) -> i32 {
+    match c {
+        Cmd::Raw(0b0???_????) => 0,
+        Cmd::Raw(0b10??_????) => 1,
+        Cmd::Raw(0xc0..=0xdf) => 2,
+        Cmd::Raw(0b111?_????) => 3,
+        Cmd::End => 3,
+    }
+}
+
+fn optional(b: u8 | none) -> str {
+    match b {
+        none => "none",
+        0b0000_nnnn => f"some {n}",
+        _ => "other",
+    }
+}
+
+fn wide(x: u64) -> u64 {
+    match x {
+        0bhhhhhhhh_????????_????????_????????_????????_????????_????????_???????l => h + l,
+    }
+}
+
+const fn top(b: u8) -> u8 {
+    match b { 0btt_?????? => t }
+}
+const TOP: u8 = top(0xc0);
+
+fn main() {
+    for op in [0u8, 0x46, 0x77, 0x76, 0x90, 0x26, 0xff, 0xdb] { println(decode(op)); }
+    println(f"{riscv(0xfff30293)} / {riscv(0x7e712e23)} / {riscv(0x123450b7)}");
+    println(f"{signed(-3)} {signed(65)} {signed(-128)}");
+    // Letters and `?` alone match every value: a `let` takes one apart.
+    let 0bhhhh_llll = 0xabu8;
+    println(f"hi {h} lo {l}");
+    println(f"{optional(5)}, {optional(none)}, {optional(16)}");
+    let c = [0u8, 0x7f, 0x80, 0xbf, 0xc0, 0xe0, 0xff];
+    for b in c { print(f"{nested(Cmd::Raw(b))} "); }
+    println(nested(Cmd::End));
+    println(f"{wide(0xff00_0000_0000_0000)} {wide(1)}");
+    let v = 0x36u8;
+    if let 0b00_ddd_110 = v { println(f"ld n into {d}"); }
+    assert(TOP == 3);
+}

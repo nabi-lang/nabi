@@ -717,7 +717,10 @@ impl Renames {
                 }
                 self.ty_(ty);
             }
-            PatternKind::Tuple(ps) | PatternKind::Slice(ps) | PatternKind::Or(ps) => {
+            PatternKind::Tuple(ps)
+            | PatternKind::Slice(ps)
+            | PatternKind::Or(ps)
+            | PatternKind::Bits { fields: ps, .. } => {
                 for x in ps.iter_mut() {
                     self.pat(x);
                 }

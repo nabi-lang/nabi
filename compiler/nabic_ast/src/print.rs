@@ -1783,6 +1783,7 @@ impl Printer {
                 }
             }
             PatternKind::Literal(l) => self.lit(l),
+            PatternKind::Bits { text, .. } => self.s(text),
             PatternKind::Range {
                 start,
                 end,

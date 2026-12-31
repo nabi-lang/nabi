@@ -38,6 +38,13 @@ fn named_variants(p: &HirPattern, out: &mut Vec<usize>) {
     }
 }
 
+/// The integers whose bits in `mask` are those of `value`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cube {
+    mask: u64,
+    value: u64,
+}
+
 /// Pattern-matrix constructor (usefulness analysis, Maranget 2007).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Ctor {
@@ -48,6 +55,12 @@ pub(crate) enum Ctor {
     /// An integer / `char` literal or range as `lo..=hi`. On `int`, `i128`
     /// and `u128` the ends are places in `INT_EDGES`.
     Int(i128, i128),
+    /// A bit pattern on an integer of `width` bits.
+    Bits {
+        width: u32,
+        signed: bool,
+        cube: Cube,
+    },
     /// A literal of another open domain (strings, floats): only equal
     /// spellings are the same constructor.
     Open(String),
@@ -66,6 +79,15 @@ thread_local! {
     /// Whether ranges can cover an integer type that ends, or `char`. Not
     /// while looking for unreachable arms: a `_` past them stays allowed.
     static CLOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How often the bit patterns of a match may split its values in two.
+/// Past it a match is taken to need its `_`: whether bit patterns cover
+/// everything can take exponential time.
+const MAX_SPLITS: u32 = 1 << 16;
+
+thread_local! {
+    static SPLITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The edges of `arms`' `Int` patterns.
@@ -199,6 +221,17 @@ pub(crate) fn simplify(ctx: &LowerCtx<'_>, p: &HirPattern) -> Pat {
             let lo = p.lo.as_ref().map_or(i128::MIN, edge);
             let hi = p.hi.as_ref().map_or(i128::MAX, |h| edge(h) - 1);
             Pat::C(Ctor::Int(lo, hi), Vec::new())
+        }
+        HirPattern::Bits(b) => {
+            let c = Ctor::Bits {
+                width: int_width(b.prim).unwrap_or(64),
+                signed: b.prim.is_signed_int(),
+                cube: Cube {
+                    mask: b.mask,
+                    value: b.value,
+                },
+            };
+            Pat::C(c, Vec::new())
         }
         HirPattern::Or(alts) => Pat::Or(alts.iter().map(|a| simplify(ctx, a)).collect()),
         HirPattern::Tuple(parts) => Pat::C(
@@ -515,6 +548,129 @@ fn pieces(
     })
 }
 
+/// The width and sign of the integer in the first column, where one of
+/// `heads` is a bit pattern.
+fn on_bits<'a>(heads: impl IntoIterator<Item = &'a Pat>) -> Option<(u32, bool)> {
+    heads.into_iter().find_map(|p| match p {
+        Pat::C(Ctor::Bits { width, signed, .. }, _) => Some((*width, *signed)),
+        _ => None,
+    })
+}
+
+const fn low_bits(n: u32) -> u64 {
+    if n >= 64 { u64::MAX } else { (1 << n) - 1 }
+}
+
+/// `p` on an integer of `width` bits, as cubes: a range takes a few,
+/// each a run of values that share their high bits.
+fn cubes(p: &Pat, width: u32, signed: bool) -> Vec<Cube> {
+    let all = low_bits(width);
+    let (lo, hi) = match p {
+        Pat::Wild => return vec![Cube { mask: 0, value: 0 }],
+        Pat::C(Ctor::Bits { cube, .. }, _) => return vec![*cube],
+        Pat::C(Ctor::Int(lo, hi), _) => (*lo, *hi),
+        _ => return Vec::new(),
+    };
+    let half = 1i128 << (width - 1);
+    // Negative values are the upper half of the bits.
+    let parts = if signed {
+        let full = 2 * half;
+        vec![
+            (lo.max(0), hi.min(half - 1)),
+            (lo.max(-half) + full, hi.min(-1) + full),
+        ]
+    } else {
+        vec![(lo.max(0), hi.min(i128::from(all)))]
+    };
+    let mut out = Vec::new();
+    for (mut lo, hi) in parts {
+        while lo <= hi {
+            let mut n = 0;
+            while n < width && lo & ((2i128 << n) - 1) == 0 && lo + (2i128 << n) - 1 <= hi {
+                n += 1;
+            }
+            out.push(Cube {
+                mask: all & !low_bits(n),
+                value: u64::try_from(lo).unwrap_or(0),
+            });
+            lo += 1i128 << n;
+        }
+    }
+    out
+}
+
+/// Split the values of `q` until each row takes all or none of a part,
+/// then ask `leaf` of the part and the rest of the rows that take it.
+fn split<T>(
+    rows: &[(Cube, Vec<Pat>)],
+    q: Cube,
+    leaf: &mut impl FnMut(Cube, Vec<Vec<Pat>>) -> Option<T>,
+) -> Option<T> {
+    let live: Vec<(Cube, Vec<Pat>)> = rows
+        .iter()
+        .filter(|(c, _)| c.mask & q.mask & (c.value ^ q.value) == 0)
+        .cloned()
+        .collect();
+    let inside = |c: &Cube| c.mask & !q.mask == 0;
+    if live
+        .iter()
+        .any(|(c, r)| inside(c) && r.iter().all(|p| matches!(p, Pat::Wild)))
+    {
+        return None;
+    }
+    let left = SPLITS.get();
+    let bit = (0..64)
+        .map(|i| 1u64 << i)
+        .filter(|b| q.mask & b == 0)
+        .map(|b| (live.iter().filter(|(c, _)| c.mask & b != 0).count(), b))
+        .filter(|(n, _)| *n > 0 && left > 0)
+        .max();
+    let Some((_, bit)) = bit else {
+        let on = live
+            .into_iter()
+            .filter(|(c, _)| inside(c))
+            .map(|(_, r)| r)
+            .collect();
+        return leaf(q, on);
+    };
+    SPLITS.set(left - 1);
+    let half = |value: u64| Cube {
+        mask: q.mask | bit,
+        value,
+    };
+    split(&live, half(q.value), leaf).or_else(|| split(&live, half(q.value | bit), leaf))
+}
+
+/// The rows by the cubes of their first column.
+fn cube_rows(rows: &[Vec<Pat>], (width, signed): (u32, bool)) -> Vec<(Cube, Vec<Pat>)> {
+    rows.iter()
+        .flat_map(|r| {
+            cubes(&r[0], width, signed)
+                .into_iter()
+                .map(|c| (c, r[1..].to_vec()))
+        })
+        .collect()
+}
+
+/// `c` as a bit pattern of `width` bits.
+fn cube_text(c: Cube, width: u32) -> String {
+    if c.mask == 0 {
+        return "_".to_owned();
+    }
+    let mut out = "0b".to_owned();
+    for i in (0..width).rev() {
+        out.push(match (c.mask >> i & 1, c.value >> i & 1) {
+            (0, _) => '?',
+            (_, 0) => '0',
+            _ => '1',
+        });
+        if i > 0 && i % 4 == 0 {
+            out.push('_');
+        }
+    }
+    out
+}
+
 /// Is there a value matched by `q` and by no row?
 pub(crate) fn useful(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], q: &[Pat], tys: &[HirTy]) -> bool {
     let Some(head) = q.first() else {
@@ -536,6 +692,18 @@ pub(crate) fn useful(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], q: &[Pat], tys: &[Hi
                 .collect();
             useful(ctx, &rows, &q2, tys)
         }),
+        // An open `_` is `default`'s below.
+        _ if let Some(of) = on_bits(rows.iter().map(|r| &r[0]).chain([head]))
+            && (CLOSED.get() || !matches!(head, Pat::Wild)) =>
+        {
+            let by_cube = cube_rows(&rows, of);
+            cubes(head, of.0, of.1).into_iter().any(|c| {
+                split(&by_cube, c, &mut |_, sub| {
+                    useful(ctx, &sub, &q[1..], rest_tys).then_some(())
+                })
+                .is_some()
+            })
+        }
         Pat::C(Ctor::Int(lo, hi), _) => {
             pieces(&rows, *lo, *hi).any(|(_, sub)| useful(ctx, &sub, &q[1..], rest_tys))
         }
@@ -584,6 +752,17 @@ pub(crate) fn witness(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], tys: &[HirTy]) -> O
     };
     let rows = expand_rows(rows);
     let rest = &tys[1..];
+    if let Some(of) = on_bits(rows.iter().map(|r| &r[0])) {
+        return split(
+            &cube_rows(&rows, of),
+            Cube { mask: 0, value: 0 },
+            &mut |c, sub| {
+                let mut w = witness(ctx, &sub, rest)?;
+                w.insert(0, cube_text(c, of.0));
+                Some(w)
+            },
+        );
+    }
     if let Some(of) = on_int(ctx, &rows, ty) {
         return of
             .iter()
@@ -696,6 +875,7 @@ pub(crate) fn check_match_arms(
     let instance = in_instance(ctx);
     for (i, a) in arms.iter().enumerate() {
         let p = simplify(ctx, &a.pat);
+        SPLITS.set(MAX_SPLITS);
         let exempt = synthetic.get(i).copied().unwrap_or(false)
             || (foreign.is_some() && hir_pattern_irrefutable(&a.pat));
         if !exempt && !instance && !useful(ctx, &rows, std::slice::from_ref(&p), &tys) {
@@ -733,7 +913,9 @@ pub(crate) fn check_match_arms(
         return;
     }
     CLOSED.set(true);
+    SPLITS.set(MAX_SPLITS);
     if useful(ctx, &rows, &[Pat::Wild], &tys) {
+        SPLITS.set(MAX_SPLITS);
         let w = witness(ctx, &rows, &tys).and_then(|mut w| w.pop());
         check_match_exhaustiveness(ctx, scrut_ty, arms, w);
     }
@@ -809,7 +991,10 @@ pub(crate) fn check_match_exhaustiveness(
         HirTy::Tuple(_) | HirTy::Struct(_) if lib_int(ctx, scrut_ty).is_none() => Vec::new(),
         other => match gaps(ctx, other, &unguarded) {
             Some(g) => g.iter().map(|g| format!("`{g}`")).collect(),
-            None => vec![format!("other `{}` values", ctx.ty_name(other))],
+            None => match witness.as_ref().filter(|w| w.starts_with("0b")) {
+                Some(w) => vec![format!("`{w}`")],
+                None => vec![format!("other `{}` values", ctx.ty_name(other))],
+            },
         },
     };
     // A case some arm takes in part is named by a value none takes.
@@ -843,7 +1028,8 @@ pub(crate) fn check_match_exhaustiveness(
     // Else the cases named above, when each is a pattern (`false`); a
     // nested witness is one of maybe several, so it gets no fix.
     let arms_to_add = arms_to_add.filter(|a| !a.is_empty());
-    let complete = arms_to_add.is_some() || matches!(scrut_ty, HirTy::Prim(_));
+    let complete = arms_to_add.is_some()
+        || (matches!(scrut_ty, HirTy::Prim(_)) && !missing.iter().any(|m| m.starts_with("`0b")));
     // Past three cases the help says `_`; spelling each out is a fix still.
     let every = arms_to_add.clone().filter(|a| a.len() > 3);
     let arms = arms_to_add.unwrap_or_else(|| {

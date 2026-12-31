@@ -692,6 +692,11 @@ pub enum PatternKind {
         end: Option<Literal>,
         inclusive: bool,
     },
+    /// `0b01_ddd_sss`: `text`, and the binding of each of its fields.
+    Bits {
+        text: String,
+        fields: Vec<Pattern>,
+    },
     /// `name: T` - type-narrowing pattern.
     TypeCheck {
         binder: Option<String>,

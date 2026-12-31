@@ -805,6 +805,17 @@ impl Parser<'_> {
             })
             .collect();
         self.bump();
+        if cands.is_empty() && nabic_core::bits::is_bits(text) {
+            self.error_help(
+                Code::SYNTAX,
+                span,
+                format!("`{text}` is a bit pattern, not a number"),
+                "write it as a pattern: `match x { 0b01_ddd_sss => .. }`; a number has only the \
+                 digits `0` and `1` after `0b`"
+                    .to_owned(),
+            );
+            return Some(arg);
+        }
         if cands.is_empty() {
             self.unknown_suffix(body, suffix, span);
             return Some(arg);

@@ -257,6 +257,42 @@ impl Parser<'_> {
         })
     }
 
+    /// The bit pattern `text` at the cursor. Its bindings are at their
+    /// first letters.
+    fn bit_pattern(&mut self, text: String, bits: &nabic_core::bits::Bits, span: Span) -> Pattern {
+        let at = self.pos;
+        let fields = bits
+            .fields
+            .iter()
+            .map(|f| {
+                let off = u32::try_from(f.at).unwrap_or(0);
+                let len = f.runs.first().map_or(1, |r| r.1);
+                let written = text[f.at..]
+                    .char_indices()
+                    .filter(|(_, c)| *c == f.name)
+                    .nth(len as usize - 1);
+                let end = written.map_or(1, |(i, _)| u32::try_from(i + 1).unwrap_or(1));
+                Pattern {
+                    kind: PatternKind::Binding {
+                        name: self.bind_at(at, &f.name.to_string()),
+                        sub: None,
+                    },
+                    span: Span {
+                        start: span.start + off,
+                        end: span.start + off + end,
+                        col: span.col + off,
+                        ..span
+                    },
+                }
+            })
+            .collect();
+        self.bump();
+        Pattern {
+            kind: PatternKind::Bits { text, fields },
+            span,
+        }
+    }
+
     /// At `..5` or `..='z'`: a range open below, not a rest.
     fn at_range_to(&self) -> bool {
         let next = |n: usize| self.tokens.get(self.pos + n).map(|t| &t.kind);
@@ -383,6 +419,11 @@ impl Parser<'_> {
             return Some(pat);
         }
         let span = self.peek_span();
+        if let TokenKind::IntLit(t) = self.peek().clone()
+            && let Some(bits) = nabic_core::bits::Bits::parse(&t)
+        {
+            return Some(self.bit_pattern(t, &bits, span));
+        }
         let num = match self.peek() {
             TokenKind::Minus => self.tokens.get(self.pos + 1).map(|t| &t.kind),
             k => Some(k),

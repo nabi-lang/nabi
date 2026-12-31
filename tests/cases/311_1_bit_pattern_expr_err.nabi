@@ -1,0 +1,7 @@
+// expect-error: `0b01_ddd` is a bit pattern, not a number
+// expect-error: `0b1??1` is a bit pattern, not a number
+
+fn main() {
+    let x = 0b01_ddd;
+    let y = 1 + 0b1??1;
+}

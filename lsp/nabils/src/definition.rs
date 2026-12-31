@@ -244,6 +244,13 @@ pub(crate) fn renamable(
     let Some(refs) = references(doc, key, off) else {
         return Ok(None);
     };
+    // Its name is written once a bit.
+    let decl = resolve_local(&parse_doc(text, key), start).map_or(start, |s| s.start as usize);
+    if nabic_core::bits::binder(text, decl, name).is_some() {
+        return Err(format!(
+            "cannot rename `{name}`: it names the bits of a bit pattern, a letter for each"
+        ));
+    }
     if defined_here(doc, key, off) {
         return Ok(Some(refs));
     }

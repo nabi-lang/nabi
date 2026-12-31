@@ -188,6 +188,7 @@ impl Parser<'_> {
                 | PatternKind::Rest(Some(n)) => out.push(n.clone()),
                 PatternKind::Tuple(ps)
                 | PatternKind::Slice(ps)
+                | PatternKind::Bits { fields: ps, .. }
                 | PatternKind::EnumVariant { args: ps, .. } => {
                     for p in ps {
                         binders(p, out);
@@ -365,6 +366,8 @@ impl Parser<'_> {
                     }
                     // `let [a, ..rest] = ..`: a slice pattern.
                     TokenKind::LBracket => true,
+                    // `let 0bhhhh_llll = ..`.
+                    TokenKind::IntLit(t) => nabic_core::bits::is_bits(t),
                     _ => false,
                 } || (self.peek_path_then_lbrace()
                     && (self.stmt_has_else()
