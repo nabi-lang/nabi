@@ -877,8 +877,11 @@ fn report(target: &str, found: Found, same: &dyn Fn(&str, &str) -> bool) {
 /// the shared slot).
 pub(crate) static PANIC_AT: Mutex<Option<String>> = Mutex::new(None);
 
+/// The test's own panics fail it even once a compile was isolated
+/// (`nabils`), whose hook parks a thread that does not say so.
 fn install_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
+    nabic_tools::analysis::fatal_here();
     ONCE.call_once(|| {
         let default = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -1036,6 +1039,7 @@ fn front_end_in_process() {
 
 #[test]
 fn nabic_check() {
+    install_hook();
     let found = drive("check", &|src| {
         let o = run_check(src);
         if let Some(sig) = signature(&o) {
@@ -1144,6 +1148,7 @@ fn diff_signature(src: &str) -> Option<String> {
 #[test]
 #[ignore = "slow: several builds per input; `just fuzz` runs it"]
 fn opt_differential() {
+    install_hook();
     let env = setup();
     let next = AtomicUsize::new(0);
     let found: Found = Mutex::new(BTreeMap::new());
