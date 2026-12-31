@@ -53,7 +53,7 @@ Summary: A value with a `drop` that is taken out of a container, given to a task
 - The value `insert`, `replace`, `d[k] = v` or `list[i] = v` takes out is released when the new one was made in the same function (#477)
 - `nabi fmt` no longer panics on a `mod` written inside a `use` group (#477)
 
-<!-- silent: #472 -->
+<!-- silent: #472 #479 -->
 
 ## 0.2.18 (2026-12-29)
 
