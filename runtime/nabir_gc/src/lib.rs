@@ -143,7 +143,7 @@ static WEAK_TABLE: [u32; 4] = [24, 1 | (1 << 16), 16, WEAK_REF];
 
 /// Old bytes (and old lines' bytes) below which no full collection
 /// runs.
-const MIN_HEAP: usize = 4 << 20;
+const MIN_HEAP: usize = if cfg!(miri) { 256 << 10 } else { 4 << 20 };
 /// Young budget (bytes handed out between collections): this much per
 /// thread that allocated in the last cycle, within
 /// [`YOUNG_MIN`]..=[`YOUNG_MAX`]; a heap of more old bytes gets as many
@@ -867,7 +867,7 @@ mod tests {
         collect();
         let base = live_bytes();
         const ROWS: usize = 64;
-        const COLS: usize = 512;
+        const COLS: usize = if cfg!(miri) { 64 } else { 512 };
         let top = alloc(16 + 8 * ROWS, 8, tr);
         // SAFETY: the frame is unlinked before it dies.
         unsafe {
@@ -1543,7 +1543,8 @@ mod tests {
         static R: [u32; 4] = [8, 1 | TABLE_ARRAY as u32 | (1 << 16), 0, STRONG_REF];
         let (refs, leaf) = (USER_TYPE_BASE + 14, USER_TYPE_BASE + 1);
         register_type(refs, R.as_ptr().cast());
-        const N: usize = 1500;
+        // Past `MIN_HEAP`.
+        const N: usize = if cfg!(miri) { 100 } else { 1500 };
         const SIZE: usize = 4096;
         collect();
         let keep = alloc(16 + 8 * 2 * N, 8, refs);
@@ -2583,7 +2584,8 @@ mod tests {
         world::unlock();
         concurrent::lock_mark();
         // Whole blocks of `BLACK` lines, more than the old ones.
-        for i in 0..(64 * BLOCK_SIZE / 64) {
+        let blocks = if cfg!(miri) { 8 } else { 64 };
+        for i in 0..(blocks * BLOCK_SIZE / 64) {
             set(alloc(64, 8, leaf), 16, i);
         }
         concurrent::unlock_mark();
