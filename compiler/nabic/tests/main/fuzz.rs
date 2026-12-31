@@ -29,9 +29,11 @@ mod diff;
 mod pm;
 mod program;
 mod rpc;
+mod runner;
 mod tls;
 
 use crate::common::{NABIC, Rng, par_map, setup, workspace};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -877,8 +879,11 @@ fn report(target: &str, found: Found, same: &dyn Fn(&str, &str) -> bool) {
 /// the shared slot).
 pub(crate) static PANIC_AT: Mutex<Option<String>> = Mutex::new(None);
 
+/// The test's own panics fail it even once a compile was isolated
+/// (`nabils`), whose hook parks a thread that does not say so.
 fn install_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
+    nabic_tools::analysis::fatal_here();
     ONCE.call_once(|| {
         let default = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -939,19 +944,21 @@ fn front_end(src: &str) -> Result<(), String> {
     }
 }
 
-/// Run `front_end` on a worker thread with a watchdog: `Err` for a hang.
+/// `front_end` on this thread's [`runner::Runner`]: `Err` for a hang.
 fn front_end_watched(src: &str) -> Result<(), String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let text = src.to_owned();
-    thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || {
-            nabic_tools::analysis::fatal_here();
-            let _ = tx.send(front_end(&text));
-        })
-        .unwrap();
-    rx.recv_timeout(IN_PROCESS_TIMEOUT)
-        .unwrap_or_else(|_| Err("timeout".into()))
+    thread_local! {
+        static RUNNER: RefCell<runner::Runner<String, Result<(), String>>> =
+            const { RefCell::new(runner::Runner::new(|s| front_end(&s), 64 << 20)) };
+    }
+    RUNNER.with_borrow_mut(|t| {
+        let r = t
+            .run(src.to_owned(), IN_PROCESS_TIMEOUT)
+            .unwrap_or_else(|| Err("timeout".into()));
+        if r.is_err() {
+            t.renew();
+        }
+        r
+    })
 }
 
 /// Inputs `0..` on all cores until the budget is spent; crashes by
@@ -975,6 +982,7 @@ fn drive(target: &str, test: &(dyn Fn(&str) -> Result<(), String> + Sync)) -> Fo
     thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
+                nabic_tools::analysis::fatal_here();
                 while !stop.load(Ordering::Relaxed) {
                     if Instant::now() > deadline {
                         stop.store(true, Ordering::Relaxed);
@@ -1036,6 +1044,7 @@ fn front_end_in_process() {
 
 #[test]
 fn nabic_check() {
+    install_hook();
     let found = drive("check", &|src| {
         let o = run_check(src);
         if let Some(sig) = signature(&o) {
@@ -1144,6 +1153,7 @@ fn diff_signature(src: &str) -> Option<String> {
 #[test]
 #[ignore = "slow: several builds per input; `just fuzz` runs it"]
 fn opt_differential() {
+    install_hook();
     let env = setup();
     let next = AtomicUsize::new(0);
     let found: Found = Mutex::new(BTreeMap::new());
@@ -1157,6 +1167,7 @@ fn opt_differential() {
             let (env, next, found, agree, ran) = (&env, &next, &found, &agree, &ran);
             let rejected = &rejected;
             s.spawn(move || {
+                nabic_tools::analysis::fatal_here();
                 // One directory per worker: its standard library builds
                 // once per level.
                 let dir = crate::common::scratch(&format!("fuzz-diff-w{w}"));
