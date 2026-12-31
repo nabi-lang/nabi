@@ -1121,6 +1121,10 @@ impl Key<'_> {
                 self.b.push_str("cell ");
                 self.debug_ty(e);
             }
+            DebugTy::At(e) => {
+                self.b.push_str("at ");
+                self.debug_ty(e);
+            }
             DebugTy::Closure(n, t, e) => {
                 let _ = write!(self.b, "closure {n} ");
                 self.ty(t);

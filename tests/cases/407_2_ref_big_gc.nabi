@@ -1,0 +1,60 @@
+// gc-stress: 5
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/407_2_ref_big_gc.nabi:57:16:
+// expect-stderr: index out of bounds
+// expect-stdout:
+// v58-116v59-118 39 60 v4-8v5-10
+// last60
+// 120 1 4 2
+// 7 39 h5
+// x+5 x+5+6 6 x+5+6
+// 267 30
+// 51 51 50 2
+// 7 99 60 60 60
+// n290 best290 best299
+// 7
+// 77
+
+// Strings and lists inside big values changed in place stay rooted, and
+// an index past the end still panics.
+struct Node { name: str; kids: List<Node | none>; pad: [u64; 40]; best: [str; 30]; }
+struct Vm { stack: [str; 64]; sp: usize; heap: List<str>; pad: [u64; 30]; deep: Deep; }
+struct Deep { t: (u32, [i16; 200]); f: [f64; 40]; o: str | none; grid: [[u8; 32]; 32]; }
+impl Vm {
+    fn push(ref self, s: str) { self.stack[self.sp] = s; self.sp += 1; }
+    fn pop(ref self) -> str { self.sp -= 1; self.stack[self.sp] }
+    fn run(ref self, n: u32) -> str {
+        for i in 0..n { let s = f"v{i}-{i * 2}"; self.push(s); self.heap.push(f"h{i}"); if i % 3 == 2 { let a = self.pop(); let b = self.pop(); self.push(b + a); } }
+        self.deep.o = f"last{n}"; self.pop()
+    }
+    fn paint(ref self, x: usize, y: usize) { self.deep.grid[y][x] += 1; self.deep.grid[y][x + 1] = self.deep.grid[y][x] * 2; self.deep.f[x] += 0.5; }
+    fn count(self) -> u32 { let n = 0u32; for r in self.deep.grid { for c in r { n += c as u32; } } n }
+}
+fn vm() -> Vm { Vm { stack: [""; 64], sp: 0, heap: [], pad: [1; 30], deep: Deep { t: (1, [2; 200]), f: [0.0; 40], o: none, grid: [[0; 32]; 32] } } }
+fn swap2(ref a: Vm, ref b: Vm) { let t = a; a = b; b = t; }
+fn tup(ref t: ([u32; 90], str), v: u32) -> str { t.0[3] = v; t.1 = f"{t.1}+{v}"; t.1 }
+fn arr(ref a: [u32; 90], f: fn(u32) -> u32) -> u32 { for i in 0..a.len() { a[i] = f(i as u32); } a[89] }
+fn deep(ref d: Deep, n: u32) -> u32 { if n == 0 { return d.t.0; } d.t.0 += 1; d.t.1[n as usize] = n as i16; deep(ref d, n - 1) }
+fn cond(c: bool, a: Vm, b: Vm) -> usize { let r = if c { a } else { b }; r.heap.len() + r.sp }
+fn ret(a: Vm) -> Vm { a }
+fn alias(ref v: Vm, n: usize) -> usize { v.sp = n; v.sp }
+fn main() {
+    let v = vm();
+    println(f"{v.run(60)} {v.sp} {v.heap.len()} {v.stack[3]}");
+    match v.deep.o { s: str => println(s), none => println("none") }
+    for i in 0..20usize { v.paint(i, i + 3); v.paint(i, i + 3); }
+    println(f"{v.count()} {v.deep.f[4]} {v.deep.grid[5][3]} {v.deep.grid[5][2]}");
+    let w = vm(); w.sp = 7;
+    swap2(ref v, ref w); println(f"{v.sp} {w.sp} {w.heap[5]}");
+    let t = ([1u32; 90], "x"); println(f"{tup(ref t, 5)} {tup(ref t, 6)} {t.0[3]} {t.1}");
+    let a = [0u32; 90]; let k = 3u32; println(f"{arr(ref a, |x| x * k)} {a[10]}");
+    println(f"{deep(ref v.deep, 50)} {v.deep.t.0} {v.deep.t.1[50]} {v.deep.t.1[51]}");
+    println(f"{cond(true, v, w)} {cond(false, v, w)} {ret(w).heap.len()} {alias(ref w, 60)} {w.sp}");
+    let ks: List<Node | none> = [none]; let n = Node { name: "root", kids: ks, pad: [0; 40], best: ["b"; 30] };
+    for i in 0..300u32 { let m = n; m.name = f"n{i}"; m.best[(i % 30) as usize] = f"best{i}"; if i % 10 == 0 { n.kids.push(m); } n.best[(i % 30) as usize] = m.best[(i % 30) as usize]; }
+    let last = n.kids[30]; match last { x: Node => println(f"{x.name} {x.best[20]} {n.best[29]}"), none => println("none") }
+    let z = 40usize; let fs = [fn_a, fn_b]; for f in fs { println(f"{f(v)}"); }
+    println(f"{v.stack[z + 30]}");
+}
+fn fn_a(v: Vm) -> usize { v.sp }
+fn fn_b(v: Vm) -> usize { v.sp = 77; v.sp }

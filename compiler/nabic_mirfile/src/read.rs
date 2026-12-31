@@ -673,6 +673,7 @@ impl<'a> R<'a> {
                 let t = self.ty()?;
                 DebugTy::Closure(name, t, Box::new(self.dty()?))
             }
+            7 => DebugTy::At(Box::new(self.dty()?)),
             t => return bad(format!("debug type tag {t}")),
         })
     }

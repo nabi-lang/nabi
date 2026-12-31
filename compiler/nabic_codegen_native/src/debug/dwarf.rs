@@ -275,7 +275,12 @@ pub fn write(obj: &mut Obj, m: &MirModule, sources: &nabic_diagnostic::SourceMap
             let Some(ty) = info.debug_ty(&v.ty) else {
                 return;
             };
-            let cell = matches!(v.ty, DebugTy::Cell(_));
+            // The variable's offset from the address its local holds.
+            let cell = match v.ty {
+                DebugTy::Cell(_) => Some(HEADER_SIZE),
+                DebugTy::At(_) => Some(0),
+                _ => None,
+            };
             // Optimized: one location for all the code, a list, or none.
             let (one, list) = if d.opt || !f.locs.is_empty() {
                 let spans = f.locs.get(i).map_or(&[][..], Vec::as_slice);
@@ -293,9 +298,9 @@ pub fn write(obj: &mut Obj, m: &MirModule, sources: &nabic_diagnostic::SourceMap
             } else {
                 let mut loc = vec![DW_OP_FBREG];
                 sleb(&mut loc, i64::from(offs[i]));
-                if cell {
+                if let Some(at) = cell {
                     loc.extend([DW_OP_DEREF, DW_OP_PLUS_UCONST]);
-                    uleb(&mut loc, u64::from(HEADER_SIZE));
+                    uleb(&mut loc, u64::from(at));
                 }
                 (Some(loc), None)
             };
@@ -498,25 +503,25 @@ fn scope(info: &mut Info<'_>, id: u32, cx: &ScopeCx<'_>) {
 
 /// The DWARF expression of `p` (`cell`: the value is behind the
 /// reference there, past the object header).
-fn place_expr(p: &Place, cell: bool) -> Vec<u8> {
+fn place_expr(p: &Place, cell: Option<u32>) -> Vec<u8> {
     let mut e = Vec::new();
     match p {
         Place::Frame(off) => {
             e.push(DW_OP_FBREG);
             sleb(&mut e, i64::from(*off));
-            if cell {
+            if let Some(at) = cell {
                 e.extend([DW_OP_DEREF, DW_OP_PLUS_UCONST]);
-                uleb(&mut e, u64::from(HEADER_SIZE));
+                uleb(&mut e, u64::from(at));
             }
         }
-        Place::Reg(r, _) if cell => {
+        Place::Reg(r, _) if let Some(at) = cell => {
             if *r < 32 {
                 e.push(DW_OP_BREG0 + *r as u8);
             } else {
                 e.push(DW_OP_BREGX);
                 uleb(&mut e, u64::from(*r));
             }
-            sleb(&mut e, i64::from(HEADER_SIZE));
+            sleb(&mut e, i64::from(at));
         }
         Place::Reg(r, _) => {
             if *r < 32 {
@@ -530,9 +535,9 @@ fn place_expr(p: &Place, cell: bool) -> Vec<u8> {
         Place::Local(l) => {
             e.extend([DW_OP_WASM_LOCATION, 0]);
             uleb(&mut e, u64::from(*l));
-            if cell {
+            if let Some(at) = cell {
                 e.push(DW_OP_PLUS_UCONST);
-                uleb(&mut e, u64::from(HEADER_SIZE));
+                uleb(&mut e, u64::from(at));
             } else {
                 e.push(DW_OP_STACK_VALUE);
             }
@@ -545,7 +550,7 @@ fn place_expr(p: &Place, cell: bool) -> Vec<u8> {
         Place::Pieces(ps) => {
             for (size, p) in ps {
                 if let Some(p) = p {
-                    e.extend(place_expr(p, false));
+                    e.extend(place_expr(p, None));
                 }
                 e.push(DW_OP_PIECE);
                 uleb(&mut e, u64::from(*size));

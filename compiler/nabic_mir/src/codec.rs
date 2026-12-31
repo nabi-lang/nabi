@@ -116,6 +116,7 @@ codec_enum!(DebugTy {
     Boxed(name, t),
     Cell(t),
     Closure(name, t, env),
+    At(t),
 });
 
 // The variants each `codec_enum!` above lists.
@@ -187,5 +188,6 @@ const _: fn(&DebugTy) = |t| match t {
     | DebugTy::Any
     | DebugTy::Boxed(..)
     | DebugTy::Cell(_)
-    | DebugTy::Closure(..) => {}
+    | DebugTy::Closure(..)
+    | DebugTy::At(_) => {}
 };

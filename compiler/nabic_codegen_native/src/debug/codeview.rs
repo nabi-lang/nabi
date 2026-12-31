@@ -446,6 +446,10 @@ impl Types<'_> {
             DebugTy::Mir(t) => return self.ty(t),
             // A cell object: the header, then the value.
             DebugTy::Cell(elem) => self.boxed("cell", &key, elem),
+            DebugTy::At(value) => {
+                let v = self.debug_ty(value)?;
+                self.pointer_to(v)
+            }
             DebugTy::Boxed(name, value) => self.boxed(name, &key, value),
             DebugTy::Buf(name, elem) => {
                 self.begin(&key, name);
@@ -802,7 +806,9 @@ impl FnSyms<'_> {
         // Optimized, one constant wherever it has a value: `S_CONSTANT`
         // (a range has no constant form).
         if let (true, Some((_, _, Place::Const(c)))) = (self.d.opt, all.first()) {
-            let basic = ty < 0x1000 && ty & 0x700 == 0 && !matches!(v.ty, DebugTy::Cell(_));
+            let basic = ty < 0x1000
+                && ty & 0x700 == 0
+                && !matches!(v.ty, DebugTy::Cell(_) | DebugTy::At(_));
             if basic && all.iter().all(|s| s.2 == Place::Const(*c)) {
                 let mut b = Vec::new();
                 put32(&mut b, ty);

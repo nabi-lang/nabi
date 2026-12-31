@@ -104,6 +104,15 @@ impl FnLower<'_, '_> {
                 _ => {}
             }
         }
+        if op == PrimOp::Index && int {
+            let below = matches!((const_int(lhs), const_int(rhs)), (Some(i), Some(n)) if (0..n).contains(&i));
+            if !below {
+                let fail = self.cmp(Cc::Ge, k, false, a, b);
+                self.check(fail, "index out of bounds");
+            }
+            self.push(Inst::Mov { k, dst, src: a });
+            return;
+        }
         if op == PrimOp::RotateLeft && int {
             self.rotl(k, dst, a, b);
             return;
