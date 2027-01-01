@@ -1,0 +1,29 @@
+// expect-exit: 101
+// expect-stderr: 9 2 first7 second7
+// expect-stdout:
+
+// A big `ref` value in a function that never returns: its caller roots
+// nothing for the call, so the value is the callee's own.
+struct Big { mem: [u64; 40]; names: List<str>; n: u32; }
+impl Big {
+    #[inline(never)]
+    fn fail(ref self, i: u32) -> ! {
+        let all = "";
+        for k in 0..1000000u32 { all = f"{k}-{i}"; }
+        panic(f"{all.len()} {self.names.len()} {self.names[0]} {self.names[1]}");
+    }
+    #[inline(never)]
+    fn get(ref self, i: u32) -> u32 {
+        if i >= self.n { self.fail(i); }
+        self.n += 1;
+        i
+    }
+}
+#[inline(never)]
+fn names(i: u32) -> List<str> { [f"first{i}", f"second{i}"] }
+#[inline(never)]
+fn run(names: List<str>, i: u32) -> u32 {
+    let b = Big { mem: [0; 40], names, n: i };
+    b.get(i + 40)
+}
+fn main() { println(f"{run(names(7), 7)}"); }

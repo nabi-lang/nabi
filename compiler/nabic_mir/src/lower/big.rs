@@ -40,6 +40,15 @@ pub enum Pass {
     Ref(u32),
 }
 
+/// The result of a function that never returns, `ref` values packed
+/// behind it or not.
+fn never(ret: &HirTy) -> bool {
+    match ret {
+        HirTy::Tuple(ts) => ts.first() == Some(&HirTy::Never),
+        t => *t == HirTy::Never,
+    }
+}
+
 /// The signature of a function taking a big parameter.
 pub struct Sig {
     pub pass: Vec<Pass>,
@@ -62,7 +71,7 @@ impl Sig {
             && f.facts.export_name.is_none()
             // A caller with nothing to do after the call roots nothing
             // for it: the callee's copy is all the collector sees.
-            && f.ret_ty != HirTy::Never
+            && !never(&f.ret_ty)
             && !f.is_async
             && !f.is_generator;
         let maybe = |t: &HirTy| !matches!(t, HirTy::Prim(_) | HirTy::Unit | HirTy::Fn(..));
