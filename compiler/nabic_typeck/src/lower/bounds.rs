@@ -110,7 +110,10 @@ fn in_trait<'a>(
     let mut rcx = LowerCtx::new(ctx.env, subst, Some(self_ty.clone()), ctx.here());
     rcx.current_module.clone_from(&info.module);
     // A bare associated type is `Self::X`.
-    rcx.assoc_names = info.assoc.iter().map(|(n, _)| n.clone()).collect();
+    rcx.assoc_names = (info.assoc.iter().map(|(n, _)| n))
+        .chain(info.gats.iter().map(|g| &g.name))
+        .cloned()
+        .collect();
     rcx
 }
 
@@ -145,6 +148,57 @@ fn bound_on(rcx: &LowerCtx<'_>, b: &Ty, module: &str, self_ty: &HirTy) -> Option
         .names
         .is_trait(&r.path)
         .then(|| complete(rcx, r, self_ty))
+}
+
+/// `bound_on` of a declared bound: its `X = ..` must name associated types
+/// of the trait or a supertrait, ones that take no parameters.
+fn written_on(ctx: &LowerCtx<'_>, b: &Ty, module: &str, self_ty: &HirTy) -> Option<TraitRef> {
+    let r = bound_on(ctx, b, module, self_ty)?;
+    let AstTyKind::Path(p) = &b.kind else {
+        return Some(r);
+    };
+    let written = p.segments.last().map_or(&[][..], |s| s.generics.as_slice());
+    for (name, _) in written.iter().filter_map(nabic_ast::as_assoc_binding) {
+        let mut keys = vec![r.path.clone()];
+        let mut at = 0;
+        let (mut plain, mut gat) = (false, false);
+        let mut names: Vec<String> = Vec::new();
+        while let Some(k) = keys.get(at).cloned() {
+            at += 1;
+            let Some(i) = ctx.env.trait_of(&k) else {
+                continue;
+            };
+            plain |= i.assoc.iter().any(|(n, _)| n == name);
+            gat |= i.gats.iter().any(|g| g.name == name);
+            names.extend(i.assoc.iter().map(|(n, _)| format!("`{n}`")));
+            for s in &i.supers {
+                if !keys.contains(s) {
+                    keys.push(s.clone());
+                }
+            }
+        }
+        let tr = leaf_name(&r.path);
+        if plain {
+            continue;
+        }
+        if gat {
+            ctx.emit_error_help(
+                Code::GENERIC_ARGUMENTS,
+                b.span,
+                format!("associated type `{tr}::{name}` takes parameters: a bound can't fix it"),
+                format!("bound one use of it instead: `where T::{name}<i32>: ..`"),
+            );
+        } else {
+            let msg = format!("trait `{tr}` has no associated type `{name}`");
+            if names.is_empty() {
+                ctx.emit_error_at(Code::NO_METHOD, b.span, msg);
+            } else {
+                let help = format!("its associated types: {}", names.join(", "));
+                ctx.emit_error_help(Code::NO_METHOD, b.span, msg, help);
+            }
+        }
+    }
+    Some(r)
 }
 
 /// `p`'s bounds and all their supertraits.
@@ -271,48 +325,159 @@ fn item_shown(ctx: &LowerCtx<'_>, p: u32, r: &TraitRef, name: &str) -> String {
     format!("{t}::{name}")
 }
 
-/// Associated type `name` of `p`: the binding a bound gives
-/// (`I: Iterator<Item = i32>`), else an opaque `I::Item` bounded as the
-/// trait and `where` clauses say.
+/// What `projs` keeps associated type `name` with its arguments `own` by.
+pub(crate) fn own_key(name: &str, own: &[HirTy]) -> String {
+    if own.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}<{own:?}>")
+    }
+}
+
+/// Bind the parameters of associated type `name` to `own`.
+pub(crate) fn own_subst(name: &str, own: &[HirTy], subst: &mut TySubst) {
+    for (i, t) in own.iter().enumerate() {
+        subst.insert(collect::gat_param(name, i), t.clone());
+    }
+}
+
+/// Reports arguments given to associated type `name` of trait `key`, which
+/// takes none.
+pub(crate) fn no_own(ctx: &LowerCtx<'_>, key: &str, name: &str, own: &[HirTy]) -> bool {
+    if own.is_empty() {
+        return true;
+    }
+    ctx.emit_error_help(
+        Code::GENERIC_ARGUMENTS,
+        ctx.here(),
+        format!(
+            "associated type `{}::{name}` takes no arguments, given {}",
+            leaf_name(key),
+            own.len()
+        ),
+        format!("write it as `{name}`"),
+    );
+    false
+}
+
+/// Are `own` the arguments associated type `g` of trait `key` takes?
+/// Reports what is wrong with them.
+pub(crate) fn own_fit(ctx: &LowerCtx<'_>, key: &str, g: &Gat, own: &[HirTy]) -> bool {
+    let params = &g.generics.params;
+    let names: Vec<&str> = params
+        .iter()
+        .map(|gp| match gp {
+            nabic_ast::GenericParam::Type { name, .. }
+            | nabic_ast::GenericParam::Const { name, .. } => name.as_str(),
+        })
+        .collect();
+    let name = &g.name;
+    if own.len() != params.len() {
+        let s = if params.len() == 1 { "" } else { "s" };
+        ctx.emit_error_help(
+            Code::GENERIC_ARGUMENTS,
+            ctx.here(),
+            format!(
+                "associated type `{}::{name}` takes {} argument{s}, given {}",
+                leaf_name(key),
+                params.len(),
+                own.len()
+            ),
+            format!("write it as `{name}<{}>`", names.join(", ")),
+        );
+        return false;
+    }
+    let module = module_of(key);
+    for ((gp, t), p) in params.iter().zip(own).zip(names) {
+        let nabic_ast::GenericParam::Type { bounds, .. } = gp else {
+            continue;
+        };
+        for b in bounds {
+            let AstTyKind::Path(bp) = &b.kind else {
+                continue;
+            };
+            let segs: Vec<&str> = bp.segments.iter().map(|s| s.name.as_str()).collect();
+            let want = ctx.env.names.trait_key(&segs, &module, ctx.here());
+            if *t == HirTy::Unknown || ctx.has_trait(t, &want) {
+                continue;
+            }
+            ctx.emit_error(
+                Code::UNSATISFIED_BOUND,
+                format!(
+                    "`{}` does not implement `{}`, a bound of `{p}` in `{}::{name}<{p}>`",
+                    ctx.ty_name(t),
+                    leaf_name(&want),
+                    leaf_name(key)
+                ),
+            );
+            return false;
+        }
+    }
+    true
+}
+
+/// Associated type `name` of `p` with its arguments `own`: the binding a
+/// bound gives (`I: Iterator<Item = i32>`), else an opaque `I::Item`
+/// bounded as the trait and `where` clauses say.
 pub(crate) fn project(
     ctx: &LowerCtx<'_>,
     p: u32,
     name: &str,
+    own: &[HirTy],
     traits: Option<&[String]>,
     wants: &[TraitRef],
 ) -> Option<HirTy> {
     let has = |r: &TraitRef| {
         r.binds.iter().any(|(n, _)| n == name)
-            || ctx
-                .env
-                .trait_of(&r.path)
-                .is_some_and(|i| i.assoc.iter().any(|(n, _)| n == name))
+            || ctx.env.trait_of(&r.path).is_some_and(|i| {
+                i.assoc.iter().any(|(n, _)| n == name) || i.gats.iter().any(|g| g.name == name)
+            })
     };
     let Ok(r) = item_bound(ctx, p, name, traits, wants, has)? else {
         return Some(HirTy::Unknown);
     };
-    if let Some((_, t)) = r.binds.iter().find(|(n, _)| n == name) {
+    let info = ctx.env.trait_of(&r.path).expect("a trait");
+    let gat = info.gats.iter().find(|g| g.name == name);
+    let fits = match gat {
+        Some(g) => own_fit(ctx, &r.path, g, own),
+        None => no_own(ctx, &r.path, name, own),
+    };
+    if !fits {
+        return Some(HirTy::Unknown);
+    }
+    if let Some((_, t)) = r.binds.iter().find(|(n, _)| n == name && gat.is_none()) {
         return Some(t.clone());
     }
+    let key = own_key(name, own);
     if let Some((.., t)) = ctx.env.sink.params.borrow()[p as usize]
         .projs
         .iter()
-        .find(|(b, n, _)| *b == r && n == name)
+        .find(|(b, n, _)| *b == r && *n == key)
     {
         return Some(t.clone());
     }
-    let info = ctx.env.trait_of(&r.path).expect("a trait");
-    let decl = &info.assoc.iter().find(|(n, _)| n == name)?.1;
-    let t = fresh(ctx.env, item_shown(ctx, p, &r, name));
-    ctx.env.sink.params.borrow_mut()[p as usize].projs.push((
-        r.clone(),
-        name.to_owned(),
-        t.clone(),
-    ));
+    let decl = match gat {
+        Some(g) => &g.bounds,
+        None => &info.assoc.iter().find(|(n, _)| n == name)?.1,
+    };
+    let mut shown = item_shown(ctx, p, &r, name);
+    if !own.is_empty() {
+        let own: Vec<String> = own.iter().map(|t| ctx.ty_name(t)).collect();
+        shown = format!("{shown}<{}>", own.join(", "));
+    }
+    let t = fresh(ctx.env, shown);
+    ctx.env.sink.params.borrow_mut()[p as usize]
+        .projs
+        .push((r.clone(), key, t.clone()));
     let HirTy::Param(q) = t else {
         unreachable!("fresh makes a Param")
     };
     let mut subst = TySubst::default();
+    for (gp, t) in gat.iter().flat_map(|g| &g.generics.params).zip(own) {
+        let (nabic_ast::GenericParam::Type { name, .. }
+        | nabic_ast::GenericParam::Const { name, .. }) = gp;
+        subst.insert(name.clone(), t.clone());
+    }
     let rcx = in_trait(ctx, info, &r, &HirTy::Param(p), &mut subst);
     for b in decl {
         if let Some(b) = bound_on(&rcx, b, &info.module, &t) {
@@ -516,6 +681,27 @@ pub(crate) fn templates(
             }
             seen.push(k);
             let Some(i) = trait_info.get(k) else { continue };
+            for g in &i.gats {
+                let n = g.generics.params.len();
+                let mut ty = if k == key {
+                    own_assoc(key, i, &g.name)
+                } else {
+                    self_assoc(&g.name)
+                };
+                let own = (0..n)
+                    .map(|x| collect::path_ty_named(&collect::gat_param(&g.name, x), Span::DUMMY))
+                    .collect();
+                match &mut ty.kind {
+                    AstTyKind::QPath(q) => q.args = own,
+                    AstTyKind::Path(p) => {
+                        if let Some(s) = p.segments.last_mut() {
+                            s.generics = own;
+                        }
+                    }
+                    _ => {}
+                }
+                assoc.entry(collect::assoc_key(&g.name, n)).or_insert(ty);
+            }
             for (n, _) in &i.assoc {
                 // The trait's own `X` is its bound's, `<Self as Tr<A>>::X`:
                 // `Self` may have `Tr<B>`, or another trait's `X`.
@@ -628,6 +814,7 @@ fn own_assoc(key: &str, info: &TraitInfo, name: &str) -> Ty {
                 origin: None,
             },
             item: name.to_owned(),
+            args: Vec::new(),
             member: None,
         })),
         span: Span::DUMMY,
@@ -1126,7 +1313,7 @@ pub(crate) fn in_scope<R>(
             for b in bounds {
                 let t = &subst[name];
                 if let HirTy::Param(p) = t {
-                    match bound_on(&ctx, b, &module, t) {
+                    match written_on(&ctx, b, &module, t) {
                         Some(r) => add_bound(env, *p, r),
                         None if matches!(b.kind, AstTyKind::Path(_)) => {
                             env.sink.params.borrow_mut()[*p as usize].unknown = true;
@@ -1144,7 +1331,7 @@ pub(crate) fn in_scope<R>(
     for w in alone.iter().chain(&rest) {
         let t = ctx.resolve_ast_ty(&w.ty);
         for b in &w.bounds {
-            match (&t, bound_on(&ctx, b, &module, &t)) {
+            match (&t, written_on(&ctx, b, &module, &t)) {
                 (HirTy::Param(p), Some(r)) => add_bound(env, *p, r),
                 (HirTy::Param(p), None) if matches!(b.kind, AstTyKind::Path(_)) => {
                     env.sink.params.borrow_mut()[*p as usize].unknown = true;

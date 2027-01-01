@@ -552,6 +552,7 @@ pub fn walk_pat(v: &mut impl AstVisitor, p: &Pattern) {
 fn walk_qpath(v: &mut impl AstVisitor, q: &nabic_ast::QPath) {
     walk_ty(v, &q.self_ty);
     walk_path_generics(v, &q.trait_path);
+    q.args.iter().for_each(|t| walk_ty(v, t));
 }
 
 pub fn walk_ty(v: &mut impl AstVisitor, t: &Ty) {

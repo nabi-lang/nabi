@@ -1,0 +1,7 @@
+// expect-error: `N` does not implement `Clone`, a bound of `T` in `Family::Of<T>`
+trait Family { type Of<T: Clone>; type Plain; }
+struct A {}
+impl Family for A { type Of<T> = List<T>; type Plain = i32; }
+struct N { x: i32; }
+fn g<F: Family>(a: F::Of<N>) {}
+fn main() {}

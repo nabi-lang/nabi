@@ -809,6 +809,12 @@ impl<'a> LowerCtx<'a> {
                 return rest.to_owned();
             }
         }
+        // A bound's method `#Family__one`.
+        if let Some((tr, method)) =
+            (leaf_name(full).strip_prefix('#')).and_then(|r| r.split_once("__"))
+        {
+            return format!("{tr}::{method}");
+        }
         if !nabic_core::in_toolchain(full) {
             return full.to_owned();
         }

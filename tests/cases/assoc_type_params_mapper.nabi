@@ -1,0 +1,44 @@
+// expect-exit: 0
+// expect-stdout:
+// "<6>" ["<6>", "<6>"]
+// ["<8>", "<8>"]
+// 1
+// 2
+
+// Streaming values that keep what they were made from, chosen per backend.
+use core::fmt::Debug;
+trait Mapper {
+    type Out<T>;
+    fn map<T, U>(x: Self::Out<T>, f: fn(T) -> U) -> Self::Out<U>;
+    fn wrap<T>(x: T) -> Self::Out<T>;
+}
+struct Opt {}
+impl Mapper for Opt {
+    type Out<T> = T | none;
+    fn map<T, U>(x: T | none, f: fn(T) -> U) -> U | none { match x { none => none, v: T => f(v) } }
+    fn wrap<T>(x: T) -> T | none { x }
+}
+struct Many {}
+impl Mapper for Many {
+    type Out<T> = List<T>;
+    fn map<T, U>(x: List<T>, f: fn(T) -> U) -> List<U> { let r: List<U> = []; for v in x { r.push(f(v)); } r }
+    fn wrap<T>(x: T) -> List<T> { [x, x] }
+}
+fn twice<M: Mapper>(n: i32) -> M::Out<str> {
+    let a = M::wrap::<i32>(n);
+    let b = M::map::<i32, i64>(a, |v: i32| -> i64 { (v as i64) * 2 });
+    M::map::<i64, str>(b, |v: i64| -> str { f"<{v}>" })
+}
+// Through a second trait, and as another associated type.
+trait Uses { type M: Mapper; fn go(self) -> <Self::M as Mapper>::Out<str>; }
+struct U1 {}
+impl Uses for U1 { type M = Many; fn go(self) -> List<str> { twice::<Many>(4) } }
+fn run<X: Uses>(x: X) -> usize where <X::M as Mapper>::Out<str>: Debug { let s = x.go(); println(f"{s:?}"); 1 }
+// Recursion through a structure with the family inside.
+struct Node<F: Mapper> { v: i32; kids: F::Out<Node<F>> | none; }
+fn main() {
+    println(f"{twice::<Opt>(3):?} {twice::<Many>(3):?}");
+    println(f"{run(U1 {})}");
+    let n: Node<Many> = Node { v: 1, kids: [Node { v: 2, kids: none }] };
+    match n.kids { none => println("none"), k: List<Node<Many>> => println(f"{k[0].v}") }
+}

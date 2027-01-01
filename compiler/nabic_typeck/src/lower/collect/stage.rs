@@ -809,6 +809,7 @@ codec_struct!(Impl {
     trait_key,
     trait_args,
     assoc,
+    gats,
     generics,
     where_clause,
     self_ty,

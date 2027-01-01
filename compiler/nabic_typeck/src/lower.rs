@@ -236,8 +236,18 @@ pub(crate) struct TraitInfo {
     super_tys: Vec<Ty>,
     /// Its associated types and their declared bounds.
     assoc: Vec<(String, Vec<Ty>)>,
+    /// Those with parameters of their own.
+    gats: Vec<Gat>,
     /// Its associated consts and their declared types.
     consts: Vec<(String, Ty)>,
+}
+
+/// `type Item<A: Bound>: Bounds;` in a trait.
+#[derive(Clone)]
+pub(crate) struct Gat {
+    name: String,
+    generics: nabic_ast::Generics,
+    bounds: Vec<Ty>,
 }
 
 #[derive(Clone, Eq, Hash, PartialEq, PartialOrd, Ord)]
@@ -640,6 +650,8 @@ pub struct LowerCtx<'a> {
     /// `f::<T, 3>(..)` arguments for the generic call being lowered,
     /// read by `monomorphize_on` (empty otherwise).
     pub explicit_generics: HashMap<String, HirTy>,
+    /// `T::f::<A>(..)`: `A`, for the method `call_impl_method` picks.
+    pub(crate) method_targs: Vec<Ty>,
     /// In a trait's default body: the trait and the impl's arguments,
     /// so `self.m(..)` is that impl's `m`, not an inherent one.
     default_of: Option<(String, Vec<HirTy>)>,
@@ -903,6 +915,7 @@ impl<'a> LowerCtx<'a> {
             nested_fns: vec![HashMap::default()],
             or_pattern_binders: Vec::new(),
             explicit_generics: HashMap::default(),
+            method_targs: Vec::new(),
             default_of: None,
             method_type_args: Vec::new(),
             user_method: false,

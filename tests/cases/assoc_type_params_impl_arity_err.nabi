@@ -1,0 +1,7 @@
+// expect-error: associated type `Family::Of` takes 1 parameter, the impl gives it 2
+trait Family { type Of<T: Clone>; type Plain; }
+struct A {}
+impl Family for A { type Of<T> = List<T>; type Plain = i32; }
+struct B {}
+impl Family for B { type Of<T, U> = List<T>; type Plain = i32; }
+fn main() {}

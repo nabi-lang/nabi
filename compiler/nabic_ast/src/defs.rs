@@ -393,6 +393,8 @@ pub struct QPath {
     pub self_ty: Ty,
     pub trait_path: Path,
     pub item: String,
+    /// Types only: `<T as Tr>::X<A>`.
+    pub args: Vec<Ty>,
     /// Expressions only: `<T as Tr>::X::m` names the associated function
     /// `m` of the associated type `X`.
     pub member: Option<String>,
@@ -1031,8 +1033,10 @@ pub struct TraitDef {
 #[derive(Clone, Debug)]
 pub enum TraitItem {
     Method(FnDef),
+    /// `type X<T>: Bound = Default;`.
     AssocType {
         name: String,
+        generics: Generics,
         bounds: Vec<Ty>,
         default: Option<Ty>,
     },
@@ -1066,7 +1070,11 @@ pub struct ImplDef {
 #[derive(Clone, Debug)]
 pub enum ImplItem {
     Method(FnDef),
-    AssocType { name: String, ty: Ty },
+    AssocType {
+        name: String,
+        generics: Generics,
+        ty: Ty,
+    },
     Const(ConstDef),
 }
 

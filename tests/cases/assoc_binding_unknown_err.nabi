@@ -1,0 +1,4 @@
+// expect-error: trait `Src` has no associated type `Nope`
+trait Src { type Item; }
+fn b<F: Src<Nope = i32>>(f: F) {}
+fn main() {}

@@ -241,7 +241,10 @@ impl Scope<'_> {
             TyKind::Path(p) => self.path(p, 't'),
             TyKind::QPath(q) => Ty::new(
                 format!("as {}", q.item),
-                vec![self.ty(&q.self_ty), self.path(&q.trait_path, 't')],
+                [self.ty(&q.self_ty), self.path(&q.trait_path, 't')]
+                    .into_iter()
+                    .chain(self.tys(&q.args))
+                    .collect(),
             ),
             TyKind::Sum(ts) => {
                 let mut kids = Vec::new();
@@ -616,10 +619,11 @@ fn trait_item(s: &Scope<'_>, i: &TraitItem, texts: &Texts<'_>) -> Member {
         },
         TraitItem::AssocType {
             name,
+            generics,
             bounds,
             default,
         } => {
-            let mut sig = format!("type {name}");
+            let mut sig = format!("type {name}{}", sig::generics(generics));
             if !bounds.is_empty() {
                 let b: Vec<String> = bounds.iter().map(sig::ty).collect();
                 sig = format!("{sig}: {}", b.join(" + "));
@@ -744,7 +748,7 @@ fn lower_impl(ix: &Index<'_>, m: &Mod<'_>, im: &ImplDef) -> Option<(Option<Strin
         return None;
     }
     let types = im.items.iter().filter_map(|i| match i {
-        ImplItem::AssocType { name, ty } => Some(Assoc {
+        ImplItem::AssocType { name, ty, .. } => Some(Assoc {
             name: name.clone(),
             ty: Some(s.ty(ty)),
         }),

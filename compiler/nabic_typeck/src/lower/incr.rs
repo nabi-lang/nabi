@@ -32,7 +32,8 @@ pub use crate::lower::incr::log::*;
 
 use crate::lower::expr::AnyDispatch;
 use crate::lower::{
-    AliasUse, Env, FnSig, GenericMethod, MethodInfo, MethodOrFn, RefOut, TraitInfo, mangle_inst,
+    AliasUse, Env, FnSig, Gat, GenericMethod, MethodInfo, MethodOrFn, RefOut, TraitInfo,
+    mangle_inst,
 };
 use crate::{BodyReuse, EnumId, HirEnumDef, HirFunction, HirStructDef, HirTy, StructId};
 use nabic_ast::FnDef;

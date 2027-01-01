@@ -1,0 +1,5 @@
+// expect-error: `one` does not match its declaration in trait `Family`: it returns `T | none` where the trait's returns `List<T>`
+trait Family { type Of<T>; fn one<T>(self, x: T) -> Self::Of<T>; }
+struct A {}
+impl Family for A { type Of<T> = List<T>; fn one<T>(self, x: T) -> T | none { x } }
+fn main() {}
