@@ -890,6 +890,7 @@ fn bin_cannot_fail(op: PrimOp, op_ty: &MirTy, lhs: &Operand, rhs: &Operand, pw: 
         PrimOp::Shl | PrimOp::Shr => {
             c(rhs).is_some_and(|s| (0..i128::from(p.bit_width(pw))).contains(&s))
         }
+        PrimOp::Index => matches!((c(lhs), c(rhs)), (Some(i), Some(n)) if (0..n).contains(&i)),
         _ => true,
     }
 }

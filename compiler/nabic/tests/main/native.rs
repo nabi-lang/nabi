@@ -193,6 +193,69 @@ fn main() -> i32 {
     assert_eq!(text(&run.stdout), "622 14757 44 31\n");
 }
 
+/// A struct over the by-value limit (`lower::big`) is changed where the
+/// caller has it, elements of its arrays too: nothing copies it.
+#[cfg(unix)]
+#[test]
+fn big_values_change_in_place() {
+    let env = setup();
+    let dir = scratch("big_in_place");
+    fs::write(
+        dir.join("main.nabi"),
+        r#"
+struct Ch { vol: u32; env: [u8; 16]; }
+struct Mem { bank: [[u8; 4096]; 2]; ch: [Ch; 4]; n: u32; }
+struct Gb { mem: Mem; cycles: u32; }
+
+impl Mem {
+    #[inline(never)]
+    fn write(ref self, b: usize, i: usize, v: u8) {
+        self.bank[b][i] = v;
+        self.ch[b].env[3] = v;
+        self.ch[b].vol += 1;
+        self.n += 1;
+    }
+
+    #[inline(never)]
+    fn read(self, b: usize, i: usize) -> u8 { self.bank[b][i] }
+}
+
+impl Gb {
+    #[inline(never)]
+    fn step(ref self) {
+        let v = self.mem.read(0, 5);
+        self.mem.write(1, 7, v + 1);
+        self.cycles += 1;
+    }
+}
+
+fn main() {
+    let ch = Ch { vol: 0, env: [0; 16] };
+    let mem = Mem { bank: [[0; 4096]; 2], ch: [ch; 4], n: 0 };
+    let g = Gb { mem: mem, cycles: 0 };
+    g.step();
+    g.mem.ch[1].env[4] = 2;
+    println(f"{g.mem.bank[1][7]} {g.mem.ch[1].vol} {g.mem.n} {g.cycles}");
+}
+"#,
+    )
+    .unwrap();
+    let path = dir.join("main.mir");
+    for opt in ["-O0", "-O2"] {
+        ok(&build(
+            &env,
+            &dir.join("main.nabi"),
+            &[opt, "--emit=mir", "-o", path.to_str().unwrap()],
+        ));
+        let mir = fs::read_to_string(&path).unwrap();
+        for name in ["Mem__write", "Mem__read", "Gb__step"] {
+            let f = mir_fn(&mir, name);
+            let f = &f[f.find("bb0:").unwrap()..];
+            assert!(!f.contains("Struct#") && !f.contains("4096]"), "{f}");
+        }
+    }
+}
+
 /// At `-O2` a box handed only to a callee that keeps nothing lives in
 /// the frame, one a callee keeps stays on the heap, and one only a
 /// branch keeps is made in that branch.

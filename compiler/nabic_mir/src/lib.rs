@@ -96,6 +96,9 @@ pub enum DebugTy {
     /// A `[ref]`-captured variable's cell (a local only): shown as the
     /// value in it.
     Cell(Box<Self>),
+    /// A local holding the address of the variable (`lower::big`): shown
+    /// as the value there.
+    At(Box<Self>),
     /// A function value (this fat `fn` type), named for the debugger,
     /// with its environment: the object (a `Boxed`) of a closure whose
     /// type is known, else `GcRef`.
@@ -109,6 +112,7 @@ impl DebugTy {
         match self {
             Self::Mir(m) | Self::Sum(_, m, _) | Self::Closure(_, m, _) => m.clone(),
             Self::Buf(..) | Self::Boxed(..) | Self::Cell(_) => MirTy::GcRef,
+            Self::At(_) => MirTy::Prim(PrimTy::Usize),
             Self::Any => crate::any_ty(),
         }
     }

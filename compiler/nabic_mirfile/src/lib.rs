@@ -76,7 +76,7 @@ mod tags {
         PrimTy::Str,
     ];
 
-    pub const OPS: [PrimOp; 31] = [
+    pub const OPS: [PrimOp; 32] = [
         PrimOp::Add,
         PrimOp::Sub,
         PrimOp::Mul,
@@ -108,6 +108,7 @@ mod tags {
         PrimOp::TrailingZeros,
         PrimOp::SwapBytes,
         PrimOp::RotateLeft,
+        PrimOp::Index,
     ];
 
     pub const LINKAGES: [Linkage; 3] = [Linkage::Defined, Linkage::Extern, Linkage::Prebuilt];

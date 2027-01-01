@@ -182,6 +182,13 @@ fn checks(f: &MirFunction, pw: u32) -> bool {
     let mut indexed = false;
     let arith = f.blocks.iter().flat_map(|b| &b.stmts).any(|s| match s {
         Statement::Assign { rvalue, .. } => match rvalue {
+            RValue::BinOp {
+                op: nabic_ir_common::PrimOp::Index,
+                ..
+            } => {
+                indexed |= !crate::opt::pure(rvalue, pw);
+                false
+            }
             RValue::BinOp { .. } | RValue::UnaryOp { .. } => !crate::opt::pure(rvalue, pw),
             RValue::ArrayIndex { index, len, .. } => {
                 indexed |= !in_range(index, *len);

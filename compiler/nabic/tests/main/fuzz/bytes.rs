@@ -16,6 +16,7 @@
 //! ([`corpus_dir`]), which seeds the next run beside the target's own.
 
 use crate::common::{NABIC, Rng, scratch, scratch_root, workspace};
+use crate::fuzz::runner::Runner;
 use crate::fuzz::{PANIC_AT, budget, input_rng, mask, pm, rpc, seed, tls};
 use nabic_driver::nabihir::Nabihir;
 use nabild::archive::{self, Kind};
@@ -131,26 +132,32 @@ pub fn shape(msg: &str) -> String {
         .join(" ")
 }
 
-/// [`guarded`] on a thread of its own: `Err("timeout")` past [`HANG`]
-/// (the thread is left to spin; the run reports it).
+/// [`guarded`] on this thread's [`Runner`]: `Err("timeout")` past
+/// [`HANG`] (the run reports it).
 fn watched(test: Test, data: &[u8]) -> Result<(), String> {
     noted(test, data).0
 }
 
 /// [`watched`], and the input's [`note`].
-fn noted(test: Test, data: &[u8]) -> (Result<(), String>, Option<String>) {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let data = data.to_vec();
-    thread::spawn(move || {
-        // Once `nabils` ran, the compile isolation's panic hook parks
-        // every thread that panics but those marked so.
-        nabic_tools::analysis::fatal_here();
+fn noted(test: Test, data: &[u8]) -> Noted {
+    thread_local! {
+        static RUNNER: RefCell<Runner<(Test, Vec<u8>), Noted>> =
+            const { RefCell::new(Runner::new(answer, 2 << 20)) };
+    }
+    fn answer((test, data): (Test, Vec<u8>)) -> Noted {
         take_note();
         let r = guarded(test, &data);
-        let _ = tx.send((r, take_note()));
-    });
-    rx.recv_timeout(HANG)
-        .unwrap_or_else(|_| (Err("timeout".into()), None))
+        (r, take_note())
+    }
+    RUNNER.with_borrow_mut(|t| {
+        let r = t
+            .run((test, data.to_vec()), HANG)
+            .unwrap_or_else(|| (Err("timeout".into()), None));
+        if r.0.is_err() {
+            t.renew();
+        }
+        r
+    })
 }
 
 /// `test` on `data` with panics caught: `Err(signature)`.
@@ -218,6 +225,9 @@ pub fn object(data: &[u8]) -> Result<(), String> {
 
 /// A byte target: `Err(signature)` for a failure.
 pub type Test = fn(&[u8]) -> Result<(), String>;
+
+/// A test's result and the input's [`note`].
+type Noted = (Result<(), String>, Option<String>);
 type Seeds = fn() -> Vec<Vec<u8>>;
 
 /// A target's function and seeds.
@@ -427,6 +437,7 @@ pub fn drive(target: &str, test: Test, seeds: &[Vec<u8>]) -> Found {
     thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
+                nabic_tools::analysis::fatal_here();
                 while !stop.load(Ordering::Relaxed) {
                     if Instant::now() > deadline {
                         stop.store(true, Ordering::Relaxed);

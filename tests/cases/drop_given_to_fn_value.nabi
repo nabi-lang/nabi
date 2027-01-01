@@ -1,0 +1,132 @@
+// expect-exit: 0
+// expect-stdout:
+// chain
+//   drop 1
+//   2
+// captures
+//   drop 2
+//   13
+// named
+//   drop 3
+//   3
+//   end
+// unit
+//   unit 4
+//   drop 4
+//   after
+// kept
+//   have 5
+//   drop 5
+// optional
+//   drop 6
+//   true false
+// two
+//   drop 7
+//   drop 8
+//   9
+// generic
+//   drop 9
+//   9
+// generic drop
+//   drop box
+//   10
+// throws
+//   drop 11
+//   bad
+//   -1
+// thunk
+//   drop 12
+//   12
+// throws late
+//   drop 13
+//   -2
+// field
+//   drop 14
+//   14
+// list
+//   drop 15
+//   15
+//   drop 15
+//   25
+// elements
+//   1 17 17
+//   18
+// keeps some
+//   1
+// dict
+//   drop 20
+//   20
+// async
+//   in
+//   drop 22
+//   22
+// async closure
+//   drop 23
+//   33
+// end
+
+// A value given to a function value is released once: by the function if
+// it only looks at it, by whoever keeps it otherwise.
+
+use core::task;
+
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+struct Box2<T> { v: T; }
+impl<T> Drop for Box2<T> { fn drop(ref self) { println("  drop box"); } }
+struct Two { a: P; b: i32; }
+
+fn look(p: P) -> i32 { p.n }
+fn unit(p: P) { println(f"  unit {p.n}"); }
+fn eat(p: P) -> P { p }
+fn opt(p: P | none) -> bool { p is P }
+fn two(t: Two, q: P) -> i32 { t.b + q.n }
+fn fail(p: P) throws (str) -> i32 { if p.n > 0 { throw "bad"; } p.n }
+fn never(p: P) throws (str) -> P { throw "no"; }
+fn bad() throws (str) -> i32 { throw "later"; }
+fn second(p: P, k: i32) -> i32 { p.n + k }
+
+fn apply(f: fn(P) -> i32, p: P) -> i32 { f(p) }
+fn twice(f: fn(P) -> i32, p: P) -> i32 { apply(f, p) + 1 }
+fn generic<T, R>(f: fn(T) -> R, v: T) -> R { f(v) }
+fn slow(f: fn(P) throws (str) -> i32, p: P) -> i32 { (try f(p)) catch e { println(f"  {e}"); -1 } }
+fn args(f: fn(P, i32) -> i32, p: P) throws (str) -> i32 { f(p, try bad()) }
+async fn later(p: P) -> i32 { println("  in"); p.n }
+async fn run<F: Future<Output = i32>>(f: fn(P) -> F, p: P) -> i32 { await f(p) }
+
+struct Handler { f: fn(P) -> i32; }
+
+fn main() {
+    println("chain"); println(f"  {twice(look, P { n: 1 })}");
+    println("captures"); let k = 10; println(f"  {twice(|p| p.n + k, P { n: 2 })}");
+    println("named"); { let p = P { n: 3 }; println(f"  {apply(look, p)}"); println("  end"); }
+    println("unit"); { let f: fn(P) = if k > 5 { unit } else { |p| {} }; f(P { n: 4 }); println("  after"); }
+    println("kept"); { let f: fn(P) -> P = if k > 5 { eat } else { |p| p }; let q = f(P { n: 5 }); println(f"  have {q.n}"); }
+    println("optional"); { let f: fn(P | none) -> bool = if k > 5 { opt } else { |p| false }; println(f"  {f(P { n: 6 })} {f(none)}"); }
+    println("two"); { let f: fn(Two, P) -> i32 = if k > 5 { two } else { |t, q| 0 }; println(f"  {f(Two { a: P { n: 7 }, b: 1 }, P { n: 8 })}"); }
+    println("generic"); println(f"  {generic(look, P { n: 9 })}");
+    println("generic drop"); println(f"  {generic(|b: Box2<i32>| b.v, Box2 { v: 10 })}");
+    println("throws"); println(f"  {slow(fail, P { n: 11 })}");
+    println("thunk"); println(f"  {slow(look, P { n: 12 })}");
+    println("throws late"); println(f"  {(try args(second, P { n: 13 })) catch e { -2 }}");
+    println("field"); { let h = Handler { f: look }; println(f"  {(h.f)(P { n: 14 })}"); }
+    println("list"); { let fs: List<fn(P) -> i32> = [look, |p| p.n + k]; for f in fs { println(f"  {f(P { n: 15 })}"); } }
+    println("elements"); {
+        let l = [P { n: 16 }, P { n: 17 }];
+        l.retain(|p| p.n > 16);
+        println(f"  {l.len()} {l[0].n} {l.iter().map(look).sum()}");
+        l.push(P { n: 18 });
+        l.sort_by_key(|p| -p.n);
+        println(f"  {l[0].n}");
+    }
+    println("keeps some"); {
+        let l: List<P> = [];
+        let f: fn(P) = if k > 5 { |p| { if p.n == 19 { l.push(p); } } } else { unit };
+        f(P { n: 19 });
+        println(f"  {l.len()}");
+    }
+    println("dict"); { let d: Dict<str, fn(P) -> i32> = {"a": look}; println(f"  {d["a"](P { n: 20 })}"); }
+    println("async"); println(f"  {task::block_on(run(later, P { n: 22 }))}");
+    println("async closure"); println(f"  {task::block_on(run(async |p: P| p.n + k, P { n: 23 }))}");
+    println("end");
+}

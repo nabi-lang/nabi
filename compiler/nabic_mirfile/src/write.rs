@@ -643,6 +643,10 @@ impl W<'_> {
                 self.ty(t);
                 self.dty(env);
             }
+            DebugTy::At(t) => {
+                self.byte(7);
+                self.dty(t);
+            }
         }
     }
 

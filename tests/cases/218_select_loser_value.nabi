@@ -1,0 +1,70 @@
+// expect-exit: 0
+// expect-stdout:
+// kept, cancelled inside
+//   drop 3
+//   cancelled
+// block, cancelled inside
+//   drop 4
+//   cancelled
+// select loser
+//   drop 6
+//   0 5
+//   drop 5
+// select, both done
+//   drop 8
+//   0 7
+//   drop 7
+// select, own future
+//   drop 10
+//   0 9
+//   drop 9
+// end
+
+// A future that left by a cancel has no value to release; one that
+// finished in the same poll has.
+
+use core::future::{Context, Future, Poll};
+use core::task;
+use core::time::Duration;
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+fn make(n: i32) -> P { P { n: n } }
+async fn keep(p: P) -> P { await task::sleep(Duration::ms(20_000)); println(f"  ran {p.n}"); p }
+struct After { left: i32; n: i32; }
+impl Future for After {
+    type Output = P;
+    fn poll(ref self, ref ctx: Context) -> Poll<P> {
+        if self.left > 0 { self.left -= 1; ctx.waker().wake(); return Poll::Pending; }
+        Poll::Ready(P { n: self.n })
+    }
+}
+async fn main() {
+    println("kept, cancelled inside"); {
+        let t = task::spawn_local(keep(make(3)));
+        await task::sleep(Duration::ms(5));
+        t.cancel();
+        let q: P | none = (try await t.join()) catch e { println("  cancelled"); none };
+    }
+    println("block, cancelled inside"); {
+        let p = make(4);
+        let t = task::spawn_local(async { await task::sleep(Duration::ms(20_000)); p });
+        await task::sleep(Duration::ms(5));
+        t.cancel();
+        let q: P | none = (try await t.join()) catch e { println("  cancelled"); none };
+    }
+    println("select loser"); {
+        let a = make(5); let b = make(6);
+        let (i, v) = await task::select([async { await task::sleep(Duration::ms(5)); a }, async { await task::sleep(Duration::ms(20_000)); b }]);
+        println(f"  {i} {v.n}");
+    }
+    println("select, both done"); {
+        let a = make(7); let b = make(8);
+        let (i, v) = await task::select([async { await task::yield_now(); a }, async { await task::yield_now(); b }]);
+        println(f"  {i} {v.n}");
+    }
+    println("select, own future"); {
+        let (i, v) = await task::select([After { left: 1, n: 9 }, After { left: 1, n: 10 }]);
+        println(f"  {i} {v.n}");
+    }
+    println("end");
+}

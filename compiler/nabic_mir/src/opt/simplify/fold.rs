@@ -499,6 +499,7 @@ pub(crate) fn fold_int(
             PrimOp::Shl if (0..bits).contains(&b) => Some(wrap(a << b)),
             // Arithmetic for signed, logical for unsigned (`a` >= 0 then).
             PrimOp::Shr if (0..bits).contains(&b) => Some(a >> b),
+            PrimOp::Index if (0..b).contains(&a) => Some(a),
             PrimOp::RotateLeft if a >= 0 => {
                 let (m, s) = ((1i128 << bits) - 1, b.rem_euclid(bits));
                 Some(((a << s) | (a >> ((bits - s) % bits))) & m)

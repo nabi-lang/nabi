@@ -675,17 +675,14 @@ fn run(t: TaskRef) {
         // finish without running its `finally` / `using` cleanups. A cleanup
         // that awaits keeps it polled until the cleanup ends.
         let cancelled = is_cancelled(t);
-        if cancelled && t.state[9] == 0 {
-            // Cancelled before its first poll: it never runs (no result).
-            atomic_xchg(t.state, 4, 1, SeqCst);
-            finish(t);
-            return;
-        }
+        // Cancelled before its first poll: it never runs (no result), only
+        // what it captured is released.
+        let unrun = cancelled && t.state[9] == 0;
         t.state[9] = 1;
         t.state[7] = 0;
         t.state[10] = if cancelled { 1 } else { 0 };
         let poll = t.poll[0];
-        let ctx = Context::from_waker(Waker { task: t });
+        let ctx = Context { waker: Waker { task: t }, prime: unrun };
         // `help_until` runs tasks inside a task's poll: restore the outer
         // one, on the orphan if the worker was handed on meanwhile.
         let w = current_worker();
@@ -704,7 +701,7 @@ fn run(t: TaskRef) {
             if now.guest && !buf_same(now.locals, w.locals) { release_lent(now); }
         }
         if ready || (cancelled && t.state[7] == 0) {
-            if !ready {
+            if unrun || !ready {
                 // Ended without a result (no cancellation point reached).
                 atomic_xchg(t.state, 4, 1, SeqCst);
             }
@@ -978,6 +975,10 @@ pub(pkg) const fn poll_fn<F: Future>(fut: F, slot: GcBuf<F::Output>) -> fn(Conte
         cell[0] = fut;
         |ctx: Context| -> bool {
             let f = cell[0];
+            if ctx.prime {
+                f.never_run();
+                return true;
+            }
             let c = ctx;
             let r = f.poll(ref c);
             cell[0] = f;

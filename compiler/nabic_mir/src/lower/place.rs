@@ -39,6 +39,9 @@ impl FnBuilder<'_> {
         let usize_ty = MirTy::Prim(PrimTy::Usize);
         let (base, off) = match &p.kind {
             HirExprKind::Local(l) => {
+                if let Some(a) = self.at.get(l) {
+                    return Operand::Copy(*a);
+                }
                 let dst = self.fresh_local(usize_ty);
                 self.push_stmt(Statement::Assign {
                     target: dst,

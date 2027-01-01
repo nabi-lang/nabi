@@ -862,6 +862,7 @@ fn finish<'a>(c: Collected<'a>, programs: [&'a Program; 2], at: &Stage<'a>) -> H
     nabic_hir_check::frameptr::check(&facts(), &functions);
     let diags = nabic_hir_check::views::check(&facts(), &functions);
     env.sink.diagnostics.borrow_mut().extend(diags);
+    let helpers = crate::lower::affine::helpers(&env, &functions);
     // What each call keeps of its arguments, which both checks follow.
     let keeps = nabic_diagnostic::time("hir affine summaries", || {
         *env.auto_memo.borrow_mut() = Some(HashMap::default());
@@ -891,6 +892,7 @@ fn finish<'a>(c: Collected<'a>, programs: [&'a Program; 2], at: &Stage<'a>) -> H
             &env,
             &mut functions,
             keeps,
+            &helpers,
             lib_pkg.is_some(),
         ));
         *env.auto_memo.borrow_mut() = None;
