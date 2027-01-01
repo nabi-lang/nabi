@@ -285,7 +285,8 @@ impl Em<'_> {
                 };
                 let ra = get(self, *a, *k, *signed, fixed);
                 // A 32-bit operation zero-extends its result.
-                let ext = (self.opt && *k == K::I32).then_some(false);
+                let clean = *k == K::I32 || crate::lir::stays_small(*op, *k, *signed, *b);
+                let ext = (self.opt && clean).then_some(false);
                 let target = self.dst_x(*dst);
                 if let V::I(imm) = b {
                     let rd = target.unwrap_or_else(|| self.pick(&POOL, &[]));

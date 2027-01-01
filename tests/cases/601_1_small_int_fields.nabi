@@ -1,0 +1,62 @@
+// expect-exit: 0
+// expect-stdout:
+// [127, 2, 3, 130, 35, 114, 96, 198] 0 0 55836
+// [64, 21, 87, 80, 35, 114, 6, 80] 32 -95 20306
+// [4, 81, 117, 117, 196, 67, 114, 16] 255 -27 4227
+// [114, 96, 117, 117, 76, 52, 100, 107] 193 -1 4435
+// [70, 244, 180, 77, 110, 52, 100, 164] 220 -101 21349
+// [70, 244, 180, 77, 132, 100, 68, 113] 32 -119 56009
+// [228, 85, 26, 77, 132, 100, 68, 82] 171 32 4524
+// [228, 85, 82, 68, 87, 77, 68, 161] 85 32 38116
+
+// Fields of a struct indexed in place, updated one at a time, and 8 / 16-bit
+// arithmetic that needs no cut to its width beside some that does.
+
+struct Cpu {
+    r: [u8; 8];
+    f: u8;
+    s: i8;
+    pc: u16;
+}
+
+fn flags(z: bool, n: bool, h: bool, c: bool) -> u8 {
+    (z as u8) << 7 | (n as u8) << 6 | (h as u8) << 5 | (c as u8) << 4
+}
+
+#[inline(never)]
+fn step(ref c: Cpu, op: u8) {
+    let i = (op & 7) as usize;
+    let a = c.r[7];
+    let s = c.r[i];
+    c.pc = c.pc.wrapping_add(0x3fff) ^ (op as u16) << 9;
+    match op >> 6 {
+        0 => {
+            let v = a.wrapping_add(s);
+            c.f = flags(v == 0, false, (a & 15) + (s & 15) > 15, v < a);
+            c.r[7] = v;
+        },
+        1 => {
+            c.r[i] = s << 4 | s >> 4;
+            c.f = !c.f | c.r[i];
+        },
+        2 => {
+            c.s = (c.s >> 1 | -128i8) ^ s as i8;
+            c.r[i] = (c.s as u8) >> 1;
+        },
+        _ => {
+            // Both from the old values.
+            (c.f, c.s) = (c.s as u8, c.f as i8);
+            c.pc = (c.pc | 0x8000) >> 3;
+        },
+    }
+}
+
+fn main() {
+    let c = Cpu { r: [1, 2, 3, 40, 50, 200, 255, 8], f: 0x10, s: -3, pc: 0xfff0 };
+    for k in 0u32..256 {
+        step(ref c, (k * 157 % 256) as u8);
+        if k % 32 == 31 {
+            println(f"{c.r:?} {c.f} {c.s} {c.pc}");
+        }
+    }
+}
