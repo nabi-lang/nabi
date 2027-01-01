@@ -1,0 +1,72 @@
+// Single bits and runs of bits of the fixed-width integers.
+
+#[impl_macro(int_bits)] @macro {
+    (@rep[sep = ","] { @t: ty as @u: ty }) => {
+        @for @t {
+            impl @t {
+                /// Is bit `n` one? Bit 0 is the lowest; panics when there is
+                /// no bit `n`.
+                #[must_use]
+                #[track_caller]
+                pub const fn bit(self, n: u32) -> bool {
+                    if n >= @t::BITS { no_bit(n, @t::BITS); }
+                    self >> (n as @t) & 1 != 0
+                }
+
+                /// `self` with bit `n` one if `on`, else zero; panics when
+                /// there is no bit `n`.
+                #[must_use]
+                #[track_caller]
+                pub const fn with_bit(self, n: u32, on: bool) -> @t {
+                    if n >= @t::BITS { no_bit(n, @t::BITS); }
+                    self & ~((1 as @t) << (n as @t)) | (on as @t) << (n as @t)
+                }
+
+                /// The `len` bits from bit `at` up, as a number from 0;
+                /// panics when `self` has fewer.
+                #[must_use]
+                #[track_caller]
+                pub const fn bits(self, at: u32, len: u32) -> @t {
+                    if len > @t::BITS || at > @t::BITS - len { no_bits(at, len, @t::BITS); }
+                    if len == 0 { return 0; }
+                    ((self as @u) << ((@t::BITS - len - at) as @u) >> ((@t::BITS - len) as @u)) as @t
+                }
+
+                /// `self` with the `len` bits from bit `at` up those of
+                /// `value`, whose higher bits are dropped; panics when
+                /// `self` has fewer.
+                #[must_use]
+                #[track_caller]
+                pub const fn with_bits(self, at: u32, len: u32, value: @t) -> @t {
+                    if len > @t::BITS || at > @t::BITS - len { no_bits(at, len, @t::BITS); }
+                    if len == 0 { return self; }
+                    let mask = @u::MAX >> ((@t::BITS - len) as @u) << (at as @u);
+                    (self as @u & ~mask | (value as @u) << (at as @u) & mask) as @t
+                }
+
+                /// The bits in reverse order.
+                #[must_use]
+                pub const fn reverse_bits(self) -> @t {
+                    let x = self as @u as u64;
+                    x = (x & 0x5555_5555_5555_5555) << 1 | x >> 1 & 0x5555_5555_5555_5555;
+                    x = (x & 0x3333_3333_3333_3333) << 2 | x >> 2 & 0x3333_3333_3333_3333;
+                    x = (x & 0x0f0f_0f0f_0f0f_0f0f) << 4 | x >> 4 & 0x0f0f_0f0f_0f0f_0f0f;
+                    (x.swap_bytes() >> (64 - @t::BITS) as u64) as @t
+                }
+            }
+        }
+    }
+}
+
+int_bits!(
+    i8 as u8, i16 as u16, i32 as u32, i64 as u64, isize as usize,
+    u8 as u8, u16 as u16, u32 as u32, u64 as u64, usize as usize
+);
+
+#[track_caller]
+const fn no_bit(n: u32, width: u32) -> ! { panic(f"no bit {n} in a number of {width} bits") }
+
+#[track_caller]
+const fn no_bits(at: u32, len: u32, width: u32) -> ! {
+    panic(f"no {len} bits from bit {at} in a number of {width} bits")
+}
