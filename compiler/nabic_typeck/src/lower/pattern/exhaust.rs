@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use crate::lower::pattern::*;
+use crate::lower::wide::Wide;
 use std::fmt::Write as _;
 
 /// Enum variants / sum variants fully covered by `p`.
@@ -25,6 +26,18 @@ pub(crate) fn covered_variants(p: &HirPattern, out: &mut Vec<u32>) {
     }
 }
 
+/// Enum / sum variants `p` takes some value of.
+fn named_variants(p: &HirPattern, out: &mut Vec<usize>) {
+    match p {
+        HirPattern::EnumVariant { variant_index, .. }
+        | HirPattern::SumVariant { variant_index, .. }
+        | HirPattern::SumMember { variant_index, .. } => out.push(*variant_index as usize),
+        HirPattern::At { sub, .. } => named_variants(sub, out),
+        HirPattern::Or(alts) => alts.iter().for_each(|a| named_variants(a, out)),
+        _ => {}
+    }
+}
+
 /// Pattern-matrix constructor (usefulness analysis, Maranget 2007).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Ctor {
@@ -32,11 +45,8 @@ pub(crate) enum Ctor {
     Variant(u32),
     /// The only constructor of a tuple / struct.
     Single,
-    /// An integer / `char` literal or range as `lo..=hi`. Ranges never make a
-    /// match exhaustive but subsume each other for unreachable arms.
-    ///
-    /// On `int`, `i128` and `u128` the ends are places in `INT_EDGES`; on
-    /// `int`, which has no first or last value, ranges may cover the type.
+    /// An integer / `char` literal or range as `lo..=hi`. On `int`, `i128`
+    /// and `u128` the ends are places in `INT_EDGES`.
     Int(i128, i128),
     /// A literal of another open domain (strings, floats): only equal
     /// spellings are the same constructor.
@@ -53,6 +63,9 @@ thread_local! {
     /// one to the next are alike to every arm.
     static INT_EDGES: std::cell::RefCell<Vec<crate::BigInt>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether ranges can cover an integer type that ends, or `char`. Not
+    /// while looking for unreachable arms: a `_` past them stays allowed.
+    static CLOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The edges of `arms`' `Int` patterns.
@@ -65,9 +78,21 @@ fn int_edges(arms: &[HirMatchArm]) -> Vec<crate::BigInt> {
             }
         });
     }
+    // Where `i128` and `u128` start and end.
+    out.extend(
+        wide_ends(Wide::I128)
+            .into_iter()
+            .chain(wide_ends(Wide::U128)),
+    );
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The first value of `w`, and the one after its last.
+fn wide_ends(w: Wide) -> [crate::BigInt; 2] {
+    let (lo, hi) = w.ends();
+    [lo, hi.succ()]
 }
 
 /// `p` and every pattern in it.
@@ -275,12 +300,8 @@ pub(crate) fn ctors_of(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<Vec<(Ctor, Vec<
             .iter()
             .enumerate()
             .map(|(i, v)| {
-                let tys = match (&v.payload_ty, v.arity) {
-                    (_, 0) | (None, _) => Vec::new(),
-                    (Some(t), 1) => vec![t.clone()],
-                    (Some(HirTy::Tuple(ts)), _) => ts.clone(),
-                    (Some(_), n) => vec![HirTy::Unknown; n],
-                };
+                let mut tys = crate::lower::expr::variant_arg_tys(v);
+                tys.resize(v.arity, HirTy::Unknown);
                 (
                     Ctor::Variant(u32::try_from(i).expect("variant overflow")),
                     tys,
@@ -343,17 +364,125 @@ pub(crate) fn specialize(rows: &[Vec<Pat>], c: &Ctor, arity: usize) -> Vec<Vec<P
         .collect()
 }
 
-/// The first column is an `int` that some row takes a range of.
-fn on_int(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], ty: &HirTy) -> bool {
+/// The values of the integer or `char` `ty`, as intervals. `usize` and
+/// `isize` have no last value to write: their width is the target's.
+fn domain(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<Vec<(i128, i128)>> {
+    const ALL: (i128, i128) = (i128::MIN, i128::MAX);
+    if is_int(ctx, ty) {
+        return Some(vec![ALL]);
+    }
+    if !CLOSED.get() {
+        return None;
+    }
+    if let Some(w) = crate::lower::wide::wide_of(ctx, ty) {
+        let [lo, end] = wide_ends(w);
+        return Some(vec![(edge(&lo), edge(&end) - 1)]);
+    }
+    let HirTy::Prim(p) = ty else { return None };
+    Some(vec![match p {
+        PrimTy::Isize => ALL,
+        PrimTy::Usize => (0, i128::MAX),
+        PrimTy::Char => return Some(vec![(0, 0xd7ff), (0xe000, 0x10_ffff)]),
+        PrimTy::I8 => (i8::MIN.into(), i8::MAX.into()),
+        PrimTy::I16 => (i16::MIN.into(), i16::MAX.into()),
+        PrimTy::I32 => (i32::MIN.into(), i32::MAX.into()),
+        PrimTy::I64 => (i64::MIN.into(), i64::MAX.into()),
+        PrimTy::U8 => (0, u8::MAX.into()),
+        PrimTy::U16 => (0, u16::MAX.into()),
+        PrimTy::U32 => (0, u32::MAX.into()),
+        PrimTy::U64 => (0, u64::MAX.into()),
+        _ => return None,
+    }])
+}
+
+/// The first column's values, where some row takes a range of them.
+fn on_int(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], ty: &HirTy) -> Option<Vec<(i128, i128)>> {
     rows.iter()
         .any(|r| matches!(r[0], Pat::C(Ctor::Int(..), _)))
-        && is_int(ctx, ty)
+        .then(|| domain(ctx, ty))?
+}
+
+/// The values from `lo` to `hi` of `ty` as a pattern; `_`: none is short.
+fn span_text(ctx: &LowerCtx<'_>, ty: &HirTy, lo: i128, hi: i128) -> String {
+    let HirTy::Prim(p) = ty else {
+        return "_".to_owned();
+    };
+    let one = |v: i128| match u32::try_from(v).ok().and_then(char::from_u32) {
+        Some(c) if *p == PrimTy::Char => format!("{c:?}"),
+        _ => v.to_string(),
+    };
+    let ends = domain(ctx, ty).unwrap_or_default();
+    let first = ends.first().is_some_and(|e| e.0 == lo) && lo < 0;
+    let last = ends.last().is_some_and(|e| e.1 == hi);
+    match (first, last) {
+        (true, true) => "_".to_owned(),
+        _ if lo == hi => one(lo),
+        (true, false) => format!("..={}", one(hi)),
+        (false, true) => format!("{}..", one(lo)),
+        (false, false) => format!("{}..={}", one(lo), one(hi)),
+    }
+}
+
+/// What the unguarded top-level ranges of an integer match leave out,
+/// where that is at most three patterns.
+fn gaps(ctx: &LowerCtx<'_>, ty: &HirTy, unguarded: &[&HirPattern]) -> Option<Vec<String>> {
+    fn has_range(p: &HirPattern) -> bool {
+        match p {
+            HirPattern::Range { .. } => true,
+            HirPattern::At { sub, .. } => has_range(sub),
+            HirPattern::Or(ps) => ps.iter().any(has_range),
+            _ => false,
+        }
+    }
+    if !matches!(ty, HirTy::Prim(_)) || !unguarded.iter().any(|p| has_range(p)) {
+        return None;
+    }
+    let rows: Vec<Vec<Pat>> = unguarded.iter().map(|p| vec![simplify(ctx, p)]).collect();
+    let mut taken: Vec<(i128, i128)> = expand_rows(&rows)
+        .iter()
+        .filter_map(|r| match r[0] {
+            Pat::C(Ctor::Int(lo, hi), _) if lo <= hi => Some((lo, hi)),
+            _ => None,
+        })
+        .collect();
+    taken.sort_unstable();
+    let mut out: Vec<(i128, i128)> = Vec::new();
+    for (lo, hi) in domain(ctx, ty)? {
+        let mut from = Some(lo);
+        for &(a, b) in &taken {
+            let Some(at) = from.filter(|f| *f <= hi && a <= hi) else {
+                break;
+            };
+            if b < at {
+                continue;
+            }
+            if at < a {
+                out.push((at, a - 1));
+            }
+            from = b.checked_add(1);
+        }
+        if let Some(at) = from.filter(|f| *f <= hi) {
+            match out.last_mut() {
+                // No `char` lies between.
+                Some(last) if last.1 == 0xd7ff && at == 0xe000 => last.1 = hi,
+                _ => out.push((at, hi)),
+            }
+        }
+    }
+    let text = |&(lo, hi): &(i128, i128)| span_text(ctx, ty, lo, hi);
+    (1..=3)
+        .contains(&out.len())
+        .then(|| out.iter().map(text).collect())
 }
 
 /// `lo..=hi` split at every row interval's edge, as the rows that match
 /// each piece without their first column: a piece is inside or outside
 /// each row, so it specializes exactly.
-fn pieces(rows: &[Vec<Pat>], lo: i128, hi: i128) -> impl Iterator<Item = Vec<Vec<Pat>>> {
+fn pieces(
+    rows: &[Vec<Pat>],
+    lo: i128,
+    hi: i128,
+) -> impl Iterator<Item = ((i128, i128), Vec<Vec<Pat>>)> {
     let mut cuts = vec![lo];
     for r in rows {
         let Some(&Pat::C(Ctor::Int(a, b), _)) = r.first() else {
@@ -373,14 +502,16 @@ fn pieces(rows: &[Vec<Pat>], lo: i128, hi: i128) -> impl Iterator<Item = Vec<Vec
     cuts.dedup();
     (0..cuts.len()).filter(move |_| lo <= hi).map(move |i| {
         let (from, to) = (cuts[i], cuts.get(i + 1).map_or(hi, |n| n - 1));
-        rows.iter()
+        let on = rows
+            .iter()
             .filter(|r| match r.first() {
                 Some(Pat::Wild) => true,
                 Some(&Pat::C(Ctor::Int(a, b), _)) => a <= from && to <= b,
                 _ => false,
             })
             .map(|r| r[1..].to_vec())
-            .collect()
+            .collect();
+        ((from, to), on)
     })
 }
 
@@ -406,15 +537,16 @@ pub(crate) fn useful(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], q: &[Pat], tys: &[Hi
             useful(ctx, &rows, &q2, tys)
         }),
         Pat::C(Ctor::Int(lo, hi), _) => {
-            pieces(&rows, *lo, *hi).any(|sub| useful(ctx, &sub, &q[1..], rest_tys))
+            pieces(&rows, *lo, *hi).any(|(_, sub)| useful(ctx, &sub, &q[1..], rest_tys))
         }
         Pat::C(c, args) => {
             let (q2, t2) = with(args.clone(), sub_tys(ctx, &ty, c, args.len()));
             useful(ctx, &specialize(&rows, c, args.len()), &q2, &t2)
         }
-        Pat::Wild if on_int(ctx, &rows, &ty) => {
-            pieces(&rows, i128::MIN, i128::MAX).any(|sub| useful(ctx, &sub, &q[1..], rest_tys))
-        }
+        Pat::Wild if let Some(of) = on_int(ctx, &rows, &ty) => of
+            .iter()
+            .flat_map(|(lo, hi)| pieces(&rows, *lo, *hi))
+            .any(|(_, sub)| useful(ctx, &sub, &q[1..], rest_tys)),
         Pat::Wild => {
             let used: Vec<&Ctor> = rows
                 .iter()
@@ -452,15 +584,15 @@ pub(crate) fn witness(ctx: &LowerCtx<'_>, rows: &[Vec<Pat>], tys: &[HirTy]) -> O
     };
     let rows = expand_rows(rows);
     let rest = &tys[1..];
-    if is_int(ctx, ty) {
-        let mut w = if on_int(ctx, &rows, ty) {
-            pieces(&rows, i128::MIN, i128::MAX).find_map(|sub| witness(ctx, &sub, rest))?
-        } else {
-            let sub: Vec<Vec<Pat>> = rows.iter().map(|r| r[1..].to_vec()).collect();
-            witness(ctx, &sub, rest)?
-        };
-        w.insert(0, "_".to_owned());
-        return Some(w);
+    if let Some(of) = on_int(ctx, &rows, ty) {
+        return of
+            .iter()
+            .flat_map(|(lo, hi)| pieces(&rows, *lo, *hi))
+            .find_map(|((lo, hi), sub)| {
+                let mut w = witness(ctx, &sub, rest)?;
+                w.insert(0, span_text(ctx, ty, lo, hi));
+                Some(w)
+            });
     }
     let used: Vec<&Ctor> = rows
         .iter()
@@ -554,6 +686,7 @@ pub(crate) fn check_match_arms(
     let tys = [scrut_ty.clone()];
     SEQ_SPLIT.set(seq_split(arms));
     INT_EDGES.set(int_edges(arms));
+    CLOSED.set(false);
     let mut rows: Vec<Vec<Pat>> = Vec::new();
     // The catch-all a foreign `#[non_exhaustive]` type requires is never
     // unreachable.
@@ -599,6 +732,7 @@ pub(crate) fn check_match_arms(
         );
         return;
     }
+    CLOSED.set(true);
     if useful(ctx, &rows, &[Pat::Wild], &tys) {
         let w = witness(ctx, &rows, &tys).and_then(|mut w| w.pop());
         check_match_exhaustiveness(ctx, scrut_ty, arms, w);
@@ -673,8 +807,26 @@ pub(crate) fn check_match_exhaustiveness(
                 .collect()
         }
         HirTy::Tuple(_) | HirTy::Struct(_) if lib_int(ctx, scrut_ty).is_none() => Vec::new(),
-        other => vec![format!("other `{}` values", ctx.ty_name(other))],
+        other => match gaps(ctx, other, &unguarded) {
+            Some(g) => g.iter().map(|g| format!("`{g}`")).collect(),
+            None => vec![format!("other `{}` values", ctx.ty_name(other))],
+        },
     };
+    // A case some arm takes in part is named by a value none takes.
+    if let (HirTy::Enum(_) | HirTy::Sum(_), Some(w)) = (scrut_ty, &witness) {
+        let mut partly = Vec::new();
+        for p in &unguarded {
+            named_variants(p, &mut partly);
+        }
+        let n = match scrut_ty {
+            HirTy::Enum(id) => ctx.enum_def(*id).variants.len(),
+            HirTy::Sum(vs) => vs.len(),
+            _ => 0,
+        };
+        if (0..n).all(|i| partly.contains(&i)) && w != "_" {
+            missing.clear();
+        }
+    }
     if missing.is_empty() {
         // Every top-level case appears but a nested one is missing
         // (`(true, _)` without `(false, _)`).
@@ -691,7 +843,7 @@ pub(crate) fn check_match_exhaustiveness(
     // Else the cases named above, when each is a pattern (`false`); a
     // nested witness is one of maybe several, so it gets no fix.
     let arms_to_add = arms_to_add.filter(|a| !a.is_empty());
-    let complete = arms_to_add.is_some() || *scrut_ty == HirTy::Prim(PrimTy::Bool);
+    let complete = arms_to_add.is_some() || matches!(scrut_ty, HirTy::Prim(_));
     // Past three cases the help says `_`; spelling each out is a fix still.
     let every = arms_to_add.clone().filter(|a| a.len() > 3);
     let arms = arms_to_add.unwrap_or_else(|| {

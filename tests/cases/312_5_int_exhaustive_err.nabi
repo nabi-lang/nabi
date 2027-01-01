@@ -3,10 +3,10 @@
 // expect-error: add `_ => ..`
 // expect-error: `(_, false)` not covered
 // expect-error: `P { b: false, .. }` not covered
-// expect-error: non-exhaustive match on `i64`: other `i64` values not covered
+// expect-error: non-exhaustive match on `i64`: `0` not covered
 
 // `int` has no first or last value: only ranges open at both ends, without
-// a gap, cover it. A fixed-width integer always needs a catch-all.
+// a gap, cover it. A gap in a fixed-width integer is named.
 
 struct P {
     a: int;
@@ -50,7 +50,7 @@ fn field(p: P) -> i32 {
 fn fixed(x: i64) -> i32 {
     match x {
         ..0 => 1,
-        0.. => 2,
+        1.. => 2,
     }
 }
 
