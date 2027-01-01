@@ -1,0 +1,103 @@
+// expect-exit: 0
+// expect-stdout:
+// 1 2 203
+// 304 1 402
+// 1 102 203
+// 1 101 112
+// 405 506 607
+// 808 809
+// 910 11 1112
+// 1213 203 1304
+// 304 405 506
+// 213 312 324
+// 1314 1415 1516
+// 1717 1718
+// 181919
+// 190300
+// 606
+// 506
+// 607
+// 1
+// 707
+// 7009
+// 9090
+// 9001
+// 5003
+// 6
+// 10809
+
+// Arguments are read in the order written, whatever the size of the value:
+// with `4` for `100` this prints the same.
+use bare::ptr::addr_of;
+
+struct In { k: i32; pad: [i32; 100]; }
+struct M { a: i32; b: i32; mem: [i32; 100]; in1: In; ins: [In; 2]; }
+
+impl In {
+    fn up(ref self) -> i32 { self.k += 1; self.k }
+    fn sum(self, x: i32) -> i32 { self.k * 100 + self.pad[1] * 10 + x }
+}
+
+impl M {
+    fn new() -> M {
+        let i = In { k: 0, pad: [0; 100] };
+        M { a: 0, b: 0, mem: [0; 100], in1: i, ins: [i, i] }
+    }
+    fn up_a(ref self) -> i32 { self.a += 1; self.a }
+    fn deep_a(ref self, n: i32) -> i32 { if n == 0 { self.up_a() } else { self.deep_a(n - 1) } }
+    fn up_mem(ref self) -> i32 { self.mem[1] += 1; self.mem[1] }
+    fn up_in(ref self) -> i32 { self.in1.up() }
+    fn up_ins(ref self) -> i32 { self.ins[1].up() }
+    fn up_pad(ref self) -> i32 { self.ins[1].pad[1] += 1; self.ins[1].pad[1] }
+    fn swap(ref self) -> i32 { let t = self; t.a = 70; self = t; 7 }
+    fn raw(ref self) -> i32 { unsafe { addr_of(self.a).write(90) }; 9 }
+    fn fails(ref self) throws -> i32 { self.a = 50; if self.b == 0 { throw Oops {}; } 5 }
+    fn get_a(self, x: i32) -> i32 { self.a * 100 + x }
+    fn get_b(self, x: i32) -> i32 { self.b * 100 + x }
+    fn deep_get(self, n: i32, x: i32) -> i32 { if n == 0 { self.get_a(x) } else { self.deep_get(n - 1, x) } }
+    fn get_mem(self, x: i32) -> i32 { self.mem[1] * 100 + x }
+    fn get_in(self, x: i32) -> i32 { self.in1.sum(x) }
+    fn get_ins(self, x: i32) -> i32 { self.ins[1].sum(x) }
+    fn get_all(self, x: i32) -> i32 { let t = self; t.a * 100 + x }
+    fn get_fn(self, x: i32) -> i32 { let f = || self.a * 100 + x; f() }
+    fn get_match(self, x: i32) -> i32 { match self { M { a, b, .. } => (a + b) * 100 + x } }
+    fn changes(self, x: i32) -> i32 { let s = self; s.a += 1; s.a * 100 + x }
+    fn turn(ref self) {
+        println(f"{self.get_a(self.up_a())} {self.get_b(self.up_a())} {self.get_a(self.deep_a(2))}");
+        println(f"{self.deep_get(2, self.deep_a(1))} {self.get_mem(self.up_mem())} {self.get_a(self.up_mem())}");
+        println(f"{self.get_in(self.up_in())} {self.in1.sum(self.up_in())} {self.in1.sum(self.in1.up())}");
+        println(f"{self.get_ins(self.up_ins())} {self.get_ins(self.up_pad())} {self.ins[1].sum(self.up_ins())}");
+        println(f"{self.get_all(self.up_a())} {self.get_fn(self.up_a())} {self.get_match(self.up_a())}");
+        println(f"{self.changes(self.up_a())} {self.get_a(self.get_b(self.up_a()))}");
+    }
+}
+
+#[derive(Debug)]
+struct Oops {}
+impl Display for Oops { fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("oops") } }
+impl Error for Oops {}
+
+fn two(x: M, n: i32, y: M) -> i32 { x.a * 10000 + n * 100 + y.a }
+fn pass(x: In, n: i32) -> i32 { x.k * 100 + n }
+fn both(ref x: M, y: In) -> i32 { x.in1.k = 40; y.k }
+
+fn main() {
+    let m = M::new();
+    m.turn();
+    m.turn();
+    println(two(m, m.up_a(), m));
+    println(two(m, { m = M::new(); 3 }, m));
+    println(two(m, { m.in1.k = 5; m.a = 6; m.a }, m));
+    println(pass(m.in1, m.up_in()));
+    println(pass(m.in1, m.up_a()));
+    println(pass(m.ins[1], m.up_ins()));
+    println(m.get_a(m.swap()));
+    println(m.get_a(m.raw()));
+    println(m.get_a(m.a));
+    println(m.get_a(try m.fails() catch _ { 1 }));
+    println(m.get_a({ let i = 0; while i < 3 { m.a += 1; i += 1; } i }));
+    let i = m.in1;
+    println(both(ref m, i));
+    let n = 2;
+    println(m.get_a(if n > 1 { m.up_a() } else { 0 }) + m.get_a(match n { 2 => m.up_a(), _ => 0 }));
+}

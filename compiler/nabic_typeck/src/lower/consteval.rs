@@ -692,6 +692,21 @@ pub(crate) fn check_user_consts(env: &Env<'_>) {
         if !module.is_empty() && ctx.canon_type(&segs).as_deref() == Some(module.as_str()) {
             continue;
         }
+        // `i16::N` names no module: its value's names are its impl's.
+        if let Some(p) = crate::ty::prim_named(&module) {
+            let name = leaf_name(key);
+            let impls: Vec<String> = env
+                .impls
+                .with_const(name)
+                .filter(|i| package_of(&i.module).is_empty())
+                .map(|i| i.trait_key.clone())
+                .collect();
+            for t in impls {
+                let ty = HirTy::Prim(p);
+                crate::lower::expr::lower_assoc_const(&mut ctx, &ty, name, Some(&[t]), &[]);
+            }
+            continue;
+        }
         ctx.current_module = module;
         let path = nabic_ast::Path {
             segments: vec![nabic_ast::PathSegment {

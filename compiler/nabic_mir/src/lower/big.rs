@@ -18,11 +18,13 @@
 //! The caller hands out an address only for the call, of a local of its
 //! own or of what it was handed: nothing else reaches those bytes
 //! meanwhile. Where that would not hold (the same local twice in one
-//! call, a later argument writing it), the argument is a copy. So it is
-//! in a coroutine, whose locals live in its frame between uses.
+//! call, a later argument writing what the callee reads), the argument
+//! is a copy. So it is in a coroutine, whose locals live in its frame
+//! between uses.
 
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
+use touch::{Places, Touch};
 
 /// Bytes a parameter may have and still go by value.
 pub const BIG: u32 = 256;
@@ -59,6 +61,8 @@ pub struct Sig {
     pub one: bool,
     /// What is really returned: `full` but for the big `ref` values.
     pub ret: MirTy,
+    /// What the body does with each parameter, everything if not known.
+    pub touch: Vec<Touch>,
 }
 
 impl Sig {
@@ -122,6 +126,7 @@ impl Sig {
             full,
             one,
             ret: MirTy::Unit,
+            touch: vec![Touch::all(); f.params.len()],
         };
         sig.ret = match &sig.full {
             _ if !sig.writes() => sig.full.clone(),
@@ -198,6 +203,7 @@ pub fn sigs(module: &HirModule, target: &Target) -> HashMap<FunctionId, Sig> {
             }
         });
     }
+    touch::fill(module, &mut out);
     out
 }
 
@@ -254,7 +260,7 @@ pub fn path(e: &HirExpr) -> Option<Path> {
 
 /// The place `e` a call may write (`mono::writable_place`): fields only,
 /// no tuple's.
-fn out_path(e: &HirExpr) -> Option<Path> {
+pub fn out_path(e: &HirExpr) -> Option<Path> {
     match &e.kind {
         HirExprKind::Local(_) => path(e),
         HirExprKind::FieldRead { target, .. } => out_path(target).and_then(|_| path(e)),
@@ -315,7 +321,7 @@ pub fn stmt_writes(s: &HirStmt, p: &Path) -> bool {
 }
 
 /// Whether evaluating `e` may write some of `p`.
-fn writes(e: &HirExpr, p: &Path) -> bool {
+pub fn writes(e: &HirExpr, p: &Path) -> bool {
     let mut found = false;
     nabic_hir::each_expr(e, &mut |e| {
         found |= own_stmts(e, &mut |s| stmt_writes(s, p))
@@ -747,11 +753,16 @@ impl FnBuilder<'_> {
         for (i, a) in args.iter().enumerate() {
             let ty = &sig.tys[i];
             match sig.pass[i] {
-                Pass::Value => ops.push(self.lower_expr_to_operand(a)),
+                Pass::Value => ops.push(self.operand_at(args, i)),
                 Pass::In => {
                     let here = self.place_root(a).is_some_and(|l| {
-                        let p = path(a).unwrap_or((l, Vec::new()));
-                        !clash(i, &p) && !args[i + 1..].iter().any(|b| writes(b, &p))
+                        // In an element: anything in the local counts.
+                        let (p, reads) = match path(a) {
+                            Some(p) => (p.clone(), sig.touch[i].reads.under(&p.1)),
+                            None => ((l, Vec::new()), Places::All),
+                        };
+                        let hits = |b| touch::of(b, l, sigs).writes.meets(&reads);
+                        !clash(i, &p) && !args[i + 1..].iter().any(|b| writes(b, &p) && hits(b))
                     });
                     ops.push(if here {
                         self.place_addr(a)

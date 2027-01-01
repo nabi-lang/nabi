@@ -1,0 +1,63 @@
+// expect-exit: 0
+// expect-stdout:
+// 0 1 1
+// 1 2 2
+// [2, 3, 3]
+// (3, 4, 4)
+// [4, 5, 5]
+// [5, 6, 6]
+// 6 7
+// 7 8
+// 8 9
+// -1
+// 10
+// false
+// true
+// 13 14 14
+// fn 14 15
+// fn 1 5
+// new 1 2
+// 122
+// aa!a!
+// [0, 0, 7, 0]
+// 18
+// 101
+// 3 20 25
+// 26 25 26
+
+// Every operand has the value it had at its turn.
+struct P { x: i32; y: i32; }
+enum E { Two(i32, i32), Named { a: i32; b: i32; } }
+fn bump(ref n: i32) -> i32 { n += 1; n }
+fn p3(a: i32, b: i32, c: i32) { println(f"{a} {b} {c}"); }
+fn gen3<T: Display>(a: T, b: i32, c: T) { println(f"{a} {b} {c}"); }
+fn other(f: fn(i32, i32)) -> fn(i32, i32) { f }
+fn text(ref s: str) -> str { s = s + "!"; s }
+async fn later(a: i32, b: i32, c: i32) -> i32 { a * 100 + b * 10 + c }
+fn var(xs: ...i32) { println(f"{xs:?}"); }
+fn swapf(ref f: fn(i32, i32)) -> i32 { f = |a: i32, b: i32| println(f"new {a} {b}"); 5 }
+async fn main() {
+    let n = 0;
+    p3(n, bump(ref n), n);
+    gen3(n, bump(ref n), n);
+    var(n, bump(ref n), n);
+    let t = (n, bump(ref n), n); println(f"{t:?}");
+    let a: [i32; 3] = [n, bump(ref n), n]; println(f"{a:?}");
+    let l = [n, bump(ref n), n]; println(f"{l:?}");
+    let p = P { x: n, y: bump(ref n) }; println(f"{p.x} {p.y}");
+    match E::Two(n, bump(ref n)) { E::Two(a, b) => println(f"{a} {b}"), _ => {} }
+    match (E::Named { a: n, b: bump(ref n) }) { E::Named { a, b } => println(f"{a} {b}"), _ => {} }
+    println(n - bump(ref n)); println(n % bump(ref n)); println(n == bump(ref n)); println(n < bump(ref n));
+    println(f"{n} {bump(ref n)} {n}");
+    let f = |a: i32, b: i32| println(f"fn {a} {b}");
+    f(n, bump(ref n));
+    f(1, swapf(ref f)); f(1, 2);
+    println(await later(n % 7, bump(ref n) % 7, n % 7));
+    let s = "a"; println(s + text(ref s) + s);
+    let i = 0usize; let b: [i32; 4] = [0; 4];
+    b[i] = { i = 2; 7 }; println(f"{b:?}");
+    let k = 0; let g = |x: i32| x + k; k = 5; println(g({ k = 9; k }) + k);
+    let w = 1; println(w + { w = 10; w } * w);
+    let z = 3; p3(z, { if z > 2 { z = 20; } z }, { while z < 25 { z += 1; } z });
+    p3(b: z, a: bump(ref z), c: z);
+}

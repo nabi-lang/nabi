@@ -1411,6 +1411,19 @@ pub fn each_expr<'a>(e: &'a HirExpr, f: &mut impl FnMut(&'a HirExpr)) {
     }
 }
 
+/// Visit of every statement in `e`.
+pub fn each_stmt<'a>(e: &'a HirExpr, f: &mut impl FnMut(&'a HirStmt)) {
+    each_expr(e, &mut |x| {
+        let b = match &x.kind {
+            HirExprKind::Block(b) => &**b,
+            HirExprKind::While { body, .. } | HirExprKind::Loop { body, .. } => body,
+            HirExprKind::If { then_block, .. } => then_block,
+            _ => return,
+        };
+        b.stmts.iter().for_each(&mut *f);
+    });
+}
+
 /// Pre-order visit of every expression in `b`, mutably.
 pub fn each_block_mut(b: &mut HirBlock, f: &mut impl FnMut(&mut HirExpr)) {
     for s in &mut b.stmts {

@@ -11,6 +11,7 @@ mod expr;
 mod pattern;
 mod place;
 mod plugin;
+mod touch;
 
 use crate::ty::{code_ty, debug_ty, enum_payload_ty, fat_fn, lower_ty, sum_tag};
 use crate::{
