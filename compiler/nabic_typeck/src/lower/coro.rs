@@ -58,6 +58,8 @@ const CONTEXT: &str = "core::future::Context";
 const POLL: &str = "core::future::Poll";
 const PRIME_FRAME: &str = "core::future::prime_frame";
 const PRIME_STARTED: &str = "core::future::prime_started";
+/// The check of a frame polled only to end it unstarted.
+const NEVER_RAN: &str = "never_ran";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoroKind {
@@ -812,7 +814,13 @@ fn cancel_check(
             span,
         },
     };
-    let fire = if_else(cond, vec![set, exit], Vec::new(), span);
+    // A frame that never ran has no cleanup the executor waits for.
+    let leave = if check == NEVER_RAN {
+        vec![exit]
+    } else {
+        vec![set, exit]
+    };
+    let fire = if_else(cond, leave, Vec::new(), span);
     Some(HirStmt::Expr(if_else(
         unwinding,
         Vec::new(),
@@ -1033,18 +1041,10 @@ fn lower_coro_block<'a>(
             },
         });
     }
-    if kind == CoroKind::Async {
-        let first = prime_captures(&mut c, &captures, span);
-        let pending = pending_step(&c);
-        prelude.extend(
-            pending
-                .and_then(|p| parked(&c, first, p, span))
-                .map(HirStmt::Expr),
-        );
-    }
     // Captured values the coroutine owns are released when it finishes
     // (or is cancelled).
     let owed = c.err_frames.len();
+    let mut unstarted: Vec<HirStmt> = Vec::new();
     let captured: Vec<(nabic_ir_common::LocalId, HirTy)> = prelude
         .iter()
         .filter_map(|s| match s {
@@ -1054,6 +1054,17 @@ fn lower_coro_block<'a>(
         .collect();
     for (l, ty) in captured {
         prelude.extend(crate::lower::affine::owe(&mut c, l, &ty));
+    }
+    if kind == CoroKind::Async {
+        // Cancelled before it started: only the captures end.
+        let mut first: Vec<HirStmt> = cancel_check(&mut c, NEVER_RAN, span).into_iter().collect();
+        first.extend(prime_captures(&mut c, &captures, span));
+        let pending = pending_step(&c);
+        unstarted.extend(
+            pending
+                .and_then(|p| parked(&c, first, p, span))
+                .map(HirStmt::Expr),
+        );
     }
     let out = c.fn_ret_ty.clone();
     let body_h = lower_expected(&mut c, &body_expr, out.clone());
@@ -1067,10 +1078,11 @@ fn lower_coro_block<'a>(
     let step_ty = coro.step_ty(&c, &out);
     let r = c.declare(None, out.clone());
     // A generator closed before its first `next` runs none of its body.
-    let unstarted: Vec<HirStmt> = local_bool(&c, CLOSE, span)
-        .map(|closing| HirStmt::Expr(if_else(closing, vec![coro_return(None)], Vec::new(), span)))
-        .into_iter()
-        .collect();
+    unstarted.extend(
+        local_bool(&c, CLOSE, span).map(|closing| {
+            HirStmt::Expr(if_else(closing, vec![coro_return(None)], Vec::new(), span))
+        }),
+    );
     let labelled = HirExpr {
         ty: out.clone(),
         span,

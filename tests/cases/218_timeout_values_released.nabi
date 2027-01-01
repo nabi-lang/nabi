@@ -1,0 +1,54 @@
+// expect-exit: 0
+// expect-stdout:
+// late
+//   drop 1
+//   late
+// in time
+//   got
+//   drop 2
+// timeout late
+//   late
+//   drop 3
+// race
+//   won 4
+//   drop 5
+//   drop 4
+// nested select
+//   drop 6
+//   drop 7
+//   1 8
+//   drop 8
+// end
+
+// Timeouts, races and nested selects release each value once.
+
+use core::task;
+use core::time::Duration;
+struct P { n: i32; }
+impl Drop for P { fn drop(ref self) { println(f"  drop {self.n}"); } }
+async fn slow(p: P) -> P { await task::sleep(Duration::ms(20_000)); p }
+async fn quick(p: P) -> P { await task::yield_now(); p }
+async fn main() {
+    println("late"); {
+        let r: P | none = (try await task::within(Duration::ms(5), slow(P { n: 1 }))) catch e { println("  late"); none };
+    }
+    println("in time"); {
+        let r: P | none = (try await task::within(Duration::ms(20_000), quick(P { n: 2 }))) catch e { none };
+        println("  got");
+    }
+    println("timeout late"); {
+        let r: P | none = (try await task::timeout(Duration::ms(5), task::spawn_local(slow(P { n: 3 })))) catch e { println("  late"); none };
+        await task::sleep(Duration::ms(20));
+    }
+    println("race"); {
+        let r = await task::race([task::spawn_local(quick(P { n: 4 })), task::spawn_local(slow(P { n: 5 }))]);
+        println(f"  won {r.n}");
+        await task::sleep(Duration::ms(20));
+    }
+    println("nested select"); {
+        let inner = async { let (_, v) = await task::select([slow(P { n: 6 }), slow(P { n: 7 })]); v };
+        let (i, v) = await task::select([inner, quick(P { n: 8 })]);
+        println(f"  {i} {v.n}");
+    }
+    println("end");
+}

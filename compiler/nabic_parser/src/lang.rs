@@ -104,6 +104,7 @@ pub const KNOWN_SLOTS: &[&str] = &[
     "cancel_point_fn",
     "cancel_left_fn",
     "cleanup_running_fn",
+    "never_ran_fn",
     "cleanup_done_fn",
     "broadcast_len_fn",
     "axis_from_u64_fn",
