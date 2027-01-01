@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.2.20 (2027-01-01)
+
+<!-- begin summary -->
+Summary: Bits are part of the language, in patterns (`0b01_ddd_sss`) and in struct fields (`#[bits(0..2)]`), large values passed as `ref` are changed in place, tuples can have any length, associated types take parameters, and a `match` on integers needs no `_` when its ranges leave no gap.
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- **Arguments are read in the order written: update.** `f(n, bump(ref n), n)` passed the changed `n` both times, and an index inside an assignment's target, `a[f()][i] = v`, ran `f` twice (#490, #482)
+- Bit patterns: `0b01_ddd_sss` matches the fixed bits and binds `d` and `s` (#491)
+- Fields of bits: `#[bits(0..2)] mode: Mode` in a struct with an unsigned `#[repr]`, with `to_bits` and `from_bits` (#493)
+- A value over 256 bytes is passed by address, so a `ref` parameter or `ref self` on a struct with large arrays copies nothing (#482)
+- Tuples of any length: `(H, ..T)`, `fn(..T) -> R`, and the bound `Tuple` (#492)
+- Associated types with parameters: `type Of<T>;` (#488)
+- Literals and ranges that leave no gap make a `match` on an integer or `char` exhaustive (#483)
+- Single bits, carries and mixed signs on the fixed-width integers (#484)
+- A value with a `drop` is also released when a function value does not keep it, or when its task is cancelled before it starts (#487)
+- A large local variable of an `async` function is still copied when it is passed on
+<!-- end highlights -->
+
+### Added
+
+- Literals and ranges that leave no gap make a `match` on a fixed-width integer or `char` exhaustive, and the error names the gap (`128`, `21..=29`) (#483)
+- Associated types with parameters: `type Of<T>;` in a trait, used as `T::Of<i32>` (#488)
+- `bit`, `with_bit`, `bits`, `with_bits` and `reverse_bits` on the fixed-width integers (#484)
+- `carrying_add` and `borrowing_sub`, the `_add_signed`, `_add_unsigned` and `_sub_unsigned` families, `cast_signed` and `cast_unsigned` (#484)
+- `div_ceil`, `is_multiple_of`, `next_multiple_of` and `checked_next_multiple_of` (#484)
+- Bit patterns: `0b01_ddd_sss` matches the fixed bits and binds `d` and `s` (#491)
+- Tuples of any length: `(H, ..T)`, `fn(..T) -> R`, a parameter `xs: ..T`, and the bound `Tuple` (#492)
+- `(a, ..t, b)` puts a tuple's elements in place, and a call through a function value takes `..args` (#492)
+- `()` and tuples of more than 12 elements have `Clone`, `Debug`, `PartialEq`, `Hash`, `Ord` and the other component-wise traits (#492)
+- Fields of bits: `#[bits(0..2)] mode: Mode` in a struct with an unsigned `#[repr]`, with `to_bits` and `from_bits` (#493)
+
+### Changed
+
+- A value over 256 bytes is passed by address and changed in place, so a `ref` parameter or `ref self` method on a struct with large arrays copies nothing (#482)
+- Assigning a field of a struct whose array field is indexed stores only that field, instead of building the struct again (#485)
+- Fewer instructions for unsigned 8 and 16-bit `&`, `|`, `^` and `>>` on arm64 and x86-64 (#485)
+- A call may pass a place as `ref` and read a number, `bool`, `char` or `str` from it in another argument (#490)
+
+### Fixed
+
+- An index inside an assignment's target ran twice (`a[f()][i] = v`) (#482)
+- A value given to a function value is released when the function does not keep it (#487)
+- What a task or a `select` candidate captured is released when it is cancelled before it starts (#487)
+- `task::select` and `task::within` no longer run `Drop` on the zero value of a cancelled future (#487)
+- `T::f::<A>(..)` on a type parameter no longer ignores its type arguments (#488)
+- A generic method in an impl whose types differ from the trait's is an error (E0074) (#488)
+- A bound that sets an associated type the trait does not have is an error (E0046) (#488)
+- Operands are read in the order written: `f(n, bump(ref n), n)` passes the first `n` from before `bump` (#490)
+- An associated const of an impl for a primitive type can name the consts and types of its module (#490)
+- An impl for a tuple, an array or `()` can have generic methods, and primitives get a trait's generic default methods (#492)
+- An impl method that returns nothing where the trait returns `Self` is an error (#492)
+- Values with a `drop` in an unnamed tuple argument, or in a tuple or struct that `match` takes apart, are released (#492)
+- Temporary files of a build that died are removed even when one of their directories is locked (#493)
+
+<!-- silent: #481 #486 #489 -->
+
 ## 0.2.19 (2026-12-31)
 
 <!-- begin summary -->
