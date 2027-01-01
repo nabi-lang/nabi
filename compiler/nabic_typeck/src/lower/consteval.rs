@@ -335,6 +335,11 @@ impl Bodies for CtxBodies<'_, '_> {
         d.variants.get(variant as usize).map(|v| v.tag)
     }
 
+    fn bit_fields(&mut self, id: StructId) -> Option<(crate::BitLayout, Vec<HirTy>)> {
+        let d = self.ctx.struct_def(id);
+        Some((d.bits?, d.fields.into_iter().map(|f| f.ty).collect()))
+    }
+
     fn callee(&mut self, id: FunctionId) -> Callee {
         if let Some((f, std)) = self.cache.get(&id) {
             return Callee::Body(Rc::clone(f), *std);

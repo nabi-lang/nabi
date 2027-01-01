@@ -4,6 +4,7 @@
 pub mod niche;
 
 mod big;
+mod bits;
 mod control;
 mod elem;
 mod expr;

@@ -61,6 +61,8 @@ pub(crate) enum Intrinsic {
     /// `nabi.hand_over`: the value itself when `nabi.transfer` would copy
     /// nothing, else a call of `marker::hand_over_copy`.
     HandOver,
+    /// `nabi.bits_cast`: a struct of bits as its integer, or back.
+    BitsCast,
     /// `nabi.plugin_get`: a code address as a function value of `F`.
     PluginGet,
     /// `nabi.plugin_sig`: the hash of `F`'s signature key.
@@ -100,6 +102,7 @@ impl Intrinsic {
             "num_kind" => Self::NumKind,
             "transfer_flat" => Self::TransferFlat,
             "hand_over" => Self::HandOver,
+            "bits_cast" => Self::BitsCast,
             "plugin_get" => Self::PluginGet,
             "plugin_sig" => Self::PluginSig,
             _ => {

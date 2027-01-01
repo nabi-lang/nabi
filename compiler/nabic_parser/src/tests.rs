@@ -969,6 +969,9 @@ fn printed_ast_parses_back_body() {
         "fn f() { let a = (b || c) && !(d | e); }",
         "fn f() { let a = (|x| x)(1) + (b..c).len(); }",
         "fn f() { let a = (match b { _ => 1, })[0]; }",
+        // The methods of a `#[bits]` struct are made again.
+        "fn f() { #[repr(u8)] struct S { #[bits(4)] a: u8; } g(); }",
+        "mod m { #[repr(u8)] struct S { #[bits(4)] a: u8; } fn g() {} }",
     ];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut all = Vec::new();

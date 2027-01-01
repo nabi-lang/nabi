@@ -134,9 +134,27 @@ impl Drop for TempEntry {
 /// Marks a directory kept on request (`--keep`): never swept.
 const KEEP: &str = ".nabi-keep";
 
+/// Remove `p`, a file or a tree, also one with directories its owner
+/// may not open.
 fn remove(p: &Path) {
-    if std::fs::remove_dir_all(p).is_err() {
-        let _ = std::fs::remove_file(p);
+    let gone = std::fs::remove_dir_all(p).is_ok() || std::fs::remove_file(p).is_ok();
+    if cfg!(unix) && !gone {
+        #[cfg(unix)]
+        unlock(p);
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+/// Give the owner back every directory of the tree `dir`; links are not
+/// followed.
+#[cfg(unix)]
+fn unlock(dir: &Path) {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        unlock(&e.path());
     }
 }
 
@@ -378,6 +396,8 @@ pub fn test_dir(name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn owner_reads_the_pid_after_a_prefix() {
@@ -403,6 +423,30 @@ mod tests {
         sweep(&dir, &["nabic-"], Duration::ZERO);
         assert!(!dead.exists());
         assert!(live.exists() && kept.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_removes_a_locked_tree_and_not_what_it_links_to() {
+        let dir = test_dir("sweep-locked");
+        let (dead, outside) = (dir.join("nabic-4000000000-0"), dir.join("outside"));
+        let inner = dead.join("a/b");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("f"), "").unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("f"), "").unwrap();
+        symlink(&outside, dead.join("a/link")).unwrap();
+        let lock = |d: &Path, m| {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        lock(&outside, 0o500);
+        lock(&inner, 0o000);
+        lock(&dead.join("a"), 0o500);
+        sweep(&dir, &["nabic-"], Duration::ZERO);
+        assert!(!dead.exists() && outside.join("f").exists());
+        let mode = std::fs::metadata(&outside).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o500);
+        lock(&outside, 0o700);
     }
 
     #[test]

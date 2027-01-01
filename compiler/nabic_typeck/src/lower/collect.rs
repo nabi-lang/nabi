@@ -2,6 +2,7 @@
 //! duplicate / trait-impl checks, and the final unresolved-type check.
 
 mod assoc;
+mod bits;
 mod bodies;
 mod bounds;
 mod checks;
@@ -15,6 +16,7 @@ mod repr;
 mod stage;
 
 pub(crate) use crate::lower::collect::assoc::*;
+pub(crate) use crate::lower::collect::bits::*;
 pub(crate) use crate::lower::collect::bodies::*;
 pub(crate) use crate::lower::collect::bounds::*;
 pub use crate::lower::collect::checks::*;

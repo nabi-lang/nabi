@@ -1,0 +1,19 @@
+// expect-error: `Three` does not name every value of the 2 bits of field `a`
+// expect-error: field `b` is bits, but `Data` has variants with data
+// expect-error: field `c` is a `bool`, which is one bit, not 2
+// expect-error: field `d` has 10 bits, but `u8` has 8
+// expect-error: field `e` is bits, which `str` cannot be
+// expect-error: field `f` is bits, which `usize` cannot be
+
+// What a field of bits can be.
+enum Three { A, B, C }
+enum Data { A(u8), B }
+#[repr(u32)] struct T {
+    #[bits(0..2)] a: Three;
+    #[bits(2)] b: Data;
+    #[bits(3..5)] c: bool;
+    #[bits(5..15)] d: u8;
+    #[bits(15..20)] e: str;
+    #[bits(20..22)] f: usize;
+}
+fn main() {}

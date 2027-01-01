@@ -459,6 +459,11 @@ pub fn take<T: Default>(ref dest: T) -> T {
 #[internal]
 pub fn hand_over<T>(x: T) -> T;
 
+/// A struct of `#[bits]` fields as its integer, or back: the body of its
+/// `to_bits` and `from_bits`.
+#[intrinsic("nabi.bits_cast")]
+pub(pkg) const fn bits_cast<A, B>(a: A) -> B;
+
 /// A `[move x]` capture's value: `x` handed over to the closure (the
 /// compiler calls it where the closure is made).
 #[track_caller]

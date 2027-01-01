@@ -862,6 +862,7 @@ codec_enum!(Intrinsic {
     TransferPlain,
     NumKind,
     TransferFlat,
+    BitsCast,
     TransferVisit,
     FieldTable,
     TypeName,

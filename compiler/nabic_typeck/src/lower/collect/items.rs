@@ -401,6 +401,7 @@ pub(crate) fn collect<'a>(
     check_bound_names(program, &names, &base_trait_defs, sources, &mut pre_diags);
     check_niche_attrs(program, &mut pre_diags);
     check_repr_attrs(program, &mut pre_diags);
+    check_bits_attrs(program, &mut pre_diags);
 
     // Every struct / union / enum gets its id before any type resolves;
     // generic ones are templates instantiated in the same id space
@@ -506,6 +507,7 @@ pub(crate) fn collect<'a>(
             generic_args: Vec::new(),
             union_kind: None,
             niche: Vec::new(),
+            bits: None,
         });
     }
     for (i, e) in new_enums.iter().enumerate() {
@@ -542,6 +544,7 @@ pub(crate) fn collect<'a>(
         defs.structs.borrow_mut()[id.0 as usize] = def;
     }
     let first_new_enum = enum_decls.len();
+    let first_new_struct = struct_decls.len();
     enum_decls.extend(new_enums.iter().enumerate().map(|(i, e)| (enum_id(i), *e)));
     struct_decls.extend(
         new_structs
@@ -2193,6 +2196,7 @@ pub(crate) fn collect<'a>(
         d.ty = ty;
     }
     assign_discriminants(&env, &enum_decls[first_new_enum..]);
+    check_bit_fields(&env, &struct_decls[first_new_struct..]);
     let collected = Collected {
         t: env.t,
         early,

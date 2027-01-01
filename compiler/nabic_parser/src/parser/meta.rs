@@ -132,6 +132,7 @@ pub const BUILTIN_ATTRS: &[&str] = &[
     "allow",
     "available",
     "bench",
+    "bits",
     "cfg",
     "cfg_attr",
     "cold",

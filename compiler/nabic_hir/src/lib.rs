@@ -150,6 +150,51 @@ pub struct HirStructDef {
     /// `#[niche(..)]`: bit patterns the single field never
     /// holds. Empty without the attribute.
     pub niche: Vec<NicheArg>,
+    /// `#[bits(..)]` on the fields: they are bits of one integer.
+    pub bits: Option<BitLayout>,
+}
+
+/// A struct whose fields are bits of one integer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BitLayout {
+    /// `u8` .. `u64`.
+    pub ty: PrimTy,
+    /// Where each field is, in field order.
+    pub fields: Vec<BitSpan>,
+}
+
+/// `len` bits from bit `lo` up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BitSpan {
+    pub lo: u32,
+    pub len: u32,
+}
+
+impl BitSpan {
+    /// `len` low bits.
+    #[must_use]
+    pub const fn low(self) -> u64 {
+        u64::MAX >> (64 - self.len)
+    }
+
+    #[must_use]
+    pub const fn mask(self) -> u64 {
+        self.low() << self.lo
+    }
+}
+
+impl BitLayout {
+    /// The bits some field names.
+    #[must_use]
+    pub fn named(&self) -> u64 {
+        self.fields.iter().fold(0, |m, f| m | f.mask())
+    }
+
+    /// Every bit of the integer.
+    #[must_use]
+    pub const fn all(&self) -> u64 {
+        u64::MAX >> (64 - self.ty.bit_width(64))
+    }
 }
 
 /// `#[repr(..)]`. The default layout is already C's, so `C`

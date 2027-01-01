@@ -532,20 +532,20 @@ pub(crate) fn lower_struct_init(
             Some(v) => v,
             None => lower_expected(ctx, value, target_ty.clone()),
         };
-        ordered[idx] = Some(coerce(ctx, &target_ty, lowered, &|| {
-            format!("field `{name}`")
-        }));
+        let lowered = coerce(ctx, &target_ty, lowered, &|| format!("field `{name}`"));
+        ordered[idx] = Some(fit_bits(ctx, struct_id, idx, lowered));
     }
     if let Some(base_h) = base_h {
         return struct_update(ctx, struct_id, ordered, base_h, span);
     }
     // A missing field takes its declared default, else it is an error.
     let mut out = Vec::with_capacity(ordered.len());
-    for (f, v) in def.fields.iter().zip(ordered) {
+    for (k, (f, v)) in def.fields.iter().zip(ordered).enumerate() {
         match (v, &f.default) {
             (Some(v), _) => out.push(v),
             (None, Some(default_expr)) => {
-                out.push(field_default(ctx, &def.name, &f.name, &f.ty, default_expr));
+                let v = field_default(ctx, &def.name, &f.name, &f.ty, default_expr);
+                out.push(fit_bits(ctx, struct_id, k, v));
             }
             // A field this code cannot see is omitted only when it has a default.
             (None, None) if ctx.field_hidden(struct_id, &f.name).is_some() => {

@@ -15,6 +15,7 @@
 // `a` / `b` operands, `p` their primitive, `f` the frame, `v` a value.
 #![allow(clippy::many_single_char_names)]
 
+mod bits;
 mod externs;
 mod nat;
 mod ops;
@@ -29,8 +30,8 @@ use PrimOp as O;
 use nabic_core::HashMap;
 use nabic_diagnostic::Span;
 use nabic_hir::{
-    EnumId, HirBlock, HirExpr, HirExprKind, HirFunction, HirPattern, HirStmt, HirTy, StructId,
-    shown_fn,
+    BitLayout, EnumId, HirBlock, HirExpr, HirExprKind, HirFunction, HirPattern, HirStmt, HirTy,
+    StructId, shown_fn,
 };
 use nabic_ir_common::{ConstVal, FunctionId, LocalId, PrimOp, PrimTy};
 use nabir_abi::float;
@@ -137,6 +138,12 @@ pub trait Bodies {
     /// variant); `None` when unknown.
     fn enum_tag(&mut self, e: EnumId, variant: u32) -> Option<i128> {
         let _ = (e, variant);
+        None
+    }
+
+    /// Where the fields of struct `id` of bits are, and their types.
+    fn bit_fields(&mut self, id: StructId) -> Option<(BitLayout, Vec<HirTy>)> {
+        let _ = id;
         None
     }
 }
@@ -527,6 +534,9 @@ impl<'b> Interp<'b> {
                     }
                     v => v,
                 };
+                if let Some(v) = self.bits_cast(&v, from_ty, to_ty) {
+                    return Ok(v);
+                }
                 cast(v, from_ty, to_ty, span)
             }
             K::ClosureValue { fn_id, env, .. } => {

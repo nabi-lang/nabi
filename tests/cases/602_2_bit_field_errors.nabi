@@ -1,0 +1,23 @@
+// expect-error: an integer `#[repr]` on a struct takes no other argument
+// expect-error: `#[bits]` needs `No` to have an integer `#[repr]`
+// expect-error: field `b` of `#[repr(u8)]` struct `NoBits` has no `#[bits]`
+// expect-error: bit 8 of field `a` is outside `u8`, whose bits are 0 to 7
+// expect-error: fields `a` and `b` both have bit 3
+// expect-error: `#[bits]` takes one bit or a range of bits
+// expect-error: `#[bits]` takes one bit or a range of bits
+// expect-error: a struct of bits is an unsigned integer, not `i8`
+// expect-error: `#[repr(u8)]` goes on an enum, or on a struct with named fields and no type parameters
+// expect-error: `#[repr(u8)]` goes on an enum, or on a struct with named fields and no type parameters
+
+// Where `#[bits]` goes and what it takes.
+struct No { #[bits(1)] a: bool; }
+#[repr(u8)] struct NoBits { #[bits(1)] a: bool; b: u8; }
+#[repr(u8)] struct Out { #[bits(6..9)] a: u8; }
+#[repr(u8)] struct Over { #[bits(0..4)] a: u8; #[bits(3)] b: bool; }
+#[repr(u8)] struct Form { #[bits("a")] a: u8; }
+#[repr(u8)] struct Empty { #[bits(3..3)] a: u8; }
+#[repr(i8)] struct Signed { #[bits(3)] a: bool; }
+#[repr(u8)] struct Tup(u8);
+#[repr(u8)] struct Gen<T> { #[bits(3)] a: T; }
+#[repr(u8, C)] struct Two { #[bits(3)] a: bool; }
+fn main() {}

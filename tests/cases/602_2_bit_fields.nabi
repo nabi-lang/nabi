@@ -1,0 +1,86 @@
+// expect-exit: 0
+// expect-stdout:
+// Flags { zero: true, sub: false, carry: true, mode: Oam } 146 Flags { zero: true, sub: true, carry: true, mode: Draw } 211
+// 65 Flags { zero: false, sub: true, carry: false, mode: VBlank } 1
+// 195 zd h c true
+// 0x63ff 1023 -8 true
+// 0x5fff 1023 7 true
+// 0 Flags { zero: true, sub: false, carry: true, mode: Draw } 0
+// 131 0x7c08 8 -1 1023
+// Flags { zero: true, sub: true, carry: false, mode: Draw } Draw
+// 67
+
+// `#[bits(..)]`: named bits of one integer, read, written and matched.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
+enum Mode { HBlank, VBlank, Oam, Draw }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
+struct Flags {
+    #[bits(7)] pub zero: bool;
+    #[bits(6)] pub sub: bool;
+    #[bits(4)] pub carry: bool = true;
+    #[bits(0..2)] pub mode: Mode;
+}
+
+#[repr(u16)]
+struct Tile {
+    #[bits(0..10)] pub index: u16;
+    #[bits(10..=13)] pub dx: i8;
+    #[bits(14)] pub flip: bool;
+}
+
+const F: Flags = Flags { zero: true, sub: false, mode: Mode::Oam };
+const G: u8 = F.to_bits();
+const H: Flags = Flags::from_bits(0xff);
+
+struct Cpu { a: u8; f: Flags; mem: [u8; 1024]; tiles: [Tile; 8]; }
+
+fn bump(ref n: u16) { n += 1; }
+fn setc(ref f: Flags, on: bool) { f.carry = on; }
+
+impl Cpu {
+    fn add(ref self, b: u8) {
+        let (s, c) = self.a.overflowing_add(b);
+        self.a = s;
+        self.f.zero = s == 0;
+        self.f.carry = c;
+        self.f.sub = false;
+    }
+}
+
+fn kind(f: Flags) -> str {
+    match f {
+        Flags { zero: true, mode: Mode::Draw, .. } => "zd",
+        Flags { mode: Mode::HBlank, .. } => "h",
+        Flags { carry, mode: _, .. } if carry => "c",
+        _ => "other",
+    }
+}
+
+fn main() {
+    println(f"{F:?} {G} {H:?} {H.to_bits()}");
+    let f = Flags { zero: false, sub: true, carry: false, mode: Mode::VBlank };
+    println(f"{f.to_bits()} {f:?} {Flags::size()}");
+    f.mode = Mode::Draw;
+    f.zero = true;
+    println(f"{f.to_bits()} {kind(f)} {kind(Flags::from_bits(0))} {kind(F)} {f == Flags::from_bits(f.to_bits())}");
+    let t = Tile { index: 1023, dx: -8, flip: true };
+    println(f"{t.to_bits():#x} {t.index} {t.dx} {t.flip}");
+    t.dx = 7; t.index -= 1; bump(ref t.index);
+    println(f"{t.to_bits():#x} {t.index} {t.dx} {t.flip}");
+    let c = Cpu { a: 200, f, mem: [0; 1024], tiles: [t; 8] };
+    c.add(56);
+    println(f"{c.a} {c.f:?} {c.mem[0]}");
+    setc(ref c.f, false);
+    c.tiles[3].dx = -1;
+    c.tiles[3].index = 5;
+    c.tiles[3].index += 2;
+    c.tiles[3].index += 1;
+    println(f"{c.f.to_bits()} {c.tiles[3].to_bits():#x} {c.tiles[3].index} {c.tiles[3].dx} {c.tiles[2].index}");
+    let o: Flags | none = f;
+    println(f"{o:?} {(o ?? F).mode:?}");
+    let u = Flags { zero: false, ..f };
+    println(f"{u.to_bits()}");
+}
