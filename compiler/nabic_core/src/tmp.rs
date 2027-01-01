@@ -151,7 +151,6 @@ fn remove(p: &Path) {
 /// followed.
 #[cfg(unix)]
 fn unlock(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return;
     }
@@ -399,6 +398,8 @@ pub fn test_dir(name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn owner_reads_the_pid_after_a_prefix() {
@@ -429,7 +430,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn sweep_removes_a_locked_tree_and_not_what_it_links_to() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = test_dir("sweep-locked");
         let (dead, outside) = (dir.join("nabic-4000000000-0"), dir.join("outside"));
         let inner = dead.join("a/b");
