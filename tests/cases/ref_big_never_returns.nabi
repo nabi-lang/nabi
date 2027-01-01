@@ -1,5 +1,5 @@
 // expect-exit: 101
-// expect-stderr: thread 'main' panicked:
+// expect-stderr: thread 'main' panicked at tests/cases/ref_big_never_returns.nabi:14:9:
 // expect-stderr: 9 2 first7 second7
 // expect-stdout:
 
