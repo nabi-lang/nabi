@@ -70,7 +70,7 @@ fn fail(k: u32) {
         1 => { let v = seq(100); panic::set_hook(|i| println(f"1 {i.message} {hash(v)}")); shift(ref v, usize::MAX - 2, 8); }
         2 => { let v = seq(100); v[45] = u32::MAX; panic::set_hook(|i| println(f"2 {i.message} {hash(v)}")); shift(ref v, 5, 80); }
         3 => { let v = seq(100); panic::set_hook(|i| println(f"3 {i.message} {hash(v)}")); let _ = every(v, 3, 35); }
-        4 => { let v = seq(100); panic::set_hook(|i| println(f"4 {i.message} {hash(v)}")); let _ = every(v, 1usize << 62, 5); }
+        4 => { let v = seq(100); panic::set_hook(|i| println(f"4 {i.message} {hash(v)}")); let _ = every(v, (usize::MAX >> 2) + 1, 5); }
         5 => { let v = List::filled(60, 1u32); panic::set_hook(|i| println(f"5 {i.message} {hash(v)}")); grid(ref v, 10, 6, 1); }
         6 => { let v = seq(100); panic::set_hook(|i| println(f"6 {i.message} {hash(v)}")); let _ = down(v, 3, 5); }
         7 => { let v = seq(100); panic::set_hook(|i| println(f"7 {i.message} {hash(v)}")); let _ = down(v, 100, 1); }

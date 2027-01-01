@@ -114,7 +114,8 @@ fn main() {
     for n in [0usize, 1, 2, 3, 5, 63, 64, 65, 66, 127, 131] {
         let v = List::filled(n, 0.0);
         for i in 0..n { v[i] = i as f64 * 0.37 - 3.0; }
-        for k in [0usize, 1, 7, 100000, 3000000] { assert(same(sums(v, k), sums_slow(v, k))); }
+        // The last as large as a 32-bit product allows, or well past it.
+        for k in [0usize, 1, 7, 30000, if usize::MAX as u64 > u32::MAX as u64 { 3000000 } else { 60000 }] { assert(same(sums(v, k), sums_slow(v, k))); }
         assert(same(chain(v), chain_slow(v)));
     }
     for (i, j) in [(0usize, 1usize), (1, 0), (2, 2), (3, 1)] {
