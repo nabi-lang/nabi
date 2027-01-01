@@ -1,0 +1,138 @@
+// needs: process
+// expect-exit: 0
+// expect-stdout:
+// 0 index 100 out of bounds for length 100 2259359672
+// 1 index 18446744073709551613 out of bounds for length 100 3962871367
+// 2 attempt to add with overflow 1237961345
+// 3 index 102 out of bounds for length 100 3962871367
+// 4 index 4611686018427387904 out of bounds for length 100 3962871367
+// 5 index 60 out of bounds for length 60 2269947176
+// 6 attempt to subtract with overflow 3962871367
+// 7 index 100 out of bounds for length 100 3962871367
+// 8 attempt to add with overflow 2152000207
+// 9 index 18446744073709551615 out of bounds for length 50 297569
+// 10 index 50 out of bounds for length 50 297569
+// 11 attempt to add with overflow 297569
+// 12 attempt to multiply with overflow 297569
+// 13 attempt to add with overflow 297569
+// 14 attempt to add with overflow 297569
+// 15 attempt to divide with overflow 297569
+// ok
+
+// A loop whose bounds and overflow checks are made once in front does
+// what it did with a check each time: what it wrote before the failing
+// turn stays written, the turn that fails is the same, and counters near
+// the ends of their types do not wrap past a test. A choice between two
+// values takes neither side's failure.
+
+use core::io::IoError;
+use std::env;
+use std::panic;
+use std::process::Command;
+
+#[inline(never)]
+fn shift(ref v: List<u32>, from: usize, n: usize) { for i in 0..n { v[i] = v[from + i] + 1; } }
+#[inline(never)]
+fn every(v: List<u32>, step: usize, n: usize) -> u64 { let s = 0u64; for i in 0..n { s += v[i * step] as u64; } s }
+#[inline(never)]
+fn grid(ref v: List<u32>, w: usize, h: usize, k: usize) { for y in 0..h { for x in 0..w { v[y * w + x + k] += (x ^ y) as u32; } } }
+#[inline(never)]
+fn down(v: List<u32>, from: usize, n: usize) -> u64 { let s = 0u64; for i in 0..n { s += v[from - i] as u64; } s }
+#[inline(never)]
+fn narrow(ref v: List<u8>, start: u8, n: usize) { let c = start; for i in 0..n { v[i] = c; c += 3; } }
+#[inline(never)]
+fn signed(v: List<i32>, a: i32, b: i32) -> i32 { let s = 0i32; for i in a..b { s += v[(i + 5) as usize]; } s }
+#[inline(never)]
+fn prod(v: List<u64>) -> u64 { let p = 1u64; for x in v { p *= x; } p }
+#[inline(never)]
+fn total(v: List<i32>) -> i32 { let s = 0i32; for x in v { s += x; } s }
+
+#[inline(never)]
+fn pick(v: List<u32>, i: usize) -> u32 { if i < v.len() { v[i] } else { 7 } }
+#[inline(never)]
+fn part(a: i32, b: i32) -> i32 { if b != 0 { a / b } else { 0 } }
+#[inline(never)]
+fn least(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+#[inline(never)]
+fn clamp(x: i64, lo: i64, hi: i64) -> i64 { if x < lo { lo } else if x > hi { hi } else { x } }
+#[inline(never)]
+fn narrowed(c: bool, x: u32) -> u8 { let r = if c { x as u8 } else { 200u8 }; r }
+
+fn seq(n: u32) -> List<u32> { let v: List<u32> = []; for i in 0..n { v.push(i * 10); } v }
+
+fn mid() -> List<i32> { let w: List<i32> = []; for i in 0..50i32 { w.push(i - 25); } w }
+fn hash<T: Debug>(v: List<T>) -> u32 { let h = 7u32; for b in f"{v:?}".as_bytes() { h = h.wrapping_mul(31).wrapping_add(b as u32); } h }
+
+// One failing call a process; what it says and has written by then.
+fn fail(k: u32) {
+    match k {
+        0 => { let v = seq(100); panic::set_hook(|i| println(f"0 {i.message} {hash(v)}")); shift(ref v, 5, 100); }
+        1 => { let v = seq(100); panic::set_hook(|i| println(f"1 {i.message} {hash(v)}")); shift(ref v, usize::MAX - 2, 8); }
+        2 => { let v = seq(100); v[45] = u32::MAX; panic::set_hook(|i| println(f"2 {i.message} {hash(v)}")); shift(ref v, 5, 80); }
+        3 => { let v = seq(100); panic::set_hook(|i| println(f"3 {i.message} {hash(v)}")); let _ = every(v, 3, 35); }
+        4 => { let v = seq(100); panic::set_hook(|i| println(f"4 {i.message} {hash(v)}")); let _ = every(v, 1usize << 62, 5); }
+        5 => { let v = List::filled(60, 1u32); panic::set_hook(|i| println(f"5 {i.message} {hash(v)}")); grid(ref v, 10, 6, 1); }
+        6 => { let v = seq(100); panic::set_hook(|i| println(f"6 {i.message} {hash(v)}")); let _ = down(v, 3, 5); }
+        7 => { let v = seq(100); panic::set_hook(|i| println(f"7 {i.message} {hash(v)}")); let _ = down(v, 100, 1); }
+        8 => { let v: List<u32> = []; let b = List::filled(90, 0u8); panic::set_hook(|i| println(f"8 {i.message} {hash(b)}")); narrow(ref b, 0, 90); }
+        9 => { let w = mid(); let v = seq(1); panic::set_hook(|i| println(f"9 {i.message} {hash(v)}")); let _ = signed(w, -6, 3); }
+        10 => { let w = mid(); let v = seq(1); panic::set_hook(|i| println(f"10 {i.message} {hash(v)}")); let _ = signed(w, 0, 46); }
+        11 => { let w = mid(); let v = seq(1); panic::set_hook(|i| println(f"11 {i.message} {hash(v)}")); let _ = signed(w, i32::MAX - 3, i32::MAX); }
+        12 => { let v = seq(1); panic::set_hook(|i| println(f"12 {i.message} {hash(v)}")); let _ = prod(List::filled(64, 2u64)); }
+        13 => { let v = seq(1); panic::set_hook(|i| println(f"13 {i.message} {hash(v)}")); let _ = total([i32::MAX, 1, -1].to_list()); }
+        14 => { let v = seq(1); panic::set_hook(|i| println(f"14 {i.message} {hash(v)}")); let _ = total(List::filled(4097, -524288)); }
+        15 => { let v = seq(1); panic::set_hook(|i| println(f"15 {i.message} {hash(v)}")); let _ = part(i32::MIN, -1); }
+        _ => {}
+    }
+}
+
+fn main() throws (IoError) {
+    let args = env::args();
+    if args.len() > 1 { fail(try! args[1].parse::<u32>()); return; }
+    for k in 0..16u32 {
+        let o = try Command::new((try env::current_exe()).to_str()).arg(f"{k}").output();
+        print(str::from_utf8_lossy(o.stdout));
+    }
+    for n in [0usize, 1, 2, 7, 8, 9, 63, 64, 65, 95] {
+        let v = seq(100);
+        shift(ref v, 5, n);
+        for i in 0..100usize { assert(v[i] == if i < n { (i as u32 + 5) * 10 + 1 } else { i as u32 * 10 }); }
+    }
+    let v = seq(100);
+    let v = seq(100); v[45] = u32::MAX;
+
+    let v = seq(100);
+    assert(every(v, 3, 34) == 16830 && every(v, 0, 9) == 0 && every(v, usize::MAX, 1) == 0);
+    assert(every(v, 99, 2) == 990 && every(v, 1, 0) == 0);
+
+    let v = List::filled(60, 1u32);
+    grid(ref v, 10, 6, 0);
+    assert(v[0] == 1 && v[9] == 10 && v[59] == 1 + (9 ^ 5) && v[10] == 2);
+    grid(ref v, 0, 1000, 5); grid(ref v, 1000, 0, 5);
+
+    let v = seq(100);
+    assert(down(v, 99, 100) == 49500 && down(v, 3, 4) == 60);
+
+    let b = List::filled(90, 0u8);
+    narrow(ref b, 0, 85);
+    assert(b[84] == 252 && b[85] == 0);
+    let b = List::filled(90, 0u8);
+
+    let w = mid();
+    assert(signed(w, -5, 45) == -25 && signed(w, 3, 3) == 0 && signed(w, 9, 2) == 0);
+
+    assert(prod([3u64, 5, 7].to_list()) == 105 && prod(List::filled(63, 2u64)) == 1u64 << 63);
+    assert(prod([1u64 << 63, 2, 0].to_list().slice(1..3).to_list()) == 0);
+    assert(total([i32::MAX, -1, 1].to_list()) == i32::MAX);
+    assert(total(List::filled(4096, -524288)) == i32::MIN);
+
+    let v = seq(5);
+    for i in 0..9usize { assert(pick(v, i) == if i < 5 { i as u32 * 10 } else { 7 }); }
+    assert(pick(v, usize::MAX) == 7);
+    assert(part(7, 0) == 0 && part(-9, 2) == -4 && part(i32::MIN, 1) == i32::MIN);
+    assert(least(1.0, 2.0) == 1.0 && least(f64::NAN, 2.0) == 2.0 && least(2.0, f64::NAN).is_nan());
+    assert(least(0.0, -0.0).to_bits() == (-0.0f64).to_bits() && least(-0.0, 0.0).to_bits() == 0);
+    assert(clamp(5, 0, 3) == 3 && clamp(-5, 0, 3) == 0 && clamp(2, 0, 3) == 2 && clamp(i64::MIN, i64::MAX, 0) == i64::MAX);
+    assert(narrowed(true, 0x1ff) == 255 && narrowed(false, 1) == 200);
+    println("ok");
+}

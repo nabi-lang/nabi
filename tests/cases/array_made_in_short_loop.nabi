@@ -1,0 +1,26 @@
+// expect-exit: 0
+// expect-stdout:
+// 11 20 13 10
+// 0 11 22 33 44 55
+
+// An array made on every turn of a loop that is written out: each copy
+// reads its own.
+fn inc(x: u32) -> u32 { x + 1 }
+fn dbl(x: u32) -> u32 { x * 2 }
+fn add(x: u32) -> u32 { x + 3 }
+fn same(x: u32) -> u32 { x }
+
+const TABLE: [fn(u32) -> u32; 4] = [inc, dbl, add, same];
+
+fn main() {
+    let line: List<str> = [];
+    for i in 0..4usize { line.push(f"{TABLE[i](10)}"); }
+    println(line.join(" "));
+    let out: List<str> = [];
+    for i in 0..6usize {
+        let a = [i, i * 10, i + 1];
+        let k = i % 2;
+        out.push(f"{a[k] + a[1 - k]}");
+    }
+    println(out.join(" "));
+}

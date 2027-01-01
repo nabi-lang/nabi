@@ -1,4 +1,4 @@
-//! Values over [`BIG`] bytes, passed by address and changed in place.
+//! Values over [`BIG`] bytes, arrays over [`ARRAY`], passed by address and changed in place.
 //!
 //! HIR passes a `ref` parameter in and out by value: the callee returns
 //! it, the caller assigns it back. Of a big one that is two copies a
@@ -28,6 +28,19 @@ use touch::{Places, Touch};
 
 /// Bytes a parameter may have and still go by value.
 pub const BIG: u32 = 256;
+
+/// Bytes of an array alike: indexed by a variable it is in memory anyway,
+/// and by value would be copied there by the caller and again here.
+const ARRAY: u32 = 16;
+
+fn big(t: &MirTy, target: &Target) -> bool {
+    let most = if matches!(t, MirTy::Array(..)) {
+        ARRAY
+    } else {
+        BIG
+    };
+    target.size_align(t).0 > most
+}
 
 /// Bytes an element of a big local may have and still be changed in a copy.
 const ELEM: u32 = 64;
@@ -87,7 +100,7 @@ impl Sig {
             .iter()
             .map(|p| lower_ty(&p.ty, module, target))
             .collect();
-        let big = |t: &MirTy| target.size_align(t).0 > BIG;
+        let big = |t: &MirTy| big(t, target);
         if !tys.iter().any(big) {
             return None;
         }
@@ -355,7 +368,7 @@ fn body_writes(body: &HirBlock, l: LocalId) -> bool {
 
 impl FnBuilder<'_> {
     pub(crate) fn is_big(&self, t: &MirTy) -> bool {
-        self.target.size_align(t).0 > BIG
+        big(t, self.target)
     }
 
     /// Take the parameters as `sig` passes them; the MIR parameters.

@@ -1,5 +1,7 @@
-//! Sorting a buffer of integers: `core`'s pattern-defeating sort, which
-//! needs no order of equal values kept.
+//! Sorting a buffer of integers: by their bits, a few by `core`'s
+//! comparing sort. Equal ones are the same value.
+
+mod radix;
 
 use crate::park::parked;
 use nabir_common::header::HEADER_SIZE;
@@ -21,7 +23,7 @@ macro_rules! sort {
                 let xs = unsafe {
                     core::slice::from_raw_parts_mut(b.add(HEADER_SIZE).cast::<$t>().add(at), n)
                 };
-                parked(n >= LONG, || xs.sort_unstable());
+                parked(n >= LONG, || radix::sort(xs));
             }
         )*
     };
@@ -76,6 +78,6 @@ pub unsafe extern "C" fn nabi_sort_order(keys: *mut u8, n: usize, kind: u32, pai
             };
             *p = [k ^ flip, i as u64];
         }
-        pairs.sort_unstable();
+        radix::sort(pairs);
     });
 }

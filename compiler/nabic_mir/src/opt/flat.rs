@@ -1,6 +1,6 @@
 //! Loops of a few iterations, written out. A loop of one block that
 //! steps its counter by one from a constant to a constant bound runs a
-//! known number of times: at most `TRIPS`, its body goes that many times
+//! known number of times: few enough, its body goes that many times
 //! in a row, the counter a constant in each copy. What a short array or
 //! list literal copies element by element is then plain values.
 //!
@@ -15,16 +15,18 @@ use crate::{MirFunction, MirTy, Operand, RValue, Statement, Terminator};
 use nabic_ir_common::{LocalId, PrimOp};
 
 /// Iterations, and statements of all copies, at most.
-const TRIPS: i128 = 8;
-const SIZE: i128 = 32;
+pub const FEW: (i128, i128) = (8, 32);
+
+/// The same at `-O3`, once nothing else can be done for the loop.
+pub const MANY: (i128, i128) = (16, 320);
 
 /// Writes out such loops of `f`; whether any.
-pub fn run(f: &mut MirFunction, pw: u32) -> bool {
+pub fn run(f: &mut MirFunction, pw: u32, (trip, room): (i128, i128)) -> bool {
     let mut todo = Vec::new();
     for (h, b) in f.blocks.iter().enumerate() {
         if let Some(n) = trips(f, h, pw) {
             let size = b.stmts.iter().filter(|s| !crate::opt::marker(s)).count();
-            if n <= TRIPS && n * i128::try_from(size).unwrap_or(SIZE + 1) <= SIZE {
+            if n <= trip && n * i128::try_from(size).unwrap_or(room + 1) <= room {
                 todo.push((h, n));
             }
         }

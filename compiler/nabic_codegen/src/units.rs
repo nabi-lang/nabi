@@ -876,6 +876,18 @@ impl Key<'_> {
                 self.ty(from_ty);
                 self.ty(to_ty);
             }
+            RValue::Select {
+                cond,
+                ty,
+                then,
+                other,
+            } => {
+                self.b.push_str("select ");
+                self.operand(cond);
+                self.ty(ty);
+                self.operand(then);
+                self.operand(other);
+            }
             RValue::WithField {
                 source,
                 struct_ty,

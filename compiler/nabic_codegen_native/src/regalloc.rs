@@ -25,18 +25,22 @@
 
 mod anchor;
 mod assign;
+mod both;
 mod cfg;
 mod hole;
 mod live;
 mod rewrite;
+mod sink;
 mod spill;
 
 pub(crate) use crate::regalloc::anchor::*;
 pub(crate) use crate::regalloc::assign::*;
+pub(crate) use crate::regalloc::both::*;
 pub(crate) use crate::regalloc::cfg::*;
 pub(crate) use crate::regalloc::hole::*;
 pub(crate) use crate::regalloc::live::*;
 pub(crate) use crate::regalloc::rewrite::*;
+pub(crate) use crate::regalloc::sink::*;
 pub(crate) use crate::regalloc::spill::*;
 
 use crate::lir::{Bin, Callee, Func, Inst, K, Label, Loc, Mem, Slot, V, Vx, VxOp, scalar};
@@ -99,6 +103,8 @@ pub struct Regs {
     /// where the operand dies there: the emitter reads it before it
     /// writes the result (a two-address `mov rd, ra; op rd, rb`).
     pub reuse: Option<fn(&Inst) -> Option<Mem>>,
+    /// Arithmetic writes over its first operand.
+    pub two_address: bool,
 }
 
 /// `Regs::fused`: the `(slot, offset)` parts.
@@ -238,6 +244,7 @@ pub(crate) fn operands(i: &Inst, ptr: u32, out: &mut Vec<(Mem, u32, Class, Acc)>
             }
         }
         Inst::Br { c, .. } => v(out, c, K::I8),
+        Inst::Switch { v: x, .. } => v(out, x, K::I32),
         Inst::Mov { k, dst, src } => {
             v(out, src, *k);
             w(out, dst, k.size(), class(*k));
@@ -278,6 +285,30 @@ pub(crate) fn operands(i: &Inst, ptr: u32, out: &mut Vec<(Mem, u32, Class, Acc)>
         } => {
             v(out, a, *from);
             w(out, dst, to.size(), class(*to));
+        }
+        Inst::Select {
+            k,
+            a,
+            b,
+            w: to,
+            dst,
+            t,
+            f,
+            ..
+        } => {
+            v(out, a, *k);
+            v(out, b, *k);
+            v(out, t, *to);
+            v(out, f, *to);
+            w(out, dst, to.size(), class(*to));
+        }
+        Inst::Both { dst, a, b } => {
+            for x in a.iter().chain(b.iter().flatten()) {
+                v(out, x, K::F64);
+            }
+            for m in dst {
+                w(out, m, 8, Class::Fp);
+            }
         }
         Inst::Fma { k, dst, a, b, c } => {
             v(out, a, *k);
@@ -467,8 +498,8 @@ pub fn loop_heads(f: &Func) -> Vec<bool> {
             }
             Inst::Label(l) => at[*l as usize] = n,
             _ => {
-                let (ls, k, _) = succs(i);
-                up |= ls[..k].iter().any(|l| at[*l as usize] < n);
+                let (ls, _) = succs(i);
+                up |= ls.iter().any(|l| at[*l as usize] < n);
             }
         }
     }
@@ -508,15 +539,37 @@ pub fn loop_heads(f: &Func) -> Vec<bool> {
     heads
 }
 
-/// The labels `i` may jump to (the first `n`), and whether it falls
-/// through.
-pub const fn succs(i: &Inst) -> ([Label; 2], usize, bool) {
+/// Labels an instruction may jump to (`succs`), each once.
+pub enum Targets {
+    Few([Label; 2], usize),
+    Many(Vec<Label>),
+}
+
+impl std::ops::Deref for Targets {
+    type Target = [Label];
+
+    fn deref(&self) -> &[Label] {
+        match self {
+            Self::Few(l, n) => &l[..*n],
+            Self::Many(v) => v,
+        }
+    }
+}
+
+/// The labels `i` may jump to, and whether it falls through.
+pub fn succs(i: &Inst) -> (Targets, bool) {
     match i {
-        Inst::Jmp(l) => ([*l, 0], 1, false),
-        Inst::Br { t, f, .. } => ([*t, *f], 2, false),
-        Inst::Ovf { fail, .. } => ([*fail, 0], 1, true),
-        Inst::Ret { .. } | Inst::Trap => ([0; 2], 0, false),
-        _ => ([0; 2], 0, true),
+        Inst::Jmp(l) => (Targets::Few([*l, 0], 1), false),
+        Inst::Br { t, f, .. } => (Targets::Few([*t, *f], 2), false),
+        Inst::Switch { to, .. } => {
+            let mut v = to.to_vec();
+            v.sort_unstable();
+            v.dedup();
+            (Targets::Many(v), false)
+        }
+        Inst::Ovf { fail, .. } => (Targets::Few([*fail, 0], 1), true),
+        Inst::Ret { .. } | Inst::Trap => (Targets::Few([0; 2], 0), false),
+        _ => (Targets::Few([0; 2], 0), true),
     }
 }
 
@@ -547,7 +600,7 @@ fn map_mems(i: &mut Inst, g: &mut dyn FnMut(&mut Mem, Acc)) {
             }
             g(&mut x.dst, Acc::Write);
         }
-        Inst::Br { c, .. } => v(c, g),
+        Inst::Br { c, .. } | Inst::Switch { v: c, .. } => v(c, g),
         Inst::Mov { dst, src, .. } => {
             v(src, g);
             g(dst, Acc::Write);
@@ -577,6 +630,23 @@ fn map_mems(i: &mut Inst, g: &mut dyn FnMut(&mut Mem, Acc)) {
         Inst::Un { dst, a, .. } | Inst::Conv { dst, a, .. } => {
             v(a, g);
             g(dst, Acc::Write);
+        }
+        Inst::Select {
+            a, b, dst, t, f, ..
+        } => {
+            v(a, g);
+            v(b, g);
+            v(t, g);
+            v(f, g);
+            g(dst, Acc::Write);
+        }
+        Inst::Both { dst, a, b } => {
+            for x in a.iter_mut().chain(b.iter_mut().flatten()) {
+                v(x, g);
+            }
+            for m in dst {
+                g(m, Acc::Write);
+            }
         }
         Inst::Fma { dst, a, b, c, .. } => {
             v(a, g);
@@ -864,6 +934,7 @@ mod tests {
         clobber: None,
         fused: None,
         reuse: None,
+        two_address: false,
     };
 
     const fn int(n: u8) -> Part {
@@ -1053,6 +1124,7 @@ mod tests {
         clobber: None,
         fused: None,
         reuse: None,
+        two_address: false,
     };
 
     /// On a 32-bit target an 8-byte integer a loop works on takes two

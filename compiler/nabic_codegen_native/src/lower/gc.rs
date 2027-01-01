@@ -128,9 +128,17 @@ impl FnLower<'_, '_> {
 
     /// Safepoint poll: `nabi_runtime_yield` when the thread's yield flag is set.
     pub(crate) fn poll(&mut self) {
+        // A collection here may move the buffers.
+        self.elems.clear();
         let flag = self.tls(tls_abi::YIELD_FLAG);
-        let v = self.tmp_k(K::I8);
-        if self.c.foreign {
+        // x86 compares the flag where it is.
+        let v = if self.c.opt && self.c.t.arch == "x86_64" && !self.c.foreign {
+            flag
+        } else {
+            self.tmp_k(K::I8)
+        };
+        if v == flag {
+        } else if self.c.foreign {
             // Another code generator may hoist a plain load out of a loop.
             self.push(Inst::AtomicLoad {
                 k: K::I8,

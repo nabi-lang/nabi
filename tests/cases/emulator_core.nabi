@@ -1,0 +1,158 @@
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/emulator_core.nabi:138:18:
+// expect-stderr: opcode 0xd3 at 0x017c
+// expect-stdout:
+// 1299340 192 1 2 1 170 192 0 380 0
+// 14616922703215321856
+
+// The core of an emulator: one decision on an opcode, registers picked by
+// its bits, 16-bit addresses into memory in the middle of a big struct.
+// The answers are those of the same program in Rust.
+
+const PROGRAM: [u8; 326] = [
+    33, 0, 192, 75, 129, 68, 67, 72, 129, 60, 168, 4, 76, 84, 14, 52,
+    187, 125, 68, 116, 83, 173, 77, 132, 167, 64, 149, 91, 112, 181, 84, 169,
+    22, 242, 128, 167, 93, 90, 67, 81, 174, 28, 92, 79, 122, 166, 12, 77,
+    95, 164, 92, 122, 60, 190, 88, 168, 75, 84, 68, 66, 131, 148, 61, 135,
+    29, 130, 85, 113, 149, 120, 161, 165, 20, 181, 179, 30, 116, 90, 132, 149,
+    114, 20, 75, 75, 176, 189, 129, 13, 30, 170, 115, 185, 146, 123, 14, 242,
+    162, 144, 117, 113, 79, 6, 128, 121, 164, 144, 21, 182, 62, 66, 176, 14,
+    2, 146, 125, 66, 183, 128, 80, 183, 135, 124, 188, 183, 148, 13, 67, 69,
+    65, 130, 20, 75, 67, 14, 114, 92, 89, 69, 84, 184, 124, 64, 12, 80,
+    13, 172, 124, 189, 71, 169, 69, 80, 145, 67, 123, 20, 113, 13, 74, 179,
+    125, 87, 80, 116, 151, 88, 190, 182, 20, 20, 14, 207, 4, 117, 30, 83,
+    119, 125, 60, 135, 83, 82, 61, 81, 66, 90, 147, 129, 65, 67, 85, 124,
+    14, 199, 191, 116, 134, 178, 60, 62, 117, 65, 134, 62, 25, 187, 135, 185,
+    135, 71, 119, 117, 29, 114, 179, 74, 117, 121, 67, 112, 191, 122, 169, 60,
+    67, 88, 30, 137, 72, 148, 13, 22, 118, 174, 67, 172, 173, 71, 87, 88,
+    12, 21, 91, 60, 95, 66, 114, 147, 29, 87, 5, 60, 134, 148, 178, 90,
+    85, 188, 74, 190, 113, 127, 151, 29, 73, 84, 74, 121, 30, 196, 121, 87,
+    84, 12, 75, 91, 4, 119, 30, 250, 95, 175, 65, 125, 117, 169, 128, 144,
+    162, 182, 129, 124, 81, 128, 172, 13, 179, 93, 128, 117, 81, 163, 189, 166,
+    85, 6, 105, 148, 147, 164, 123, 151, 112, 13, 68, 69, 91, 22, 57, 13,
+    116, 132, 173, 195, 0, 1,
+];
+
+#[repr(u8)]
+pub struct Flags {
+    #[bits(7)] pub z: bool;
+    #[bits(6)] pub n: bool;
+    #[bits(5)] pub h: bool;
+    #[bits(4)] pub c: bool;
+}
+
+pub struct Regs { pub a: u8; pub f: Flags; pub b: u8; pub c: u8; pub d: u8; pub e: u8; pub h: u8; pub l: u8; pub sp: u16; pub pc: u16; }
+
+pub struct Machine {
+    pub r: Regs;
+    pub mem: [u8; 65536];
+    pub cycles: u64;
+    pub halted: bool;
+}
+
+impl Machine {
+    pub fn new(program: List<u8>) -> Machine {
+        let m = Machine {
+            r: Regs { a: 0, f: Flags::from_bits(0), b: 0, c: 0, d: 0, e: 0, h: 0, l: 0, sp: 0xFFFE, pc: 0x100 },
+            mem: [0; 65536], cycles: 0, halted: false,
+        };
+        for (i, b) in program.iter().enumerate() { m.mem[0x100 + i] = b; }
+        m
+    }
+
+    fn read(self, at: u16) -> u8 { self.mem[at as usize] }
+    fn write(ref self, at: u16, v: u8) { self.mem[at as usize] = v; }
+    fn fetch(ref self) -> u8 {
+        let v = self.mem[self.r.pc as usize];
+        self.r.pc = self.r.pc.wrapping_add(1);
+        v
+    }
+    fn fetch16(ref self) -> u16 {
+        let lo = self.fetch() as u16;
+        lo | (self.fetch() as u16) << 8u16
+    }
+    fn hl(self) -> u16 { (self.r.h as u16) << 8u16 | self.r.l as u16 }
+    fn set_hl(ref self, v: u16) { self.r.h = (v >> 8u16) as u8; self.r.l = v as u8; }
+
+    fn reg(self, i: u8) -> u8 {
+        match i {
+            0 => self.r.b, 1 => self.r.c, 2 => self.r.d, 3 => self.r.e,
+            4 => self.r.h, 5 => self.r.l, 6 => self.read(self.hl()), _ => self.r.a,
+        }
+    }
+    fn set_reg(ref self, i: u8, v: u8) {
+        match i {
+            0 => self.r.b = v, 1 => self.r.c = v, 2 => self.r.d = v, 3 => self.r.e = v,
+            4 => self.r.h = v, 5 => self.r.l = v, 6 => self.write(self.hl(), v), _ => self.r.a = v,
+        }
+    }
+    fn flags(ref self, z: bool, n: bool, h: bool, c: bool) {
+        self.r.f = Flags { z, n, h, c };
+    }
+    fn alu(ref self, op: u8, v: u8) {
+        let a = self.r.a;
+        match op {
+            0 => { let r = a.wrapping_add(v); self.flags(r == 0, false, (a & 15) + (v & 15) > 15, r < a); self.r.a = r; },
+            2 => { let r = a.wrapping_sub(v); self.flags(r == 0, true, (a & 15) < (v & 15), a < v); self.r.a = r; },
+            4 => { self.r.a = a & v; self.flags(self.r.a == 0, false, true, false); },
+            5 => { self.r.a = a ^ v; self.flags(self.r.a == 0, false, false, false); },
+            6 => { self.r.a = a | v; self.flags(self.r.a == 0, false, false, false); },
+            7 => self.flags(a == v, true, (a & 15) < (v & 15), a < v),
+            _ => panic(f"alu {op}"),
+        }
+    }
+
+    /// One instruction; the cycles it took.
+    #[inline(never)]
+    pub fn step(ref self) -> u32 {
+        let op = self.fetch();
+        let n = match op {
+            0x00 => 4u32,
+            0x21 => { let v = self.fetch16(); self.set_hl(v); 12 },
+            0x22 => { self.write(self.hl(), self.r.a); self.set_hl(self.hl().wrapping_add(1)); 8 },
+            0x18 => { let d = self.fetch() as i8; self.r.pc = self.r.pc.wrapping_add(d as i16 as u16); 12 },
+            0x20 => {
+                let d = self.fetch() as i8;
+                if !self.r.f.z { self.r.pc = self.r.pc.wrapping_add(d as i16 as u16); 12 } else { 8 }
+            },
+            0xC3 => { let v = self.fetch16(); self.r.pc = v; 16 },
+            0x76 => { self.halted = true; 4 },
+            0xEA => { let at = self.fetch16(); self.write(at, self.r.a); 16 },
+            0xFA => { self.r.a = self.read(self.fetch16()); 16 },
+            0b00_rrr_100 => {
+                let v = self.reg(r).wrapping_add(1);
+                self.set_reg(r, v);
+                self.flags(v == 0, false, v & 15 == 0, self.r.f.c);
+                4
+            },
+            0b00_rrr_101 => {
+                let v = self.reg(r).wrapping_sub(1);
+                self.set_reg(r, v);
+                self.flags(v == 0, true, v & 15 == 15, self.r.f.c);
+                4
+            },
+            0b00_rrr_110 => { let v = self.fetch(); self.set_reg(r, v); 8 },
+            0b01_ddd_sss => { self.set_reg(d, self.reg(s)); 4 },
+            0b10_ooo_sss => { self.alu(o, self.reg(s)); 4 },
+            0b11_ooo_110 => { let v = self.fetch(); self.alu(o, v); 8 },
+            _ => panic(f"opcode {op:#04x} at {self.r.pc - 1:#06x}"),
+        };
+        self.cycles += n as u64;
+        n
+    }
+}
+
+fn sum(mem: [u8; 65536]) -> u64 {
+    let h = 0u64;
+    for b in mem { h = (h ^ b as u64).wrapping_mul(1099511628211); }
+    h
+}
+
+fn main() {
+    let m = Machine::new(PROGRAM.to_list());
+    for _ in 0..300000 { _ = m.step(); }
+    println(f"{m.cycles} {m.r.a} {m.r.b} {m.r.c} {m.r.d} {m.r.e} {m.r.h} {m.r.l} {m.r.pc} {m.r.f.to_bits()}");
+    println(f"{sum(m.mem)}");
+    m.mem[m.r.pc as usize] = 0xD3;
+    _ = m.step();
+}

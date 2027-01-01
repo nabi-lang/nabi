@@ -167,6 +167,7 @@ const REGS: crate::regalloc::Regs = crate::regalloc::Regs {
     clobber: None,
     fused: None,
     reuse: None,
+    two_address: false,
 };
 
 pub fn emit(obj: &mut Obj, f: &Func) {

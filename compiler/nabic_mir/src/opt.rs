@@ -21,18 +21,27 @@
 #![allow(clippy::many_single_char_names)]
 
 mod alias;
+mod alike;
+mod apart;
 mod cfg;
+mod cold;
 mod counted;
+mod digits;
 mod escape;
 mod fence;
 mod fields;
 mod fill;
 mod flat;
+mod guard;
 mod inline;
+mod keep;
 mod licm;
 mod memo;
+mod place;
 mod range;
 mod rebuild;
+mod reroll;
+mod select;
 mod simplify;
 mod sroa;
 mod stack;
@@ -40,8 +49,10 @@ mod tables;
 mod tail;
 mod thread;
 mod unroll;
+mod window;
 
 pub use crate::opt::memo::Memo;
+pub use crate::opt::range::unchecked;
 
 use crate::{
     BasicBlock, LocalDecl, MirFunction, MirModule, MirTy, Operand, RValue, Statement, Terminator,
@@ -167,7 +178,7 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         // Threading leaves copies of what the edges knew: cleanup folds
         // them, and the sums an inlined `next()` built split. One round
         // where nothing else asked for cleanup: the copies need no more.
-        let threaded = thread::run(f, pw);
+        let mut threaded = thread::run(f, pw);
         if threaded {
             sroa::run(f, &t);
         }
@@ -190,12 +201,27 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
             }
         }
         // A few iterations are plain values: nothing to strip.
-        if flat::run(f, pw) {
+        if flat::run(f, pw, flat::FEW) {
             sroa::run(f, &t);
             clean(f, pw, k);
         }
         if flat::unread(f, pw) {
             clean(f, pw, k);
+        }
+        if matches!(opt, Opt::Speed(n) if n >= 2) && guard::run(f, pw, ro) {
+            apart::run(f, false);
+            threaded = true;
+            clean(f, pw, k);
+            if licm::hoist_from(f, pw, ro, 24) {
+                clean(f, pw, k);
+            }
+            if range::run(f, pw, &bounds) {
+                clean(f, pw, k);
+            }
+        }
+        if matches!(opt, Opt::Speed(n) if n >= 2) && select::has(&t.arch) && select::run(f, pw) {
+            clean(f, pw, k);
+            threaded = true;
         }
         // Its bounds checks gone, a loop may poll no more.
         if crate::strip::strip_quiet(f, &nosp, false) {
@@ -222,6 +248,35 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         if threaded && counted::run(f, &nosp) {
             clean(f, pw, k);
         }
+        // A short loop written out may leave the one around it short.
+        for _ in 0..3 {
+            if opt != Opt::Speed(3) || !flat::run(f, pw, flat::MANY) {
+                break;
+            }
+            apart::run(f, true);
+            sroa::run(f, &t);
+            clean(f, pw, k);
+            licm::hoist_from(f, pw, ro, 24);
+            counted::run(f, &nosp);
+            clean(f, pw, k);
+            if range::run(f, pw, &bounds) {
+                clean(f, pw, k);
+            }
+        }
+        // Bodies written out for neighbors, back in loops the vectorizer
+        // takes.
+        if opt == Opt::Speed(3) && select::has(&t.arch) {
+            if window::run(f) {
+                clean(f, pw, k);
+            }
+            if reroll::run(f, ro) {
+                clean(f, pw, k);
+                licm::hoist_from(f, pw, ro, 24);
+                if crate::strip::strip_quiet(f, &nosp, true) {
+                    clean(f, pw, k);
+                }
+            }
+        }
         // Whole strips of scalar loops, unrolled.
         if opt == Opt::Speed(3) && unroll::run(f, pw, &decls, reassoc) {
             clean(f, pw, k);
@@ -229,11 +284,20 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         if simplify::pair(f, pw) {
             clean(f, pw, k);
         }
+        if matches!(opt, Opt::Speed(n) if n >= 2) && keep::run(f, &t, ro) {
+            sroa::run(f, &t);
+            clean(f, pw, k);
+        }
         // Last: nothing takes these structs apart again.
         if rebuild::run(f, &t) {
             clean(f, pw, k);
         }
+        if matches!(opt, Opt::Speed(n) if n >= 2) {
+            digits::run(f, pw);
+            keep::onto(f);
+        }
         fields::run(f);
+        apart::run(f, false);
         false
     };
     each(&mut m.functions, |i, f| {
@@ -251,9 +315,20 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         // Last, and not kept with the step: it reads the callees' bodies.
         if let Some(kept) = &kept {
             stack::run(f, &t, kept);
+            if alike::run(f, pw) {
+                clean(f, pw, k);
+            }
         }
     });
     crate::summary::set_echoes(m);
+    if matches!(opt, Opt::Speed(n) if n >= 2) {
+        cold::run(m);
+        each(&mut m.functions, |_, f| {
+            if eligible(f) {
+                place::run(f, select::has(&t.arch));
+            }
+        });
+    }
 }
 
 /// `job(i, f)` of each function `f` (index `i`) of `fs`, on up to
@@ -328,6 +403,13 @@ pub fn rvalue_ops_mut(r: &mut RValue, f: &mut impl FnMut(&mut Operand)) {
             f(lhs);
             f(rhs);
         }
+        RValue::Select {
+            cond, then, other, ..
+        } => {
+            f(cond);
+            f(then);
+            f(other);
+        }
         RValue::Call { args, .. }
         | RValue::StructInit { fields: args, .. }
         | RValue::ArrayInit { elements: args, .. } => args.iter_mut().for_each(f),
@@ -375,6 +457,13 @@ pub fn rvalue_ops(r: &RValue, f: &mut impl FnMut(&Operand)) {
         | RValue::HeapLoad { ptr: o, .. }
         | RValue::HeapField { ptr: o, .. }
         | RValue::ArrayIndex { index: o, .. } => f(o),
+        RValue::Select {
+            cond, then, other, ..
+        } => {
+            f(cond);
+            f(then);
+            f(other);
+        }
         RValue::BinOp { lhs: a, rhs: b, .. }
         | RValue::WithField {
             source: a,
@@ -407,6 +496,26 @@ pub fn rvalue_ops(r: &RValue, f: &mut impl FnMut(&Operand)) {
         | RValue::StaticAddr(_)
         | RValue::SizeOf { .. }
         | RValue::HeapAlloc { .. } => {}
+    }
+}
+
+/// Give what `s` reads the names `to` has for it: the operands, and the
+/// array of an element read, which is named outright.
+pub fn rename_reads(s: &mut Statement, to: impl Fn(LocalId) -> Option<LocalId>) {
+    stmt_ops_mut(s, &mut |o| {
+        if let Operand::Copy(l) = o
+            && let Some(n) = to(*l)
+        {
+            *l = n;
+        }
+    });
+    if let Statement::Assign {
+        rvalue: RValue::ArrayIndex { array, .. },
+        ..
+    } = s
+        && let Some(n) = to(*array)
+    {
+        *array = n;
     }
 }
 
@@ -794,6 +903,7 @@ pub fn pure(rv: &RValue, pw: u32) -> bool {
         | RValue::FieldRead { .. }
         | RValue::Cast { .. }
         | RValue::Bitcast { .. }
+        | RValue::Select { .. }
         | RValue::WithField { .. }
         | RValue::ArrayInit { .. }
         | RValue::FnAddr { .. }

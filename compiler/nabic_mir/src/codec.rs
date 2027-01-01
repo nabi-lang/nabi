@@ -20,6 +20,7 @@ codec_struct!(MirFunction {
     span,
     facts,
     strips,
+    handed,
     pins,
     dbg
 });
@@ -87,6 +88,7 @@ codec_enum!(RValue {
     HeapAlloc { ty },
     HeapField { ptr, ty, index },
     CallIndirect { callee, args, arg_tys, ret_ty, abi },
+    Select { cond, ty, then, other },
 });
 codec_enum!(Operand { Const(c), Copy(l) });
 codec_enum!(Terminator {
@@ -139,6 +141,7 @@ const _: fn(&RValue) = |r| match r {
     | RValue::FieldRead { .. }
     | RValue::Cast { .. }
     | RValue::Bitcast { .. }
+    | RValue::Select { .. }
     | RValue::WithField { .. }
     | RValue::ArrayInit { .. }
     | RValue::ArrayIndex { .. }

@@ -114,6 +114,15 @@ impl Em<'_> {
                 self.ins(enc::shr(true, s, rd, rd, n));
                 return true;
             }
+            // What is above a small one may be anything (`lir::loose`).
+            Bin::Shr
+                if self.opt
+                    && !signed
+                    && k.size() < 4
+                    && (1..i64::from(k.bits())).contains(&imm) =>
+            {
+                enc::bfm(false, false, rd, ra, imm as u32, k.bits() - 1)
+            }
             Bin::Shr => enc::shr(signed, s, rd, ra, (imm & (bits - 1)) as u32),
             Bin::Rotl => enc::ror(s, rd, ra, ((bits - (imm & (bits - 1))) % bits) as u32),
             Bin::And | Bin::Or | Bin::Xor if self.opt => {

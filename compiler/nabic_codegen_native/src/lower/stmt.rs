@@ -7,6 +7,7 @@ impl FnLower<'_, '_> {
     pub(crate) fn block(&mut self, pos: usize, b: &BasicBlock) {
         let l = self.block_label[&b.id.0];
         self.push(Inst::Label(l));
+        self.elems.clear();
         if let Some(d) = self.deaths.on_entry.get(pos).cloned() {
             for l in d {
                 self.clear(l);
@@ -33,8 +34,10 @@ impl FnLower<'_, '_> {
                 for pk in &packs {
                     self.pack(pk);
                 }
+                self.elems.clear();
             } else {
                 self.plain(pos, i, s);
+                self.elems_after(s);
             }
             let dead = self
                 .deaths
@@ -55,14 +58,164 @@ impl FnLower<'_, '_> {
             let inner = self.vec.chains[&h].1;
             (h, self.block_label.insert(h, inner))
         });
-        self.terminator(&b.terminator);
+        match self.switches.heads.remove(&b.id.0) {
+            Some(s) => self.switch(&s),
+            None => self.terminator(&b.terminator),
+        }
         if let Some((h, Some(l))) = entry {
             self.block_label.insert(h, l);
         }
     }
 
+    /// Forgets the element addresses statement `s` may have made wrong: a
+    /// collection moves buffers, an assignment changes an index.
+    fn elems_after(&mut self, s: &Statement) {
+        match s {
+            Statement::Assign {
+                target,
+                rvalue:
+                    RValue::Use(_)
+                    | RValue::BinOp { .. }
+                    | RValue::UnaryOp { .. }
+                    | RValue::FieldRead { .. }
+                    | RValue::StructInit { .. }
+                    | RValue::WithField { .. }
+                    | RValue::Cast { .. }
+                    | RValue::Bitcast { .. }
+                    | RValue::Select { .. }
+                    | RValue::SizeOf { .. }
+                    | RValue::ArrayInit { .. }
+                    | RValue::ArrayIndex { .. }
+                    | RValue::HeapField { .. }
+                    | RValue::BufLoad { .. },
+            } => {
+                let t = Operand::Copy(*target);
+                self.elems.retain(|(b, i, ..)| *b != t && *i != t);
+            }
+            Statement::Loc(..) | Statement::BufStore { .. } | Statement::ArrayWrite { .. } => {}
+            _ => self.elems.clear(),
+        }
+    }
+
+    /// `parts`: a struct's load reads those fields alone, each as what it
+    /// is (a float into a float register).
+    pub(crate) fn parts_read(&self) -> HashMap<LocalId, u64> {
+        let f = self.f;
+        let mut out: HashMap<LocalId, u64> = HashMap::default();
+        for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+            if let Statement::Assign {
+                target,
+                rvalue: RValue::BufLoad { elem_ty, .. },
+            } = s
+                && (1..=64).contains(&struct_fields(elem_ty).len())
+                && !self.addressed.contains(target)
+                && !self.rooted.contains(&target.0)
+            {
+                out.insert(*target, 0);
+            }
+        }
+        if out.is_empty() {
+            return out;
+        }
+        for b in &f.blocks {
+            for s in &b.stmts {
+                match s {
+                    Statement::Assign {
+                        rvalue:
+                            RValue::FieldRead {
+                                target: Operand::Copy(l),
+                                index,
+                                ..
+                            },
+                        ..
+                    } => {
+                        if let Some(m) = out.get_mut(l) {
+                            *m |= 1 << index;
+                        }
+                    }
+                    _ => nabic_mir::stmt_reads(s, &mut |l| {
+                        out.remove(&l);
+                    }),
+                }
+                if let Statement::ArrayWrite { array, .. } = s {
+                    out.remove(array);
+                }
+            }
+            nabic_mir::term_reads(&b.terminator, &mut |l| {
+                out.remove(&l);
+            });
+        }
+        out
+    }
+
+    /// `direct`, its places not known yet.
+    pub(crate) fn read_at_once(&self) -> HashMap<LocalId, Option<Slot>> {
+        let mut out: HashMap<LocalId, Option<Slot>> = HashMap::default();
+        if self.c.foreign || !self.slp.is_empty() {
+            return out;
+        }
+        out.extend(self.parts.keys().map(|l| (*l, None)));
+        for (pos, b) in self.f.blocks.iter().enumerate() {
+            if out.is_empty() {
+                break;
+            }
+            let mut open = None;
+            for (i, s) in b.stmts.iter().enumerate() {
+                match s {
+                    Statement::Loc(..) => {}
+                    Statement::Assign {
+                        target,
+                        rvalue: RValue::BufLoad { .. },
+                    } => open = Some(*target),
+                    Statement::Assign {
+                        rvalue:
+                            RValue::FieldRead {
+                                target: Operand::Copy(l),
+                                ..
+                            },
+                        ..
+                    } if open == Some(*l) && !self.fuse.skip.contains(&(pos, i)) => {}
+                    Statement::Assign {
+                        rvalue:
+                            RValue::FieldRead {
+                                target: Operand::Copy(l),
+                                ..
+                            },
+                        ..
+                    } => {
+                        open = None;
+                        out.remove(l);
+                    }
+                    _ => open = None,
+                }
+            }
+        }
+        out
+    }
+
     /// Statement `i` of block `pos`, as other plans have it.
-    fn plain(&mut self, pos: usize, i: usize, s: &Statement) {
+    pub(crate) fn plain(&mut self, pos: usize, i: usize, s: &Statement) {
+        self.fits = self.unchecked.contains(&(pos, i));
+        self.part = match s {
+            Statement::Assign { target, .. } => self.parts.get(target).copied(),
+            _ => None,
+        };
+        if let Statement::Assign {
+            target,
+            rvalue:
+                RValue::BufLoad {
+                    buf,
+                    index,
+                    elem_ty,
+                },
+        } = s
+            && self.direct.contains_key(target)
+            && !self.dead.contains(&(pos, i))
+        {
+            let (_, p) = self.buf_elem(buf, index, elem_ty);
+            self.direct.insert(*target, Some(p));
+            return;
+        }
         match self.combined.remove(&(pos, i)) {
             Some(Some(w)) => self.wide_load(&w),
             Some(None) => {}
@@ -353,11 +506,9 @@ impl FnLower<'_, '_> {
             Statement::RawStore {
                 addr, value, ty, ..
             } => {
-                let w = MirTy::Prim(PrimTy::Usize);
-                let (a, k) = self.scalar(addr, &w);
-                let ps = self.in_slot(a, k);
+                let m = self.at_addr(addr);
                 let v = self.val(value, ty);
-                self.store(v, ty, Mem::Ind(ps, 0));
+                self.store(v, ty, m);
             }
             Statement::HeapStore {
                 ptr,
@@ -504,6 +655,7 @@ impl FnLower<'_, '_> {
                         | RValue::StructInit { .. }
                         | RValue::Cast { .. }
                         | RValue::Bitcast { .. }
+                        | RValue::Select { .. }
                         | RValue::WithField { .. }
                         | RValue::HeapField { .. }
                         | RValue::BufLoad { .. }
@@ -640,7 +792,7 @@ impl FnLower<'_, '_> {
         let ity = self.op_ty(index);
         let (iv, ik) = self.scalar(index, &ity);
         let in_range = const_int(index).is_some_and(|c| (0..i128::from(len)).contains(&c));
-        if !in_range {
+        if !in_range && !self.fits {
             let fail = self.cmp(Cc::Ge, ik, false, iv, V::I(i64::from(len)));
             self.check(fail, "index out of bounds");
         }
@@ -655,6 +807,14 @@ impl FnLower<'_, '_> {
             a: iv,
         });
         let size = self.c.t.size_align(elem_ty).0;
+        // The scaling right before the add, which may do both.
+        let a = if let Mem::Ind(s, 0) = base {
+            Mem::Frame(s, 0)
+        } else {
+            let a = self.word_tmp();
+            self.push(Inst::Addr { dst: a, src: base });
+            a
+        };
         let off = self.word_tmp();
         self.push(Inst::Bin {
             op: Bin::Mul,
@@ -664,8 +824,6 @@ impl FnLower<'_, '_> {
             a: V::M(i64_),
             b: V::I(i64::from(size)),
         });
-        let a = self.word_tmp();
-        self.push(Inst::Addr { dst: a, src: base });
         let p = self.word_tmp();
         self.push(Inst::Bin {
             op: Bin::Add,
@@ -687,6 +845,11 @@ impl FnLower<'_, '_> {
         index: &Operand,
         elem_ty: &MirTy,
     ) -> (Slot, Slot) {
+        let bytes = self.c.t.size_align(elem_ty).0;
+        if let Some(e) = (self.elems.iter()).find(|e| e.0 == *buf && e.1 == *index && e.2 == bytes)
+        {
+            return e.3;
+        }
         let w = self.word();
         let (bv, bk) = self.scalar(buf, &MirTy::GcRef);
         let bs = self.in_slot(bv, bk);
@@ -716,6 +879,10 @@ impl FnLower<'_, '_> {
             b: V::M(Mem::Frame(bs, 0)),
         });
         let Mem::Frame(ps, _) = p else { unreachable!() };
+        if self.c.opt && !self.c.foreign && matches!(index, Operand::Copy(_)) {
+            self.elems
+                .push((buf.clone(), index.clone(), bytes, (bs, ps)));
+        }
         (bs, ps)
     }
 }

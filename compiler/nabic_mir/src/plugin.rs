@@ -266,6 +266,7 @@ fn any_dispatch_decl(id: FunctionId) -> MirFunction {
             ..FnFacts::default()
         },
         strips: Vec::new(),
+        handed: Vec::new(),
         pins: Vec::new(),
         dbg: crate::FnDbg::default(),
     }

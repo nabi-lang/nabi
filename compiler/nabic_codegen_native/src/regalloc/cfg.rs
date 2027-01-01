@@ -105,8 +105,8 @@ impl Cfg {
             if matches!(i, Inst::Label(_)) && at != 0 && *starts.last().unwrap_or(&0) != at {
                 starts.push(at);
             }
-            let (_, k, fall) = succs(i);
-            if (k > 0 || !fall) && at + 1 < n {
+            let (ls, fall) = succs(i);
+            if (!ls.is_empty() || !fall) && at + 1 < n {
                 starts.push(at + 1);
             }
         }
@@ -125,8 +125,8 @@ impl Cfg {
             if end <= starts[b] {
                 continue;
             }
-            let (ls, k, fall) = succs(&f.insts[end - 1]);
-            for &l in &ls[..k] {
+            let (ls, fall) = succs(&f.insts[end - 1]);
+            for &l in &*ls {
                 let at = label_at[l as usize];
                 if at != usize::MAX {
                     succ[b].push(block_of[at]);
@@ -290,9 +290,9 @@ impl Cfg {
                 let x = local[b];
                 for (k, &s) in self.succ[b].iter().enumerate() {
                     if s == *h {
-                        cyc = x.mul_add(probs[b][k], cyc);
+                        cyc = x.mul_add(probs.of(b, k), cyc);
                     } else if body_of[*h].is_some_and(|x| x.has(s)) && !back(b, s) {
-                        local[s] = x.mul_add(probs[b][k], local[s]);
+                        local[s] = x.mul_add(probs.of(b, k), local[s]);
                     }
                 }
             }
@@ -307,7 +307,7 @@ impl Cfg {
             let x = freq[b];
             for (k, &s) in self.succ[b].iter().enumerate() {
                 if !back(b, s) {
-                    freq[s] = x.mul_add(probs[b][k], freq[s]);
+                    freq[s] = x.mul_add(probs.of(b, k), freq[s]);
                 }
             }
         }
@@ -323,12 +323,7 @@ impl Cfg {
     /// paths (cold, or only ever reaching a trap) are not taken, nor a
     /// loop's exit, a block with a call or one returning against one that
     /// does not.
-    pub(crate) fn probs(
-        &self,
-        f: &Func,
-        inner: &[usize],
-        bodies: &HashMap<usize, Bits>,
-    ) -> Vec<[f64; 2]> {
+    pub(crate) fn probs(&self, f: &Func, inner: &[usize], bodies: &HashMap<usize, Bits>) -> Probs {
         let nb = self.starts.len();
         let mut cold = Bits::new(f.labels as usize);
         for &l in &f.cold {
@@ -401,8 +396,16 @@ impl Cfg {
         };
         let ds = |p: f64, q: f64| p * q / p.mul_add(q, (1.0 - p) * (1.0 - q));
         let mut out = vec![[1.0, 0.0]; nb];
+        let mut many = HashMap::default();
         for b in 0..nb {
             let [s0, s1] = self.succ[b][..] else {
+                // A jump through a table: its live targets alike.
+                let ss = &self.succ[b];
+                if ss.len() > 2 {
+                    let w = |s: usize| if rare[s] || dies[s] { RARE } else { 1.0 };
+                    let all: f64 = ss.iter().map(|&s| w(s)).sum();
+                    many.insert(b, ss.iter().map(|&s| w(s) / all).collect());
+                }
                 continue;
             };
             if s0 == s1 {
@@ -437,7 +440,24 @@ impl Cfg {
             };
             out[b] = [p, 1.0 - p];
         }
-        out
+        Probs { two: out, many }
+    }
+}
+
+/// How likely each edge out of a block is (`Cfg::probs`).
+pub(crate) struct Probs {
+    two: Vec<[f64; 2]>,
+    /// Of blocks with more than two.
+    many: HashMap<usize, Vec<f64>>,
+}
+
+impl Probs {
+    /// Edge `k` of block `b`.
+    fn of(&self, b: usize, k: usize) -> f64 {
+        match self.many.get(&b) {
+            Some(ps) => ps[k],
+            None => self.two[b][k],
+        }
     }
 }
 

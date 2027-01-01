@@ -214,6 +214,20 @@ fn print_rvalue(out: &mut String, r: &RValue) {
             print_operand(out, source);
             out.push(')');
         }
+        RValue::Select {
+            cond,
+            ty,
+            then,
+            other,
+        } => {
+            let _ = write!(out, "select<{}>(", ty_str(ty));
+            print_operand(out, cond);
+            out.push_str(", ");
+            print_operand(out, then);
+            out.push_str(", ");
+            print_operand(out, other);
+            out.push(')');
+        }
         RValue::WithField {
             source,
             index,

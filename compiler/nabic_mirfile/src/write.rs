@@ -919,6 +919,18 @@ impl W<'_> {
                 self.ty(from_ty);
                 self.ty(to_ty);
             }
+            RValue::Select {
+                cond,
+                ty,
+                then,
+                other,
+            } => {
+                self.byte(25);
+                self.operand(cond);
+                self.ty(ty);
+                self.operand(then);
+                self.operand(other);
+            }
             RValue::WithField {
                 source,
                 struct_ty,

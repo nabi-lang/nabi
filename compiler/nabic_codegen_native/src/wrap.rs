@@ -23,6 +23,7 @@ pub fn shell(name: &str) -> MirFunction {
         span: nabic_diagnostic::Span::default(),
         facts: nabic_ir_common::FnFacts::default(),
         strips: Vec::new(),
+        handed: Vec::new(),
         pins: Vec::new(),
         dbg: nabic_mir::FnDbg::default(),
     }

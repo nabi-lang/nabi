@@ -197,6 +197,7 @@ impl Em<'_> {
             }
             VOp::Un { op, dst, a } => match op {
                 VUn::Abs => unreachable!("no lane magnitudes here"),
+                VUn::SToF | VUn::FToS => unreachable!("no lane conversions here"),
                 VUn::SignMask => self.vshift(v.w, VShift::ShrS, q(dst), q(a), 8 * v.w - 1),
                 VUn::FSqrt => unreachable!("NEON here computes on integers only"),
             },

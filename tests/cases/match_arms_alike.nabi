@@ -1,0 +1,86 @@
+// expect-exit: 0
+// expect-stdout:
+//  1 1 2 2 3 4 4 5 6 6 90 90 7 1 1 2 3 3 4 4 5 6 6 90 7 7 1 1 2 3 3 4 5 5 6 6 90 7 7 1 2 2 3 3 4 5 5 6 90 90 7 7
+//  true true true true true false false 200 201 202 203 204 6 7 8 0
+//  4 12 8 8 4 4 1000000 7 7 7 7 7
+//  -1 32767 -32768 0 5 9 9 9 9
+//  957 790 1003 4294902763 0 1006 1002 1000 933 782
+//  10 20 1 30 40 50 60 1 1 1
+//  65533 65534 65535 0 0 0 2 4 6 0 65530 65530 6
+
+// Arms of a `match` that differ in constants only go one way, with the
+// constants from a table: reads and writes of fields by number, values by
+// number, with the last arm among them or apart, arms of their own before
+// and numbers above all.
+struct Regs { b: u8; c: u8; d: u8; e: u8; h: u8; l: u8; a: u8; wide: u32; mem: [u8; 5000]; far: [u16; 8]; }
+
+#[inline(never)]
+fn get(r: Regs, op: u8) -> u8 {
+    match (op >> 3) & 7 {
+        0 => r.b, 1 => r.c, 2 => r.d, 3 => r.e, 4 => r.h, 5 => r.l,
+        6 => r.mem[(r.h as usize) << 4 | r.l as usize & 15], _ => r.a,
+    }
+}
+#[inline(never)]
+fn set(ref r: Regs, i: u32, v: u8) -> bool {
+    match i {
+        0 => r.b = v, 1 => r.c = v, 2 => r.d = v, 3 => r.e = v, 4 => r.h = v,
+        _ => { return false; },
+    }
+    true
+}
+#[inline(never)]
+fn cost(op: u8) -> u32 {
+    match op { 0 => 4, 1 => 12, 2 => 8, 3 => 8, 4 => 4, 5 => 4, 6 => 1000000, _ => 7 }
+}
+#[inline(never)]
+fn signed(i: u64) -> i16 {
+    match i { 0 => -1i16, 1 => 32767i16, 2 => -32768i16, 3 => 0i16, 4 => 5i16, _ => 9i16 }
+}
+#[inline(never)]
+fn mix(i: u32, x: u32) -> u32 {
+    match i & 7 {
+        0 => x ^ 0x55u32, 1 => x ^ 0xFFu32, 2 => x ^ 1u32, 3 => x ^ 0xFFFF0000u32,
+        4 => x & 1u32, 5 => x ^ 3u32, 6 => x ^ 4u32, _ => x ^ 7u32,
+    }
+}
+#[inline(never)]
+fn gap(i: u32) -> u32 {
+    match i { 0 => 10, 1 => 20, 3 => 30, 4 => 40, 5 => 50, 6 => 60, _ => 1 }
+}
+#[inline(never)]
+fn twice(ref r: Regs, i: u32) -> u16 {
+    match i {
+        0 => { r.far[0] = r.far[0].wrapping_add(3); r.far[0] },
+        1 => { r.far[1] = r.far[1].wrapping_add(4); r.far[1] },
+        2 => { r.far[2] = r.far[2].wrapping_add(5); r.far[2] },
+        3 => { r.far[5] = r.far[5].wrapping_add(6); r.far[5] },
+        _ => 0,
+    }
+}
+
+fn main() {
+    let r = Regs { b: 1, c: 2, d: 3, e: 4, h: 5, l: 6, a: 7, wide: 8, mem: [0; 5000], far: [65530; 8] };
+    for (i, m) in r.mem.iter().enumerate() { r.mem[i] = (i * 7) as u8; }
+    let out = "";
+    for op in 0..=255u8 { if op % 5 == 0 { out += f" {get(r, op)}"; } }
+    println(f"{out}");
+    out = "";
+    for i in 0..7u32 { out += f" {set(ref r, i, (200 + i) as u8)}"; }
+    println(f"{out} {r.b} {r.c} {r.d} {r.e} {r.h} {r.l} {r.a} {r.wide} {r.mem[0]}");
+    out = "";
+    for i in 0..10u8 { out += f" {cost(i)}"; }
+    println(f"{out} {cost(64)} {cost(255)}");
+    out = "";
+    for i in 0..7u64 { out += f" {signed(i)}"; }
+    println(f"{out} {signed(1 << 32)} {signed(u64::MAX)}");
+    out = "";
+    for i in 0..10u32 { out += f" {mix(i, 1000 + i)}"; }
+    println(f"{out}");
+    out = "";
+    for i in 0..9u32 { out += f" {gap(i)}"; }
+    println(f"{out} {gap(u32::MAX)}");
+    out = "";
+    for i in 0..10u32 { out += f" {twice(ref r, i % 5)}"; }
+    println(f"{out} {r.far[3]} {r.far[4]} {r.far[5]}");
+}

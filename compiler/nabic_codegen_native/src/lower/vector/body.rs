@@ -79,7 +79,17 @@ pub(crate) fn lane_width(
                     from_ty: MirTy::Prim(a),
                     to_ty: MirTy::Prim(b),
                     ..
-                } => exact(*a, &mut w) && exact(*b, &mut w),
+                } => {
+                    // Between floats and integers as wide, or narrower.
+                    let (int, float) = if a.is_int() { (a, b) } else { (b, a) };
+                    match width(*int) {
+                        Some(x) if float.is_float() => {
+                            most = most.max(x);
+                            exact(*float, &mut w)
+                        }
+                        _ => exact(*a, &mut w) && exact(*b, &mut w),
+                    }
+                }
                 RValue::Call {
                     ret_ty: MirTy::Prim(p),
                     ..

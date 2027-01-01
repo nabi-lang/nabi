@@ -71,6 +71,7 @@ const fn pure(rv: &RValue) -> bool {
             | RValue::FieldRead { .. }
             | RValue::Cast { .. }
             | RValue::Bitcast { .. }
+            | RValue::Select { .. }
             | RValue::WithField { .. }
             | RValue::ArrayInit { .. }
             | RValue::ArrayIndex { .. }

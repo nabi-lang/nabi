@@ -270,7 +270,9 @@ fn eh_frame(fns: &[FnRange], obj: &Obj) -> (Vec<u8>, Vec<(u32, usize)>) {
         put32(be, &mut fde, 0); // pc_begin
         put32(be, &mut fde, f.len);
         fde.push(0); // augmentation data
-        if obj.ppc64 {
+        if f.saves.bare {
+            // The CIE's rules throughout.
+        } else if obj.ppc64 {
             // Past the global entry, mflr r0; std r31, -8(r1): r31 at
             // CFA - 8; std r0, 16(r1): lr at CFA + 16; mr r31, r1: the
             // CFA is r31.

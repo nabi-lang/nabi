@@ -1,0 +1,18 @@
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/array_index_const_past_end.nabi:17:16:
+// expect-stderr: index out of bounds
+// expect-stdout:
+// 6 1
+
+// An index that becomes a constant past the end still panics, next to one
+// the ranges settle.
+fn sum(a: [u32; 300]) -> u32 { let n = 0u32; for i in 0..300usize { n += a[i]; } n }
+
+fn main() {
+    let a = [0u32; 300];
+    for i in 0..3usize { a[i * 2] = i as u32 + 1; }
+    let z = 200usize;
+    println(f"{sum(a)} {a[(a[4] - 3) as usize]}");
+    for k in 0..a.len() { if a[k] > 9 { println(a[k]); } }
+    println(f"{a[z + 100]}");
+}

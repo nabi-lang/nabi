@@ -29,6 +29,7 @@ use crate::lir::{
 use crate::obj::{FnRange, Obj, RelKind, Reloc, Saves, Sect};
 use crate::regalloc::{Alloc, Regs};
 use enc::{Addr, Alu, Asm, Avx, Bits, Cond, Gpr, Rm, Seg, Shift, Sse, Sz, Xmm, Xrm};
+use nabic_core::HashMap;
 
 const RAX: u32 = 0;
 const RCX: u32 = 1;
@@ -103,6 +104,13 @@ const SYSV: Regs = Regs {
     clobber: None,
     fused: Some(fused),
     reuse: Some(reuse),
+    two_address: true,
+};
+
+/// `SYSV` where two scratch `xmm` are enough (`FP_POOL`).
+const SYSV_MORE: Regs = Regs {
+    fp_arg: &[2, 3, 4, 5, 6, 7],
+    ..SYSV
 };
 
 /// Windows x64: `rsi rdi` callee-saved too; `xmm6`..`xmm15` are
@@ -131,7 +139,20 @@ const WIN: Regs = Regs {
     clobber: None,
     fused: Some(fused),
     reuse: Some(reuse),
+    two_address: true,
 };
+
+/// `WIN`, as `SYSV_MORE`.
+const WIN_MORE: Regs = Regs {
+    fp_arg: &[2, 3],
+    ..WIN
+};
+
+/// Whether two scratch `xmm` are enough for `f`: no operation on vectors,
+/// none of three operands.
+fn narrow(f: &Func) -> bool {
+    f.opt && !(f.insts.iter()).any(|i| matches!(i, Inst::V(_) | Inst::VLoop(_) | Inst::Fma { .. }))
+}
 
 /// The temporaries `Em::inst` folds into the instruction after the one
 /// writing them (`Regs::fused`).
@@ -142,7 +163,8 @@ fn fused(f: &Func) -> Vec<(u32, u32)> {
         let next = f.insts.get(n + 1);
         let t = crate::lir::scaled(i, next, &waits, 3)
             .map(|s| s.0)
-            .or_else(|| ext_load(i, next, &waits).map(|e| e.0));
+            .or_else(|| ext_load(i, next, &waits).map(|e| e.0))
+            .or_else(|| indexed(i, next, &waits));
         if let Some(Mem::Frame(s, o)) = t {
             out.push((s, o));
         }
@@ -208,6 +230,30 @@ fn ext_load(i: &Inst, next: Option<&Inst>, waits: &Waits) -> Option<(Mem, Mem, K
     .then_some((t, src, *from))
 }
 
+/// `t = a + b` that only the scalar load or store `next` reads, as its
+/// address: `t`. The access can add them itself.
+fn indexed(i: &Inst, next: Option<&Inst>, waits: &Waits) -> Option<Mem> {
+    let Inst::Bin {
+        op: Bin::Add,
+        k: K::I64,
+        dst: t @ Mem::Frame(ts, 0),
+        a: V::M(Mem::Frame(..)),
+        b: V::M(Mem::Frame(..)),
+        ..
+    } = *i
+    else {
+        return None;
+    };
+    let (dst, src) = match *next? {
+        Inst::Copy { dst, src, size } if scalar(size).is_some() => (dst, V::M(src)),
+        Inst::Mov { dst, src, .. } => (dst, src),
+        _ => return None,
+    };
+    let by_t = |m: Mem| matches!(m, Mem::Ind(s, _) if s == ts);
+    let one = by_t(dst) != matches!(src, V::M(m) if by_t(m));
+    (one && waits.get(&(ts, 0)) == Some(&(8, 1))).then_some(t)
+}
+
 /// `i` as a `k` immediate extended by `signed` (as `Em::load` does).
 const fn ext(i: i64, k: K, signed: bool) -> i64 {
     let bits = k.bits();
@@ -250,6 +296,9 @@ struct Em<'a> {
     a: Asm,
     /// `(position of a rel32, or a rel8 if, label)`.
     fixes: Vec<(usize, Label, bool)>,
+    /// Entries of jump tables: where, the table, and the label whose
+    /// distance from it goes there.
+    entries: Vec<(usize, usize, Label)>,
     labels: Vec<Option<usize>>,
     slot_off: Vec<u32>,
     frame: u32,
@@ -276,11 +325,20 @@ struct Em<'a> {
     heads: Vec<bool>,
     /// An index scaling `lir::scaled` left to the add after it.
     scaled: Option<(Mem, V, u32)>,
+    /// Scratch `xmm` registers.
+    fp_pool: &'static [u32],
+    /// An address `indexed` left to the access after it: the slot, the
+    /// registers, the scale.
+    at: Option<(u32, u32, u32, u8)>,
     /// A load `ext_load` left to the widening after it.
     folded: Option<(Mem, Mem, K)>,
     /// `-g` above `-O0`: the slot parts whose waiting store went out, and
     /// the code offset past it (`locs`).
     stored: Vec<((u32, u32), u32)>,
+    /// Where the last table of a `Switch` is, and the one the next jump
+    /// goes through instead of one of its own (`repeat`).
+    table: usize,
+    again: Option<usize>,
     /// Which label branches are rel8, in order (`relax::relax`).
     plan: Option<Vec<bool>>,
     /// Each label branch so far: `(start, length, label)`.
@@ -305,9 +363,18 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             }
         }
     }
+    let narrow = narrow(f);
     let (owned, ra) = if f.opt {
-        let regs = if obj.coff { &WIN } else { &SYSV };
-        let (g, a) = crate::regalloc::prepare(f, regs);
+        let regs = match (obj.coff, narrow) {
+            (true, true) => &WIN_MORE,
+            (true, false) => &WIN,
+            (false, true) => &SYSV_MORE,
+            (false, false) => &SYSV,
+        };
+        let two = crate::regalloc::both(f);
+        let f = two.as_ref().unwrap_or(f);
+        let sunk = crate::regalloc::sink(f);
+        let (g, a) = crate::regalloc::prepare(sunk.as_ref().unwrap_or(f), regs);
         (Some(g), a)
     } else {
         (None, Alloc::default())
@@ -336,6 +403,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             crate::frame::layout(f, &gone, base, 8)
         }
     };
+    let again = crate::again::plan(f);
     let runs = crate::roots::frame(obj, f, &slot_off, 8, &|s| ra.gone(s));
     let (saved, saved_xmm) = (&ra.saved, &ra.saved_fp);
     let frame = if obj.coff {
@@ -364,6 +432,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             start,
             a: Asm::new(text),
             fixes: Vec::new(),
+            entries: Vec::new(),
             labels: vec![None; f.labels as usize],
             slot_off: slot_off.clone(),
             frame,
@@ -381,16 +450,26 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             opt: f.opt,
             heads: heads.clone(),
             scaled: None,
+            fp_pool: if narrow { &FP_POOL[..2] } else { &FP_POOL },
+            at: None,
             folded: None,
             stored: Vec::new(),
+            table: 0,
+            again: None,
             plan: plan.take(),
             sites: Vec::new(),
         };
         e.prologue();
         let mut track = crate::debug::locs::Track::new(f, live.clone());
+        // By `Switch`: its table.
+        let mut tables: HashMap<usize, usize> = HashMap::default();
         for (n, i) in f.insts.iter().enumerate() {
             if let Some(t) = &mut track {
                 t.at(n, e.a.pos() as u32, &mut e.lines);
+            }
+            if let Some(steps) = again.at(n) {
+                e.repeat(f, steps, &tables, runs.as_ref(), &mut track);
+                continue;
             }
             if let Some(rep) = runs.as_ref().and_then(|r| r.at(n)) {
                 for i in rep {
@@ -399,6 +478,9 @@ pub fn emit(obj: &mut Obj, f: &Func) {
                 continue;
             }
             e.inst(i, f.insts.get(n + 1));
+            if matches!(i, Inst::Switch { .. }) {
+                tables.insert(n, e.table);
+            }
         }
         if f.opt && !tried {
             tried = true;
@@ -439,6 +521,41 @@ pub fn emit(obj: &mut Obj, f: &Func) {
 }
 
 impl Em<'_> {
+    /// The instructions `steps` of `f` once more, here (`again`).
+    fn repeat(
+        &mut self,
+        f: &Func,
+        steps: &[crate::again::Step],
+        tables: &HashMap<usize, usize>,
+        runs: Option<&crate::roots::Runs>,
+        track: &mut Option<crate::debug::locs::Track<'_>>,
+    ) {
+        self.join();
+        let stored = self.stored.len();
+        for (n, next) in steps {
+            let at = self.a.pos() as u32;
+            self.again = tables.get(n).copied();
+            match (runs.and_then(|r| r.at(*n)), &f.insts[*n]) {
+                (Some(rep), _) => rep.iter().for_each(|i| self.inst(i, None)),
+                (None, Inst::Label(_)) => self.join(),
+                (None, i) => self.inst(i, next.as_ref().or_else(|| f.insts.get(n + 1))),
+            }
+            if let Some(t) = track {
+                let to = self.a.pos() as u32;
+                t.twin(*n, at, to, &mut self.lines);
+            }
+        }
+        self.again = None;
+        // Where a store that waited goes out first is what counts.
+        self.stored.truncate(stored);
+    }
+
+    /// Ways meet here: nothing is known, or waits.
+    fn join(&mut self) {
+        self.flush(None);
+        self.held.clear();
+    }
+
     /// Into `obj`, unless a rel8 branch's target is out of its reach.
     fn finish(mut self, sym: u32, debug: Option<(crate::lir::FnDebug, Vec<i32>)>) -> bool {
         for (at, l, short) in std::mem::take(&mut self.fixes) {
@@ -450,6 +567,10 @@ impl Em<'_> {
             } else {
                 return false;
             }
+        }
+        for (at, table, l) in std::mem::take(&mut self.entries) {
+            let target = self.labels[l as usize].expect("bound label");
+            self.a.set_entry(at, table, target);
         }
         if self.obj.asm.is_some() {
             self.list(sym);
@@ -740,6 +861,7 @@ mod tests {
             start: 0,
             a: Asm::new(false),
             fixes: Vec::new(),
+            entries: Vec::new(),
             labels: Vec::new(),
             slot_off: Vec::new(),
             frame: 0,
@@ -757,8 +879,12 @@ mod tests {
             opt: false,
             heads: Vec::new(),
             scaled: None,
+            fp_pool: &FP_POOL,
             folded: None,
+            at: None,
             stored: Vec::new(),
+            table: 0,
+            again: None,
             plan: None,
             sites: Vec::new(),
         }

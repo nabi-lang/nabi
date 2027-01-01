@@ -336,6 +336,8 @@ fn cases() -> Vec<Ins> {
         neon3(Neon3::Fmla, 2, v(31), v(1), v(2)),
         cbz(true, true, r(12), -3),
         cbz(true, false, r(0), 2),
+        neon_misc(NeonMisc::Scvtf, 2, v(3), v(9)),
+        neon_misc(NeonMisc::Fcvtzs, 2, v(3), v(9)),
     ]
 }
 
@@ -662,6 +664,8 @@ const WANT: &[(u32, &str)] = &[
     (0x4e22_cc3f, "fmla\tv31.4s, v1.4s, v2.4s"),
     (0xb5ff_ffac, "cbnz\tx12, 0x4e8"),
     (0xb400_0040, "cbz\tx0, 0x500"),
+    (0x4e21_d923, "scvtf\tv3.4s, v9.4s"),
+    (0x4ea1_b923, "fcvtzs\tv3.4s, v9.4s"),
 ];
 
 #[test]

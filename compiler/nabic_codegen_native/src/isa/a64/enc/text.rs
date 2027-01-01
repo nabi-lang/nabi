@@ -332,6 +332,13 @@ pub(crate) fn text(w: u32, f: F, at: i64, l: &Listing<'_>) -> String {
             let rt = reg(rd, x, false);
             format!("{mn}\t{rt}, {}", target(sbits(w, 5, 19)))
         }
+        F::Entry(n) => {
+            let table = at - 4 * i64::from(n);
+            let to = table + i64::from(w as i32);
+            format!(".long\t{}-{}", l.target(to), l.target(table))
+        }
+        F::Br => format!("br\t{}", reg(rn, true, false)),
+        F::Adr => format!("adr\t{}, {}", reg(rd, true, false), target(sbits(w, 5, 19))),
         F::Blr => format!("blr\t{}", reg(rn, true, false)),
         F::Ret => "ret".to_owned(),
         F::LdSt => ldst_text(w),
@@ -533,6 +540,9 @@ pub(crate) fn text(w: u32, f: F, at: i64, l: &Listing<'_>) -> String {
                 0x6e20_5800 => format!("mvn\tv{rd}.16b, v{rn}.16b"),
                 0x4e20_a800 => format!("cmlt\tv{rd}.{t}, v{rn}.{t}, #0"),
                 0x4e20_b800 => format!("abs\tv{rd}.{t}, v{rn}.{t}"),
+                0x4e21_d800 => format!("scvtf\tv{rd}.4s, v{rn}.4s"),
+                // `size`'s high bit is the instruction's.
+                0x4e21_b800 => format!("fcvtzs\tv{rd}.4s, v{rn}.4s"),
                 0x0e21_2800 => {
                     let n = ["8b", "4h", "2s"][s as usize];
                     let wide = ["8h", "4s", "2d"][s as usize];
@@ -705,9 +715,12 @@ pub(crate) fn ldst_text(w: u32) -> String {
     let imm = sbits(w, 12, 9);
     match (bits(w, 21, 1), bits(w, 10, 2)) {
         (1, _) => {
-            let rm = reg(bits(w, 16, 5), true, false);
+            // A word index is zero-extended (`ldr_word`).
+            let word = bits(w, 13, 3) == 2;
+            let rm = reg(bits(w, 16, 5), !word, false);
             if bits(w, 12, 1) == 1 {
-                format!("{base}\t{t}, [{b}, {rm}, lsl #{scale}]")
+                let ext = if word { "uxtw" } else { "lsl" };
+                format!("{base}\t{t}, [{b}, {rm}, {ext} #{scale}]")
             } else {
                 format!("{base}\t{t}, [{b}, {rm}]")
             }

@@ -54,6 +54,7 @@ fn func(id: u32, name: &str, blocks: Vec<BasicBlock>, linkage: Linkage) -> MirFu
             ..FnFacts::default()
         },
         strips: vec![1],
+        handed: Vec::new(),
         pins: vec![LocalId(1)],
         dbg: nabic_mir::FnDbg::default(),
     }
@@ -106,6 +107,18 @@ fn module() -> (MirModule, SourceMap) {
                     rvalue: RValue::SizeOf {
                         ty: sum,
                         align: true,
+                    },
+                },
+                Statement::Assign {
+                    target: LocalId(0),
+                    rvalue: RValue::Select {
+                        cond: Operand::Const(ConstVal::Bool(true)),
+                        ty: MirTy::Prim(PrimTy::I64),
+                        then: x.clone(),
+                        other: Operand::Const(ConstVal::Int {
+                            value: -7,
+                            ty: PrimTy::I64,
+                        }),
                     },
                 },
                 Statement::StaticStore {

@@ -38,15 +38,15 @@ pub fn cold(f: &mut Func) {
             block_of[l as usize] = b;
         }
     }
-    let falls = |b: usize| end(b) > starts[b] && succs(&insts[end(b) - 1]).2;
+    let falls = |b: usize| end(b) > starts[b] && succs(&insts[end(b) - 1]).1;
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); nb];
     let mut pred: Vec<Vec<usize>> = vec![Vec::new(); nb];
     let mut ret = vec![false; nb];
     let mut rare = vec![false; nb];
     for b in 0..nb {
         for i in &insts[starts[b]..end(b)] {
-            let (ls, k, _) = succs(i);
-            for &l in &ls[..k] {
+            let (ls, _) = succs(i);
+            for &l in &*ls {
                 let s = block_of[l as usize];
                 if s != usize::MAX && !succ[b].contains(&s) {
                     succ[b].push(s);

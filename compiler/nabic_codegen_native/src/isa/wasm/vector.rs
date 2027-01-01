@@ -246,6 +246,7 @@ impl Em<'_> {
                         Simd::F32x4Sqrt
                     }),
                     VUn::Abs => unreachable!("no lane magnitudes here"),
+                    VUn::SToF | VUn::FToS => unreachable!("no lane conversions here"),
                     VUn::SignMask => {
                         self.i32c(8 * v.w as i32 - 1);
                         self.a.simd(SHR_S[wi]);

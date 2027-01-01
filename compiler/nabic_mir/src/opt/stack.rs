@@ -606,6 +606,7 @@ mod tests {
             span: nabic_diagnostic::Span::default(),
             facts: FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
         }

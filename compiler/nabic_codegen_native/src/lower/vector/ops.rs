@@ -234,6 +234,56 @@ impl Builder<'_, '_, '_> {
             )
     }
 
+    pub(crate) fn un(&mut self, op: VUn, a: VReg) -> Result<VReg, No> {
+        let dst = self.reg()?;
+        self.emit(VOp::Un { op, dst, a });
+        Ok(dst)
+    }
+
+    /// The `f32`s of `a` cut to `i32`s, the ends where they are past them,
+    /// 0 for a NaN.
+    pub(crate) fn cut(&mut self, a: VReg) -> Result<VReg, No> {
+        let r = self.un(VUn::FToS, a)?;
+        if self.isa == Isa::A64 {
+            return Ok(r);
+        }
+        // `i32::MIN` where it does not fit: its other end above 2^31, and
+        // 0 for a NaN.
+        let most = self.konst(u64::from(31f32.exp2().to_bits()))?;
+        let over = self.bin(VBin::FLe, most, a)?;
+        let r = self.bin(VBin::Xor, r, over)?;
+        let is = self.bin(VBin::FEq, a, a)?;
+        self.bin(VBin::And, r, is)
+    }
+
+    /// As `cut`, to integers of `bits`, 16 or 8.
+    pub(crate) fn cut_to(&mut self, a: VReg, bits: u32, signed: bool) -> Result<VReg, No> {
+        let (lo, hi) = if signed {
+            (-(1i32 << (bits - 1)), (1i32 << (bits - 1)) - 1)
+        } else {
+            (0, (1i32 << bits) - 1)
+        };
+        if self.isa == Isa::A64 {
+            let r = self.un(VUn::FToS, a)?;
+            let (lo, hi) = (self.konst(lo as u32 as u64)?, self.konst(hi as u32 as u64)?);
+            let r = self.bin(VBin::MaxS, r, lo)?;
+            return self.bin(VBin::MinS, r, hi);
+        }
+        // Held to the ends as floats. A NaN becomes the second operand of
+        // `maxps`: 0, but the low end if signed.
+        let a = if signed {
+            let is = self.bin(VBin::FEq, a, a)?;
+            self.bin(VBin::And, a, is)?
+        } else {
+            a
+        };
+        let float = |x: i32| u64::from((x as f32).to_bits());
+        let (lo, hi) = (self.konst(float(lo))?, self.konst(float(hi))?);
+        let r = self.bin(VBin::FMax, a, lo)?;
+        let r = self.bin(VBin::FMin, r, hi)?;
+        self.un(VUn::FToS, r)
+    }
+
     pub(crate) fn unop(&mut self, op: PrimOp, p: PrimTy, a: &Operand) -> Result<(VReg, Form), No> {
         let ty = MirTy::Prim(p);
         let v = self.val(a, &ty)?;

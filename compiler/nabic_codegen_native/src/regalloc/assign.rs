@@ -1,5 +1,6 @@
 //! Register assignment: hottest candidates first.
 
+use crate::lir::Conv;
 #[allow(clippy::wildcard_imports)]
 use crate::regalloc::*;
 
@@ -74,6 +75,7 @@ pub(crate) fn allocate_with(
             weight[v] += freq[at];
         }
     }
+    let hints = hints(f, regs, &vreg, cands, &freq);
     let mut order: Vec<(std::cmp::Reverse<u64>, usize, usize)> = (0..nv)
         .filter(|&v| !ranges[v].is_empty())
         .map(|v| {
@@ -102,7 +104,8 @@ pub(crate) fn allocate_with(
         } else {
             (regs.int_saved, regs.int_free, regs.int_arg)
         };
-        let no = no[v];
+        let no_of = &no;
+        let no = no_of[v];
         pool.clear();
         // Calls keep only the low half of some callee-saved vector
         // registers (arm64 `v8`..`v15`, Windows `ymm6`..`ymm15`).
@@ -152,7 +155,50 @@ pub(crate) fn allocate_with(
                 continue;
             }
         } else {
-            picked[0] = pool.iter().copied().find(|&r| fits(&occ, r));
+            // The register a move to or from it uses, the move that runs
+            // most first: it then is none.
+            let mut want: Vec<(std::cmp::Reverse<u64>, u32)> = Vec::new();
+            for &(h, n) in &hints[v] {
+                let r = match h {
+                    Hint::Reg(r) => Some(r),
+                    Hint::Part(x) => assigned[x],
+                };
+                let Some(r) = r.filter(|r| pool.contains(r)) else {
+                    continue;
+                };
+                match want.iter_mut().find(|w| w.1 == r) {
+                    Some(w) => w.0.0 += n,
+                    None => want.push((std::cmp::Reverse(n), r)),
+                }
+            }
+            want.sort_unstable();
+            picked[0] = want.iter().map(|w| w.1).find(|&r| fits(&occ, r));
+            // Else one a part it is moved to or from, with none yet, may
+            // take as well.
+            if picked[0].is_none() {
+                let partner = hints[v]
+                    .iter()
+                    .filter_map(|&(h, n)| match h {
+                        Hint::Part(x) if assigned[x].is_none() => Some((n, x)),
+                        _ => None,
+                    })
+                    .max_by_key(|p| p.0)
+                    .map(|p| p.1);
+                let both = |r: u32| {
+                    partner.is_none_or(|x| {
+                        no_of[x] & (1 << r) == 0
+                            && (!crosses[x] || saved.contains(&r))
+                            && occ[c][r as usize]
+                                .as_ref()
+                                .is_none_or(|o| !overlap(o, &ranges[x]))
+                    })
+                };
+                picked[0] = pool
+                    .iter()
+                    .copied()
+                    .find(|&r| both(r) && fits(&occ, r))
+                    .or_else(|| pool.iter().copied().find(|&r| fits(&occ, r)));
+            }
         }
         for &r in picked.iter().flatten() {
             let o = occ[c][r as usize].get_or_insert_with(Vec::new);
@@ -231,4 +277,71 @@ pub(crate) fn allocate_with(
             occ,
         },
     )
+}
+
+/// Where a value had better be: with the part a move copies it to or
+/// from, or in the register a parameter, argument or result goes through.
+#[derive(Clone, Copy)]
+enum Hint {
+    Part(usize),
+    Reg(u32),
+}
+
+/// Each candidate's hints, with how often the move runs.
+fn hints(
+    f: &Func,
+    regs: &Regs,
+    vreg: &dyn Fn(Mem) -> Option<usize>,
+    cands: &[((Slot, u32), u32, bool)],
+    freq: &[u64],
+) -> Vec<Vec<(Hint, u64)>> {
+    let mut out = vec![Vec::new(); cands.len()];
+    let of = |v: &V| match v {
+        V::M(m) => vreg(*m),
+        V::I(_) => None,
+    };
+    for (i, &n) in f.insts.iter().zip(freq) {
+        let pair = match i {
+            Inst::Mov { dst, src, .. } => vreg(*dst).zip(of(src)),
+            Inst::Copy { dst, src, .. } => vreg(*dst).zip(vreg(*src)),
+            Inst::Conv {
+                conv: Conv::Int { .. },
+                dst,
+                a,
+                ..
+            } => vreg(*dst).zip(of(a)),
+            // A two-address operation copies its first operand.
+            Inst::Bin { dst, a, .. } if regs.two_address => vreg(*dst).zip(of(a)),
+            _ => None,
+        };
+        if let Some((d, s)) = pair.filter(|(d, s)| cands[*d].2 == cands[*s].2 && d != s) {
+            out[d].push((Hint::Part(s), n));
+            out[s].push((Hint::Part(d), n));
+        }
+        let mut through = |v: Option<usize>, loc, ret| {
+            if let (Some(v), Some((r, fp))) = (v, loc_reg(regs, loc, ret))
+                && cands[v].2 == fp
+            {
+                out[v].push((Hint::Reg(r), n));
+            }
+        };
+        match i {
+            Inst::Param { part, dst } => through(vreg(*dst), part.loc, false),
+            Inst::Call { args, rets, .. } => {
+                for (p, x) in args {
+                    through(of(x), p.loc, false);
+                }
+                for (p, m) in rets {
+                    through(vreg(*m), p.loc, true);
+                }
+            }
+            Inst::Ret { vals } => {
+                for (p, x) in vals {
+                    through(of(x), p.loc, true);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

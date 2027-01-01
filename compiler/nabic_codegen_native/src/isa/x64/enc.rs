@@ -105,6 +105,8 @@ pub enum Addr {
     Bd(Gpr, i32),
     /// `[base + index * 2^sc]`.
     Bi(Gpr, Gpr, u8),
+    /// `[base + index * 2^sc + disp]`.
+    Bix(Gpr, Gpr, u8, i32),
     /// `[rip + sym]`: the disp32 relocated by the kind.
     Rip(RelKind, SymId),
     /// `[base + sym]`: the disp32 relocated by the kind.
@@ -270,6 +272,10 @@ pub(crate) enum Op {
     /// The rel32 / rel8 ending the instruction.
     Rel,
     Rel8,
+    /// `[rip + rel32]`, the rel32 ending the instruction.
+    RipRel,
+    /// A word of the jump table at this offset.
+    Entry(u32),
 }
 
 /// A recorded instruction.
@@ -316,6 +322,10 @@ impl Asm {
         }
     }
 
+    fn word(&self, at: usize) -> i32 {
+        i32::from_le_bytes(self.code[at..at + 4].try_into().unwrap_or([0; 4]))
+    }
+
     fn b(&mut self, x: u8) {
         self.code.push(x);
     }
@@ -345,7 +355,7 @@ impl Asm {
         }
         let (base, index) = match rm {
             Ea::R(r) | Ea::M(Addr::Bd(Gpr(r), _) | Addr::BdRel(Gpr(r), ..)) => (r, 0),
-            Ea::M(Addr::Bi(Gpr(b), Gpr(i), _)) => (b, i),
+            Ea::M(Addr::Bi(Gpr(b), Gpr(i), _) | Addr::Bix(Gpr(b), Gpr(i), ..)) => (b, i),
             Ea::M(Addr::Rip(..)) => (0, 0),
             Ea::M(Addr::Abs(seg, _)) => {
                 self.b(if seg == Seg::Fs { 0x64 } else { 0x65 });
@@ -409,6 +419,15 @@ impl Asm {
                     self.b(0);
                 }
             }
+            Ea::M(Addr::Bix(Gpr(base), Gpr(index), sc, disp)) => {
+                let small = i8::try_from(disp);
+                self.b(if small.is_ok() { 0x40 } else { 0x80 } | r | 4);
+                self.b((sc << 6) | (((index & 7) << 3) as u8) | (base & 7) as u8);
+                match small {
+                    Ok(d) => self.b(d as u8),
+                    Err(_) => self.d32(disp),
+                }
+            }
             Ea::M(Addr::Rip(kind, sym)) => {
                 self.b(r | 5);
                 self.reloc32(kind, sym);
@@ -441,7 +460,7 @@ impl Asm {
     fn vex(&mut self, pp: u8, map: u8, w: bool, l: bool, opc: u8, reg: u32, vvvv: u32, rm: Ea) {
         let (b, x) = match rm {
             Ea::R(r) | Ea::M(Addr::Bd(Gpr(r), _) | Addr::BdRel(Gpr(r), ..)) => (r, 0),
-            Ea::M(Addr::Bi(Gpr(b), Gpr(i), _)) => (b, i),
+            Ea::M(Addr::Bi(Gpr(b), Gpr(i), _) | Addr::Bix(Gpr(b), Gpr(i), ..)) => (b, i),
             Ea::M(Addr::Rip(..) | Addr::Abs(..)) => (0, 0),
         };
         let r = u8::from(reg < 8) << 7;
@@ -616,6 +635,18 @@ impl Asm {
             at,
             op.name(),
             [rm_op(dst, sz), Op::I(i64::from(imm)), Op::No],
+        );
+    }
+
+    /// `op byte ptr dst, imm8` (`80 /n`).
+    pub fn alu_mi8(&mut self, op: Alu, dst: Rm, imm: i8) {
+        let at = self.pos();
+        self.legacy(None, false, true, &[0x80], op as u32, dst.into());
+        self.b(imm as u8);
+        self.rec(
+            at,
+            op.name(),
+            [rm_op(dst, Sz::B), Op::I(i64::from(imm)), Op::No],
         );
     }
 
@@ -886,6 +917,53 @@ impl Asm {
         self.rec(at, "call", [Op::G(r, Sz::Q), Op::No, Op::No]);
     }
 
+    /// Jump to the distance at place `i` of the table right after, from
+    /// the table; `t` is written. The table's offset.
+    pub fn jump_table(&mut self, i: Gpr, t: Gpr) -> usize {
+        let field = self.table_jump(i, t);
+        let table = self.pos();
+        self.patch_rel32(field, table);
+        table
+    }
+
+    /// The jump, and where the distance of its table goes.
+    fn table_jump(&mut self, i: Gpr, t: Gpr) -> usize {
+        // lea t, [rip + table]
+        let at = self.pos();
+        let rex = 0x48 | u8::from(t.0 > 7) << 2;
+        self.code
+            .extend_from_slice(&[rex, 0x8d, (t.0 as u8 & 7) << 3 | 5]);
+        let field = self.pos();
+        self.d32(0);
+        self.rec(at, "lea", [Op::G(t, Sz::Q), Op::RipRel, Op::No]);
+        self.movsxd(i, Rm::M(Addr::Bi(t, i, 2)));
+        self.alu_rr(Alu::Add, Sz::Q, i, t);
+        let at = self.pos();
+        self.legacy(None, false, false, &[0xff], 4, Ea::R(i.0));
+        self.rec(at, "jmp", [Op::G(i, Sz::Q), Op::No, Op::No]);
+        field
+    }
+
+    /// [`Self::jump_table`] through the table at `table`, emitted before.
+    pub fn jump_through(&mut self, i: Gpr, t: Gpr, table: usize) {
+        let field = self.table_jump(i, t);
+        self.patch_rel32(field, table);
+    }
+
+    /// The next word of the table at `table`, for `set_entry`.
+    pub fn entry(&mut self, table: usize) -> usize {
+        let at = self.pos();
+        self.d32(0);
+        self.rec(at, ".long", [Op::Entry(table as u32), Op::No, Op::No]);
+        at
+    }
+
+    /// The word at `at` of the table at `table` leads to `target`.
+    pub fn set_entry(&mut self, at: usize, table: usize, target: usize) {
+        let d = target as i64 - table as i64;
+        self.code[at..at + 4].copy_from_slice(&(d as i32).to_le_bytes());
+    }
+
     /// `jcc rel8` (`70+cc`), as `jcc`, for `patch_rel8`.
     pub fn jcc8(&mut self, cc: Cond, target: Option<usize>) -> usize {
         const N: [&str; 16] = [
@@ -998,15 +1076,19 @@ impl Asm {
                 .iter()
                 .filter(|o| !matches!(o, Op::No))
                 .map(|o| match *o {
-                    Op::Rel => {
-                        let rel = i32::from_le_bytes(
-                            self.code[end - 4..end].try_into().unwrap_or([0; 4]),
-                        );
-                        l.target(end as i64 + i64::from(rel))
-                    }
+                    Op::Rel => l.target(end as i64 + i64::from(self.word(end - 4))),
                     Op::Rel8 => {
                         let rel = self.code[end - 1] as i8;
                         l.target(end as i64 + i64::from(rel))
+                    }
+                    Op::RipRel => {
+                        let rel = self.word(end - 4);
+                        format!("[rip + {}]", l.target(end as i64 + i64::from(rel)))
+                    }
+                    Op::Entry(t) => {
+                        let t = i64::from(t);
+                        let to = t + i64::from(self.word(end - 4));
+                        format!("{}-{}", l.target(to), l.target(t))
                     }
                     o => op_text(o),
                 })

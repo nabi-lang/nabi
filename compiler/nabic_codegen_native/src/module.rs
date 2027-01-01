@@ -373,6 +373,7 @@ pub fn compile(
         hot: crate::hot::State::new(module),
         views: &views,
         foreign,
+        images: nabic_core::HashMap::default(),
     };
     let mut funcs: Vec<(Func, bool, bool)> = Vec::new();
     // The candidates' `fresh_fns` keys, by position in `funcs`.
@@ -384,7 +385,22 @@ pub fn compile(
             continue;
         }
         let sym = fns[&f.id].sym;
-        let func = FnLower::new(&mut ctx, f, sym).lower();
+        let plain = if ctx.opt && !ctx.foreign && ctx.hot.is_none() {
+            let here = |id| {
+                let s: &Sig = &fns[&id];
+                s.c_entry.is_some() || s.tls || s.local
+            };
+            crate::lower::image::extract(f, ctx.t, &here)
+        } else {
+            None
+        };
+        let func = match plain {
+            Some((g, images)) => {
+                ctx.images = images;
+                FnLower::new(&mut ctx, &g, sym).lower()
+            }
+            None => FnLower::new(&mut ctx, f, sym).lower(),
+        };
         if defs {
             keys.push(mangle::symbol_for(f, &pkgs));
         }

@@ -1,0 +1,89 @@
+// expect-exit: 0
+// expect-stdout:
+// a 1 400 true -
+// bee 2 800 false x
+//  3 1200 true -
+// end 4 1600 false y
+//  4 8 13 14 15 30 27 28
+// 11
+// 20
+// 15
+// 11
+// 20 20 3 4 / 1 20 20 4
+// 30 11
+// (2, "two") nine box 6 dot word w
+// y2 z3
+// 2004 bee end1995
+
+// Constant tables of structs, functions, strings and enums: read where
+// they lie, copied when written to, passed or kept.
+struct Op { name: str; len: u8; cycles: (u8, u16); run: fn(u32) -> u32; even: bool; note: str?; }
+
+fn inc(x: u32) -> u32 { x + 1 }
+fn dbl(x: u32) -> u32 { x * 2 }
+fn flip(x: u32) -> u32 { x ^ 5 }
+
+const OPS: [Op; 4] = [
+    Op { name: "a", len: 1, cycles: (4, 400), run: inc, even: true, note: none },
+    Op { name: "bee", len: 2, cycles: (8, 800), run: dbl, even: false, note: "x" },
+    Op { name: "", len: 3, cycles: (12, 1200), run: flip, even: true, note: none },
+    Op { name: "end", len: 4, cycles: (16, 1600), run: inc, even: false, note: "y" },
+];
+
+const GRID: [[fn(u32) -> u32; 2]; 2] = [[inc, dbl], [flip, inc]];
+const PAIRS: [(u8, str); 3] = [(1, "one"), (2, "two"), (9, "nine")];
+
+fn row(i: usize) -> str {
+    f"{OPS[i].name} {OPS[i].len} {OPS[i].cycles.1} {OPS[i].even} {OPS[i].note ?? "-"}"
+}
+
+fn whole(t: [(u8, str); 3], i: usize) -> (u8, str) { t[i] }
+
+fn changed(i: usize) -> str {
+    let t = [(1u8, 2u8), (3, 4)];
+    t[i % 2].0 = 20;
+    f"{t[0].0} {t[i % 2].0} {t[1].0} {t[1].1}"
+}
+
+fn local(i: usize, x: u32) -> u32 {
+    // Not constant: the closures hold `x`.
+    let t: [fn(u32) -> u32; 2] = [|n: u32| n * x, |n: u32| n + x];
+    t[i](x + 1)
+}
+
+enum Shape { Dot, Box(u32, u32), Word(str) }
+const SHAPES: [Shape; 3] = [Shape::Box(2, 3), Shape::Dot, Shape::Word("w")];
+
+fn shape(i: usize) -> str {
+    match SHAPES[i] {
+        Shape::Dot => "dot",
+        Shape::Box(w, h) => f"box {w * h}",
+        Shape::Word(s) => f"word {s}",
+    }
+}
+
+fn pick(big: bool, i: usize) -> str {
+    // Made on two ways.
+    let t = if big { [("x", 1u8), ("y", 2)] } else { [("z", 3u8), ("w", 4)] };
+    f"{t[i].0}{t[i].1}"
+}
+
+fn main() {
+    for i in 0..4usize { println(row(i)); }
+    let v = 3u32;
+    let line = "";
+    for i in 0..8usize {
+        v = (OPS[i % 4].run)(v);
+        line = f"{line} {v}";
+    }
+    println(line);
+    for i in 0..4usize { println(f"{GRID[i / 2][i % 2](10)}"); }
+    println(f"{changed(0)} / {changed(1)}");
+    println(f"{local(0, 5)} {local(1, 5)}");
+    println(f"{whole(PAIRS, 1):?} {PAIRS[2].1} {shape(0)} {shape(1)} {shape(2)}");
+    println(f"{pick(true, 1)} {pick(false, 0)}");
+    // A string from a table outlives it, through collections.
+    let kept: List<str> = [];
+    for i in 0..2000usize { kept.push(f"{OPS[i % 4].name}{i}"); if i % 500 == 1 { kept.push(OPS[i % 4].name); } }
+    println(f"{kept.len()} {kept[2]} {kept[1999]}");
+}

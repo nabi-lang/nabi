@@ -1,0 +1,112 @@
+// expect-exit: 0
+// expect-stdout:
+// ok
+
+// `b[i]` held in registers while the loop goes over `b[j]`: only where
+// the two are never the same, and written back with all it was given.
+struct E { a: f64; b: u32; c: f64; }
+
+#[inline(never)]
+fn above(ref v: List<E>) {
+    let n = v.len();
+    for i in 0..n {
+        for j in i + 1..n {
+            let d = v[i].a - v[j].a;
+            v[i].c += d * v[j].c;
+            v[j].c -= d * 0.5;
+            v[j].b += v[i].b;
+        }
+    }
+}
+#[inline(never)]
+fn any(ref v: List<E>, i: usize, from: usize) {
+    for j in from..v.len() {
+        let d = v[i].a - v[j].a + 1.0;
+        v[i].c += d * v[j].c;
+        v[j].c -= d * 0.5;
+        v[j].b += v[i].b + 1;
+    }
+}
+// As `any`, one element at a time by functions of their own.
+#[inline(never)]
+fn get(v: List<E>, i: usize) -> E { v[i] }
+#[inline(never)]
+fn put(ref v: List<E>, i: usize, e: E) { v[i] = e; }
+fn one(ref v: List<E>, i: usize, j: usize, by: f64, add: u32) {
+    let d = get(v, i).a - get(v, j).a + by;
+    let e = get(v, i);
+    e.c += d * get(v, j).c;
+    put(ref v, i, e);
+    let f = get(v, j);
+    f.c -= d * 0.5;
+    put(ref v, j, f);
+    let g = get(v, j);
+    g.b += get(v, i).b + add;
+    put(ref v, j, g);
+}
+#[inline(never)]
+fn bubble(ref v: List<u32>) {
+    let n = v.len();
+    for i in 0..n {
+        for j in i + 1..n {
+            if v[j] < v[i] { let t = v[i]; v[i] = v[j]; v[j] = t; }
+        }
+    }
+}
+#[inline(never)]
+fn sums(ref v: List<u64>, step: usize) {
+    for i in 0..v.len() {
+        let j = i + 1;
+        while j < v.len() { v[i] = v[i].wrapping_mul(3).wrapping_add(v[j]); v[j] ^= v[i] >> 3; j += step; }
+    }
+}
+#[inline(never)]
+fn sums_slow(ref v: List<u64>, step: usize) {
+    for i in 0..v.len() {
+        let j = i + 1;
+        while j < v.len() { at(ref v, i, j); j += step; }
+    }
+}
+#[inline(never)]
+fn at(ref v: List<u64>, i: usize, j: usize) { v[i] = v[i].wrapping_mul(3).wrapping_add(v[j]); v[j] ^= v[i] >> 3; }
+
+fn made(n: usize) -> List<E> {
+    let v: List<E> = List::new();
+    for i in 0..n { v.push(E { a: i as f64 * 0.25, b: i as u32, c: 1.0 + i as f64 }); }
+    v
+}
+fn same(a: List<E>, b: List<E>) -> bool {
+    for i in 0..a.len() {
+        if a[i].a != b[i].a || a[i].b != b[i].b || a[i].c.to_bits() != b[i].c.to_bits() { return false; }
+    }
+    a.len() == b.len()
+}
+
+fn main() {
+    for n in [0usize, 1, 2, 3, 8, 9, 12] {
+        let (a, b) = (made(n), made(n));
+        above(ref a);
+        for i in 0..n { for j in i + 1..n { one(ref b, i, j, 0.0, 0); } }
+        assert(same(a, b));
+        // `i` itself among them.
+        for i in 0..n {
+            for from in [0usize, i, i + 1] {
+                let (a, b) = (made(n), made(n));
+                any(ref a, i, from);
+                for j in from..n { one(ref b, i, j, 1.0, 1); }
+                assert(same(a, b));
+            }
+        }
+    }
+    let v: List<u32> = [5, 3, 9, 1, 1, 0, 7, 4294967295, 2].to_list();
+    bubble(ref v);
+    for i in 1..v.len() { assert(v[i - 1] <= v[i]); }
+    for step in [1usize, 2, 5] {
+        let (a, b) = (List::filled(70, 7u64), List::filled(70, 7u64));
+        for i in 0..70 { a[i] = (i * i) as u64; b[i] = (i * i) as u64; }
+        sums(ref a, step);
+        sums_slow(ref b, step);
+        for i in 0..70 { assert(a[i] == b[i]); }
+    }
+    println("ok");
+}

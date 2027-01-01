@@ -4,7 +4,7 @@
 //! scratch registers, compute and store. ISA modules only pick
 //! instructions; everything else is decided here once for all targets.
 
-use nabic_core::HashMap;
+use nabic_core::{HashMap, HashSet};
 
 /// A frame slot (a local, or a temporary).
 pub type Slot = u32;
@@ -300,6 +300,11 @@ pub enum Inst {
         t: Label,
         f: Label,
     },
+    /// To `to[v]`, `v` an `I32` below its length.
+    Switch {
+        v: V,
+        to: Box<[Label]>,
+    },
     Mov {
         k: K,
         dst: Mem,
@@ -364,6 +369,19 @@ pub enum Inst {
         a: V,
         b: V,
     },
+    /// `dst = if a cc b { t } else { f }`: `a` and `b` integers of kind
+    /// `k`, the rest of integer kind `w`. Only where `Isa::select`.
+    Select {
+        cc: Cc,
+        k: K,
+        signed: bool,
+        a: V,
+        b: V,
+        w: K,
+        dst: Mem,
+        t: V,
+        f: V,
+    },
     Conv {
         conv: Conv,
         from: K,
@@ -379,6 +397,13 @@ pub enum Inst {
         a: V,
         b: V,
         c: V,
+    },
+    /// Two `F64` divisions `a / b` at once, or square roots of `a`. Only
+    /// `regalloc::both` makes it, for x86-64.
+    Both {
+        dst: [Mem; 2],
+        a: [V; 2],
+        b: Option<[V; 2]>,
     },
     /// `ptr` holds the address. Each ISA fences as little as `ord` lets
     /// it (the usual C++ mappings).
@@ -492,6 +517,8 @@ pub struct Func {
     /// Labels of rarely run blocks (slow paths of polls, allocation,
     /// barriers).
     pub cold: Vec<Label>,
+    /// Jumps through a table may be repeated (`again`): more code.
+    pub again: bool,
     /// The first block of the rarely run ones `place::cold` moved to the
     /// end: what follows is cold to the end.
     pub tail: Option<Label>,
@@ -649,6 +676,7 @@ impl Func {
             gc_frame: self.gc_frame.clone(),
             gc_maps: self.gc_maps.clone(),
             cold: self.cold.clone(),
+            again: self.again,
             tail: self.tail,
             byref: self.byref.clone(),
             caps: self.caps.clone(),
@@ -972,6 +1000,11 @@ pub enum VUn {
     SignMask,
     /// The lane's magnitude (of the least integer, as unsigned).
     Abs,
+    /// A signed 4-byte integer as the nearest float.
+    SToF,
+    /// A 4-byte float cut toward zero, as a signed integer. One out of
+    /// range: the nearest end, a NaN 0 (arm64), or `i32::MIN` (`x86_64`).
+    FToS,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1047,6 +1080,140 @@ pub fn scaled(i: &Inst, next: Option<&Inst>, waits: &Waits, max: u32) -> Option<
     }
 }
 
+/// `i` widens an integer into a slot part that only `next`, an `I64` add
+/// of it to another slot part, reads: `(the part, the integer, its type,
+/// signed)`. The add can widen it itself.
+#[must_use]
+pub fn widened(i: &Inst, next: Option<&Inst>, waits: &Waits) -> Option<(Mem, V, K, bool)> {
+    let &Inst::Conv {
+        conv: Conv::Int { signed },
+        from: from @ (K::I8 | K::I16 | K::I32),
+        to: K::I64,
+        dst: t @ Mem::Frame(s, o),
+        a: x @ V::M(_),
+    } = i
+    else {
+        return None;
+    };
+    if waits.get(&(s, o)) != Some(&(8, 1)) {
+        return None;
+    }
+    let Some(&Inst::Bin {
+        op: Bin::Add,
+        k: K::I64,
+        a: V::M(a),
+        b: V::M(b),
+        ..
+    }) = next
+    else {
+        return None;
+    };
+    ((a == t) != (b == t)).then_some((t, x, from, signed))
+}
+
+/// The parts of 8 and 16 bits whose every read takes those bits alone: a
+/// register holding one may have anything above them.
+#[must_use]
+pub fn loose(f: &Func, waits: &Waits) -> HashSet<(u32, u32)> {
+    type Part = (u32, u32);
+    let part = |v: &V| match v {
+        V::M(Mem::Frame(s, o)) => Some((*s, *o)),
+        _ => None,
+    };
+    // Such reads of each, and those that are if what is computed there
+    // is such a part too.
+    let mut n: HashMap<Part, u32> = HashMap::default();
+    let mut through: Vec<(Part, Part)> = Vec::new();
+    for (at, i) in f.insts.iter().enumerate() {
+        let mut ok = |v: &V, k: K| {
+            if let Some(p) = part(v)
+                && matches!(k, K::I8 | K::I16)
+            {
+                *n.entry(p).or_default() += 1;
+            }
+        };
+        match i {
+            Inst::Mov {
+                k,
+                dst: Mem::Ind(..),
+                src,
+            } => ok(src, *k),
+            Inst::Copy {
+                dst: Mem::Ind(..),
+                src,
+                size,
+            } => {
+                if let Some(k) = scalar(*size) {
+                    ok(&V::M(*src), k);
+                }
+            }
+            Inst::Bin {
+                op: Bin::Add | Bin::Sub | Bin::Mul,
+                k,
+                a,
+                b,
+                ..
+            } => {
+                ok(a, *k);
+                ok(b, *k);
+            }
+            Inst::Bin {
+                op: Bin::Shl, k, a, ..
+            } => ok(a, *k),
+            // A field of it.
+            Inst::Bin {
+                op: Bin::Shr,
+                k: k @ (K::I8 | K::I16),
+                signed: false,
+                a,
+                b: V::I(s),
+                ..
+            } if (1..i64::from(k.bits())).contains(s) => ok(a, *k),
+            Inst::Bin {
+                op: Bin::And,
+                k: k @ (K::I8 | K::I16),
+                a,
+                b: V::I(m),
+                ..
+            } if (0..1i64 << k.bits()).contains(m) => ok(a, *k),
+            Inst::Bin {
+                op: Bin::And | Bin::Or | Bin::Xor,
+                k: K::I8 | K::I16,
+                dst: Mem::Frame(s, o),
+                a,
+                b,
+                ..
+            } => through.extend([a, b].into_iter().filter_map(part).map(|p| (p, (*s, *o)))),
+            Inst::Conv {
+                conv: Conv::Int { .. },
+                from,
+                to,
+                a,
+                ..
+            } if to.size() < from.size() || widened(i, f.insts.get(at + 1), waits).is_some() => {
+                ok(a, *from);
+            }
+            _ => {}
+        }
+    }
+    for (p, _) in &through {
+        *n.entry(*p).or_default() += 1;
+    }
+    let mut out: HashSet<Part> = n
+        .into_iter()
+        .filter(|(p, n)| waits.get(p).is_some_and(|w| w.0 <= 2 && w.1 == *n))
+        .map(|x| x.0)
+        .collect();
+    while let Some(p) = through
+        .iter()
+        .find(|(p, d)| out.contains(p) && !out.contains(d))
+        .map(|x| x.0)
+    {
+        out.remove(&p);
+    }
+    out
+}
+
 /// `(slot, offset)` -> `(size, reads)` (`waitable`).
 pub type Waits = HashMap<(u32, u32), (u32, u32)>;
 
@@ -1119,6 +1286,7 @@ pub fn waitable(f: &Func) -> (Waits, Vec<bool>) {
                 wr(&mut u, x.dst, x.dst_size());
             }
             Inst::Br { c, .. } => rv(&mut u, *c, 1),
+            Inst::Switch { v, .. } => rv(&mut u, *v, 4),
             Inst::Mov { k, dst, src } => {
                 rv(&mut u, *src, k.size());
                 wr(&mut u, *dst, k.size());
@@ -1152,6 +1320,30 @@ pub fn waitable(f: &Func) -> (Waits, Vec<bool>) {
             Inst::Un { k, dst, a, .. } => {
                 rv(&mut u, *a, k.size());
                 wr(&mut u, *dst, k.size());
+            }
+            Inst::Select {
+                k,
+                a,
+                b,
+                w,
+                dst,
+                t,
+                f,
+                ..
+            } => {
+                rv(&mut u, *a, k.size());
+                rv(&mut u, *b, k.size());
+                rv(&mut u, *t, w.size());
+                rv(&mut u, *f, w.size());
+                wr(&mut u, *dst, w.size());
+            }
+            Inst::Both { dst, a, b } => {
+                for x in a.iter().chain(b.iter().flatten()) {
+                    rv(&mut u, *x, 8);
+                }
+                for m in dst {
+                    wr(&mut u, *m, 8);
+                }
             }
             Inst::Fma { k, dst, a, b, c } => {
                 rv(&mut u, *a, k.size());

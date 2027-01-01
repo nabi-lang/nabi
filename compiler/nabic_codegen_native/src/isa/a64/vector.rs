@@ -420,6 +420,8 @@ impl Em<'_> {
                     VUn::FSqrt => NeonMisc::Fsqrt,
                     VUn::SignMask => NeonMisc::Cmlt0,
                     VUn::Abs => NeonMisc::Abs,
+                    VUn::SToF => NeonMisc::Scvtf,
+                    VUn::FToS => NeonMisc::Fcvtzs,
                 };
                 self.a.push(enc::neon_misc(op, size, d, n));
             }

@@ -1,0 +1,142 @@
+// expect-exit: 0
+// expect-stdout:
+// ok
+
+// Bodies written out for 2 to 8 neighbors, and sums over a clamped window,
+// against the same work done plainly: every small length, lists that are
+// one and the same, windows wider than the line, and what is next to the
+// elements written stays as it was.
+
+#[inline(never)]
+fn two(src: List<u8>, out: List<u8>, n: usize) {
+    for x in 0..n { out[x * 2] = src[x * 2] ^ 0x5a; out[x * 2 + 1] = src[x * 2 + 1] ^ 0x5a; }
+}
+#[inline(never)]
+fn three(src: List<u32>, out: List<u8>, at: usize, n: usize) {
+    for x in 0..n {
+        out[(at + x) * 3] = (src[(at + x) * 3] / 7) as u8;
+        out[(at + x) * 3 + 1] = (src[(at + x) * 3 + 1] / 7) as u8;
+        out[(at + x) * 3 + 2] = (src[(at + x) * 3 + 2] / 7) as u8;
+    }
+}
+#[inline(never)]
+fn four(src: List<f32>, out: List<f32>, n: usize) {
+    for x in 0..n {
+        out[x * 4] = src[x * 4] * 0.5; out[x * 4 + 1] = src[x * 4 + 1] * 0.5;
+        out[x * 4 + 2] = src[x * 4 + 2] * 0.5; out[x * 4 + 3] = src[x * 4 + 3] * 0.5;
+    }
+}
+/// The last of the four is done otherwise.
+#[inline(never)]
+fn odd(src: List<u8>, out: List<u8>, n: usize) {
+    for x in 0..n {
+        out[x * 4] = src[x * 4] / 2; out[x * 4 + 1] = src[x * 4 + 1] / 2;
+        out[x * 4 + 2] = src[x * 4 + 2] / 2; out[x * 4 + 3] = src[x * 4 + 3];
+    }
+}
+#[inline(never)]
+fn eight(a: List<u16>, n: usize) {
+    for x in 0..n {
+        a[x * 8] = a[x * 8].wrapping_add(3); a[x * 8 + 1] = a[x * 8 + 1].wrapping_add(3);
+        a[x * 8 + 2] = a[x * 8 + 2].wrapping_add(3); a[x * 8 + 3] = a[x * 8 + 3].wrapping_add(3);
+        a[x * 8 + 4] = a[x * 8 + 4].wrapping_add(3); a[x * 8 + 5] = a[x * 8 + 5].wrapping_add(3);
+        a[x * 8 + 6] = a[x * 8 + 6].wrapping_add(3); a[x * 8 + 7] = a[x * 8 + 7].wrapping_add(3);
+    }
+}
+/// What one copy writes, the next reads.
+#[inline(never)]
+fn chained(a: List<u32>, n: usize) {
+    for x in 0..n {
+        a[x * 3 + 1] = a[x * 3].wrapping_mul(3);
+        a[x * 3 + 2] = a[x * 3 + 1].wrapping_mul(3);
+        a[x * 3 + 3] = a[x * 3 + 2].wrapping_mul(3);
+    }
+}
+
+/// One line blurred over `2 * r + 1` elements, the ends repeated.
+#[inline(never)]
+fn blur(src: List<u8>, out: List<u32>, w: i64, r: i64) {
+    for x in 0..w {
+        let s = 0u32;
+        for k in -r..r + 1 {
+            let i = x + k;
+            let i = if i < 0 { 0 } else if i >= w { w - 1 } else { i };
+            s += src[i as usize] as u32;
+        }
+        out[x as usize] = s;
+    }
+}
+#[inline(never)]
+fn blur3(src: List<u8>, out: List<u8>, w: i64) {
+    for x in 0..w {
+        let (a, b, c) = (0u32, 0u32, 0u32);
+        for k in -1i64..2 {
+            let i = (x + k).clamp(0, w - 1) as usize;
+            a += src[i * 3] as u32; b += src[i * 3 + 1] as u32; c += src[i * 3 + 2] as u32;
+        }
+        let x = x as usize;
+        out[x * 3] = (a / 3) as u8; out[x * 3 + 1] = (b / 3) as u8; out[x * 3 + 2] = (c / 3) as u8;
+    }
+}
+
+fn bytes(n: usize, k: u32) -> List<u8> { let v: List<u8> = []; for i in 0..n { v.push(((i as u32).wrapping_mul(97).wrapping_add(k) >> 1) as u8); } v }
+
+fn main() {
+    for n in 0..41usize {
+        let s = bytes(n * 2 + 3, 5); let o = List::filled(n * 2 + 3, 9u8);
+        two(s, o, n);
+        for i in 0..n * 2 + 3 { assert(o[i] == if i < n * 2 { s[i] ^ 0x5a } else { 9 }); }
+        let t = s.to_list(); two(t, t, n);
+        for i in 0..n * 2 + 3 { assert(t[i] == if i < n * 2 { s[i] ^ 0x5a } else { s[i] }); }
+
+        for at in 0..3usize {
+            let s: List<u32> = []; for i in 0..(n + 4) * 3 { s.push(i as u32 * 131 % 1785); }
+            let o = List::filled((n + 4) * 3, 255u8);
+            three(s, o, at, n);
+            for i in 0..(n + 4) * 3 { assert(o[i] == if i >= at * 3 && i < (at + n) * 3 { (s[i] / 7) as u8 } else { 255 }); }
+        }
+
+        let s: List<f32> = []; for i in 0..n * 4 + 1 { s.push(i as f32 - 20.5); }
+        let o = List::filled(n * 4 + 1, 1.0f32);
+        four(s, o, n);
+        for i in 0..n * 4 { assert(o[i] == s[i] * 0.5); }
+        assert(o[n * 4] == 1.0);
+
+        let s = bytes(n * 4, 31); let o = List::filled(n * 4, 0u8);
+        odd(s, o, n);
+        for i in 0..n * 4 { assert(o[i] == if i % 4 == 3 { s[i] } else { s[i] / 2 }); }
+
+        let a: List<u16> = []; for i in 0..n * 8 + 5 { a.push((i * 5003) as u16); }
+        eight(a, n);
+        for i in 0..n * 8 + 5 { assert(a[i] == ((i * 5003) as u16).wrapping_add(if i < n * 8 { 3 } else { 0 })); }
+
+        let a = List::filled(n * 3 + 2, 1u32);
+        chained(a, n);
+        let p = 1u32;
+        for i in 0..n * 3 + 1 { assert(a[i] == p); p = p.wrapping_mul(3); }
+        assert(a[n * 3 + 1] == 1);
+
+        let w = n as i64;
+        let s = bytes(n + 1, 77);
+        for r in [0i64, 1, 2, 3, 7, 50] {
+            let o = List::filled(n + 1, 12345u32);
+            blur(s, o, w, r);
+            for x in 0..w {
+                let t = 0u32;
+                let k = x - r;
+                while k <= x + r { t += s[k.max(0).min(w - 1) as usize] as u32; k += 1; }
+                assert(o[x as usize] == t);
+            }
+            assert(o[n] == 12345);
+        }
+
+        let s = bytes(n * 3 + 2, 200); let o = List::filled(n * 3 + 2, 1u8);
+        blur3(s, o, w);
+        for i in 0..n * 3 {
+            let (l, r) = (if i < 3 { i } else { i - 3 }, if i + 3 >= n * 3 { i } else { i + 3 });
+            assert(o[i] == ((s[l] as u32 + s[i] as u32 + s[r] as u32) / 3) as u8);
+        }
+        assert(o[n * 3] == 1 && o[n * 3 + 1] == 1);
+    }
+    println("ok");
+}

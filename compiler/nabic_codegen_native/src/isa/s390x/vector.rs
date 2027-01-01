@@ -188,6 +188,7 @@ impl Em<'_> {
             VOp::Un { op, dst, a } => match op {
                 VUn::FSqrt => self.a.vrr(Vop::Vfsq, vr(dst), vr(a), 0, fm, 0),
                 VUn::Abs => unreachable!("no lane magnitudes here"),
+                VUn::SToF | VUn::FToS => unreachable!("no lane conversions here"),
                 VUn::SignMask => {
                     let n = 8 * v.w as u16 - 1;
                     self.a.vrs(Vop::Vesra, vr(dst), vr(a), n, m);

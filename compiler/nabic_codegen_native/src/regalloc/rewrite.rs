@@ -18,6 +18,9 @@ pub fn pure(i: &Inst) -> bool {
         Inst::Un { dst, a, .. } | Inst::Conv { dst, a, .. } => {
             !matches!(dst, Mem::Ind(..)) && !ind(a)
         }
+        Inst::Select {
+            a, b, dst, t, f, ..
+        } => !matches!(dst, Mem::Ind(..)) && ![a, b, t, f].into_iter().any(ind),
         Inst::Fma { dst, a, b, c, .. } => {
             !matches!(dst, Mem::Ind(..)) && !ind(a) && !ind(b) && !ind(c)
         }
@@ -370,6 +373,7 @@ pub(crate) fn retarget(i: &Inst, t: Mem, a: Mem, size: u32) -> Option<Inst> {
         Inst::Bin { k, dst, .. } | Inst::Un { k, dst, .. } | Inst::Mov { k, dst, .. } => (dst, *k),
         Inst::Conv { to, dst, .. } => (dst, *to),
         Inst::Cmp { dst, .. } => (dst, K::I8),
+        Inst::Select { w, dst, .. } => (dst, *w),
         _ => return None,
     };
     if *dst != t || ik.size() != size {

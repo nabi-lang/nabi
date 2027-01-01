@@ -1,6 +1,8 @@
 //! MIR -> LIR, one function at a time: layouts, GC frames, barriers,
 //! allocation, polls, checks, panic messages.
 
+pub mod image;
+
 mod arith;
 mod call;
 mod cbody;
@@ -11,8 +13,10 @@ mod gc;
 mod magic;
 mod objc;
 mod panic;
+mod place;
 mod rvalue;
 mod stmt;
+mod switch;
 mod value;
 mod vector;
 
@@ -133,6 +137,9 @@ pub struct Ctx<'a> {
     /// their root words (no stack maps), no vector code, and each
     /// signature's shapes recorded (`lir::SigShape`).
     pub foreign: bool,
+    /// The constant tables of the function lowered next
+    /// (`image::extract`).
+    pub images: HashMap<LocalId, image::Image>,
 }
 
 impl Ctx<'_> {
@@ -180,6 +187,7 @@ struct Panic {
     pos: (u32, u32, u32),
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent facts, not a state
 pub struct FnLower<'c, 'a> {
     pub(crate) c: &'c mut Ctx<'a>,
     f: &'c MirFunction,
@@ -238,6 +246,24 @@ pub struct FnLower<'c, 'a> {
     /// Small structs passed in registers from / to their fields' locals
     /// (`fuse`).
     fuse: fuse::Plan,
+    /// Chains of tests on one integer, each one jump (`switch`).
+    switches: switch::Plan,
+    /// The statements whose array index needs no check, and whether this
+    /// one is.
+    unchecked: HashSet<(usize, usize)>,
+    /// Locals holding a struct or a tuple read only field by field, and
+    /// the fields read (`parts_read`).
+    parts: HashMap<LocalId, u64>,
+    /// Those of `parts` whose fields are all read right after the load:
+    /// where the element is, each read then a load of its own.
+    direct: HashMap<LocalId, Option<Slot>>,
+    /// `parts` of the statement being lowered.
+    part: Option<u64>,
+    /// Element addresses made in this block (`buf_elem`): the buffer, the
+    /// index, the element size and the two slots.
+    elems: Vec<(Operand, Operand, u32, (Slot, Slot))>,
+    fits: bool,
+    sums: place::Sums,
     /// The slots of structs never stored (`fuse::Plan::inits`): where
     /// each field's value is, by offset.
     virt: HashMap<Slot, Vec<(u32, V)>>,
@@ -365,6 +391,8 @@ pub(crate) enum Ro {
     /// String literals: a table of `str`s pointing at them, relocated
     /// once at load.
     Strs(Vec<String>),
+    /// A table with addresses in it (`image`).
+    Image(image::Image),
 }
 
 /// The array locals of `f` assigned once, a static nothing writes or an
@@ -411,13 +439,11 @@ fn read_only(
                 Statement::Assign {
                     rvalue: RValue::ArrayInit { elem_ty, elements },
                     ..
-                } if plain(d) && nabi_by_ref(ty(d), t) => {
-                    const_bytes(elements, elem_ty, t).map(Ro::Data)
-                }
+                } if plain(d) => const_bytes(elements, elem_ty, t).map(Ro::Data),
                 Statement::Assign {
                     rvalue: RValue::ArrayInit { elem_ty, elements },
                     ..
-                } if *elem_ty == str_ty && nabi_by_ref(ty(d), t) => strs(elements).map(Ro::Strs),
+                } if *elem_ty == str_ty => strs(elements).map(Ro::Strs),
                 _ => None,
             };
             defs.entry(d).and_modify(|e| *e = None).or_insert(ro);
@@ -426,7 +452,16 @@ fn read_only(
     for p in &f.params {
         defs.insert(*p, None);
     }
-    // Read as a whole anywhere: a copy after all.
+    let whole = whole_reads(f);
+    defs.into_iter()
+        .filter(|(l, _)| !whole.contains(l))
+        .filter_map(|(l, r)| Some((l, r?)))
+        .collect()
+}
+
+/// The locals read other than by indexing them: an array among them is
+/// a copy after all.
+fn whole_reads(f: &MirFunction) -> HashSet<LocalId> {
     let mut whole: HashSet<LocalId> = nabic_mir::addressed(f);
     for b in &f.blocks {
         for s in &b.stmts {
@@ -454,10 +489,7 @@ fn read_only(
             whole.insert(l);
         });
     }
-    defs.into_iter()
-        .filter(|(l, _)| !whole.contains(l))
-        .filter_map(|(l, r)| Some((l, r?)))
-        .collect()
+    whole
 }
 
 /// The by-address parameters of `f` it never writes, whose address it
@@ -870,13 +902,16 @@ impl<'c, 'a> FnLower<'c, 'a> {
     pub fn new(c: &'c mut Ctx<'a>, f: &'c MirFunction, sym: SymId) -> Self {
         let mut out = Func {
             sym,
+            again: matches!(c.level, crate::OptLevel::O2 | crate::OptLevel::O3),
             ..Func::default()
         };
-        let ro = if c.opt {
+        let mut ro = if c.opt {
             read_only(f, c.pkgs, c.t)
         } else {
             HashMap::default()
         };
+        let images = std::mem::take(&mut c.images);
+        ro.extend(images.into_iter().map(|(l, i)| (l, Ro::Image(i))));
         // A C function never polls.
         let back_edges: HashSet<u32> = if f.facts.role == nabic_ir_common::FnRole::C {
             HashSet::default()
@@ -886,10 +921,20 @@ impl<'c, 'a> FnLower<'c, 'a> {
                 .collect()
         };
         let addressed = nabic_mir::addressed(f);
-        let dead = if c.opt {
+        let mut dead = if c.opt {
             dead_copies(f, c.t)
         } else {
             HashSet::default()
+        };
+        let sums = if c.opt && !c.foreign {
+            place::sums(
+                f,
+                matches!(c.t.arch.as_str(), "aarch64" | "x86_64"),
+                &addressed,
+                &mut dead,
+            )
+        } else {
+            place::Sums::default()
         };
         let mut views = Vec::new();
         let in_place: HashMap<LocalId, (Option<Slot>, u32, bool)> =
@@ -932,6 +977,11 @@ impl<'c, 'a> FnLower<'c, 'a> {
             block_label.insert(b.id.0, out.label());
             block_params.insert(b.id.0, b.params.clone());
         }
+        let unchecked = if c.opt {
+            nabic_mir::unchecked(f, c.t.pointer_width)
+        } else {
+            HashSet::default()
+        };
         Self {
             c,
             f,
@@ -962,6 +1012,14 @@ impl<'c, 'a> FnLower<'c, 'a> {
             masked: HashMap::default(),
             slp: vector::SlpPlan::default(),
             fuse: fuse::Plan::default(),
+            switches: switch::Plan::default(),
+            unchecked,
+            parts: HashMap::default(),
+            direct: HashMap::default(),
+            part: None,
+            elems: Vec::new(),
+            fits: false,
+            sums,
             virt: HashMap::default(),
             ret_to: None,
             ro,
@@ -1052,7 +1110,46 @@ impl<'c, 'a> FnLower<'c, 'a> {
                 let Mem::Frame(s, _) = p else { unreachable!() };
                 Some(Mem::Ind(s, 0))
             }
+            Some(Ro::Image(i)) => {
+                let refs: Vec<(u32, SymId)> = i
+                    .refs
+                    .iter()
+                    .map(|(at, r)| {
+                        let s = match r {
+                            image::Ref::Str(s) => self.c.str_sym(s),
+                            image::Ref::Fn(id) => self.fn_sym(*id).0,
+                        };
+                        (*at, s)
+                    })
+                    .collect();
+                let sym = self.c.obj.const_table(&i.bytes, &refs);
+                let p = self.word_tmp();
+                self.push(Inst::Sym {
+                    dst: p,
+                    sym,
+                    got: false,
+                });
+                let Mem::Frame(s, _) = p else { unreachable!() };
+                Some(Mem::Ind(s, 0))
+            }
             None => self.local_mem(l),
+        }
+    }
+
+    /// The code a function value of `id` holds, and whether this object
+    /// defines it.
+    pub(crate) fn fn_sym(&mut self, id: FunctionId) -> (SymId, bool) {
+        let sig = &self.c.fns[&id];
+        match sig.c_entry {
+            Some(e) => (e, true),
+            // A function value's callers pass no `nabi_tls`: its
+            // thunk (`module::thunk`).
+            None if sig.tls => {
+                let name = format!("{}.v", self.c.obj.syms[sig.sym as usize].name);
+                self.c.thunks.insert(id);
+                (self.c.sym(&name), true)
+            }
+            None => (sig.sym, sig.local),
         }
     }
 
@@ -1250,9 +1347,20 @@ impl<'c, 'a> FnLower<'c, 'a> {
             self.field_stores();
             // After the plans above: it leaves their statements alone.
             self.slp = self.slp_plan();
+            self.parts = self.parts_read();
+            self.direct = self.read_at_once();
+            if !self.c.foreign {
+                self.switches = switch::plan(f, self.pw(), &self.deaths, &|b| {
+                    self.back_edges.contains(&b)
+                        || self.vec.latch.contains_key(&b)
+                        || self.vec.chains.contains_key(&b)
+                });
+            }
         }
         for (pos, b) in f.blocks.iter().enumerate() {
-            self.block(pos, b);
+            if !self.switches.gone.contains(&b.id.0) {
+                self.block(pos, b);
+            }
         }
         self.emit_panics();
         // The TLS block's address, right after the parameters.

@@ -560,6 +560,12 @@ impl Ir {
         Val(unsafe { sys::LLVMBuildFNeg(self.b, a.0, NONE) })
     }
 
+    /// `t` where the `i1` `c` is set, else `f`.
+    pub fn select(&self, c: Val, t: Val, f: Val) -> Val {
+        // SAFETY: as `bin`.
+        Val(unsafe { sys::LLVMBuildSelect(self.b, c.0, t.0, f.0, NONE) })
+    }
+
     pub fn icmp(&self, p: u32, a: Val, b: Val) -> Val {
         // SAFETY: as `bin`.
         Val(unsafe { sys::LLVMBuildICmp(self.b, p, a.0, b.0, NONE) })

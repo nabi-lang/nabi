@@ -225,8 +225,15 @@ fn finish(
             cb.stmts.splice(0..0, lb.stmts);
         }
     }
-    if !made.is_empty() {
-        crate::strip::strip_some(f, made, leaf, false);
+    // A short loop needs no strips.
+    let short = crate::rotate::short_loops(f);
+    let made_long: Vec<u32> = crate::rotate::back_edges(f)
+        .into_iter()
+        .filter(|(l, hs)| made.contains(l) && hs.iter().all(|h| !short.contains_key(h)))
+        .map(|(l, _)| l)
+        .collect();
+    if !made_long.is_empty() {
+        crate::strip::strip_some(f, &made_long, leaf, false);
     }
     for (ctr, mut body) in ctrs {
         body.extend(made.iter().copied());
@@ -608,6 +615,7 @@ mod tests {
             name: "f".into(),
             facts: nabic_ir_common::FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
             params: vec![LocalId(1)],

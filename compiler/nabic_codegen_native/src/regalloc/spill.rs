@@ -517,7 +517,7 @@ pub(crate) fn split_ranges(f: &mut Func, lv: &Live, sp: &Spills, copies: &mut Ve
     regions.sort_unstable();
     // Loops a value lives through untouched, outermost first, where the
     // copies on their edges cost less than those around the calls in them.
-    let tail_ok = f.insts.last().is_none_or(|i| !succs(i).2);
+    let tail_ok = f.insts.last().is_none_or(|i| !succs(i).1);
     let mut out_of: Vec<(usize, usize)> = Vec::new();
     let mut vals: Vec<usize> = touch.keys().copied().collect();
     vals.sort_unstable();
@@ -672,7 +672,10 @@ pub(crate) fn place(
         let last = cfg.end(p) - 1;
         let start = cfg.starts[s];
         if cfg.succ[p].iter().all(|&x| x == s) {
-            if matches!(f.insts[last], Inst::Jmp(_) | Inst::Br { .. }) {
+            if matches!(
+                f.insts[last],
+                Inst::Jmp(_) | Inst::Br { .. } | Inst::Switch { .. }
+            ) {
                 before.entry(last).or_default().extend(code);
             } else {
                 after.entry(last).or_default().extend(code);
@@ -688,8 +691,8 @@ pub(crate) fn place(
                 Some(Inst::Label(l)) => Some(*l),
                 _ => None,
             };
-            let (ls, k, _) = succs(&f.insts[last]);
-            match l.filter(|l| ls[..k].contains(l)) {
+            let (ls, _) = succs(&f.insts[last]);
+            match l.filter(|l| ls.contains(l)) {
                 Some(l) => {
                     let new = f.labels;
                     f.labels += 1;
@@ -703,6 +706,11 @@ pub(crate) fn place(
                         }
                         Inst::Ovf { fail, .. } => *fail = new,
                         Inst::Jmp(x) => *x = new,
+                        Inst::Switch { to, .. } => {
+                            for x in to.iter_mut().filter(|x| **x == l) {
+                                *x = new;
+                            }
+                        }
                         _ => {}
                     }
                     // Right before `s` when it follows: the branch still

@@ -618,6 +618,7 @@ mod tests {
             name: "f".into(),
             facts: nabic_ir_common::FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
             params: vec![LocalId(0), LocalId(1)],

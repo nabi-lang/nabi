@@ -20,14 +20,17 @@ type Env = HashMap<LocalId, Iv>;
 /// Larger functions are left alone.
 const MAX_BLOCKS: usize = 4000;
 
-/// Passes to a fixed point before giving up.
-const MAX_PASSES: usize = 96;
+/// Times each block runs, on average, before giving up.
+const MAX_RUNS: usize = 48;
 
 /// Narrowing passes at most.
 const NARROW_PASSES: usize = 6;
 
 /// A join point widens after this many changes.
 const WIDEN_AFTER: u32 = 2;
+
+/// Then it takes the stops one by one this many times.
+const STEPS: u32 = 12;
 
 /// Struct fields holding an element count, by `(StructId, field)`: the
 /// most it can be. A list of `T` holds at most `isize::MAX / size_of(T)`
@@ -360,24 +363,22 @@ impl Cx<'_> {
         (!later).then_some((op, p, l, r))
     }
 
-    /// `old` grown to take in `new`, past the next stop where it grew.
-    fn widen(&self, l: LocalId, old: Iv, new: Iv) -> Iv {
+    /// `old` grown to take in `new`, past the next stop where it grew,
+    /// `far` stops further on (a big function has many).
+    fn widen(&self, l: LocalId, old: Iv, new: Iv, far: usize) -> Iv {
         let (tlo, thi) = self.range(self.ints[&l]);
         let lo = if new.0 < old.0 {
             self.stops
-                .iter()
-                .rev()
-                .find(|&&s| s <= new.0)
-                .copied()
-                .unwrap_or(tlo)
+                .partition_point(|&s| s <= new.0)
+                .checked_sub(1 + far)
+                .map_or(tlo, |i| self.stops[i])
                 .max(tlo)
         } else {
             old.0
         };
         let hi = if new.1 > old.1 {
             self.stops
-                .iter()
-                .find(|&&s| s >= new.1)
+                .get(self.stops.partition_point(|&s| s < new.1) + far)
                 .copied()
                 .unwrap_or(thi)
                 .min(thi)
@@ -438,10 +439,119 @@ pub fn run(f: &mut MirFunction, pw: u32, bounds: &Bounds) -> bool {
     changed
 }
 
-/// Whether every array index of `f` that is not a constant is known to
-/// be below its array's length, where the statement may run: codegen's
-/// bounds checks there never fail.
+/// Whether every array index of `f` is known to be below its array's
+/// length, where the statement may run: codegen's bounds checks there
+/// never fail.
 pub fn indexes_fit(f: &MirFunction, pw: u32) -> bool {
+    each_index(f, pw, |_, ok| ok)
+}
+
+/// The array reads and writes of `f`, by block position and statement,
+/// whose index needs no check: known to be below the length.
+pub fn unchecked(f: &MirFunction, pw: u32) -> HashSet<(usize, usize)> {
+    let mut out = HashSet::default();
+    let mut left = false;
+    let mut defs: Option<HashMap<LocalId, Option<&RValue>>> = None;
+    for (b, bb) in f.blocks.iter().enumerate() {
+        for (i, s) in bb.stmts.iter().enumerate() {
+            let (Statement::Assign {
+                rvalue:
+                    RValue::ArrayIndex {
+                        index: Operand::Copy(x),
+                        len,
+                        ..
+                    },
+                ..
+            }
+            | Statement::ArrayWrite {
+                index: Operand::Copy(x),
+                len,
+                ..
+            }) = s
+            else {
+                continue;
+            };
+            let defs = defs.get_or_insert_with(|| made(f));
+            if most(f, defs, *x, pw, 0).is_some_and(|n| n < i128::from(*len)) {
+                out.insert((b, i));
+            } else {
+                left = true;
+            }
+        }
+    }
+    // In a big function the ranges cost more than the checks they save.
+    if left && f.blocks.len() <= 64 {
+        each_index(f, pw, |at, ok| {
+            if ok {
+                out.insert(at);
+            }
+            true
+        });
+    }
+    out
+}
+
+/// What each local of `f` assigned once is assigned.
+fn made(f: &MirFunction) -> HashMap<LocalId, Option<&RValue>> {
+    let mut defs: HashMap<LocalId, Option<&RValue>> = HashMap::default();
+    for p in f
+        .params
+        .iter()
+        .chain(f.blocks.iter().flat_map(|b| &b.params))
+    {
+        defs.insert(*p, None);
+    }
+    for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Statement::Assign { target, rvalue } = s {
+            defs.entry(*target)
+                .and_modify(|d| *d = None)
+                .or_insert(Some(rvalue));
+        }
+    }
+    defs
+}
+
+/// What the unsigned `l` is at most, by how it is computed: a mask, a
+/// shift, its type.
+fn most(
+    f: &MirFunction,
+    defs: &HashMap<LocalId, Option<&RValue>>,
+    l: LocalId,
+    pw: u32,
+    depth: u32,
+) -> Option<i128> {
+    let MirTy::Prim(p) = f.locals[l.0 as usize].ty else {
+        return None;
+    };
+    if !p.is_unsigned_int() || p.bit_width(pw) > 64 {
+        return None;
+    }
+    let all = (1i128 << p.bit_width(pw)) - 1;
+    let of = |o: &Operand| match o {
+        Operand::Copy(s) if depth < 4 => most(f, defs, *s, pw, depth + 1),
+        _ => None,
+    };
+    let n = match defs.get(&l) {
+        Some(Some(RValue::BinOp {
+            op,
+            op_ty: MirTy::Prim(q),
+            lhs,
+            rhs: Operand::Const(c),
+        })) => match (op, int_val(c, *q, pw)) {
+            (PrimOp::BitAnd, Some(c)) if c >= 0 => Some(c),
+            (PrimOp::Shr, Some(c)) if (0..64).contains(&c) => of(lhs).map(|n| n >> c),
+            _ => None,
+        },
+        Some(Some(RValue::Use(s) | RValue::Cast { source: s, .. })) => of(s),
+        _ => None,
+    };
+    Some(n.map_or(all, |n| n.min(all)))
+}
+
+/// `g` with the place of each statement that indexes, in the blocks that
+/// may run, and whether the index fits, until it says to stop; whether
+/// it never did.
+fn each_index(f: &MirFunction, pw: u32, mut g: impl FnMut((usize, usize), bool) -> bool) -> bool {
     if f.blocks.is_empty() || f.blocks.len() > MAX_BLOCKS {
         return false;
     }
@@ -455,18 +565,20 @@ pub fn indexes_fit(f: &MirFunction, pw: u32) -> bool {
             .get(l)
             .and_then(|&p| cx.iv(env, index, p))
             .is_some_and(|(lo, hi)| lo >= 0 && hi < i128::from(len)),
-        Operand::Const(_) => true,
+        Operand::Const(c) => {
+            int_val(c, PrimTy::Usize, pw).is_some_and(|n| (0..i128::from(len)).contains(&n))
+        }
     };
     for (b, bb) in f.blocks.iter().enumerate() {
         let Some(e) = &entry[b] else { continue };
         let mut env = e.clone();
-        for s in &bb.stmts {
+        for (i, s) in bb.stmts.iter().enumerate() {
             let ok = match s {
                 Statement::Assign {
                     rvalue: RValue::ArrayIndex { index, len, .. },
                     ..
                 }
-                | Statement::ArrayWrite { index, len, .. } => fits(&env, index, *len),
+                | Statement::ArrayWrite { index, len, .. } => Some(fits(&env, index, *len)),
                 Statement::Assign {
                     rvalue:
                         RValue::BinOp {
@@ -476,12 +588,14 @@ pub fn indexes_fit(f: &MirFunction, pw: u32) -> bool {
                             ..
                         },
                     ..
-                } => crate::opt::int_val(c, PrimTy::Usize, pw)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .is_some_and(|n| fits(&env, lhs, n)),
-                _ => true,
+                } => Some(
+                    crate::opt::int_val(c, PrimTy::Usize, pw)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .is_some_and(|n| fits(&env, lhs, n)),
+                ),
+                _ => None,
             };
-            if !ok {
+            if ok.is_some_and(|ok| !g((b, i), ok)) {
                 return false;
             }
             cx.step(&mut env, s);
@@ -628,9 +742,17 @@ fn solve(cx: &Cx<'_>) -> Option<Vec<Option<Env>>> {
         e
     };
     let mut done = false;
-    for _ in 0..MAX_PASSES {
+    // Blocks whose entry changed since they last ran.
+    let mut due = vec![false; n];
+    due[0] = true;
+    let mut left = n.max(64) * MAX_RUNS;
+    while left > 0 {
         let mut changed = false;
         for &b in &order {
+            if !std::mem::take(&mut due[b]) {
+                continue;
+            }
+            left = left.saturating_sub(1);
             let Some(inn) = &entry[b] else { continue };
             let o = out(b, inn);
             let ss = crate::opt::succs(&f.blocks[b].terminator);
@@ -651,8 +773,10 @@ fn solve(cx: &Cx<'_>) -> Option<Vec<Option<Env>>> {
                         }
                         grew[j] += 1;
                         if loops && grew[j] > WIDEN_AFTER {
+                            let far = grew[j].saturating_sub(STEPS) as usize;
+                            let far = far.saturating_mul(far);
                             for (l, v) in &mut m {
-                                *v = cx.widen(*l, old[l], *v);
+                                *v = cx.widen(*l, old[l], *v, far);
                             }
                         }
                         m
@@ -660,6 +784,7 @@ fn solve(cx: &Cx<'_>) -> Option<Vec<Option<Env>>> {
                 };
                 if entry[j].as_ref() != Some(&new) {
                     entry[j] = Some(new);
+                    due[j] = true;
                     changed = true;
                 }
             }
@@ -870,10 +995,57 @@ fn rewrite(cx: &Cx<'_>, entry: &[Option<Env>]) -> Vec<(usize, usize, RValue)> {
                     }
                 }
             }
+            // To a float, 64 bits that are never negative convert as
+            // signed ones: few processors have the other conversion.
+            if let Some((source, p)) = to_float(s, cx.pw)
+                && cx
+                    .iv(&env, source, p)
+                    .is_some_and(|(_, hi)| hi <= i128::from(i64::MAX))
+            {
+                let mut s = s.clone();
+                as_signed(&mut s);
+                if let Statement::Assign { rvalue, .. } = s {
+                    edits.push((b, i, rvalue));
+                }
+            }
             cx.step(&mut env, s);
         }
     }
     edits
+}
+
+/// What `s` makes a float of, if that is an unsigned integer of 64 bits.
+pub(crate) const fn to_float(s: &Statement, pw: u32) -> Option<(&Operand, PrimTy)> {
+    match s {
+        Statement::Assign {
+            rvalue:
+                RValue::Cast {
+                    source,
+                    from_ty: MirTy::Prim(p @ (PrimTy::U64 | PrimTy::Usize)),
+                    to_ty: MirTy::Prim(PrimTy::F32 | PrimTy::F64),
+                },
+            ..
+        } if p.bit_width(pw) == 64 => Some((source, *p)),
+        _ => None,
+    }
+}
+
+/// `to_float`'s cast, its value never above `i64::MAX`.
+pub(crate) fn as_signed(s: &mut Statement) {
+    if let Statement::Assign {
+        rvalue: RValue::Cast {
+            from_ty: MirTy::Prim(p),
+            ..
+        },
+        ..
+    } = s
+    {
+        *p = if *p == PrimTy::U64 {
+            PrimTy::I64
+        } else {
+            PrimTy::Isize
+        };
+    }
 }
 
 /// `x / 2^k` and `x % 2^k` of an `x` never negative: a shift and a

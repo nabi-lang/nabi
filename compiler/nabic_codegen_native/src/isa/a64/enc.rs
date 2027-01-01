@@ -72,6 +72,10 @@ pub(crate) enum F {
     BCond,
     Cbz,
     Blr,
+    Br,
+    Adr,
+    /// A word of the jump table this many words back.
+    Entry(u32),
     Ret,
     LdSt,
     Pair,
@@ -480,6 +484,18 @@ pub const fn blr(rn: R) -> Ins {
     ins(0xd63f_0000 | (rn.0 << 5), F::Blr)
 }
 
+/// `br xn`.
+#[must_use]
+pub const fn br(rn: R) -> Ins {
+    ins(0xd61f_0000 | (rn.0 << 5), F::Br)
+}
+
+/// `adr xd, .+4d`.
+#[must_use]
+pub const fn adr(rd: R, d: i64) -> Ins {
+    ins(0x1000_0000 | (((d as u32) & 0x7ffff) << 5) | rd.0, F::Adr)
+}
+
 #[must_use]
 pub const fn ret() -> Ins {
     ins(0xd65f_03c0, F::Ret)
@@ -564,6 +580,18 @@ pub const fn ldst_post(op: Ls, rt: u32, rn: R, off: i64) -> Ins {
 pub const fn ldst_reg(op: Ls, rt: u32, rn: R, rm: R, scaled: bool) -> Ins {
     let w = (op.0 & !0x0100_0000) | 0x0020_6800 | ((scaled as u32) << 12);
     ins(w | (rm.0 << 16) | (rn.0 << 5) | rt, F::LdSt)
+}
+
+/// `ldrsw xt, [xn, wm, uxtw #2]`: entry `wm` of the words at `xn`.
+#[must_use]
+pub const fn ldr_word(rt: R, rn: R, rm: R) -> Ins {
+    ins(0xb8a0_5800 | (rm.0 << 16) | (rn.0 << 5) | rt.0, F::LdSt)
+}
+
+/// A word of a jump table, for `patch_entry`.
+#[must_use]
+pub const fn entry() -> Ins {
+    ins(0, F::Entry(0))
 }
 
 /// A register pair.
@@ -911,6 +939,10 @@ pub enum NeonMisc {
     Xtn,
     /// `abs vd.T, vn.T`.
     Abs,
+    /// `scvtf vd.4s, vn.4s`.
+    Scvtf,
+    /// `fcvtzs vd.4s, vn.4s`.
+    Fcvtzs,
 }
 
 /// `op vd, vn` (`size`: the lanes', where it has them).
@@ -927,6 +959,8 @@ pub const fn neon_misc(op: NeonMisc, size: u32, vd: V, vn: V) -> Ins {
         NeonMisc::Fsqrt => 0x6ea1_f800 | (((size == 3) as u32) << 22),
         NeonMisc::Xtn => 0x0e21_2800 | (size << 22),
         NeonMisc::Abs => 0x4e20_b800 | (size << 22),
+        NeonMisc::Scvtf => 0x4e21_d800,
+        NeonMisc::Fcvtzs => 0x4ea1_b800,
     };
     ins(w | (vn.0 << 5) | vd.0, F::NeonMisc)
 }
@@ -1080,6 +1114,14 @@ impl Asm {
     /// Point the `b` at `at` `d` words on.
     pub fn patch26(&mut self, at: usize, d: i64) {
         self.code[at] |= (d as u32) & 0x03ff_ffff;
+    }
+
+    /// The word at `at` of the table at `table` leads to `target` (words).
+    pub fn patch_entry(&mut self, at: usize, table: usize, target: usize) {
+        self.code[at] = (4 * (target as i64 - table as i64)) as u32;
+        if let Some(t) = &mut self.text {
+            t[at] = F::Entry((at - table) as u32);
+        }
     }
 
     /// Point the `b.cond` / `cbz` at `at` `d` words on.

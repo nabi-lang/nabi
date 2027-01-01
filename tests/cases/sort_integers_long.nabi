@@ -1,0 +1,64 @@
+// expect-exit: 0
+// expect-stdout:
+// ok
+
+// Long lists of integers are sorted by their bits, short ones and the
+// rest by comparing: every width, signs, runs, few values, and keys.
+struct Rng { s: u64; }
+impl Rng {
+    fn next(ref self) -> u64 {
+        self.s ^= self.s << 13;
+        self.s ^= self.s >> 7;
+        self.s ^= self.s << 17;
+        self.s
+    }
+}
+
+fn sorted<T: Ord>(v: List<T>) -> bool {
+    for i in 1..v.len() { if v[i] < v[i - 1] { return false; } }
+    true
+}
+
+// Values by kind `k`: any bits, few, up, down, high bits only, one.
+fn value(k: u32, i: usize, r: u64) -> u64 {
+    match k {
+        0 => r,
+        1 => r % 7,
+        2 => i as u64,
+        3 => 18446744073709551615 - i as u64,
+        4 => r & 0xffff000000000000,
+        5 => 42,
+        _ => if r % 50 == 0 { r } else { r % 1000 },
+    }
+}
+
+fn main() {
+    let r = Rng { s: 88172645463325252 };
+    for n in [0usize, 1, 2, 1023, 1024, 1025, 5000, 70000] {
+        for k in 0..7u32 {
+            let (a, b, c, d): (List<u64>, List<i64>, List<u32>, List<i32>) = (List::new(), List::new(), List::new(), List::new());
+            let (e, f, g, h): (List<u16>, List<i16>, List<u8>, List<i8>) = (List::new(), List::new(), List::new(), List::new());
+            let (sum, xor) = (0u64, 0u64);
+            for i in 0..n {
+                let x = value(k, i, r.next());
+                sum = sum.wrapping_add(x);
+                xor ^= x.wrapping_mul(0x9e3779b97f4a7c15);
+                a.push(x); b.push(x as i64); c.push(x as u32); d.push(x as i32);
+                e.push(x as u16); f.push(x as i16); g.push(x as u8); h.push(x as i8);
+            }
+            a.sort(); b.sort(); c.sort(); d.sort(); e.sort(); f.sort(); g.sort(); h.sort();
+            assert(sorted(a) && sorted(b) && sorted(c) && sorted(d));
+            assert(sorted(e) && sorted(f) && sorted(g) && sorted(h));
+            let (s2, x2, s3) = (0u64, 0u64, 0u64);
+            for x in a { s2 = s2.wrapping_add(x); x2 ^= x.wrapping_mul(0x9e3779b97f4a7c15); }
+            for x in b { s3 = s3.wrapping_add(x as u64); }
+            assert(s2 == sum && x2 == xor && s3 == sum && a.len() == n);
+        }
+    }
+    // By a key, equal ones keep their order.
+    let v: List<(u32, u32)> = List::new();
+    for i in 0..20000u32 { v.push(((r.next() % 300) as u32, i)); }
+    v.sort_by_key(|x| x.0);
+    for i in 1..v.len() { assert(v[i - 1].0 < v[i].0 || v[i - 1].0 == v[i].0 && v[i - 1].1 < v[i].1); }
+    println("ok");
+}
