@@ -1,0 +1,19 @@
+// expect-exit: 0
+// expect-stdout:
+// 2 [(), ()] false true
+// {"a": ()} false true
+// true false 1 true false
+// true false
+// 3 false 2
+
+fn pick(c: bool) -> () | none { if c { return none; } }
+fn main() {
+    let xs: List<()> = [(), ()];
+    println(f"{xs.len()} {xs:?} {xs.get(0) == none} {xs.get(5) == none}");
+    let d: Dict<str, ()> = {"a": ()};
+    println(f"{d:?} {d.get("a") == none} {d.get("b") == none}");
+    let k: Set<()> = Set::new();
+    println(f"{k.insert(())} {k.insert(())} {k.len()} {xs == [(), ()]} {xs.max() == none}");
+    println(f"{pick(true) == none} {pick(false) == none}");
+    xs.sort(); xs.push(()); println(f"{xs.len()} {xs.pop() == none} {xs.len()}");
+}

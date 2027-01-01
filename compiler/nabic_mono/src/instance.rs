@@ -20,6 +20,25 @@ fn is_param(p: &nabic_ast::Path, names: &nabic_core::HashSet<String>) -> bool {
     p.param().is_some_and(|n| names.contains(n))
 }
 
+/// Match a tuple's or a `fn` type's parts one by one; a trailing `..T`
+/// takes what is left as a tuple.
+fn unify_list(
+    parts: &[nabic_ast::Ty],
+    args: &[HirTy],
+    rec: &mut impl FnMut(&nabic_ast::Ty, &HirTy),
+) {
+    for (i, p) in parts.iter().enumerate() {
+        match (&p.kind, args.get(i)) {
+            (nabic_ast::TyKind::Rest(t), _) if i <= args.len() => {
+                rec(t, &HirTy::tuple(args[i..].to_vec()));
+            }
+            // An open tail fits no single part.
+            (_, None | Some(HirTy::Rest(_))) => return,
+            (_, Some(a)) => rec(p, a),
+        }
+    }
+}
+
 /// Match an AST parameter type against an argument's `HirTy` to bind
 /// generic parameters (`[T; N]` against `[i32; 4]` binds `T -> i32`).
 pub(crate) fn unify_param_ty_with(
@@ -93,10 +112,13 @@ pub(crate) fn unify_param_ty_with(
                 rec(g, e);
             }
         }
-        (nabic_ast::TyKind::Tuple(parts), HirTy::Tuple(arg_parts)) => {
-            for (p, a) in parts.iter().zip(arg_parts.iter()) {
-                rec(p, a);
-            }
+        // `(A, ..T)` against `(i32, str, bool)`: `T` is `(str, bool)`.
+        (nabic_ast::TyKind::Tuple(parts), HirTy::Tuple(_) | HirTy::Unit) => {
+            let args = match arg_ty {
+                HirTy::Tuple(ts) => ts.as_slice(),
+                _ => &[],
+            };
+            unify_list(parts, args, &mut rec);
         }
         // Sums are sets: members named outright cancel and a
         // lone parameter takes the rest (`T | none` against
@@ -149,9 +171,7 @@ pub(crate) fn unify_param_ty_with(
                 ..
             },
         ) => {
-            for (p, a) in args.iter().zip(arg_args.iter()) {
-                rec(p, a);
-            }
+            unify_list(args, arg_args, &mut rec);
             rec(ret, arg_ret);
         }
         (nabic_ast::TyKind::Throws { ok, err }, HirTy::Throws { ok: a, err: e }) => {
@@ -362,12 +382,21 @@ fn bind_assoc_bindings(
 fn shape_differs(want: &Ty, ty: &HirTy) -> bool {
     match (&want.kind, ty) {
         (nabic_ast::TyKind::Tuple(ws), HirTy::Tuple(ts)) => {
-            ws.len() != ts.len() || ws.iter().zip(ts).any(|(w, t)| shape_differs(w, t))
+            let open = matches!(ws.last(), Some(w) if matches!(w.kind, nabic_ast::TyKind::Rest(_)));
+            let short = if open {
+                ts.len() + 1 < ws.len()
+            } else {
+                ws.len() != ts.len()
+            };
+            short || ws.iter().zip(ts).any(|(w, t)| shape_differs(w, t))
         }
         (
             nabic_ast::TyKind::Fn(wa, _, _),
             HirTy::Fn(ta, _, _) | HirTy::Closure { args: ta, .. },
-        ) => wa.len() != ta.len(),
+        ) => match wa.last() {
+            Some(w) if matches!(w.kind, nabic_ast::TyKind::Rest(_)) => ta.len() + 1 < wa.len(),
+            _ => wa.len() != ta.len(),
+        },
         (nabic_ast::TyKind::Tuple(_) | nabic_ast::TyKind::Fn(..), t) => matches!(
             t,
             HirTy::Unit
@@ -948,6 +977,7 @@ fn instance_for(
             param_names: Vec::new(),
             param_refs: Vec::new(),
             variadic: false,
+            pack: false,
         },
     );
 
@@ -994,6 +1024,7 @@ fn instance_for(
             param_names: mono_param_names,
             param_refs: mono_fn.params.iter().map(|p| p.by_ref).collect(),
             variadic: false,
+            pack: false,
         },
     );
     ctx.env.sink.extras.borrow_mut().push(mono_fn);
@@ -1411,6 +1442,7 @@ fn var_instance(
             param_refs: fn_def.params.iter().map(|p| p.by_ref).collect(),
             param_tys,
             variadic: false,
+            pack: false,
         },
     );
     (id, ret_ty)

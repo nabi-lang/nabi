@@ -668,6 +668,7 @@ fn ty_str(t: &HirTy) -> String {
             let inner = parts.iter().map(ty_str).collect::<Vec<_>>().join(", ");
             format!("({inner})")
         }
+        HirTy::Rest(t) => format!("..{}", ty_str(t)),
         HirTy::Struct(id) => format!("Struct#{}", id.0),
         HirTy::Enum(id) => format!("Enum#{}", id.0),
         HirTy::Array(t, n) => format!("[{}; {n}]", ty_str(t)),

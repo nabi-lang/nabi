@@ -39,7 +39,10 @@ fn stamp(t: &mut Ty, module: &str, params: &[&str]) {
             ps.iter_mut().for_each(&mut rec);
             rec(r);
         }
-        AstTyKind::Nest(x) | AstTyKind::Binding(_, x) | AstTyKind::Array(x, _) => rec(x),
+        AstTyKind::Nest(x)
+        | AstTyKind::Rest(x)
+        | AstTyKind::Binding(_, x)
+        | AstTyKind::Array(x, _) => rec(x),
         AstTyKind::Throws { ok, err } => {
             rec(ok);
             rec(err);
@@ -912,7 +915,9 @@ pub(crate) fn subst_assoc_ty(ty: &mut Ty, assoc: &HashMap<String, Ty>) {
                 }
             }
         }
-        AstTyKind::Nest(x) | AstTyKind::Binding(_, x) => subst_assoc_ty(x, assoc),
+        AstTyKind::Nest(x) | AstTyKind::Rest(x) | AstTyKind::Binding(_, x) => {
+            subst_assoc_ty(x, assoc);
+        }
         AstTyKind::QPath(q) => {
             subst_assoc_ty(&mut q.self_ty, assoc);
             for s in &mut q.trait_path.segments {

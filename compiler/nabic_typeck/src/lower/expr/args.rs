@@ -63,6 +63,12 @@ pub(crate) fn lower_args_ref(
             .iter()
             .any(|t| matches!(t, HirTy::Fn(..) | HirTy::Closure { .. }));
     let since = ctx.env.sink.diagnostics.borrow().len();
+    let packed = sig.pack.then(|| {
+        let at = sig.param_tys.len() - 1 - usize::from(receiver.is_some());
+        let name = sig.param_names.last().cloned().unwrap_or_default();
+        pack_args(ctx, (at, &name), args, span)
+    });
+    let args = packed.as_deref().unwrap_or(args);
     let out = lower_args_ref_inner(ctx, sig, callee, receiver, args, span);
     if misplaced {
         retain_since(ctx, since, |d| {
@@ -191,6 +197,19 @@ pub(crate) fn lower_args_ref_inner(
                 };
                 let lh = lower_expected(ctx, e, hint);
                 match lh.ty.clone() {
+                    ty @ HirTy::Param(_) if tuple_parts(ctx, &ty).is_some() => {
+                        // A generic body's tuple: one slot of the same `..T`.
+                        let v = HirExpr {
+                            ty: HirTy::Rest(Box::new(ty)),
+                            ..lh
+                        };
+                        match slots.get_mut(next) {
+                            Some(s) => *s = Some(ArgSrc::Lowered(v)),
+                            None => extra += 1,
+                        }
+                        next += 1;
+                    }
+                    HirTy::Unit => lets.push(HirStmt::Expr(lh)),
                     HirTy::Tuple(parts) => {
                         // Evaluate the tuple once into a temp, then read its fields.
                         let tuple_ty = lh.ty.clone();
@@ -787,6 +806,97 @@ pub(crate) enum VarPart<'e> {
     Spread(&'e Expr),
     /// A field of a tuple spread that started in a fixed slot.
     Value(HirExpr),
+}
+
+/// `args` with the ones a parameter `xs: ..T` at `at` takes made one tuple.
+pub(crate) fn pack_args(
+    ctx: &mut LowerCtx<'_>,
+    (at, name): (usize, &str),
+    args: &[CallArg],
+    span: nabic_diagnostic::Span,
+) -> Vec<CallArg> {
+    let named = |a: &CallArg| matches!(a, CallArg::Named { .. });
+    if (args.iter()).any(|a| matches!(a, CallArg::Named { name: n, .. } if n == name)) {
+        return args.to_vec();
+    }
+    let mut ok = true;
+    let mut out: Vec<CallArg> = Vec::new();
+    let mut parts: Vec<Expr> = Vec::new();
+    let mut n = 0;
+    for a in args {
+        if named(a) {
+            out.push(a.clone());
+            continue;
+        }
+        n += 1;
+        match a {
+            CallArg::Spread(e) if n <= at => {
+                ctx.emit_error_help(
+                    Code::SPREAD_ARGUMENT,
+                    e.span,
+                    format!("`..` here would fill a parameter before `{name}: ..T` too"),
+                    "take the tuple apart first and pass its elements".to_owned(),
+                );
+                ok = false;
+            }
+            _ if n <= at => out.push(a.clone()),
+            CallArg::Positional(e) => parts.push(e.clone()),
+            CallArg::Ref(e) => {
+                ctx.emit_error_help(
+                    Code::REF_ARGUMENT,
+                    e.span,
+                    format!("`{name}: ..T` takes values, not `ref` arguments"),
+                    "remove `ref`, or give the function a `ref` parameter of its own".to_owned(),
+                );
+                ok = false;
+            }
+            CallArg::Spread(e) => {
+                let h = lower_expected(ctx, e, HirTy::Unknown);
+                let ty = crate::lower::infer::zonk(ctx, &h.ty);
+                if ty == HirTy::Unknown {
+                    ok = false;
+                } else if tuple_parts(ctx, &ty).is_none() {
+                    ctx.emit_error_help(
+                        Code::SPREAD_ARGUMENT,
+                        e.span,
+                        format!(
+                            "`{name}: ..T` takes a tuple's elements, found `..` of `{}`",
+                            ctx.ty_name(&ty)
+                        ),
+                        "its length is part of the type `T`, so only a tuple can be spread here"
+                            .to_owned(),
+                    );
+                    ok = false;
+                }
+                parts.push(Expr {
+                    kind: ExprKind::Range {
+                        start: None,
+                        end: Some(Box::new(splice(ctx, h))),
+                        inclusive: false,
+                    },
+                    span: e.span,
+                });
+            }
+            CallArg::Named { .. } => {}
+        }
+    }
+    let value = if ok {
+        Expr {
+            kind: ExprKind::Tuple(parts),
+            span,
+        }
+    } else {
+        splice(ctx, poison(span))
+    };
+    out.push(if n >= at {
+        CallArg::Positional(value)
+    } else {
+        CallArg::Named {
+            name: name.to_owned(),
+            value,
+        }
+    });
+    out
 }
 
 /// The element type `T` of the `Slice<T>` a variadic parameter takes

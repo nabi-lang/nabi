@@ -125,6 +125,10 @@ print(\"a\")
 print(\"b\")
 println(\"c\")
 print(\"d\"); 3
+()
+let u: any Debug = ()
+u
+((), 1)
 let ys = []
 ";
     let out = piped(NABI, &["repl", "--nabir", &nabir], input);
@@ -138,7 +142,7 @@ let ys = []
         text(&out.stdout),
         format!(
             "hello\nQ=3\nQ=3\nD {{ v: 4 }}\nD {{ v: 4 }}\n42\n[1, 2, 3]\n\"hello\"\nD {{ v: 4 }}\ndot\nDot (no `Debug`: `#[derive(Debug)]` on it shows the value)\n\
-             {iter}\n1..3\n2\na\n2\nbc\nd\n3\n"
+             {iter}\n1..3\n2\na\n2\nbc\nd\n3\n()\n((), 1)\n"
         ),
         "stderr: {stderr}"
     );

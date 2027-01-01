@@ -821,10 +821,16 @@ pub(crate) fn substitute_params(ty: &mut HirTy, params: &HashMap<String, HirTy>)
             }
             *ty = HirTy::layered(written, generic);
         }
-        HirTy::Tuple(parts) => parts.iter_mut().for_each(rec),
-        HirTy::Array(elem, _) | HirTy::GcBuf(elem) => rec(elem),
+        HirTy::Tuple(parts) => {
+            parts.iter_mut().for_each(rec);
+            if matches!(parts.last(), Some(HirTy::Rest(_))) {
+                *ty = HirTy::tuple(std::mem::take(parts));
+            }
+        }
+        HirTy::Array(elem, _) | HirTy::GcBuf(elem) | HirTy::Rest(elem) => rec(elem),
         HirTy::Fn(args, ret, _) | HirTy::Closure { args, ret, .. } => {
             args.iter_mut().for_each(rec);
+            HirTy::flatten(args);
             rec(ret);
         }
         // Re-normalize: a `rethrows` error parameter may have become
@@ -1045,10 +1051,11 @@ pub(crate) fn resolve_ty_with_structs(
             crate::ty::written_sum(parts, |n| params.is_some_and(|ps| ps.contains_key(n)), rec)
         }
         AstTyKind::Nest(x) => rec(x),
+        AstTyKind::Rest(x) => HirTy::Rest(Box::new(rec(x))),
         AstTyKind::Tuple(parts) if parts.is_empty() => HirTy::Unit,
-        AstTyKind::Tuple(parts) => HirTy::Tuple(parts.iter().map(rec).collect()),
+        AstTyKind::Tuple(parts) => HirTy::tuple(parts.iter().map(rec).collect()),
         AstTyKind::Fn(args, ret, b) => HirTy::Fn(
-            args.iter().map(rec).collect(),
+            HirTy::list(args.iter().map(rec).collect()),
             Box::new(rec(ret)),
             sc.names.fn_bounds(b, sc.module, sc.at),
         ),
@@ -1186,7 +1193,7 @@ pub(crate) fn instance_mangle(t: &HirTy) -> String {
                 bounds(env, out);
             }
             HirTy::Tuple(ts) | HirTy::Sum(ts) => ts.iter().for_each(|a| bounds(a, out)),
-            HirTy::Array(e, _) | HirTy::GcBuf(e) => bounds(e, out),
+            HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => bounds(e, out),
             HirTy::Throws { ok, err } => {
                 bounds(ok, out);
                 bounds(err, out);
@@ -1202,6 +1209,7 @@ pub(crate) fn instance_mangle(t: &HirTy) -> String {
 pub(crate) fn ty_mangle(ty: &HirTy) -> String {
     match ty {
         HirTy::GcBuf(t) => format!("GcBuf{}", ty_mangle(t)),
+        HirTy::Rest(t) => format!("Rest{}", ty_mangle(t)),
         HirTy::Never => "Never".to_owned(),
         HirTy::Struct(id) => format!("Struct{}", id.0),
         HirTy::Enum(id) => format!("Enum{}", id.0),

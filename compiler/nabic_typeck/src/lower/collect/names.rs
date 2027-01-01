@@ -409,6 +409,7 @@ pub(crate) fn impl_def_display(ty: &Ty) -> String {
         AstTyKind::Tuple(ts) => format!("({})", list(ts, ", ")),
         AstTyKind::Sum(ts) => list(ts, " | "),
         AstTyKind::Nest(x) => impl_def_display(x),
+        AstTyKind::Rest(x) => format!("..{}", impl_def_display(x)),
         AstTyKind::Binding(n, t) => format!("{n} = {}", impl_def_display(t)),
         AstTyKind::QPath(q) if !q.args.is_empty() => nabic_ast::print::print_ty(ty),
         AstTyKind::QPath(q) => format!(

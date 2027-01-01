@@ -80,7 +80,7 @@ pub(crate) fn mentions(ctx: &LowerCtx<'_>, t: &HirTy, hit: &dyn Fn(&HirTy) -> bo
         HirTy::Struct(id) => ctx.struct_args(*id).iter().any(rec),
         HirTy::Enum(id) => ctx.enum_args(*id).iter().any(rec),
         HirTy::Sum(ps) | HirTy::Tuple(ps) => ps.iter().any(rec),
-        HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
+        HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => rec(e),
         HirTy::Fn(a, r, _) => a.iter().any(rec) || rec(r),
         HirTy::Closure { args, ret, env, .. } => args.iter().any(rec) || rec(ret) || rec(env),
         HirTy::Throws { ok, err } => rec(ok) || rec(err),

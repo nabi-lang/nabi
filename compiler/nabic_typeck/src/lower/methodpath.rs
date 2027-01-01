@@ -133,6 +133,7 @@ pub(crate) fn method_path_value(
                     by_ref: false,
                     default: None,
                     variadic: false,
+                    pack: false,
                     span,
                 })
                 .collect(),

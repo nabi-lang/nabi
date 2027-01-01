@@ -43,6 +43,12 @@ default_impls!(
     (f32, 0.0), (f64, 0.0), (bool, false), (char, '\0'), (str, "")
 );
 
+/// A tuple of any length, `()` included. A marker the compiler gives
+/// every tuple and nothing else: a parameter `T: Tuple` can be written
+/// `(A, ..T)`, a tuple of one element more, and `xs: ..T`, a parameter that
+/// takes the rest of a call's arguments.
+pub trait Tuple {}
+
 /// Bitwise copy is a correct duplicate. A marker: every
 /// value already copies on `let y = x;`; `#[derive(Copy)]` checks that
 /// every field is `Copy` and the type is not `Drop`.

@@ -1,0 +1,4 @@
+// expect-error: `..T` must come last: it stands for every element from there on
+
+fn d<T: Tuple>(t: (..T, str)) {}
+fn main() {}

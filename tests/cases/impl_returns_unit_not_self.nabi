@@ -1,0 +1,5 @@
+// expect-error: it returns `()` where the trait's returns `i32`
+
+trait Mk { fn mk() -> Self; }
+impl Mk for i32 { fn mk() {} }
+fn main() {}

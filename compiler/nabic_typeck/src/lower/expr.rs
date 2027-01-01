@@ -141,6 +141,98 @@ fn self_outside_method(ctx: &LowerCtx<'_>, span: nabic_diagnostic::Span) -> HirE
     e
 }
 
+/// How to read a generic `(A, ..T)`.
+pub(crate) const OPEN_TUPLE_HELP: &str =
+    "take it apart as `let (first, ..rest) = t;` and handle `rest` by its own impl";
+
+/// The elements a `..x` of type `ty` gives; `None` when it is no tuple.
+pub(crate) fn tuple_parts(ctx: &LowerCtx<'_>, ty: &HirTy) -> Option<Vec<HirTy>> {
+    match ty {
+        HirTy::Tuple(ts) => Some(ts.clone()),
+        HirTy::Unit => Some(Vec::new()),
+        HirTy::Param(_) if ctx.has_trait(ty, crate::lower::traits::TUPLE) => {
+            Some(vec![HirTy::Rest(Box::new(ty.clone()))])
+        }
+        _ => None,
+    }
+}
+
+/// `(a, ..t, b)`: a tuple's elements in place. A range otherwise, as in a
+/// `List` literal.
+fn tuple_with_spread(
+    ctx: &mut LowerCtx<'_>,
+    items: &[Expr],
+    span: nabic_diagnostic::Span,
+) -> HirExpr {
+    let slots: Vec<HirTy> = match ctx.current_expected() {
+        Some(HirTy::Tuple(ts)) => ts.clone(),
+        _ => Vec::new(),
+    };
+    let last = items.iter().rposition(is_list_spread_item).unwrap_or(0);
+    let mut lets = Vec::new();
+    let mut fields: Vec<HirExpr> = Vec::new();
+    for (k, e) in items.iter().enumerate() {
+        let inner = match &e.kind {
+            ExprKind::Range { end: Some(x), .. } if is_list_spread_item(e) => &**x,
+            _ => {
+                // Only before a spread is its place among the slots known.
+                let slot = slots.get(k).filter(|_| fields.len() == k).cloned();
+                let slot = slot.unwrap_or(HirTy::Unknown);
+                let v = lower_expected(ctx, e, slot.clone());
+                let v = wrap_into_sum(&slot, v);
+                // It runs before the tuples after it.
+                if k < last && !matches!(e.kind, ExprKind::Literal(_)) {
+                    let ty = v.ty.clone();
+                    let local = ctx.declare(None, ty.clone());
+                    lets.push(HirStmt::Let { local, init: v });
+                    fields.push(hir_local(local, &ty, span));
+                } else {
+                    fields.push(v);
+                }
+                continue;
+            }
+        };
+        let h = lower_expected(ctx, inner, HirTy::Unknown);
+        let ty = crate::lower::infer::zonk(ctx, &h.ty);
+        let Some(parts) = tuple_parts(ctx, &ty) else {
+            let range = ExprKind::Range {
+                start: None,
+                end: Some(Box::new(splice(ctx, h))),
+                inclusive: false,
+            };
+            let range = Expr {
+                kind: range,
+                span: e.span,
+            };
+            fields.push(lower_expected(ctx, &range, HirTy::Unknown));
+            continue;
+        };
+        let local = ctx.declare(None, ty.clone());
+        lets.push(HirStmt::Let { local, init: h });
+        for (i, t) in parts.into_iter().enumerate() {
+            fields.push(HirExpr {
+                kind: HirExprKind::TupleField {
+                    target: Box::new(hir_local(local, &ty, span)),
+                    index: u32::try_from(i).expect("tuple field overflow"),
+                    field_ty: t.clone(),
+                },
+                ty: t,
+                span,
+            });
+        }
+    }
+    if let Some((_, init)) = fields.split_last()
+        && let Some(open) = init.iter().find(|f| matches!(f.ty, HirTy::Rest(_)))
+    {
+        let msg = format!(
+            "`{}` can be any tuple: its elements must come last",
+            ctx.ty_name(&open.ty).trim_start_matches("..")
+        );
+        return ctx.error_expr(Code::SPREAD_ARGUMENT, span, msg);
+    }
+    crate::lower::expr::call::with_lets(lets, crate::lower::pattern::rest_tuple(fields, span))
+}
+
 fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
     let span = expr.span;
     match &expr.kind {
@@ -297,6 +389,9 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
             ty: HirTy::Unit,
             span,
         },
+        ExprKind::Tuple(items) if items.iter().any(is_list_spread_item) => {
+            tuple_with_spread(ctx, items, span)
+        }
         ExprKind::Tuple(items) => {
             let expected: Option<Vec<HirTy>> = match ctx.current_expected() {
                 Some(HirTy::Tuple(ts)) if ts.len() == items.len() => Some(ts.clone()),
@@ -323,6 +418,19 @@ fn lower_expr_inner(ctx: &mut LowerCtx<'_>, expr: &Expr) -> HirExpr {
             let i = **index as usize;
             match target_h.ty.clone() {
                 HirTy::Tuple(ts) => match ts.get(i) {
+                    Some(HirTy::Rest(t)) => {
+                        let h = ctx.error_expr(
+                            Code::NO_FIELD,
+                            span,
+                            format!(
+                                "`{}` may end before element {index}: `{}` can be any tuple",
+                                ctx.ty_name(&target_h.ty),
+                                ctx.ty_name(t)
+                            ),
+                        );
+                        ctx.help_last(Some(OPEN_TUPLE_HELP.to_owned()));
+                        h
+                    }
                     Some(field_ty) => HirExpr {
                         ty: field_ty.clone(),
                         span,

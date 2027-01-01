@@ -758,7 +758,7 @@ impl Flow<'_> {
         match ty {
             HirTy::Prim(_) | HirTy::Unit | HirTy::None | HirTy::Never => false,
             HirTy::Tuple(ts) | HirTy::Sum(ts) => ts.iter().any(|t| self.may_hold(t)),
-            HirTy::Array(e, _) | HirTy::GcBuf(e) => self.may_hold(e),
+            HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => self.may_hold(e),
             HirTy::Throws { ok, err } => self.may_hold(ok) || self.may_hold(err),
             HirTy::Struct(id) => {
                 let key = (true, id.0);

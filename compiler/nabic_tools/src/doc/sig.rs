@@ -221,6 +221,9 @@ pub(crate) fn fn_sig(f: &FnDef, full: bool) -> String {
             x.push_str(&nabic_core::mark::written(&p.name));
             if let Some(t) = &p.ty {
                 x.push_str(": ");
+                if p.pack {
+                    x.push_str("..");
+                }
                 // `xs: ...T` is `xs: Slice<T>`.
                 match &t.kind {
                     TyKind::Path(path) if p.variadic => {
@@ -316,6 +319,7 @@ pub(crate) fn path(p: &Path) -> String {
 pub(crate) fn ty(t: &Ty) -> String {
     match &t.kind {
         TyKind::Nest(inner) => ty(inner),
+        TyKind::Rest(inner) => format!("..{}", ty(inner)),
         TyKind::Binding(n, b) => format!("{n} = {}", ty(b)),
         TyKind::QPath(q) => format!(
             "<{} as {}>::{}{}",

@@ -881,6 +881,7 @@ fn ty_text(hir: &HirModule, ty: &HirTy, full: bool) -> String {
         ),
         HirTy::Array(t, n) => format!("[{}; {n}]", rec(t)),
         HirTy::GcBuf(t) => format!("GcBuf<{}>", rec(t)),
+        HirTy::Rest(t) => format!("..{}", rec(t)),
         HirTy::Fn(args, ret, _) => format!("fn({}) -> {}", list(args), rec(ret)),
         HirTy::Closure { args, ret, .. } => format!("closure({}) -> {}", list(args), rec(ret)),
         HirTy::Throws { ok, err } => format!("throws ({}) -> {}", rec(err), rec(ok)),

@@ -3,6 +3,9 @@
 #[allow(clippy::wildcard_imports)]
 use crate::lower::*;
 
+/// The trait key of `Tuple`, which every tuple has.
+pub(crate) const TUPLE: &str = "core::marker::Tuple";
+
 impl<'a> LowerCtx<'a> {
     /// The item bound to lang slot `slot`, `""` if unbound.
     pub fn lang(&self, slot: &str) -> &'a str {
@@ -54,6 +57,9 @@ impl<'a> LowerCtx<'a> {
     pub(crate) fn implements_trait_here(&self, ty: &HirTy, want: &TraitRef, depth: u32) -> bool {
         let trait_key = want.path.as_str();
         if trait_key == reflect::REFLECT {
+            return true;
+        }
+        if trait_key == TUPLE && matches!(ty, HirTy::Unit | HirTy::Tuple(_) | HirTy::Unknown) {
             return true;
         }
         if self.env.names.auto_traits.contains(trait_key) {
@@ -154,7 +160,7 @@ impl<'a> LowerCtx<'a> {
         let mut rec = |t: &HirTy| self.auto_trait(t, key, depth, seen);
         let ok = match ty {
             HirTy::Tuple(ts) | HirTy::Sum(ts) => ts.iter().all(&mut rec),
-            HirTy::Array(e, _) | HirTy::GcBuf(e) => rec(e),
+            HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => rec(e),
             // A closure crossing threads shares its plain captures with the
             // creator, so each must be `Sync` too; a `[move x]` capture is
             // the closure's alone; a `[ref x]` cell is never either.
@@ -360,7 +366,9 @@ impl<'a> LowerCtx<'a> {
                 .map(|t| step("a member".to_owned(), t))
                 .reduce(not_round)
                 .unwrap_or_default(),
-            HirTy::Array(e, _) | HirTy::GcBuf(e) => step("an element".to_owned(), e),
+            HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => {
+                step("an element".to_owned(), e)
+            }
             HirTy::AnyTrait(_) if key == self.lang("send_trait") => " (an `any` crosses \
                  threads only when its bound has both `Send` and `Sync`, since copies share \
                  its box: give the trait `Sync` as a supertrait, or send the concrete \
@@ -782,6 +790,10 @@ impl<'a> LowerCtx<'a> {
         if !fits {
             return Err(None);
         }
+        // Down a `(H, ..T)` the types get smaller: no cycle to cap.
+        let shrinks = matches!(&gi.self_ty.kind, AstTyKind::Tuple(ts)
+            if ts.last().is_some_and(|t| matches!(t.kind, AstTyKind::Rest(_))));
+        let below = if shrinks { depth } else { depth + 1 };
         let mut goals: Vec<(HirTy, &Vec<Ty>)> = Vec::new();
         for gp in &gi.generics.params {
             if let nabic_ast::GenericParam::Type { name, bounds, .. } = gp
@@ -804,7 +816,7 @@ impl<'a> LowerCtx<'a> {
                 let Some(want) = self.bound_ref(b, &gi.module, |t| rcx.resolve_ast_ty(t)) else {
                     continue;
                 };
-                if !self.implements_trait(&bty, &want, depth + 1) {
+                if !self.implements_trait(&bty, &want, below) {
                     return Err(Some((bty, want)));
                 }
             }

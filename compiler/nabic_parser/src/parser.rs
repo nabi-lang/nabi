@@ -699,6 +699,7 @@ impl Parser<'_> {
         }
         let args = self.nested_type_list(TokenKind::RParen)?;
         self.expect(&TokenKind::RParen, "`)`")?;
+        self.rest_is_last(&args);
         if self.at_kw("rethrows") {
             let s = self.peek_span();
             self.error_help(

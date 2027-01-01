@@ -238,6 +238,7 @@ impl Scope<'_> {
     fn ty(&self, t: &nabic_ast::Ty) -> Ty {
         match &t.kind {
             TyKind::Nest(t) => self.ty(t),
+            TyKind::Rest(t) => Ty::new("rest", vec![self.ty(t)]),
             TyKind::Path(p) => self.path(p, 't'),
             TyKind::QPath(q) => Ty::new(
                 format!("as {}", q.item),
@@ -359,7 +360,13 @@ impl Scope<'_> {
                     } else {
                         p.name.clone()
                     },
-                    ty: p.ty.as_ref().map(|t| s.ty(t)),
+                    ty: p.ty.as_ref().map(|t| {
+                        if p.pack {
+                            Ty::new("rest", vec![s.ty(t)])
+                        } else {
+                            s.ty(t)
+                        }
+                    }),
                     by_ref: p.by_ref,
                     default: p.default.is_some(),
                     variadic: p.variadic,

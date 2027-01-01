@@ -1,0 +1,4 @@
+// expect-error: this pattern needs the length of `(i32, ..T)`
+
+fn a<T: Tuple>(t: (i32, ..T)) -> i32 { match t { (x, ..r, y) => 1, _ => 2 } }
+fn main() {}

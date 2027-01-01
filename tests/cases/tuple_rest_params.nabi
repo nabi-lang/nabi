@@ -1,0 +1,17 @@
+// expect-exit: 0
+// expect-stdout:
+// 7 ()
+// 1 ()
+// 1 (2, 3)
+// 7 (4, 5)
+// 5(1, 2)
+// ("q",)
+
+fn c<T: Tuple + Debug>(n: i32 = 7, xs: ..T) { println(f"{n} {xs:?}"); }
+trait V { fn v<T: Tuple + Debug>(self, xs: ..T) -> str; }
+impl V for i32 { fn v<T: Tuple + Debug>(self, xs: ..T) -> str { f"{self}{xs:?}" } }
+trait W { fn w<T: Tuple + Debug>(self, xs: ..T) -> str { f"{xs:?}" } }
+impl W for i32 {}
+fn main() {
+    c(); c(1); c(1, 2, 3); c(xs: (4, 5)); println(5i32.v(1, 2)); println(5i32.w("q"));
+}

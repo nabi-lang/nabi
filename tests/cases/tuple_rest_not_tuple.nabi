@@ -1,0 +1,4 @@
+// expect-error: `..i32` needs a tuple type, and `i32` is not one
+
+fn e(t: (str, ..i32)) {}
+fn main() {}

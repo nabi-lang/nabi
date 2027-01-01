@@ -42,7 +42,10 @@ pub(crate) fn ast_ty_needs(
         }
         AstTyKind::Fn(args, ret, _) => args.iter().chain(std::iter::once(&**ret)).collect(),
         AstTyKind::Throws { ok, err } => vec![&**ok, &**err],
-        AstTyKind::Array(elem, _) | AstTyKind::Nest(elem) | AstTyKind::Binding(_, elem) => {
+        AstTyKind::Array(elem, _)
+        | AstTyKind::Nest(elem)
+        | AstTyKind::Rest(elem)
+        | AstTyKind::Binding(_, elem) => {
             vec![&**elem]
         }
         AstTyKind::Any | AstTyKind::None | AstTyKind::Never | AstTyKind::Const(_) => Vec::new(),
@@ -97,6 +100,8 @@ pub(crate) fn sig_mismatch(
         (Some(r), None) => why.push(format!(
             "it returns `{r}` where the trait's returns nothing"
         )),
+        // `Self` and its types may be `()`: `check_impl_returns` knows.
+        (None, Some(r)) if r == "Self" || r.starts_with("Self::") => {}
         (None, Some(r)) => why.push(format!(
             "it returns nothing where the trait's returns `{r}`"
         )),
@@ -227,6 +232,7 @@ pub(crate) fn set_origin(t: &mut Ty, module: &str) {
                 p.origin.get_or_insert_with(|| module.into());
             }
         }
+        AstTyKind::Rest(x) => set_origin(x, module),
         AstTyKind::Sum(parts) | AstTyKind::Tuple(parts) => {
             for k in parts.iter_mut() {
                 set_origin(k, module);

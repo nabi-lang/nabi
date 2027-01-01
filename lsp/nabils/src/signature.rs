@@ -116,7 +116,7 @@ pub(crate) fn signature_help(
     // A variadic last parameter takes every argument after it.
     if let Some(&(s, e)) = params.last()
         && active >= params.len()
-        && utf16_slice(&sig, s, e).contains("...")
+        && utf16_slice(&sig, s, e).contains(": ..")
     {
         active = params.len() - 1;
     }

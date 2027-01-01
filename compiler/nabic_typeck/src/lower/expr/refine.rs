@@ -78,7 +78,7 @@ fn unbound_name(ctx: &LowerCtx<'_>, t: &nabic_ast::Ty) -> Option<String> {
             p.segments.iter().flat_map(|s| &s.generics).find_map(rec)
         }
         AstTyKind::Sum(ts) | AstTyKind::Tuple(ts) => ts.iter().find_map(rec),
-        AstTyKind::Array(e, _) | AstTyKind::Nest(e) => rec(e),
+        AstTyKind::Array(e, _) | AstTyKind::Nest(e) | AstTyKind::Rest(e) => rec(e),
         _ => None,
     }
 }
@@ -279,10 +279,11 @@ pub(crate) fn swap_params(ctx: &LowerCtx<'_>, t: &HirTy, by: &[(u32, HirTy)]) ->
                 .map_or_else(|| t.clone(), HirTy::Enum)
         }
         HirTy::Sum(ps) => HirTy::sum(all(ps)),
-        HirTy::Tuple(ps) => HirTy::Tuple(all(ps)),
+        HirTy::Tuple(ps) => HirTy::tuple(all(ps)),
+        HirTy::Rest(t) => HirTy::Rest(Box::new(rec(t))),
         HirTy::Array(e, n) => HirTy::Array(Box::new(rec(e)), *n),
         HirTy::GcBuf(e) => HirTy::GcBuf(Box::new(rec(e))),
-        HirTy::Fn(a, r, b) => HirTy::Fn(all(a), Box::new(rec(r)), b.clone()),
+        HirTy::Fn(a, r, b) => HirTy::Fn(HirTy::list(all(a)), Box::new(rec(r)), b.clone()),
         HirTy::Closure {
             args,
             ret,

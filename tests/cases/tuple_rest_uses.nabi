@@ -1,0 +1,63 @@
+// expect-exit: 0
+// expect-stdout:
+// in take
+// drop b
+// drop a
+// after
+// eval 1
+// eval 2
+// eval 3
+// eval 4
+// ("1", "2", "3", "4") 4
+// ["(1, \"z\")", "3 (\"x\", 2.5)", "4 ()", "5 (\"1\", \"2\", \"3\", \"4\", 'c')"]
+// (2, 3) (0, 1)
+// 24
+// call
+// 210 6
+// 1 then ("a", 'b')
+// 1 then ()
+// 4 ("q", 5)
+// 9 ()
+// 3
+
+struct Loud { n: str }
+impl Drop for Loud { fn drop(self) { println(f"drop {self.n}"); } }
+fn take<T: Tuple>(xs: ..T) { println("in take"); }
+trait Count { const N: usize; fn count(self) -> usize; }
+impl Count for () { const N: usize = 0; fn count(self) -> usize { 0 } }
+impl<H, T: Tuple + Count> Count for (H, ..T) { const N: usize = 1 + T::N; fn count(self) -> usize { let (_, ..t) = self; 1 + t.count() } }
+struct Log { lines: List<str> }
+impl Log {
+    fn add<T: Tuple + Debug>(ref self, level: i32, xs: ..T) { self.lines.push(f"{level} {xs:?}"); }
+    fn make<T: Tuple + Debug>(xs: ..T) -> Self { Log { lines: [f"{xs:?}"] } }
+}
+fn say(s: str) -> str { println(f"eval {s}"); s }
+fn pair<A: Tuple, B: Tuple>(a: A, b: B) -> (usize, usize) where A: Count, B: Count { (a.count(), b.count()) }
+struct Bound<A: Tuple, R> { f: fn(..A) -> R; args: A; }
+impl<A: Tuple, R> Bound<A, R> { fn go(self) -> R { (self.f)(..self.args) } }
+fn curry<H, T: Tuple, R>(f: fn(H, ..T) -> R, h: H) -> fn(T) -> R { |t: T| f(h, ..t) }
+fn timed<A: Tuple, R>(f: fn(..A) -> R) -> fn(A) -> R { |a: A| { println("call"); f(..a) } }
+fn mul(a: i32, b: i32, c: i32) -> i32 { a * b * c }
+fn deep<H: Debug, T: Tuple + Debug>(t: (H, ..T)) -> str {
+    match t { (h, ..rest) => f"{h:?} then {rest:?}" }
+}
+enum Tree<T: Tuple> { Leaf((i32, ..T)), Empty }
+fn vis<T: Tuple + Debug>(t: Tree<T>) { match t { Tree::Leaf((n, ..r)) => println(f"{n} {r:?}"), Tree::Empty => println("empty") } }
+fn main() {
+    take(Loud { n: "a" }, 1, Loud { n: "b" });
+    println("after");
+    let a = (say("1"), ..(say("2"), say("3")), say("4"));
+    println(f"{a:?} {a.count()}");
+    let l = Log::make(1, "z");
+    l.add(3, "x", 2.5);
+    l.add(4);
+    l.add(5, ..a, 'c');
+    println(f"{l.lines:?}");
+    println(f"{pair((1, 2), ("a", 2, 3)):?} {pair((), (1,)):?}");
+    println(f"{Bound { f: mul, args: (2, 3, 4) }.go()}");
+    println(f"{curry(mul, 5)((6, 7))} {timed(mul)((1, 2, 3))}");
+    println(deep((1, "a", 'b')));
+    println(deep((1,)));
+    vis(Tree::Leaf((4, "q", 5))); vis(Tree::Leaf((9,)));
+    println(f"{<(i32, str, bool) as Count>::N}");
+}
