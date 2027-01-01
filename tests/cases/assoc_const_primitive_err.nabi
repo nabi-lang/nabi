@@ -1,0 +1,10 @@
+// expect-error: cannot find value `MISSING` in this scope
+// expect-error: associated const `K` expects `i32`, found `str`
+
+// An unused const of a primitive's impl is checked too.
+trait Kind { const K: i32; }
+
+impl Kind for i16 { const K: i32 = MISSING; }
+impl Kind for bool { const K: i32 = "x"; }
+
+fn main() {}

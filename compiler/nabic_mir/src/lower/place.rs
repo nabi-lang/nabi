@@ -171,7 +171,7 @@ impl FnBuilder<'_> {
             },
         });
         let mut call_args = vec![Operand::Copy(env)];
-        call_args.extend(args.iter().map(|a| self.lower_expr_to_operand(a)));
+        call_args.extend(self.operands(args));
         let mut all_tys = vec![MirTy::GcRef];
         all_tys.extend(arg_tys);
         RValue::CallIndirect {

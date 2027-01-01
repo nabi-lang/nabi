@@ -129,7 +129,7 @@ pub(crate) fn check_ref_exclusive(
     callee: &str,
     args: &[HirExpr],
     places: &[Option<HirExpr>],
-    reads: &[(String, Vec<String>)],
+    reads: &[ArgRead],
     has_receiver: bool,
 ) {
     let refs: Vec<(LocalId, Vec<String>)> = places
@@ -183,9 +183,12 @@ pub(crate) fn check_ref_exclusive(
         let read = receiver_read
             .as_ref()
             .is_some_and(|(r, q)| r == root && overlaps(path, q))
-            || reads
-                .iter()
-                .any(|(x, q)| *x == n && ctx.lookup(x) == Some(*root) && overlaps(path, q));
+            || reads.iter().any(|r| {
+                r.name == n
+                    && ctx.lookup(&r.name) == Some(*root)
+                    && overlaps(path, &r.path)
+                    && !(args.get(r.arg)).is_some_and(|a| read_before(a, *root))
+            });
         if read {
             ctx.emit_error(
                 Code::REF_ARGUMENT,
@@ -195,8 +198,36 @@ pub(crate) fn check_ref_exclusive(
                     shown(*root, path)
                 ),
             );
+            ctx.help_last(Some(
+                "read it before the call: `let v = ..;`, and pass `v`".to_owned(),
+            ));
         }
     }
+}
+
+/// A place argument `arg` of a call reads: `name.path`.
+pub(crate) struct ArgRead {
+    arg: usize,
+    name: String,
+    path: Vec<String>,
+}
+
+pub(crate) fn arg_reads(arg: usize, e: &Expr) -> impl Iterator<Item = ArgRead> {
+    crate::walk::free_places(&[], e)
+        .into_iter()
+        .map(move |(name, path)| ArgRead { arg, name, path })
+}
+
+/// Argument `e` is a number, a `bool`, a `char` or a `str` found without
+/// writing `root`: it is read before the call starts, so the call may take
+/// `root` as `ref`.
+fn read_before(e: &HirExpr, root: LocalId) -> bool {
+    let mut writes = false;
+    crate::each_stmt(e, &mut |s| {
+        writes |= matches!(s, HirStmt::Assign { local, .. } | HirStmt::ArrayAssign { array_local: local, .. }
+            if *local == root);
+    });
+    matches!(e.ty, HirTy::Prim(_)) && !writes
 }
 
 /// `Call` to a statically known function with checked arguments.

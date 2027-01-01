@@ -333,7 +333,7 @@ pub(crate) fn lower_args_ref_inner(
     let mut out = Vec::with_capacity(n);
     let mut places: Vec<Option<HirExpr>> = vec![None; n];
     // Places other (non-`ref`) arguments read, for the exclusivity check.
-    let mut reads: Vec<(String, Vec<String>)> = Vec::new();
+    let mut reads: Vec<ArgRead> = Vec::new();
     for (i, slot) in slots.into_iter().enumerate() {
         let pty = sig.param_tys[i].clone();
         let pname = sig.param_names.get(i).cloned().unwrap_or_default();
@@ -351,7 +351,7 @@ pub(crate) fn lower_args_ref_inner(
                 Code::REF_ARGUMENT,
                 missing_ref(&format!("`{pname}`"), callee, e),
             ),
-            Some(ArgSrc::Ast(e)) => reads.extend(crate::walk::free_places(&[], e)),
+            Some(ArgSrc::Ast(e)) => reads.extend(arg_reads(i, e)),
             _ => {}
         }
         let v = match slot {

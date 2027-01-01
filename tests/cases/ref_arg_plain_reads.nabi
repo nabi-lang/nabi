@@ -1,0 +1,29 @@
+// expect-exit: 0
+// expect-stdout:
+// 4 5
+// 0 6 5 99 50
+// 50
+// 52
+// 24
+// [7, 4, 6]
+
+// Numbers and text are read before the call: `ref` may write their place.
+struct Regs { a: u8; pc: u16; }
+struct M { r: Regs; mem: [u8; 16]; big: [u8; 1024]; n: i32; }
+impl M {
+    fn write(ref self, at: u16, v: u8) { self.mem[at as usize] = v; self.r.a = 99; }
+    fn hl(self) -> u16 { self.r.pc + 1 }
+    fn run(ref self) { self.write(self.hl(), self.r.a); self.write(self.r.pc, self.mem[2] + 1); self.put(self.n + 1, f"{self.n}"); }
+    fn put(ref self, n: i32, s: str) { self.n = n * 10; println(f"{s} {n}"); }
+    fn show<T: Debug>(ref self, x: T, y: i32) { self.n = y; println(f"{x:?}"); }
+}
+fn add(ref a: i32, b: i32, c: i32) { a = a + b; a = a * c; }
+fn first(ref xs: [i32; 3], v: i32) { xs[0] = 7; xs[1] = v; }
+fn main() {
+    let m = M { r: Regs { a: 5, pc: 1 }, mem: [0; 16], big: [3; 1024], n: 4 };
+    m.run();
+    println(f"{m.mem[0]} {m.mem[1]} {m.mem[2]} {m.r.a} {m.n}");
+    m.show(m.n, m.n + 2); println(m.n);
+    let x = 3; add(ref x, x, x + 1); println(x);
+    let xs = [1i32, 2, 3]; let ys: [i32; 3] = [4, 5, 6]; first(ref ys, ys[0]); println(f"{ys:?}");
+}

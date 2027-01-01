@@ -217,17 +217,13 @@ pub(crate) fn vs_s_server(
     client: &str,
     downgrade: bool,
 ) -> String {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut srv = Command::new(o)
         .current_dir(dir)
         .args([
             "s_server",
             "-accept",
-            &port.to_string(),
+            // Its own choice: a port picked here could be taken meanwhile.
+            "127.0.0.1:0",
             "-rev",
             "-cert",
             "p256.pem",
@@ -242,11 +238,12 @@ pub(crate) fn vs_s_server(
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(srv.stdout.take().unwrap()).lines();
-    while let Some(Ok(l)) = lines.next() {
-        if l.starts_with("ACCEPT") {
-            break;
-        }
-    }
+    // `ACCEPT 127.0.0.1:PORT`
+    let port = lines.by_ref().map_while(Result::ok).find_map(|l| {
+        let at = l.strip_prefix("ACCEPT ")?;
+        at.rsplit(':').next()?.trim().parse::<u16>().ok()
+    });
+    let port = port.expect("`openssl s_server` listens");
     std::thread::spawn(move || lines.for_each(drop));
     let port = if downgrade {
         downgrade_proxy(port)
