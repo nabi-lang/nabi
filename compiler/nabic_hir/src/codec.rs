@@ -426,6 +426,10 @@ impl Codec for HirTy {
                 e.u(21);
                 n.enc(e);
             }
+            Self::Rest(t) => {
+                e.u(22);
+                t.enc(e);
+            }
         }
     }
 
@@ -462,6 +466,7 @@ impl Codec for HirTy {
             19 => Self::GcBuf(Codec::dec(d)?),
             20 => Self::Never,
             21 => Self::Param(Codec::dec(d)?),
+            22 => Self::Rest(Codec::dec(d)?),
             _ => return None,
         })
     }

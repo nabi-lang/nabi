@@ -128,8 +128,11 @@ impl Impl {
         })
     }
 
-    pub(crate) const fn is_generic(&self) -> bool {
-        !self.generics.params.is_empty()
+    /// Its methods are templates, matched against the receiver. An impl
+    /// without parameters is one for a structural target with a generic
+    /// method (`impl Hash for ()`): no name keys its methods.
+    pub(crate) fn is_generic(&self) -> bool {
+        !self.generics.params.is_empty() || !self.methods.is_empty()
     }
 }
 

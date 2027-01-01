@@ -32,6 +32,11 @@ pub(crate) fn call_generic_on(
         discard_args(ctx, args);
         return poison(span);
     }
+    let packed = def.params.last().filter(|p| p.pack).map(|p| {
+        let at = def.params.len() - 1 - usize::from(receiver.is_some());
+        pack_args(ctx, (at, &p.name), args, span)
+    });
+    let args = packed.as_deref().unwrap_or(args);
     if args
         .iter()
         .all(|a| matches!(a, CallArg::Positional(_) | CallArg::Ref(_)))

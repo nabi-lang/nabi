@@ -1,0 +1,9 @@
+// expect-exit: 0
+// expect-stdout:
+// 3
+// 4
+
+trait Feed { fn feed<X: Debug>(self, x: X); fn mk() -> Self; }
+impl Feed for () { fn feed<X: Debug>(self, x: X) { println(f"{x:?}"); } fn mk() -> () { () } }
+impl Feed for (i32, str) { fn feed<X: Debug>(self, x: X) { println(f"{x:?}"); } fn mk() -> (i32, str) { (1, "a") } }
+fn main() { ().feed(3); (1, "x").feed(4); }

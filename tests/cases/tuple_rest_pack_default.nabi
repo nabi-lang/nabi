@@ -1,0 +1,4 @@
+// expect-error: `xs: ..T` needs no default: without arguments it is `()`
+
+fn a<T: Tuple>(xs: ..T = (1, 2)) {}
+fn main() {}

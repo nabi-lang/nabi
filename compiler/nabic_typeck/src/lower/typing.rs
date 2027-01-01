@@ -338,8 +338,32 @@ impl LowerCtx<'_> {
                 rec,
             ),
             AstTyKind::Nest(x) => rec(x),
+            AstTyKind::Rest(x) => {
+                let t = rec(x);
+                let open = matches!(t, HirTy::Var(_) | HirTy::Path(_) | HirTy::Unknown);
+                if !open && !self.has_trait(&t, crate::lower::traits::TUPLE) {
+                    let name = self.ty_name(&t);
+                    let (why, help) = if matches!(t, HirTy::Param(_)) {
+                        ("may be any type", format!("add the bound: `{name}: Tuple`"))
+                    } else {
+                        (
+                            "is not one",
+                            "name a tuple type, or a type parameter with the bound `Tuple`"
+                                .to_owned(),
+                        )
+                    };
+                    self.emit_error_at(
+                        Code::UNSATISFIED_BOUND,
+                        x.span,
+                        format!("`..{name}` needs a tuple type, and `{name}` {why}"),
+                    );
+                    self.help_last(Some(help));
+                    return HirTy::Unknown;
+                }
+                HirTy::Rest(Box::new(t))
+            }
             AstTyKind::Tuple(parts) if parts.is_empty() => HirTy::Unit,
-            AstTyKind::Tuple(parts) => HirTy::Tuple(parts.iter().map(rec).collect()),
+            AstTyKind::Tuple(parts) => HirTy::tuple(parts.iter().map(rec).collect()),
             AstTyKind::Array(elem, len) => {
                 if let nabic_ast::ConstExpr::Literal(_) = len {
                     return match resolve_ty_with_structs(ty, &self.env.defs, None, scope) {
@@ -358,7 +382,7 @@ impl LowerCtx<'_> {
                 }
             },
             AstTyKind::Fn(args, ret, b) => HirTy::Fn(
-                args.iter().map(rec).collect(),
+                HirTy::list(args.iter().map(rec).collect()),
                 Box::new(rec(ret)),
                 self.env.names.fn_bounds(b, module, self.here()),
             ),

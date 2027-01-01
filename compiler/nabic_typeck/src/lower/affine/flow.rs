@@ -1407,10 +1407,13 @@ impl<'a> Walk<'_, 'a, '_> {
         for a in arms {
             pattern_bindings(&a.pat, &mut |_, ty| binds |= self.c.shape(ty).is_some());
         }
-        // A sum's members are parts of their own: an arm binds the one it
-        // narrows to.
+        // The parts of a sum, a tuple or a struct are places of their own:
+        // an arm's name is the part it binds.
         let at = self.place(scrutinee).filter(|(r, p)| {
-            matches!(scrutinee.ty, HirTy::Sum(_)) || self.slots_at(*r, p).len() == 1
+            matches!(
+                scrutinee.ty,
+                HirTy::Sum(_) | HirTy::Tuple(_) | HirTy::Struct(_)
+            ) || self.slots_at(*r, p).len() == 1
         });
         let mode_s = if binds && at.is_none() {
             Mode::Move

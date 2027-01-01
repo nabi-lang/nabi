@@ -346,6 +346,7 @@ pub(crate) fn lower_fstring_args(
                 by_ref: false,
                 default: None,
                 variadic: false,
+                pack: false,
                 span,
             }],
             ret_ty: Some(formatter),

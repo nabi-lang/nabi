@@ -276,6 +276,7 @@ pub(crate) fn dynamic(ctx: &mut LowerCtx<'_>, recv: HirExpr, method: &str) -> Hi
                 param_names: vec!["#0".to_owned()],
                 param_refs: Vec::new(),
                 variadic: false,
+                pack: false,
             };
             let id = any_dispatcher(ctx, &recv.ty, REFLECT, method, &sig, span);
             HirExpr {
@@ -491,6 +492,7 @@ fn any_cast(
             param_names: vec!["#0".to_owned()],
             param_refs: Vec::new(),
             variadic: false,
+            pack: false,
         };
         let id = any_dispatcher(ctx, &any, REFLECT, CAST, &sig, span);
         let held = ctx.declare(None, any.clone());

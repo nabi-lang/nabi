@@ -936,6 +936,10 @@ fn lower_pattern_here(ctx: &mut LowerCtx<'_>, pat: &AstPattern, scrut_ty: &HirTy
             tuple_rest_pattern(ctx, pats, scrut_ty, pat.span)
         }
         AstPatternKind::Tuple(pats) => match scrut_ty {
+            HirTy::Tuple(ts) if matches!(ts.last(), Some(HirTy::Rest(_))) => {
+                open_tuple(ctx, scrut_ty, pat.span);
+                HirPattern::Wildcard
+            }
             HirTy::Tuple(elem_tys) if pats.len() == elem_tys.len() => HirPattern::Tuple(
                 pats.iter()
                     .zip(elem_tys.iter())
@@ -1188,6 +1192,11 @@ fn tuple_rest_pattern(
         return HirPattern::Wildcard;
     }
     let take = tys.len() - fixed;
+    // A generic `(A, ..T)`: only what comes before `..T` has a place.
+    if matches!(tys.last(), Some(HirTy::Rest(_))) && (r + 1 < pats.len() || r == tys.len()) {
+        open_tuple(ctx, &scrut_ty, span);
+        return HirPattern::Wildcard;
+    }
     let mut subs = Vec::with_capacity(tys.len());
     for (p, t) in pats[..r].iter().zip(&tys) {
         subs.push(lower_pattern(ctx, p, t));
@@ -1226,6 +1235,19 @@ fn tuple_rest_pattern(
     }
 }
 
+/// A pattern that needs to know how long the generic tuple `ty` is.
+pub(crate) fn open_tuple(ctx: &LowerCtx<'_>, ty: &HirTy, span: nabic_diagnostic::Span) {
+    ctx.emit_error_help(
+        Code::PATTERN_ARITY,
+        span,
+        format!(
+            "this pattern needs the length of `{}`, which ends in any number of elements",
+            ctx.ty_name(ty)
+        ),
+        crate::lower::expr::OPEN_TUPLE_HELP.to_owned(),
+    );
+}
+
 /// The tuple a `..rest` binds: `()` when it covers no element.
 pub(crate) fn rest_tuple(fields: Vec<HirExpr>, span: nabic_diagnostic::Span) -> HirExpr {
     if fields.is_empty() {
@@ -1236,7 +1258,7 @@ pub(crate) fn rest_tuple(fields: Vec<HirExpr>, span: nabic_diagnostic::Span) -> 
         };
     }
     HirExpr {
-        ty: HirTy::Tuple(fields.iter().map(|e| e.ty.clone()).collect()),
+        ty: HirTy::tuple(fields.iter().map(|e| e.ty.clone()).collect()),
         kind: HirExprKind::Tuple { fields },
         span,
     }

@@ -1,0 +1,36 @@
+// expect-exit: 0
+// expect-stdout:
+// 210
+// ["1", "a", "2.5", "c"]
+// (1, "z") 3
+// later (1, "b")
+// 42
+// (1, "x", true, 'y')
+// 6
+
+trait Sum { fn total(self) -> i64; }
+impl Sum for () { fn total(self) -> i64 { 0 } }
+impl<T: Tuple + Sum> Sum for (i64, ..T) { fn total(self) -> i64 { let (h, ..t) = self; h + t.total() } }
+trait Each { fn each(self, f: fn(str)); }
+impl Each for () { fn each(self, f: fn(str)) {} }
+impl<H: Display, T: Tuple + Each> Each for (H, ..T) { fn each(self, f: fn(str)) { let (h, ..t) = self; f(f"{h}"); t.each(f); } }
+trait Rev { type Out: Tuple; fn len() -> usize; }
+impl Rev for () { type Out = (); fn len() -> usize { 0 } }
+impl<H, T: Tuple + Rev> Rev for (H, ..T) { type Out = (H, ..T::Out); fn len() -> usize { 1 + T::len() } }
+fn same<T: Tuple + Rev>(t: T::Out) -> T::Out { t }
+fn zipw<A, B>(t: (A, B)) -> (B, A) { (t.1, t.0) }
+async fn later<T: Tuple + Debug>(xs: ..T) -> str { f"later {xs:?}" }
+fn spawnall<A: Tuple + Send, R: Send>(f: fn(..A) -> R + Send, args: ..A) -> R { let c = || f(..args); c() }
+fn main() {
+    println(f"{(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20).total()}");
+    let out: List<str> = [];
+    (1, "a", 2.5, 'c').each(|s| out.push(s));
+    println(f"{out:?}");
+    println(f"{same::<(i32, str)>((1, "z")):?} {<(i32, str, bool) as Rev>::len()}");
+    println(core::task::block_on(later(1, "b")));
+    println(f"{spawnall(|a: i32, b: i32| a * b, 6, 7)}");
+    let t: (i32, str, ..(bool, char)) = (1, "x", true, 'y');
+    println(f"{t:?}");
+    let fs: List<fn(i32, ..(i32, i32)) -> i32> = [|a: i32, b: i32, c: i32| a + b + c];
+    println(f"{fs[0](1, 2, 3)}");
+}

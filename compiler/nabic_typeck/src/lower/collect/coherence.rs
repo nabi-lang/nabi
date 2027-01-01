@@ -298,13 +298,11 @@ pub(crate) fn check_impl_returns(
                 continue;
             }
         }
-        let (Some(mine), Some(theirs)) = (&m.ret_ty, &tm.ret_ty) else {
+        // `sig_mismatch` compares the trait's `()`.
+        let Some(theirs) = tm.ret_ty.as_ref().filter(|_| !unit(&tm.ret_ty)) else {
             continue;
         };
-        if unit(&m.ret_ty) || unit(&tm.ret_ty) {
-            continue;
-        }
-        let got = mine_of(def.ret_ty.as_ref().unwrap_or(mine));
+        let got = def.ret_ty.as_ref().map_or(HirTy::Unit, mine_of);
         let want = theirs_of(theirs);
         if !differ(&got, &want) {
             continue;
@@ -605,6 +603,7 @@ pub(crate) fn entails(
         || key == crate::lower::reflect::REFLECT
         || ctx.env.names.auto_traits.contains(key)
         || !has_rigid(subject)
+        || key == crate::lower::traits::TUPLE && matches!(subject, CanonTy::Tuple(_))
     {
         return true;
     }
@@ -921,7 +920,10 @@ fn unknown_paths(
             p.segments.iter().flat_map(|s| &s.generics).for_each(rec);
         }
         AstTyKind::Sum(ts) | AstTyKind::Tuple(ts) => ts.iter().for_each(rec),
-        AstTyKind::Nest(t) | AstTyKind::Binding(_, t) | AstTyKind::Array(t, _) => rec(t),
+        AstTyKind::Nest(t)
+        | AstTyKind::Rest(t)
+        | AstTyKind::Binding(_, t)
+        | AstTyKind::Array(t, _) => rec(t),
         AstTyKind::Fn(ps, r, _) => {
             ps.iter().for_each(&mut rec);
             rec(r);
@@ -1138,6 +1140,9 @@ pub(crate) fn may_implement(ctx: &LowerCtx<'_>, subject: &CanonTy, key: &str) ->
     if let Some(t) = canon_hir(ctx, subject) {
         return ctx.has_trait(&t, key);
     }
+    if key == crate::lower::traits::TUPLE {
+        return matches!(subject, CanonTy::Tuple(_));
+    }
     let head = canon_head(subject);
     let env = ctx.env;
     let concrete = env.impls.tys_of(key).any(|t| {
@@ -1170,9 +1175,28 @@ pub(crate) fn may_implement(ctx: &LowerCtx<'_>, subject: &CanonTy, key: &str) ->
                     .collect();
                 match canon_ast_ty(ctx, &gi.module, &vars, &gi.self_ty) {
                     Some(CanonTy::Var(_)) | None => true,
+                    Some(t @ CanonTy::Tuple(_)) if open_tuple(&t) || open_tuple(subject) => {
+                        matches!(subject, CanonTy::Tuple(_))
+                    }
                     Some(t) => canon_head(&t) == head,
                 }
             })
+}
+
+/// The constructor `canon_ast_ty` gives `..T` in a tuple.
+const REST: &str = "..";
+
+/// `T` of `..T`.
+fn rest_of(t: &CanonTy) -> Option<&CanonTy> {
+    match t {
+        CanonTy::Named(n, args) if n == REST => args.first(),
+        _ => None,
+    }
+}
+
+/// A tuple type ending in `..T`.
+fn open_tuple(t: &CanonTy) -> bool {
+    matches!(t, CanonTy::Tuple(ts) if ts.last().is_some_and(|t| rest_of(t).is_some()))
 }
 
 /// A type's constructor for `may_implement`: a path's name, `(n)` for an
@@ -1269,6 +1293,7 @@ pub(crate) fn canon_ast_ty(
             CanonTy::Sum(set)
         }
         AstTyKind::Nest(x) => rec(x)?,
+        AstTyKind::Rest(x) => CanonTy::Named(REST.to_owned(), vec![rec(x)?]),
         AstTyKind::None => CanonTy::Named("none".to_owned(), Vec::new()),
         AstTyKind::Never => CanonTy::Named("!".to_owned(), Vec::new()),
         AstTyKind::Any => CanonTy::Named("any".to_owned(), Vec::new()),
@@ -1508,6 +1533,7 @@ impl std::fmt::Display for CanonTy {
             Self::Named(n, args) if n == "throws" && args.len() == 2 => {
                 write!(f, "throws ({}) {}", args[1], args[0])
             }
+            Self::Named(n, args) if n == REST && args.len() == 1 => write!(f, "..{}", args[0]),
             Self::Named(n, args) if args.is_empty() => {
                 write!(f, "{}", n.rsplit("::").next().unwrap_or(n))
             }
@@ -1551,7 +1577,15 @@ impl Unifier {
             CanonTy::Named(n, args) => {
                 CanonTy::Named(n.clone(), args.iter().map(|a| self.walk(a)).collect())
             }
-            CanonTy::Tuple(ts) => CanonTy::Tuple(ts.iter().map(|a| self.walk(a)).collect()),
+            CanonTy::Tuple(ts) => {
+                let mut ts: Vec<CanonTy> = ts.iter().map(|a| self.walk(a)).collect();
+                if let Some(CanonTy::Tuple(more)) = ts.last().and_then(rest_of) {
+                    let more = more.clone();
+                    ts.pop();
+                    ts.extend(more);
+                }
+                CanonTy::Tuple(ts)
+            }
             CanonTy::Sum(ts) => CanonTy::Sum(ts.iter().map(|a| self.walk(a)).collect()),
             CanonTy::Array(e, n) => CanonTy::Array(Box::new(self.walk(e)), Box::new(self.walk(n))),
             CanonTy::Const(l) => {
@@ -1586,8 +1620,29 @@ impl Unifier {
             (CanonTy::Named(n, xs), CanonTy::Named(m, ys)) if n == m && xs.len() == ys.len() => {
                 xs.iter().zip(&ys).try_for_each(|(p, q)| self.unify(p, q))
             }
-            (CanonTy::Tuple(xs), CanonTy::Tuple(ys)) if xs.len() == ys.len() => {
+            (CanonTy::Tuple(xs), CanonTy::Tuple(ys))
+                if xs.len() == ys.len() && !xs.iter().chain(&ys).any(|t| rest_of(t).is_some()) =>
+            {
                 xs.iter().zip(&ys).try_for_each(|(p, q)| self.unify(p, q))
+            }
+            // `(A, ..T)` against `(A, B, C)`: `T` is `(B, C)`.
+            (CanonTy::Tuple(xs), CanonTy::Tuple(ys)) => {
+                let open = |ts: &[CanonTy]| ts.last().is_some_and(|t| rest_of(t).is_some());
+                let n = match (open(&xs), open(&ys)) {
+                    (true, true) => xs.len().min(ys.len()) - 1,
+                    (true, false) if ys.len() + 1 >= xs.len() => xs.len() - 1,
+                    (false, true) if xs.len() + 1 >= ys.len() => ys.len() - 1,
+                    _ => return None,
+                };
+                let tail = |ts: &[CanonTy]| match &ts[n..] {
+                    [t] if rest_of(t).is_some() => rest_of(t).expect("just seen").clone(),
+                    ts => CanonTy::Tuple(ts.to_vec()),
+                };
+                xs[..n]
+                    .iter()
+                    .zip(&ys[..n])
+                    .try_for_each(|(p, q)| self.unify(p, q))?;
+                self.unify(&tail(&xs), &tail(&ys))
             }
             (CanonTy::Array(p, n), CanonTy::Array(q, m)) => {
                 self.unify(&n, &m)?;
@@ -1715,6 +1770,15 @@ pub(crate) fn check_auto_impl(
             format!(
                 "`Reflect` is implemented by the compiler for every type; remove `impl {tr} for \
                  {target}`"
+            ),
+        );
+        return false;
+    }
+    if key == crate::lower::traits::TUPLE {
+        err(
+            diags,
+            format!(
+                "every tuple is a `Tuple` and nothing else can be; remove `impl {tr} for {target}`"
             ),
         );
         return false;

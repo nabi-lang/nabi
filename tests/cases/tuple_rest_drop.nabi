@@ -1,0 +1,49 @@
+// expect-exit: 0
+// expect-stdout:
+// in take0
+// drop 0
+// in take1
+// drop b
+// drop a
+// in takeg
+// drop d
+// drop c
+// in take
+// drop f
+// drop e
+// in fst
+// drop i
+// got
+// drop h
+// in take
+// drop k
+// drop j
+// fwd done
+// grown
+// drop l
+// drop g
+// spread
+// drop n
+// drop m
+// end
+
+struct Loud { n: str }
+impl Drop for Loud { fn drop(ref self) { println(f"drop {self.n}"); } }
+fn take0(x: Loud) { println("in take0"); }
+fn take1(xs: (Loud, i64, Loud)) { println("in take1"); }
+fn take<T: Tuple>(xs: ..T) { println("in take"); }
+fn takeg<T: Tuple>(xs: T) { println("in takeg"); }
+fn fst<H, T: Tuple>(t: (H, ..T)) -> H { let (h, ..r) = t; println("in fst"); h }
+fn fwd<T: Tuple>(xs: ..T) { take(..xs); println("fwd done"); }
+fn grow<T: Tuple>(xs: ..T) -> (Loud, ..T) { (Loud { n: "g" }, ..xs) }
+fn main() {
+    take0(Loud { n: "0" });
+    take1((Loud { n: "a" }, 1, Loud { n: "b" }));
+    takeg((Loud { n: "c" }, 1, Loud { n: "d" }));
+    take(Loud { n: "e" }, 1, Loud { n: "f" });
+    { let x = fst((Loud { n: "h" }, 1, Loud { n: "i" })); println("got"); }
+    fwd(Loud { n: "j" }, Loud { n: "k" });
+    { let g = grow(Loud { n: "l" }); println("grown"); }
+    { let t = (Loud { n: "m" }, ..(1, Loud { n: "n" }), 2); println("spread"); }
+    println("end");
+}

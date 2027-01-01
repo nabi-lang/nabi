@@ -1,0 +1,4 @@
+// expect-error: `xs: ..T` cannot be `ref`: it is a new tuple
+
+fn a<T: Tuple>(ref xs: ..T) {}
+fn main() {}

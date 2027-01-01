@@ -1,0 +1,4 @@
+// expect-error: so it must be the last parameter
+
+fn f<T: Tuple>(xs: ..T, y: i32) {}
+fn main() {}

@@ -62,6 +62,7 @@ pub fn lower_ty(ty: &HirTy, module: &HirModule, target: &Target) -> MirTy {
         | HirTy::OpenConst(_)
         | HirTy::NoThrow
         | HirTy::Var(_)
+        | HirTy::Rest(_)
         | HirTy::Param(_) => MirTy::Any,
         // `!` has no values; a diverging call returns nothing.
         HirTy::Unit | HirTy::Never => MirTy::Unit,

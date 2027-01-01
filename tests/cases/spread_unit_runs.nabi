@@ -1,0 +1,14 @@
+// expect-exit: 0
+// expect-stdout:
+// ran
+// zero
+// ran
+// 1 2
+
+fn g() -> () { println("ran"); }
+fn zero() { println("zero"); }
+fn two(a: i32, b: i32) { println(f"{a} {b}"); }
+fn main() {
+    zero(..g());
+    two(1, ..g(), 2);
+}

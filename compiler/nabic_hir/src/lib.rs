@@ -1059,7 +1059,12 @@ pub enum HirTy {
     /// opaque, with only what its bounds give.
     Param(u32),
     Sum(Vec<Self>),
+    /// Two elements at least, or one written `(T,)`; built with `tuple`
+    /// where one may be a `Rest`.
     Tuple(Vec<Self>),
+    /// Last in a `Tuple` or a `Fn`'s parameters while a generic body is
+    /// checked: the elements of a type parameter that is a tuple.
+    Rest(Box<Self>),
     /// A resolved struct.
     Struct(StructId),
     /// Resolved enum.
@@ -1110,6 +1115,46 @@ impl HirTy {
         bounds.sort_by_cached_key(|b| b.render(&b.path, Self::stable_key));
         bounds.dedup();
         Self::AnyTrait(bounds)
+    }
+
+    /// A tuple of `parts`, the last of which may be a `Rest`: one of a
+    /// known tuple gives its elements, `(..T)` is `T`, and no element at all
+    /// is `()`.
+    #[must_use]
+    pub fn tuple(mut parts: Vec<Self>) -> Self {
+        Self::flatten(&mut parts);
+        match parts.as_mut_slice() {
+            [] => Self::Unit,
+            [Self::Rest(t)] => std::mem::replace(&mut **t, Self::Unit),
+            _ => Self::Tuple(parts),
+        }
+    }
+
+    /// A `fn` type's parameters, a trailing `Rest` flattened.
+    #[must_use]
+    pub fn list(mut parts: Vec<Self>) -> Vec<Self> {
+        Self::flatten(&mut parts);
+        parts
+    }
+
+    /// Replace a trailing `Rest` of a known tuple by its elements.
+    pub fn flatten(parts: &mut Vec<Self>) {
+        while let Some(Self::Rest(t)) = parts.last_mut() {
+            match std::mem::replace(&mut **t, Self::Unit) {
+                Self::Unit => {
+                    parts.pop();
+                    return;
+                }
+                Self::Tuple(ts) => {
+                    parts.pop();
+                    parts.extend(ts);
+                }
+                open => {
+                    **t = open;
+                    return;
+                }
+            }
+        }
     }
 
     /// A sum is a set. Nested sums flatten, duplicates drop and
@@ -1263,13 +1308,20 @@ impl HirTy {
                 ps.iter_mut().for_each(Self::canonicalize);
                 *self = Self::sum(std::mem::take(ps));
             }
-            Self::Tuple(ps) => ps.iter_mut().for_each(Self::canonicalize),
+            Self::Tuple(ps) => {
+                ps.iter_mut().for_each(Self::canonicalize);
+                if matches!(ps.last(), Some(Self::Rest(_))) {
+                    *self = Self::tuple(std::mem::take(ps));
+                }
+            }
+            Self::Rest(t) => t.canonicalize(),
             Self::Array(e, _) | Self::GcBuf(e) => e.canonicalize(),
             Self::Fn(a, r, _)
             | Self::Closure {
                 args: a, ret: r, ..
             } => {
                 a.iter_mut().for_each(Self::canonicalize);
+                Self::flatten(a);
                 r.canonicalize();
             }
             Self::Throws { ok, err } => {

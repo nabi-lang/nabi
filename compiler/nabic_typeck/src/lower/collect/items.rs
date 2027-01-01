@@ -882,6 +882,7 @@ pub(crate) fn collect<'a>(
         param_names: fn_def.params.iter().map(|p| p.name.clone()).collect(),
         param_refs: fn_def.params.iter().map(|p| p.by_ref).collect(),
         variadic: fn_def.params.last().is_some_and(|p| p.variadic),
+        pack: fn_def.params.last().is_some_and(|p| p.pack),
     };
     for (idx, item) in program.items.iter().enumerate() {
         let here = item.span();
@@ -1197,9 +1198,21 @@ pub(crate) fn collect<'a>(
         // A generic trait impl, or a generic inherent impl on a structural
         // type or on some instances of a base (`impl<V> P<str, V>`): matched
         // against the receiver, its methods templates.
-        if impl_generic && (trait_name.is_some() || !covers_base(impl_def)) {
+        let td = (trait_name.as_ref()).and_then(|t| trait_defs.get(t).copied());
+        let structural = td.is_some_and(|td| {
+            !matches!(
+                impl_def.self_ty.kind,
+                AstTyKind::Path(_) | AstTyKind::QPath(_)
+            ) && td.items.iter().any(|i| {
+                matches!(i, nabic_ast::TraitItem::Method(m)
+                        if !m.generics.params.is_empty()
+                            || m.body.is_some()
+                                && (sig_mentions(m, &trait_assoc_names(td))
+                                    || returns_self_generic(m)))
+            })
+        });
+        if structural || impl_generic && (trait_name.is_some() || !covers_base(impl_def)) {
             let trait_key = trait_name.unwrap_or_default();
-            let td = trait_defs.get(&trait_key).copied();
             let id = format!(
                 "{module}|{trait_key}|{}",
                 impl_def_display(&impl_def.self_ty)
@@ -1743,6 +1756,7 @@ pub(crate) fn collect<'a>(
                             Some(defs.structs.borrow()[id.0 as usize].name.clone())
                         }
                         HirTy::Enum(id) => Some(defs.enums.borrow()[id.0 as usize].name.clone()),
+                        HirTy::Prim(p) => Some(p.name().to_owned()),
                         _ => None,
                     };
                     if let Some(base) = base {
@@ -1779,7 +1793,7 @@ pub(crate) fn collect<'a>(
                             },
                         });
                     }
-                    // A primitive / tuple target gets no such defaults.
+                    // A structural target's are templates (`structural`).
                     continue;
                 }
                 // `trait Contains<Item>` + `impl Contains<i32> for S`: the

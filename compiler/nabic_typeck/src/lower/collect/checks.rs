@@ -533,7 +533,9 @@ pub fn collect_unknown_paths(ty: &HirTy, out: &mut Vec<String>) {
                 collect_unknown_paths(p, out);
             }
         }
-        HirTy::Array(e, _) | HirTy::GcBuf(e) => collect_unknown_paths(e, out),
+        HirTy::Array(e, _) | HirTy::GcBuf(e) | HirTy::Rest(e) => {
+            collect_unknown_paths(e, out);
+        }
         HirTy::Fn(a, r, _)
         | HirTy::Closure {
             args: a, ret: r, ..

@@ -1,0 +1,5 @@
+// expect-error: every tuple is a `Tuple` and nothing else can be; remove `impl Tuple for S`
+
+struct S;
+impl Tuple for S {}
+fn main() {}

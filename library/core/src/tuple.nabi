@@ -1,7 +1,37 @@
 //! core::tuple - Clone / Copy / Default / Debug / PartialEq / Eq /
-//! Hash for tuples of 1 to 12 elements, component-wise, and PartialOrd /
+//! Hash for tuples of every length, component-wise, and PartialOrd /
 //! Ord, lexicographic. One block per
-//! (arity, trait), all the same shape; keep every arity in step.
+//! (arity, trait) up to 12 elements, all the same shape; keep every arity in
+//! step. One more block takes 13 elements and more.
+
+// The empty tuple
+impl Clone for () {
+    const fn clone(self) -> () { () }
+}
+impl Copy for () {}
+impl Default for () {
+    const fn default() -> () { () }
+}
+impl Debug for () {
+    const fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str("()"); }
+}
+impl PartialEq for () {
+    const fn eq(self, _rhs: ()) -> bool { true }
+    const fn ne(self, _rhs: ()) -> bool { false }
+}
+impl Eq for () {}
+impl Hash for () {
+    const fn hash<Hx: Hasher>(self, ref _h: Hx) {}
+}
+impl PartialOrd for () {
+    const fn lt(self, _rhs: ()) -> bool { false }
+    const fn gt(self, _rhs: ()) -> bool { false }
+    const fn le(self, _rhs: ()) -> bool { true }
+    const fn ge(self, _rhs: ()) -> bool { true }
+}
+impl Ord for () {
+    const fn cmp(self, _rhs: ()) -> core::cmp::Ordering { core::cmp::Ordering::Equal }
+}
 
 // 1-tuples
 impl<A: Clone> Clone for (A,) {
@@ -711,5 +741,131 @@ impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: 
         let c10 = self.10.cmp(rhs.10);
         if !c10.is_eq() { return c10; }
         self.11.cmp(rhs.11)
+    }
+}
+
+// 13 elements and more: the first 12 as one tuple, the next, then the rest,
+// each by its own impl.
+impl<A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone, J: Clone, K: Clone, L: Clone, M: Clone, T: Tuple + Clone> Clone for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+    fn clone(self) -> (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        let x = (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1);
+        (..x.clone(), m1.clone(), ..t1.clone())
+    }
+}
+impl<A: Copy, B: Copy, C: Copy, D: Copy, E: Copy, F: Copy, G: Copy, H: Copy, I: Copy, J: Copy, K: Copy, L: Copy, M: Copy, T: Tuple + Copy> Copy for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {}
+impl<A: Default, B: Default, C: Default, D: Default, E: Default, F: Default, G: Default, H: Default, I: Default, J: Default, K: Default, L: Default, M: Default, T: Tuple + Default> Default for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+    fn default() -> (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+        let x: (A, B, C, D, E, F, G, H, I, J, K, L) = core::marker::default_of();
+        let m: M = core::marker::default_of();
+        let t: T = core::marker::default_of();
+        (..x, m, ..t)
+    }
+}
+impl<A: Debug, B: Debug, C: Debug, D: Debug, E: Debug, F: Debug, G: Debug, H: Debug, I: Debug, J: Debug, K: Debug, L: Debug, M: Debug, T: Tuple + Entries> Debug for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        try f.write_str("(");
+        try f.debug_entry("", a1, true, false);
+        try f.debug_entry("", b1, false, false);
+        try f.debug_entry("", c1, false, false);
+        try f.debug_entry("", d1, false, false);
+        try f.debug_entry("", e1, false, false);
+        try f.debug_entry("", f1, false, false);
+        try f.debug_entry("", g1, false, false);
+        try f.debug_entry("", h1, false, false);
+        try f.debug_entry("", i1, false, false);
+        try f.debug_entry("", j1, false, false);
+        try f.debug_entry("", k1, false, false);
+        try f.debug_entry("", l1, false, false);
+        try f.debug_entry("", m1, false, false);
+        try t1.entries(ref f);
+        try f.debug_close(")", false, false)
+    }
+}
+impl<A: PartialEq, B: PartialEq, C: PartialEq, D: PartialEq, E: PartialEq, F: PartialEq, G: PartialEq, H: PartialEq, I: PartialEq, J: PartialEq, K: PartialEq, L: PartialEq, M: PartialEq, T: Tuple + PartialEq> PartialEq for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+    fn eq(self, rhs: (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T)) -> bool {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        let x = (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1);
+        let (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, ..t2) = rhs;
+        let y = (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2);
+        x.eq(y) && m1.eq(m2) && t1.eq(t2)
+    }
+    fn ne(self, rhs: (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T)) -> bool { !self.eq(rhs) }
+}
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq, J: Eq, K: Eq, L: Eq, M: Eq, T: Tuple + Eq> Eq for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {}
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash, I: Hash, J: Hash, K: Hash, L: Hash, M: Hash, T: Tuple + Hash> Hash for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+    fn hash<Hx: Hasher>(self, ref h: Hx) {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        let x = (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1);
+        x.hash(ref h);
+        m1.hash(ref h);
+        t1.hash(ref h);
+    }
+}
+impl<A: PartialEq + PartialOrd, B: PartialEq + PartialOrd, C: PartialEq + PartialOrd, D: PartialEq + PartialOrd, E: PartialEq + PartialOrd, F: PartialEq + PartialOrd, G: PartialEq + PartialOrd, H: PartialEq + PartialOrd, I: PartialEq + PartialOrd, J: PartialEq + PartialOrd, K: PartialEq + PartialOrd, L: PartialEq + PartialOrd, M: PartialEq + PartialOrd, T: Tuple + PartialEq + PartialOrd> PartialOrd for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+    fn lt(self, rhs: (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T)) -> bool {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        let x = (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1);
+        let (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, ..t2) = rhs;
+        let y = (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2);
+        if x != y { return x < y; }
+        if m1 != m2 { return m1 < m2; }
+        t1 < t2
+    }
+    fn gt(self, rhs: (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T)) -> bool {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        let x = (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1);
+        let (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, ..t2) = rhs;
+        let y = (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2);
+        if x != y { return x > y; }
+        if m1 != m2 { return m1 > m2; }
+        t1 > t2
+    }
+    fn le(self, rhs: (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T)) -> bool {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        let x = (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1);
+        let (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, ..t2) = rhs;
+        let y = (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2);
+        if x != y { return x <= y; }
+        if m1 != m2 { return m1 <= m2; }
+        t1 <= t2
+    }
+    fn ge(self, rhs: (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T)) -> bool {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        let x = (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1);
+        let (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, ..t2) = rhs;
+        let y = (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2);
+        if x != y { return x >= y; }
+        if m1 != m2 { return m1 >= m2; }
+        t1 >= t2
+    }
+}
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord, K: Ord, L: Ord, M: Ord, T: Tuple + Ord> Ord for (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T) {
+    fn cmp(self, rhs: (A, B, C, D, E, F, G, H, I, J, K, L, M, ..T)) -> core::cmp::Ordering {
+        let (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, ..t1) = self;
+        let x = (a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1);
+        let (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, ..t2) = rhs;
+        let y = (a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2);
+        let c = x.cmp(y);
+        if !c.is_eq() { return c; }
+        let c = m1.cmp(m2);
+        if !c.is_eq() { return c; }
+        t1.cmp(t2)
+    }
+}
+
+/// The `Debug` entries of the elements after the thirteenth.
+trait Entries {
+    fn entries(self, ref f: Formatter) throws (FmtError);
+}
+impl Entries for () {
+    fn entries(self, ref _f: Formatter) throws (FmtError) {}
+}
+impl<H: Debug, T: Tuple + Entries> Entries for (H, ..T) {
+    fn entries(self, ref f: Formatter) throws (FmtError) {
+        let (h, ..t) = self;
+        try f.debug_entry("", h, false, false);
+        try t.entries(ref f)
     }
 }

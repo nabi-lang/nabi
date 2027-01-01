@@ -333,6 +333,9 @@ pub struct FnSig {
     /// The last parameter is a variadic `...T` (a `Slice<T>` the call
     /// builds from its trailing arguments).
     pub variadic: bool,
+    /// The last parameter is `xs: ..T`: the call's arguments from there
+    /// on, as one tuple.
+    pub pack: bool,
 }
 
 /// Outcome of resolving `[..enum path.., Variant]`.

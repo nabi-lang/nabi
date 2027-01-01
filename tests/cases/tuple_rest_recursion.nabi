@@ -1,0 +1,48 @@
+// expect-exit: 0
+// expect-stdout:
+// 1;'a';true;
+// 1;'b';false;2;
+//
+// 'one';
+// 5:'x';6;
+// 5:
+// 1 z true
+// 1;'z';true;9;
+// 5 hi
+// k2
+// 0;1;'z';true;7;
+// 1;2;3;4;5;6;7;8;9;10;11;12;13;14;
+
+trait Show { fn show(self) -> str; }
+impl Show for i32 { fn show(self) -> str { f"{self}" } }
+impl Show for str { fn show(self) -> str { f"'{self}'" } }
+impl Show for bool { fn show(self) -> str { f"{self}" } }
+impl Show for () { fn show(self) -> str { "" } }
+impl<H: Show, T: Tuple + Show> Show for (H, ..T) {
+    fn show(self) -> str {
+        let (h, ..rest) = self;
+        f"{h.show()};{rest.show()}"
+    }
+}
+fn all<T: Tuple + Show>(xs: ..T) -> str { xs.show() }
+fn lead<T: Tuple + Show>(n: i32, xs: ..T) -> str { f"{n}:{xs.show()}" }
+fn cons<H, T: Tuple>(h: H, t: T) -> (H, ..T) { (h, ..t) }
+fn call<A: Tuple, R>(f: fn(..A) -> R, args: ..A) -> R { f(..args) }
+fn add(a: i32, b: i32) -> i32 { a + b }
+fn hi() -> str { "hi" }
+fn main() {
+    println((1, "a", true).show());
+    println(all(1, "b", false, 2));
+    println(all());
+    println(all("one"));
+    println(lead(5, "x", 6));
+    println(lead(5));
+    let c = cons(1i32, ("z", true));
+    println(f"{c.0} {c.1} {c.2}");
+    println(all(..c, 9i32));
+    println(f"{call(add, 2, 3)} {call(hi)}");
+    println(f"{call(|a: i32, b: str| f"{b}{a}", 2, "k")}");
+    let t = (0i32, ..c, 7i32);
+    println(t.show());
+    println((1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14).show());
+}

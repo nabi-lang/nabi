@@ -550,6 +550,7 @@ pub(crate) fn lower_let_tuple(
     let init_ty = init_h.ty.clone();
     let elem_tys: Vec<HirTy> = match &init_ty {
         HirTy::Tuple(ts) => ts.clone(),
+        HirTy::Unit => Vec::new(),
         HirTy::Unknown => vec![HirTy::Unknown; names.len()],
         other => {
             ctx.emit_error(
@@ -562,6 +563,18 @@ pub(crate) fn lower_let_tuple(
             vec![HirTy::Unknown; names.len()]
         }
     };
+    if matches!(elem_tys.last(), Some(HirTy::Rest(_)))
+        && rest.is_none_or(|(i, _)| *i < names.len() || elem_tys.len() - 1 < names.len())
+    {
+        crate::lower::pattern::open_tuple(ctx, &init_ty, span);
+        for n in names {
+            ctx.declare(Some(n.clone()), HirTy::Unknown);
+        }
+        if let Some((_, Some(n))) = rest {
+            ctx.declare(Some(n.clone()), HirTy::Unknown);
+        }
+        return;
+    }
     // Length must match (no rest), or be >= `names.len()` with a `..`.
     let needed = names.len();
     let have = elem_tys.len();

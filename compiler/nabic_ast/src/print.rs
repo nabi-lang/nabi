@@ -668,6 +668,9 @@ impl Printer {
         self.s(&p.name);
         if let Some(t) = &p.ty {
             self.s(": ");
+            if p.pack {
+                self.s("..");
+            }
             match &t.kind {
                 // `xs: ...T` is `xs: Slice<T>`.
                 TyKind::Path(path) if p.variadic => {
@@ -760,6 +763,10 @@ impl Printer {
                     self.s(",");
                 }
                 self.s(")");
+            }
+            TyKind::Rest(t) => {
+                self.s("..");
+                self.ty(t);
             }
             TyKind::Fn(args, ret, bounds) => {
                 if bounds.unsafe_fn {

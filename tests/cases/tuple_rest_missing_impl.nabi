@@ -1,0 +1,8 @@
+// expect-error: does not satisfy trait bound `Show` required by `all`
+
+trait Show { fn show(self) -> str; }
+impl Show for () { fn show(self) -> str { "" } }
+impl Show for i32 { fn show(self) -> str { "i" } }
+impl<H: Show, T: Tuple + Show> Show for (H, ..T) { fn show(self) -> str { let (h, ..t) = self; f"{h.show()}{t.show()}" } }
+fn all<T: Tuple + Show>(xs: ..T) -> str { xs.show() }
+fn main() { println(all(1i32, true)); }

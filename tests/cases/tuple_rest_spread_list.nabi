@@ -1,0 +1,4 @@
+// expect-error: `xs: ..T` takes a tuple's elements, found `..` of `List<i64>`
+
+fn g<T: Tuple>(xs: ..T) {}
+fn main() { g(..[1, 2]); }
