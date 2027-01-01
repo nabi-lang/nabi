@@ -417,6 +417,7 @@ mod tests {
         "Default",
         "Send",
         "Sync",
+        "Tuple",
         "PartialEq",
         "Eq",
         "PartialOrd",
