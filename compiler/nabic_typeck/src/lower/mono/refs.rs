@@ -253,6 +253,7 @@ pub(crate) fn assign_place(
             ..
         } => {
             let span = value.span;
+            let value = crate::lower::expr::fit_bits(ctx, *struct_id, *field_index as usize, value);
             let rebuilt = HirExpr {
                 kind: HirExprKind::WithField {
                     target: target.clone(),

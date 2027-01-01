@@ -1,0 +1,17 @@
+// expect-error: const `BAD` cannot be evaluated at compile time: panicked: value does not fit in the 3 bits of field `a` (in `mk`)
+// expect-error: `8` does not fit in the 3 bits of field `a`
+// expect-error: `4` does not fit in the 3 bits of field `b`
+// expect-error: `-5` does not fit in the 3 bits of field `b`
+
+#[repr(u8)]
+struct S { #[bits(0..3)] pub a: u8; #[bits(3..6)] pub b: i8; }
+const fn mk(x: u8) -> S { S { a: x, b: 0 } }
+const OK: S = mk(7);
+const BAD: S = mk(8);
+fn main() {
+    let s = S { a: 8, b: 3 };
+    s.b = 4;
+    s.b = -5;
+    s.a = 7;
+    println(f"{OK.a} {BAD.a} {s.a}");
+}

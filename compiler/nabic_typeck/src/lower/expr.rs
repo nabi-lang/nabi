@@ -2,6 +2,7 @@
 
 mod args;
 mod assign;
+mod bits;
 mod call;
 mod control;
 mod dispatch;
@@ -23,6 +24,7 @@ mod variant;
 
 pub(crate) use crate::lower::expr::args::*;
 pub(crate) use crate::lower::expr::assign::*;
+pub(crate) use crate::lower::expr::bits::*;
 pub use crate::lower::expr::call::*;
 pub(crate) use crate::lower::expr::control::*;
 pub(crate) use crate::lower::expr::dispatch::*;

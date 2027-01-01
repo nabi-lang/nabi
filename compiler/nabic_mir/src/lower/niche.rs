@@ -117,7 +117,7 @@ fn niche_of(ty: &HirTy, module: &HirModule, target: &Target) -> Option<Niche> {
         }
         HirTy::Struct(id) => {
             let def = &module.structs[id.0 as usize];
-            if def.union_kind.is_some() {
+            if def.union_kind.is_some() || def.bits.is_some() {
                 return None;
             }
             let declared = match def.fields.as_slice() {

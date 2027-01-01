@@ -392,6 +392,27 @@ impl FnBuilder<'_> {
     }
 
     /// The type of `at` in local `at.0`.
+    /// [`written`], but no deeper than what has an address.
+    fn stored<'e>(&self, local: LocalId, value: &'e HirExpr) -> (Path, &'e HirExpr) {
+        let (mut at, mut v) = (value, None);
+        let mut depth = 0;
+        while let HirExprKind::WithField { target, value, .. } = &at.kind {
+            if self.bits_of(&target.ty).is_some() {
+                v = Some(at);
+                break;
+            }
+            (at, depth) = (value, depth + 1);
+        }
+        let (mut path, x) = written(local, value);
+        match v {
+            Some(v) if path.1.len() > depth => {
+                path.1.truncate(depth);
+                (path, v)
+            }
+            _ => (path, x),
+        }
+    }
+
     fn path_ty(&self, at: &Path) -> MirTy {
         let mut ty = &self.locals[at.0.0 as usize].ty;
         for k in &at.1 {
@@ -414,7 +435,7 @@ impl FnBuilder<'_> {
         off
     }
 
-    fn set(&mut self, ty: MirTy, rvalue: RValue) -> Operand {
+    pub(crate) fn set(&mut self, ty: MirTy, rvalue: RValue) -> Operand {
         let l = self.fresh_local(ty);
         self.push_stmt(Statement::Assign { target: l, rvalue });
         Operand::Copy(l)
@@ -530,7 +551,7 @@ impl FnBuilder<'_> {
 
     /// `e`'s local, if `e` is a place this function has the bytes of.
     fn place_root(&self, e: &HirExpr) -> Option<LocalId> {
-        root(e).filter(|l| !self.back.contains_key(l))
+        root(e).filter(|l| !self.back.contains_key(l) && !self.in_bits(e))
     }
 
     /// Whether a place on the way to `e` (not `e`, not its local) is big:
@@ -795,7 +816,7 @@ impl FnBuilder<'_> {
         if !self.has_big {
             return false;
         }
-        let (at, v) = written(local, value);
+        let (at, v) = self.stored(local, value);
         let from = match &v.kind {
             HirExprKind::Local(t) => self.back.get(t).map(|b| (b, 0)),
             HirExprKind::TupleField { target, index, .. } => match &target.kind {

@@ -70,6 +70,7 @@ pub fn lower_ty(ty: &HirTy, module: &HirModule, target: &Target) -> MirTy {
         HirTy::Struct(id) => {
             let def = &module.structs[id.0 as usize];
             let fields = match &def.union_kind {
+                _ if let Some(b) = &def.bits => vec![MirTy::Prim(b.ty)],
                 Some(u) if matches!(u.storage, nabic_hir::UnionStorage::ByteArray) => {
                     vec![union_storage(&u.aliases, module, target)]
                 }

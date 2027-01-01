@@ -260,8 +260,8 @@ pub(crate) fn check_repr_attrs(
                     AstStructKind::Tuple(fs) => fs.len(),
                     AstStructKind::Unit => 0,
                 };
-                if r.int.is_some() {
-                    Some("an integer `#[repr]` goes on an enum, not a struct".to_owned())
+                if r.int.is_some() && (r.c || r.transparent || r.packed || r.align != 0) {
+                    Some("an integer `#[repr]` on a struct takes no other argument".to_owned())
                 } else if r.packed && r.align != 0 {
                     Some("a struct cannot be both `packed` and `align(N)`".to_owned())
                 } else if r.transparent && (r.c || r.packed || r.align != 0) {
@@ -465,6 +465,7 @@ pub(crate) fn lower_struct_def(
         generic_args: Vec::new(),
         union_kind: None,
         niche: niche_args(&s.attrs).unwrap_or_default(),
+        bits: bits_of(s).unwrap_or_default(),
     }
 }
 
@@ -526,6 +527,7 @@ pub(crate) fn union_def(
             is_repr_c,
         }),
         niche: Vec::new(),
+        bits: None,
     }
 }
 

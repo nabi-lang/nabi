@@ -313,6 +313,9 @@ impl FnBuilder<'_> {
                 if let Some(v) = self.fn_from_code(&source, from_ty, to_ty) {
                     return v;
                 }
+                if let Some(v) = self.bits_cast(&source, from_ty, to_ty) {
+                    return v;
+                }
                 RValue::Cast {
                     source,
                     from_ty: self.ty(from_ty),
@@ -567,6 +570,11 @@ impl FnBuilder<'_> {
                 result_ty,
             } => self.lower_loop(label.clone(), body, result_ty),
             HirExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, &e.ty),
+            HirExprKind::StructInit { struct_id, fields }
+                if self.bits_of(&HirTy::Struct(*struct_id)).is_some() =>
+            {
+                self.bits_init(*struct_id, fields)
+            }
             HirExprKind::StructInit { struct_id, fields } => {
                 let result_ty = self.ty(&e.ty);
                 let field_ops: Vec<Operand> = fields
@@ -1002,6 +1010,14 @@ impl FnBuilder<'_> {
                 field_index,
                 value,
                 ..
+            } if let Some((id, _)) = self.bits_of(&target.ty) => {
+                self.bits_with(id, target, *field_index, value)
+            }
+            HirExprKind::WithField {
+                target,
+                field_index,
+                value,
+                ..
             } => {
                 let struct_ty = self.ty(&target.ty);
                 let source = self.lower_expr_to_operand(target);
@@ -1017,6 +1033,14 @@ impl FnBuilder<'_> {
                     },
                 });
                 Operand::Copy(dst)
+            }
+            HirExprKind::FieldRead {
+                target,
+                field_index,
+                ..
+            } if let Some((id, _)) = self.bits_of(&target.ty) => {
+                let v = self.lower_expr_to_operand(target);
+                self.bits_read(id, v, *field_index)
             }
             HirExprKind::FieldRead {
                 target,

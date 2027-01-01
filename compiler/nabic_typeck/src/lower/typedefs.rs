@@ -471,6 +471,7 @@ impl<'a> TypeDefs<'a> {
             generic_args: args.clone(),
             union_kind: None,
             niche: collect::niche_args(attrs).unwrap_or_default(),
+            bits: None,
         });
         let subst = generic_subst(generics, &args);
         let res = |t: &Ty| res(&subst, t);

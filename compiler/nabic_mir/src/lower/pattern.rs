@@ -131,13 +131,13 @@ impl FnBuilder<'_> {
                 self.lower_or_test(alts, scrut_local, scrut_ty, arm_body_bb, next_bb);
             }
             HirPattern::Struct { fields, .. } => {
-                let MirTy::Struct(_, elem_tys) = scrut_ty.clone() else {
+                if !matches!(scrut_ty, MirTy::Struct(..)) {
                     self.terminate(Terminator::Goto {
                         target: arm_body_bb,
                         args: Vec::new(),
                     });
                     return;
-                };
+                }
                 if fields.is_empty() {
                     self.terminate(Terminator::Goto {
                         target: arm_body_bb,
@@ -148,23 +148,14 @@ impl FnBuilder<'_> {
                 // Pull each named field once, then chain its sub-test.
                 let mut field_locals: Vec<(LocalId, MirTy)> = Vec::with_capacity(fields.len());
                 for (idx, _) in fields {
-                    let Some(field_ty) = elem_tys.get(*idx as usize).cloned() else {
+                    let Some(field) = self.matched_field(scrut_local, scrut_ty, *idx) else {
                         self.terminate(Terminator::Goto {
                             target: next_bb,
                             args: Vec::new(),
                         });
                         return;
                     };
-                    let local = self.fresh_local(field_ty.clone());
-                    self.push_stmt(Statement::Assign {
-                        target: local,
-                        rvalue: RValue::FieldRead {
-                            target: Operand::Copy(scrut_local),
-                            index: *idx,
-                            field_ty: field_ty.clone(),
-                        },
-                    });
-                    field_locals.push((local, field_ty));
+                    field_locals.push(field);
                 }
                 for (i, (_, sub_pat)) in fields.iter().enumerate() {
                     let success_bb = if i + 1 < fields.len() {
@@ -692,9 +683,6 @@ impl FnBuilder<'_> {
             }
             HirPattern::Struct { fields, .. } => {
                 let scrut_ty = self.locals[scrut.0 as usize].ty.clone();
-                let MirTy::Struct(_, elem_tys) = scrut_ty else {
-                    return;
-                };
                 for (idx, sub_pat) in fields {
                     if matches!(
                         sub_pat,
@@ -705,18 +693,9 @@ impl FnBuilder<'_> {
                     ) {
                         continue;
                     }
-                    let Some(field_ty) = elem_tys.get(*idx as usize).cloned() else {
+                    let Some((elem_local, _)) = self.matched_field(scrut, &scrut_ty, *idx) else {
                         continue;
                     };
-                    let elem_local = self.fresh_local(field_ty.clone());
-                    self.push_stmt(Statement::Assign {
-                        target: elem_local,
-                        rvalue: RValue::FieldRead {
-                            target: Operand::Copy(scrut),
-                            index: *idx,
-                            field_ty,
-                        },
-                    });
                     self.bind_pattern(sub_pat, elem_local);
                 }
             }

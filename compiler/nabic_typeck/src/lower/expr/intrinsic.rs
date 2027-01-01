@@ -20,6 +20,7 @@ pub(crate) fn lower_intrinsic(
         | Intrinsic::TypeDesc
         | Intrinsic::TypeName
         | Intrinsic::Shown => crate::lower::reflect::intrinsic(ctx, op, name, targs, args, span),
+        Intrinsic::BitsCast => bits_cast(ctx, targs, args, span),
         Intrinsic::PluginGet | Intrinsic::PluginSig => {
             crate::lower::plugin::intrinsic(ctx, op, name, targs, args, span)
         }
@@ -242,6 +243,21 @@ pub(crate) fn addr_expr(
         return place;
     }
     let mut lets = Vec::new();
+    if let HirExprKind::FieldRead {
+        struct_id,
+        field_index: k,
+        ..
+    } = &place.kind
+        && let def = ctx.struct_def(*struct_id)
+        && def.bits.is_some()
+    {
+        let field = &def.fields[*k as usize].name;
+        return ctx.error_expr(
+            Code::BUILTIN_CALL,
+            span,
+            format!("field `{field}` is bits of an integer, which have no address"),
+        );
+    }
     let Some(place) = addr_place(ctx, place, &mut lets) else {
         return ctx.error_expr(
             Code::BUILTIN_CALL,
@@ -300,12 +316,18 @@ pub(crate) fn addr_place(
             struct_id,
             field_index,
             field_ty,
-        } if ctx.struct_def(struct_id).union_kind.is_none() => HirExprKind::FieldRead {
-            target: Box::new(addr_place(ctx, *target, lets)?),
-            struct_id,
-            field_index,
-            field_ty,
-        },
+        } if {
+            let def = ctx.struct_def(struct_id);
+            def.union_kind.is_none() && def.bits.is_none()
+        } =>
+        {
+            HirExprKind::FieldRead {
+                target: Box::new(addr_place(ctx, *target, lets)?),
+                struct_id,
+                field_index,
+                field_ty,
+            }
+        }
         HirExprKind::TupleField {
             target,
             index,

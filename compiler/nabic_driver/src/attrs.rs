@@ -232,6 +232,8 @@ impl Cx<'_> {
             }
             "derive" => (&[P::Struct, P::Enum], words(a, false)),
             "repr" => (&[P::Struct, P::Enum, P::Union], None),
+            // Its argument: `collect::bits_of`.
+            "bits" => (&[P::Field], None),
             "display" => (
                 &[P::Struct, P::Enum, P::Variant],
                 (!matches!(&a.body, AttrBody::Args(xs) if matches!(

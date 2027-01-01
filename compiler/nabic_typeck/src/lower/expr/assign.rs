@@ -1004,7 +1004,13 @@ pub(crate) fn lower_assign(
                 Some(u) => u,
                 None => {
                     let v = lower_expected(ctx, value, step_ty.clone());
-                    coerce(ctx, &step_ty, v, &|| format!("field `{last_name}`"))
+                    let v = coerce(ctx, &step_ty, v, &|| format!("field `{last_name}`"));
+                    match steps.last() {
+                        Some(s) if let Some(id) = s.struct_id => {
+                            fit_bits(ctx, id, s.field_index as usize, v)
+                        }
+                        _ => v,
+                    }
                 }
             };
             // Materialize parent values via field reads so each `WithField` has a

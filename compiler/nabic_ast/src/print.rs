@@ -60,7 +60,7 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
     let mut top: Vec<&Item> = Vec::new();
     for (i, lifted) in items.iter().zip(nested) {
         match (i, lifted) {
-            _ if i.is_local() => {}
+            _ if i.is_local() || bits_methods(i) => {}
             (Item::Fn(f), Some(n)) => {
                 p.lifted.insert(n, f.clone());
             }
@@ -87,6 +87,16 @@ pub fn print_file(attrs: &[Attribute], items: &[Item], stmts: &[Stmt]) -> String
         p.nl();
     }
     nabic_core::mark::plain(&p.out)
+}
+
+/// The `to_bits` / `from_bits` a struct of `#[bits]` fields gets: parsing it
+/// makes them again. The one impl without a trait the compiler writes, all
+/// of it at the struct's place.
+fn bits_methods(i: &Item) -> bool {
+    let Item::Impl(i) = i else { return false };
+    i.trait_path.is_none()
+        && !i.items.is_empty()
+        && (i.items.iter()).all(|m| matches!(m, ImplItem::Method(f) if f.span == i.span))
 }
 
 /// One expression, on one level of indentation.
@@ -511,7 +521,7 @@ impl Printer {
                             self.nl();
                             self.attr(a);
                         }
-                        for x in items {
+                        for x in items.iter().filter(|i| !bits_methods(i)) {
                             self.nl();
                             self.item(x);
                         }
@@ -922,7 +932,8 @@ impl Printer {
         }
         self.s("{");
         self.indent += 1;
-        for s in &b.stmts {
+        let made = |s: &&Stmt| matches!(&s.kind, StmtKind::Item(i) if bits_methods(i));
+        for s in b.stmts.iter().filter(|s| !made(s)) {
             self.nl();
             self.stmt(s);
         }

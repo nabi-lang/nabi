@@ -1,0 +1,17 @@
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at *602_2_bit_field_overflow.nabi:15:9:
+// expect-stderr: value does not fit in the 10 bits of field `index`
+// expect-stdout:
+// 1022 0x3fe
+// 1023 0x3ff
+
+#[repr(u16)]
+struct Tile { #[bits(0..10)] index: u16; #[bits(10..14)] shift: i8; }
+
+fn main() {
+    let t = Tile { index: 1022, shift: 0 };
+    for _ in 0..3 {
+        println(f"{t.index} {t.to_bits():#x}");
+        t.index += 1;
+    }
+}

@@ -2,7 +2,7 @@
 // expect-error: a struct cannot be both `packed` and `align(N)`
 // expect-error: a data-carrying enum's tag is 32 bits
 // expect-error: `align(N)` takes a power of two
-// expect-error: an integer `#[repr]` goes on an enum, not a struct
+// expect-error: field `a` of `#[repr(u16)]` struct `Tagged` has no `#[bits]`
 
 // The `#[repr]` arguments each item kind takes.
 #[repr(transparent)]

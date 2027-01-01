@@ -166,6 +166,12 @@ pub(crate) fn derive_items(item: &Item, file: &str) -> (Vec<Item>, Vec<NabiDiagn
             self_args(generics)
         );
     }
+    if let Item::Struct(s) = item
+        && let Some(body) = bits_body(s)
+    {
+        span = span.or(Some(s.span));
+        let _ = write!(src, "impl {name} {{\n{body}}}\n");
+    }
     let Some(span) = span.filter(|_| !src.is_empty()) else {
         return (Vec::new(), diags);
     };
@@ -189,6 +195,41 @@ pub(crate) fn derive_items(item: &Item, file: &str) -> (Vec<Item>, Vec<NabiDiagn
     (items, diags)
 }
 
+/// `to_bits` / `from_bits` of a struct of `#[bits]` fields, as visible as
+/// its least visible field: they read and make every field.
+fn bits_body(s: &nabic_ast::StructDef) -> Option<String> {
+    let nabic_ast::StructKind::Named(fields) = &s.kind else {
+        return None;
+    };
+    let marked = |f: &nabic_ast::NamedField| f.attrs.iter().any(|a| a.name() == "bits");
+    if fields.is_empty() || !fields.iter().all(marked) || !s.generics.params.is_empty() {
+        return None;
+    }
+    let ty = s
+        .attrs
+        .iter()
+        .filter(|a| a.name() == "repr")
+        .find_map(|a| {
+            let AttrBody::Args(args) = &a.body else {
+                return None;
+            };
+            args.iter().find_map(|a| match a {
+                AttrArg::Word(w) if matches!(w.as_str(), "u8" | "u16" | "u32" | "u64") => Some(w),
+                _ => None,
+            })
+        })?;
+    let vis = if fields.iter().all(|f| f.vis == nabic_core::Visibility::Pub) {
+        "pub "
+    } else {
+        ""
+    };
+    Some(format!(
+        "{vis}const fn to_bits(self) -> {ty} {{ core::marker::bits_cast::<Self, {ty}>(self) }}\n\
+         {vis}const fn from_bits(bits: {ty}) -> Self {{ \
+         core::marker::bits_cast::<{ty}, Self>(bits) }}\n"
+    ))
+}
+
 /// Items the derives name, beside the traits; written by the compiler,
 /// so seen from core, while the item's own names stay the
 /// user's.
@@ -197,6 +238,7 @@ const COMPILER_PATHS: &[&str] = &[
     DISPLAY,
     "core::fmt::Formatter",
     "core::fmt::FmtError",
+    "core::marker::bits_cast",
     "core::marker::default_of",
     "std::test::Gen",
 ];

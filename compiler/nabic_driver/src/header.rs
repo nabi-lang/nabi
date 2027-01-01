@@ -266,6 +266,27 @@ impl Gen<'_> {
             let _ = writeln!(self.out, "{doc}typedef {d};\n");
             return Ok(name);
         }
+        if let Some(b) = &s.bits {
+            let doc = self.doc(s.span);
+            let word = prim(b.ty);
+            let _ = writeln!(
+                self.out,
+                "{doc}typedef struct {name} {{\n    {word} bits;\n}} {name};"
+            );
+            let upper = snake_upper(&name);
+            for (f, at) in s.fields.iter().zip(&b.fields) {
+                let field = snake_upper(&f.name);
+                let _ = writeln!(self.out, "#define {upper}_{field}_SHIFT {}", at.lo);
+                let _ = writeln!(
+                    self.out,
+                    "#define {upper}_{field}_MASK UINT{}_C({:#x})",
+                    b.ty.bit_width(64),
+                    at.mask()
+                );
+            }
+            self.out.push('\n');
+            return Ok(name);
+        }
         if !s.repr.c && s.union_kind.as_ref().is_none_or(|u| !u.is_repr_c) {
             return Err(format!(
                 "`{name}` is not `#[repr(C)]`, so C does not know its layout"

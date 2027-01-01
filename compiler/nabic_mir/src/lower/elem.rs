@@ -271,7 +271,9 @@ impl FnBuilder<'_> {
         if self.coro || !self.temps[local.0 as usize] {
             return false;
         }
-        let Some(at) = place(init) else { return false };
+        let Some(at) = place(init).filter(|_| !self.in_bits(init)) else {
+            return false;
+        };
         let root = at.0;
         let elem = at.1.iter().any(|s| matches!(s, Step::Index(_)));
         if !elem || !(self.at.contains_key(&root) || self.placed.contains(&root)) {

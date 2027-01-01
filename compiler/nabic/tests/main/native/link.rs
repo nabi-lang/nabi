@@ -487,6 +487,20 @@ pub enum Shape {
     WideRect = 7,
 }
 
+/// How a point is drawn.
+#[repr(u16)]
+pub struct Style {
+    #[bits(15)] pub filled: bool;
+    #[bits(0..4)] pub width: u8;
+}
+
+#[export_name("geo_thicker")]
+pub extern "C" fn thicker(s: Style) -> Style {
+    s.width += 1;
+    s.filled = !s.filled;
+    s
+}
+
 /// The area of `r`.
 ///
 /// Corners in any order.
@@ -550,6 +564,8 @@ pub fn hidden() -> i64 { 7 }
         "extern \"C\" {",
         "/**\n * A point on the plane.\n */\ntypedef struct Point {\n    double x;\n    double y;\n} Point;",
         "    uint8_t tags[4];",
+        " * How a point is drawn.\n */\ntypedef struct Style {\n    uint16_t bits;\n} Style;\n#define STYLE_FILLED_SHIFT 15\n#define STYLE_FILLED_MASK UINT16_C(0x8000)\n#define STYLE_WIDTH_SHIFT 0\n#define STYLE_WIDTH_MASK UINT16_C(0xf)\n",
+        "Style geo_thicker(Style s);",
         "typedef int32_t Shape;\n#define SHAPE_SQUARE ((Shape)1)\n#define SHAPE_WIDE_RECT ((Shape)7)",
         " * The area of `r`.\n *\n * Corners in any order.\n */\ndouble geo_area(Rect r);",
         "Shape geo_shape(const Rect *r);",
@@ -579,7 +595,9 @@ int main(void) {
     Rect r = { { 0, 0 }, { 3, 2 }, { 1, 2, 3, 4 } };
     Point p = { 1.5, -2 };
     geo_scale(&p, 2);
-    printf("%g %d %d %g %g %d %d\n", geo_area(r), geo_shape(&r) == SHAPE_WIDE_RECT,
+    Style s = { STYLE_FILLED_MASK | 3 << STYLE_WIDTH_SHIFT };
+    s = geo_thicker(s);
+    printf("%#x %g %d %d %g %g %d %d\n", s.bits, geo_area(r), geo_shape(&r) == SHAPE_WIDE_RECT,
            (int)sizeof(Rect), p.x, p.y, geo_apply(twice, 20), geo_is_null(NULL));
     return 0;
 }
@@ -604,7 +622,7 @@ int main(void) {
         .output()
         .unwrap();
     ok(&run);
-    assert_eq!(text(&run.stdout), "6 1 40 3 -4 41 1\n");
+    assert_eq!(text(&run.stdout), "0x4 6 1 40 3 -4 41 1\n");
     if apple {
         let l = Command::new("otool").arg("-L").arg(&so).output().unwrap();
         assert!(
