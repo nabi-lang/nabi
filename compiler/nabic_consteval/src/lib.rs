@@ -957,6 +957,17 @@ impl<'b> Interp<'b> {
                 f.insert(p.whole, v.clone());
                 matches!(self.expr(&p.test, f)?, Value::Bool(true))
             }
+            (HirPattern::Bits(b), _) => {
+                f.insert(b.whole, v.clone());
+                if !matches!(self.expr(&b.test, f)?, Value::Bool(true)) {
+                    return Ok(false);
+                }
+                for (e, p) in &b.fields {
+                    let x = self.expr(e, f)?;
+                    self.pattern(p, &x, f, span)?;
+                }
+                true
+            }
             _ => false,
         })
     }

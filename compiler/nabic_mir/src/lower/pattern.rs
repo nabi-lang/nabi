@@ -244,6 +244,20 @@ impl FnBuilder<'_> {
                     else_args: Vec::new(),
                 });
             }
+            HirPattern::Bits(b) => {
+                self.push_stmt(Statement::Assign {
+                    target: b.whole,
+                    rvalue: RValue::Use(Operand::Copy(scrut_local)),
+                });
+                let cond = self.lower_expr_to_operand(&b.test);
+                self.terminate(Terminator::If {
+                    cond,
+                    then_bb: arm_body_bb,
+                    then_args: Vec::new(),
+                    else_bb: next_bb,
+                    else_args: Vec::new(),
+                });
+            }
             HirPattern::SumMember {
                 sum_ty,
                 variant_index,
@@ -712,6 +726,16 @@ impl FnBuilder<'_> {
                     if !binds(sub_pat) {
                         continue;
                     }
+                    let item = self.slice_item(e);
+                    self.bind_pattern(sub_pat, item);
+                }
+            }
+            HirPattern::Bits(b) => {
+                self.push_stmt(Statement::Assign {
+                    target: b.whole,
+                    rvalue: RValue::Use(Operand::Copy(scrut)),
+                });
+                for (e, sub_pat) in &b.fields {
                     let item = self.slice_item(e);
                     self.bind_pattern(sub_pat, item);
                 }

@@ -621,6 +621,23 @@ pub enum HirPattern {
     Slice(Box<SlicePattern>),
     /// A literal or range on `int`, `i128` or `u128`.
     Int(Box<IntPattern>),
+    /// `0b01_ddd_sss` on a fixed-width integer.
+    Bits(Box<BitsPattern>),
+}
+
+/// A bit pattern.
+///
+/// `whole` takes the scrutinee; it matches when `test` (over `whole`) is
+/// `true`, and then each field's expression is bound.
+#[derive(Clone, Debug)]
+pub struct BitsPattern {
+    pub whole: LocalId,
+    pub prim: PrimTy,
+    /// The fixed bits and their values.
+    pub mask: u64,
+    pub value: u64,
+    pub test: HirExpr,
+    pub fields: Vec<(HirExpr, HirPattern)>,
 }
 
 /// A literal or range pattern on an integer of the library: the values from `lo` up to but not
@@ -681,6 +698,7 @@ impl HirPattern {
             Self::Tuple(parts) => parts.iter().all(Self::is_irrefutable),
             Self::Struct { fields, .. } => fields.iter().all(|(_, p)| p.is_irrefutable()),
             Self::Or(alts) => alts.iter().any(Self::is_irrefutable),
+            Self::Bits(b) => b.mask == 0,
             Self::Slice(s) => {
                 let fits = match s.fixed {
                     Some(n) => s.rest.is_some() || n == s.min_len(),
@@ -708,6 +726,10 @@ impl HirPattern {
                 }
             }
             Self::Int(p) => f(&p.test),
+            Self::Bits(b) => {
+                f(&b.test);
+                b.fields.iter().for_each(|(e, _)| f(e));
+            }
             Self::At { sub, .. } | Self::SumMember { sub, .. } => sub.each_expr(f),
             Self::Or(ps) | Self::Tuple(ps) | Self::EnumVariant { args: ps, .. } => {
                 for p in ps {
@@ -731,6 +753,10 @@ impl HirPattern {
                 }
             }
             Self::Int(p) => f(&mut p.test),
+            Self::Bits(b) => {
+                f(&mut b.test);
+                b.fields.iter_mut().for_each(|(e, _)| f(e));
+            }
             Self::At { sub, .. } | Self::SumMember { sub, .. } => sub.each_expr_mut(f),
             Self::Or(ps) | Self::Tuple(ps) | Self::EnumVariant { args: ps, .. } => {
                 for p in ps.iter_mut() {
@@ -768,6 +794,10 @@ impl HirPattern {
                 s.items().for_each(|(_, p)| p.each_binding(out));
             }
             Self::Int(p) => out(p.whole),
+            Self::Bits(b) => {
+                out(b.whole);
+                b.fields.iter().for_each(|(_, p)| p.each_binding(out));
+            }
             _ => {}
         }
     }

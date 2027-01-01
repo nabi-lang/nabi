@@ -555,6 +555,9 @@ fn print_pattern(out: &mut String, p: &HirPattern) {
                 let _ = write!(out, "{hi}");
             }
         }
+        HirPattern::Bits(b) => {
+            let _ = write!(out, "({}){:#x}&{:#x}", b.prim.name(), b.value, b.mask);
+        }
         HirPattern::Struct { struct_id, fields } => {
             let _ = write!(out, "Struct#{} {{ ", struct_id.0);
             for (i, (idx, sub)) in fields.iter().enumerate() {

@@ -1,10 +1,10 @@
 //! `Codec` for HIR (the incremental body cache).
 
 use crate::{
-    CKind, EnumId, FnBounds, HirBlock, HirEnumDef, HirEnumVariant, HirExpr, HirExprKind, HirField,
-    HirFunction, HirLocal, HirMatchArm, HirParam, HirPattern, HirStaticDef, HirStmt, HirStructDef,
-    HirTy, HirUnionKind, IntPattern, NicheArg, NicheVal, Repr, SlicePattern, StructId, TraitRef,
-    UnionStorage,
+    BitsPattern, CKind, EnumId, FnBounds, HirBlock, HirEnumDef, HirEnumVariant, HirExpr,
+    HirExprKind, HirField, HirFunction, HirLocal, HirMatchArm, HirParam, HirPattern, HirStaticDef,
+    HirStmt, HirStructDef, HirTy, HirUnionKind, IntPattern, NicheArg, NicheVal, Repr, SlicePattern,
+    StructId, TraitRef, UnionStorage,
 };
 use nabic_core::codec::{Codec, Dec, Enc, IdKind};
 use nabic_core::{codec_enum, codec_struct};
@@ -303,6 +303,15 @@ codec_enum!(HirPattern {
     },
     Slice(x0),
     Int(x0),
+    Bits(x0),
+});
+codec_struct!(BitsPattern {
+    whole,
+    prim,
+    mask,
+    value,
+    test,
+    fields
 });
 codec_struct!(IntPattern {
     whole,

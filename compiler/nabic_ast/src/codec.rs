@@ -304,6 +304,7 @@ codec_enum!(PatternKind {
     EnumVariant { path, args },
     Or(x0),
     Slice(x0),
+    Bits { text, fields },
 });
 codec_struct!(FieldPattern { name, pat });
 codec_struct!(Path {

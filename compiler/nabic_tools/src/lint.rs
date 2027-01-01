@@ -261,6 +261,28 @@ fn name_span(texts: &[(String, String)], at: Span, name: &str) -> Option<Span> {
     word_after(texts, at, "let", name)
 }
 
+/// The edit that makes `?` of the bits `name` names in a bit pattern.
+fn quiet_bits(texts: &[(String, String)], at: Span, name: &str) -> Option<Fix> {
+    let (_, text) = texts.get(usize::try_from(at.file).ok()?.checked_sub(1)?)?;
+    let start = usize::try_from(at.start).ok()?;
+    let (from, word) = nabic_core::bits::binder(text, start, name)?;
+    let off = |n: usize| u32::try_from(n).ok();
+    let line = text[..from].rfind('\n').map_or(0, |i| i + 1);
+    let mut out = "0b".to_owned();
+    out.push_str(&word[2..].replace(name, "?"));
+    Some(Fix {
+        span: Span {
+            start: off(from)?,
+            end: off(from + word.len())?,
+            col: off(text[line..from].chars().count() + 1)?,
+            ..at
+        },
+        title: format!("write `{out}`"),
+        text: out,
+        sure: true,
+    })
+}
+
 /// The name `name` after keyword `kw` on the line from `at` on (`fn f`,
 /// `const fn f`).
 fn word_after(texts: &[(String, String)], at: Span, kw: &str, name: &str) -> Option<Span> {
@@ -1092,7 +1114,10 @@ fn pat_names(p: &Pattern, out: &mut HashSet<String>) {
                 out.extend(p.segments.iter().map(|s| s.name.clone()));
             }
         }
-        PatternKind::Tuple(ps) | PatternKind::Slice(ps) | PatternKind::Or(ps) => {
+        PatternKind::Tuple(ps)
+        | PatternKind::Slice(ps)
+        | PatternKind::Or(ps)
+        | PatternKind::Bits { fields: ps, .. } => {
             for x in ps {
                 pat_names(x, out);
             }
@@ -1114,7 +1139,10 @@ fn pat_binds(p: &Pattern, out: &mut Vec<(String, Span)>) {
             binder: Some(b), ..
         }
         | PatternKind::Rest(Some(b)) => out.push((b.clone(), p.span)),
-        PatternKind::Tuple(ps) | PatternKind::Slice(ps) | PatternKind::Or(ps) => {
+        PatternKind::Tuple(ps)
+        | PatternKind::Slice(ps)
+        | PatternKind::Or(ps)
+        | PatternKind::Bits { fields: ps, .. } => {
             for x in ps {
                 pat_binds(x, out);
             }
@@ -1184,6 +1212,18 @@ impl AstVisitor for Cx<'_> {
             }
             if !b.used {
                 let name = &*nabic_core::mark::written(&b.name);
+                if let Some(fix) = quiet_bits(self.texts, b.span, name) {
+                    self.findings.push(Finding {
+                        lint: "unused_variables",
+                        span: b.span,
+                        msg: format!("unused variable `{name}`"),
+                        notes: vec!["`?` stands for a bit nothing reads".to_owned()],
+                        secondary: None,
+                        base: None,
+                        fix: Some(Box::new(fix)),
+                    });
+                    continue;
+                }
                 let named = name_span(self.texts, b.span, name);
                 let span = named.unwrap_or(b.span);
                 // Only a `let` name found as written: a hygiene-renamed or

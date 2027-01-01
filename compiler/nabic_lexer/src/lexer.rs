@@ -1303,6 +1303,10 @@ impl<'src> Lexer<'src> {
         };
         if let Some(r) = prefix {
             radix = r;
+            if let Some(n) = nabic_core::bits::len(&self.src[start..]) {
+                self.advance(n);
+                return TokenKind::IntLit(self.src[start..self.pos].to_owned());
+            }
             self.advance(2);
             self.eat_digit_seq(radix, start);
             let stray = self.bytes.get(self.pos).copied().filter(u8::is_ascii_digit);

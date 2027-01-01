@@ -331,3 +331,19 @@ fn rename_dependency_item_refused() {
     let got: Vec<_> = locs.iter().map(start).collect();
     assert_eq!(got, [(0, 13), (0, 26)]);
 }
+
+/// A field of a bit pattern is written once a bit: a longer name can't
+/// take its place.
+#[test]
+fn rename_bit_field_refused() {
+    let main = "let b = 5u8;\nmatch b {\n    0b0000_nnnn => println(n),\n    _ => {}\n}\n";
+    let files = [("src/main.nabi", main)];
+    let msgs = session("lsp-rename-bits", &files, &[], |uri| {
+        let at_main = uri("src/main.nabi");
+        vec![open(&at_main, main), rename(1, &at_main, 2, 27, "low")]
+    });
+    assert_eq!(
+        error(&msgs, 1),
+        "cannot rename `n`: it names the bits of a bit pattern, a letter for each"
+    );
+}
