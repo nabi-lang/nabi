@@ -1,0 +1,91 @@
+// expect-exit: 0
+// expect-stdout:
+// 151 150 10300 150 s151 150 8
+// 277 166 5
+// touch 255 500 151
+// zero 1000 end 1002 three 3
+// 151 t 0 reset 700
+// 99 33 0 7
+// 9 3 6 2 2
+// 9 1
+// copyin 12 3 3
+// gen 9 7 5 4
+// apply 703 4
+// ok 6 4 3
+// err 5 3
+// any 6 5
+// any 5 4
+// opt 6 0
+// cell 2 3 3 2
+// list 2 2 1
+
+// Big values passed by address (`lower::big`): by `ref` and by value,
+// through generics, traits, `any`, function values, sums and cells.
+#[derive(Error, Debug)]
+struct Bad { v: u32; }
+impl core::fmt::Display for Bad { fn fmt(self, ref f: core::fmt::Formatter) throws { try f.write_str("bad"); } }
+struct Inner { a: [u32; 100]; n: u32; tag: str; }
+struct Big { x: u32; inner: Inner; list: List<str>; rows: [Row; 20]; }
+struct Row { v: [u16; 16]; k: u8; }
+#[derive(Clone, Copy)]
+struct Small { a: u32; b: u32; }
+
+impl Inner {
+    fn sum(self) -> u32 { let s = 0u32; for v in self.a { s += v; } s + self.n }
+    fn set(ref self, i: usize, v: u32) { self.a[i] = v; self.n += 1; }
+    fn swap(ref self, i: usize, v: u32) -> u32 { let old = self.a[i]; self.a[i] = v; old }
+    fn risky(ref self, v: u32) throws -> u32 { self.n += 1; if v > 5 { throw Bad { v }; } self.a[0] = v; v * 2 }
+    fn reset(ref self) { self = Inner { a: [7; 100], n: 0, tag: "reset" }; }
+    fn grown(self) -> Inner { self.n = 99; self.a[3] = 33; self }
+}
+fn blank() -> Big {
+    Big { x: 1, inner: Inner { a: [0; 100], n: 0, tag: "t" }, list: [], rows: [Row { v: [0; 16], k: 0 }; 20] }
+}
+impl Big {
+    fn next(ref self) -> u32 { self.x += 1; self.x }
+    fn step(ref self) { let n = self.next(); self.inner.set((n % 100) as usize, n); self.list.push(f"s{n}"); self.rows[(n % 20) as usize].k += 1; }
+    fn recur(ref self, d: u32) -> u32 { if d == 0 { return self.x; } self.x += d; self.recur(d - 1) + self.inner.swap(1, d) }
+    fn touch(ref self, other: Inner) -> u32 { self.inner.set(5, 500); other.a[5] + other.n }
+    fn early(ref self, k: u32) -> str { if k == 0 { self.x = 1000; return "zero"; } for i in 0..k { if i == 3 { self.x = i; return "three"; } self.x += 1; } "end" }
+    fn rowsum(self) -> u32 { let s = 0u32; for r in self.rows { s += r.k as u32; } s }
+}
+fn two(ref a: Inner, ref b: Inner, ref s: Small, k: u32) -> u32 { a.n += k; b.n += 2 * k; s.a += 1; a.n + b.n }
+fn setrow(ref r: [Row; 20], i: usize) { r[i].v[2] = 9; r[i] = Row { v: [1; 16], k: r[i].k + 1 }; }
+fn copyin(b: Big) -> u32 { b.x += 5; b.inner.n += 1; b.x + b.inner.n }
+trait Tick { fn tick(ref self) -> u32; fn peek(self) -> u32; }
+impl Tick for Big { fn tick(ref self) -> u32 { self.next() } fn peek(self) -> u32 { self.x } }
+impl Tick for Small { fn tick(ref self) -> u32 { self.a += 1; self.a } fn peek(self) -> u32 { self.a } }
+fn twice<T: Tick>(ref t: T) -> u32 { t.tick() + t.tick() }
+fn apply(f: fn(Inner) -> u32, i: Inner) -> u32 { f(i) }
+fn opt(o: Big | none) -> u32 { match o { b: Big => b.x, none => 0 } }
+fn maybe(ref o: Big | none) { o = match o { b: Big => { b.x += 1; b } none => none }; }
+
+fn main() {
+    let b = blank();
+    for _ in 0..150 { b.step(); }
+    println(f"{b.x} {b.inner.n} {b.inner.sum()} {b.list.len()} {b.list[149]} {b.rowsum()} {b.rows[3].k}");
+    println(f"{b.recur(5)} {b.x} {b.inner.a[1]}");
+    let ti = b.inner; println(f"touch {b.touch(ti)} {b.inner.a[5]} {b.inner.n}");
+    println(f"{b.early(0)} {b.x} {b.early(2)} {b.x} {b.early(9)} {b.x}");
+    let old = b;
+    b.inner.reset();
+    println(f"{old.inner.n} {old.inner.tag} {b.inner.n} {b.inner.tag} {b.inner.sum()}");
+    let g = b.inner.grown();
+    println(f"{g.n} {g.a[3]} {b.inner.n} {b.inner.a[3]}");
+    let s = Small { a: 1, b: 2 };
+    let c = blank();
+    println(f"{two(ref b.inner, ref c.inner, ref s, 3)} {b.inner.n} {c.inner.n} {s.a} {s.b}");
+    setrow(ref b.rows, 4); println(f"{b.rows[4].k} {b.rows[4].v[2]}");
+    println(f"copyin {copyin(b)} {b.x} {b.inner.n}");
+    println(f"gen {twice(ref b)} {twice(ref s)} {b.x} {s.a}");
+    println(f"apply {apply(Inner::sum, b.inner)} {apply(|i| i.n + 1, b.inner)}");
+    for v in [3u32, 9] { let r = try? b.inner.risky(v); match r { n: u32 => println(f"ok {n} {b.inner.n} {b.inner.a[0]}"), none => println(f"err {b.inner.n} {b.inner.a[0]}") } }
+    let t: List<any Tick> = [b, s];
+    for k in 0..2 { let q = t[k]; println(f"any {q.tick()} {q.peek()}"); }
+    let o: Big | none = b; maybe(ref o); println(f"opt {opt(o)} {opt(none)}");
+    let cell = blank();
+    let f = [ref cell] || { cell.step(); cell.x };
+    println(f"cell {f()} {f()} {cell.x} {cell.inner.n}");
+    let l: List<Big> = [blank(), blank()];
+    l[1].step(); l[1].inner.set(2, 5); println(f"list {l[1].x} {l[1].inner.n} {l[0].x}");
+}

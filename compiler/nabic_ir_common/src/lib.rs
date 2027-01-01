@@ -144,6 +144,10 @@ pub enum PrimOp {
     /// operand (same type) modulo the width. Only MIR makes it, of the
     /// shifts that spell one.
     RotateLeft,
+    /// The first operand, checked to be below the second (unsigned): an
+    /// array index, panicking as an access out of bounds does. Only MIR
+    /// makes it, for arrays reached by address.
+    Index,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -500,6 +504,7 @@ nabic_core::codec_enum!(PrimOp {
     SwapBytes,
     Mod,
     RotateLeft,
+    Index,
 });
 nabic_core::codec_enum!(ConstVal {
     Unit,

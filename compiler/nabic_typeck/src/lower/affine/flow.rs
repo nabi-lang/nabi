@@ -837,7 +837,11 @@ impl<'a> Walk<'_, 'a, '_> {
                     };
                     return (st, v);
                 }
-                let st = args.iter().fold(st, |s, a| self.expr(a, s, Mode::Move).0);
+                let mut st = st;
+                for (i, a) in args.iter().enumerate() {
+                    st = self.expr(a, st, Mode::Move).0;
+                    self.give(e, i, a);
+                }
                 (st, if affine { Val::Owned } else { Val::Plain })
             }
             HirExprKind::StructInit { fields, .. } | HirExprKind::Tuple { fields } => {
@@ -1001,6 +1005,35 @@ impl<'a> Walk<'_, 'a, '_> {
         }
     }
 
+    /// Argument `i` of `call`, of a function value, moved: its flag
+    /// goes with it, clear only once the call is made.
+    fn give(&mut self, call: &HirExpr, i: usize, arg: &HirExpr) {
+        let mut x = arg;
+        loop {
+            x = match &x.kind {
+                HirExprKind::Block(b) if b.trailing.is_some() => b.trailing.as_ref().unwrap_or(x),
+                HirExprKind::SumWrap { value: Some(v), .. } => v,
+                HirExprKind::Cast { operand, .. } => operand,
+                _ => break,
+            };
+        }
+        if i > 31 || self.place(x).is_none_or(|(_, path)| !path.is_empty()) {
+            return;
+        }
+        let Some(flag) = self
+            .edits
+            .clears
+            .remove(&addr(x))
+            .and_then(|f| f.first().copied())
+        else {
+            return;
+        };
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        let gifts = self.edits.gifts.entry(addr(call)).or_default();
+        gifts.retain(|g| g.0 != i);
+        gifts.push((i, flag));
+    }
+
     /// The body a call of the function value `c` runs, when it can be only
     /// one, and the index of its first parameter: a closure or a function
     /// a variable is bound to once. An `async` one keeps its arguments
@@ -1108,7 +1141,9 @@ impl<'a> Walk<'_, 'a, '_> {
                 hit |= self.c.fns.get(callee).is_some_and(|f| {
                     matches!(
                         f.name.as_str(),
-                        "core::task::cancel_point" | "core::task::cancel_left"
+                        "core::task::cancel_point"
+                            | "core::task::cancel_left"
+                            | "core::task::cancel::never_ran"
                     )
                 });
             }

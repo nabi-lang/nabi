@@ -25,10 +25,10 @@ fn g(x: u128) -> i32 {
     }
 }
 
-// Ranges that hold every value still need a catch-all, as on `u64`.
+// All but the last value.
 fn every(x: u128) -> i32 {
     match x {
-        0..=340282366920938463463374607431768211455 => 1,
+        0..340282366920938463463374607431768211455 => 1,
     }
 }
 

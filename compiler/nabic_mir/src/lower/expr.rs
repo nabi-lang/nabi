@@ -4,6 +4,16 @@
 use crate::lower::*;
 
 impl FnBuilder<'_> {
+    /// Lower statement `k` of `b`; whether it leaves the block.
+    pub(crate) fn block_stmt(&mut self, b: &HirBlock, k: usize) -> bool {
+        if self.has_big
+            && (self.done.contains(&std::ptr::from_ref(&b.stmts[k])) || self.elem_let(b, k))
+        {
+            return false;
+        }
+        self.lower_stmt(&b.stmts[k])
+    }
+
     pub(crate) fn lower_stmt(&mut self, s: &HirStmt) -> bool {
         let at = match s {
             HirStmt::Let { init: e, .. }
@@ -38,6 +48,9 @@ impl FnBuilder<'_> {
                     });
                     return false;
                 }
+                if self.big_let(*local, init) {
+                    return false;
+                }
                 let rvalue = self.lower_expr_to_rvalue(init);
                 self.push_stmt(Statement::Assign {
                     target: *local,
@@ -46,6 +59,9 @@ impl FnBuilder<'_> {
                 false
             }
             HirStmt::Assign { local, value } => {
+                if self.big_assign(*local, value) {
+                    return false;
+                }
                 let rvalue = self.lower_expr_to_rvalue(value);
                 self.push_stmt(Statement::Assign {
                     target: *local,
@@ -60,6 +76,9 @@ impl FnBuilder<'_> {
                 value,
                 elem_ty,
             } => {
+                if self.big_store((*array_local, path), index, value, elem_ty) {
+                    return false;
+                }
                 let idx = self.lower_expr_to_operand(index);
                 let val = self.lower_expr_to_operand(value);
                 let mir_elem_ty = self.ty(elem_ty);
@@ -91,7 +110,8 @@ impl FnBuilder<'_> {
                 false
             }
             HirStmt::Return(value) => {
-                let op = value.as_ref().map(|e| self.lower_expr_to_operand(e));
+                let op = value.as_ref().map(|e| self.big_return(e));
+                let op = op.filter(|_| self.own.is_none_or(|o| o.sig.ret != MirTy::Unit));
                 self.terminate(Terminator::Return(op));
                 true
             }
@@ -190,6 +210,9 @@ impl FnBuilder<'_> {
                 }
             }
             HirExprKind::Call { callee, args } => {
+                if let Some(v) = self.big_value(*callee, args) {
+                    return RValue::Use(v);
+                }
                 let c_callback = self.fnv.c_externs.contains(callee);
                 let mut arg_ops = Vec::with_capacity(args.len());
                 for a in args {
@@ -408,6 +431,9 @@ impl FnBuilder<'_> {
     }
 
     pub(crate) fn lower_expr_to_operand(&mut self, e: &HirExpr) -> Operand {
+        if let Some(v) = self.big_read(e) {
+            return v;
+        }
         match &e.kind {
             HirExprKind::Const(ConstVal::Bytes(b)) => {
                 let u8_ty = MirTy::Prim(PrimTy::U8);
@@ -452,8 +478,8 @@ impl FnBuilder<'_> {
                 if let Some(label) = b.label.clone() {
                     self.lower_labeled_block(b, label, &e.ty)
                 } else {
-                    for s in &b.stmts {
-                        self.lower_stmt(s);
+                    for k in 0..b.stmts.len() {
+                        self.block_stmt(b, k);
                     }
                     if let Some(t) = &b.trailing {
                         self.lower_expr_to_operand(t)
@@ -469,7 +495,10 @@ impl FnBuilder<'_> {
                     p.join("::")
                 )
             }
-            HirExprKind::Call { callee, .. } => {
+            HirExprKind::Call { callee, args } => {
+                if let Some(v) = self.big_value(*callee, args) {
+                    return v;
+                }
                 let result_ty = self.fn_ret_tys.get(callee).cloned().unwrap_or(MirTy::Unit);
                 let dst = self.fresh_local(result_ty);
                 let rvalue = self.lower_expr_to_rvalue(e);

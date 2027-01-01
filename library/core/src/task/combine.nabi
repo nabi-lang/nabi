@@ -169,6 +169,9 @@ impl<F: Future> Future for SelectFuture<F> {
             Poll::Pending
         }
     }
+    fn never_run(self) {
+        for f in self.futs { f.never_run(); }
+    }
 }
 
 impl<F: Future> SelectFuture<F> {
@@ -183,13 +186,21 @@ impl<F: Future> SelectFuture<F> {
             p.state[10] = 1;
             let c = Context::from_waker(Waker { task: p });
             for i in 0..self.futs.len() {
-                if i != winner && self.started[i] {
+                if !self.started[i] {
+                    self.futs[i].never_run();
+                } else if i != winner {
                     let f = self.futs[i];
                     p.state[7] = 0;
-                    if let Poll::Pending = f.poll(ref c) {
+                    atomic_xchg(p.state, 4, 0, SeqCst);
+                    let out: GcBuf<Poll<F::Output>> = buf_new(1);
+                    out[0] = f.poll(ref c);
+                    if out[0] is Poll::Pending {
                         if p.state[7] != 0 {
                             spawn_cleanup(f);
                         }
+                    } else if !unwinding(c) {
+                        // Done just now; one that left has a placeholder.
+                        _ = own(out[0]);
                     }
                 }
             }
@@ -323,14 +334,20 @@ impl<F: Future> Future for WithinArm<F> {
         unsafe {
             if !self.timer {
                 let f = self.fut[0];
+                if self.at[1] == 2 {
+                    let out: GcBuf<Poll<F::Output>> = buf_new(1);
+                    out[0] = f.poll(ref ctx);
+                    self.fut[0] = f;
+                    if out[0] is Poll::Pending {
+                        return Poll::Pending;
+                    }
+                    // A frame its cancel left has no output.
+                    if !unwinding(ctx) { late_of::<F>(self)[0] = out[0]; }
+                    return Poll::Ready(Poll::Pending);
+                }
                 let r = f.poll(ref ctx);
                 self.fut[0] = f;
                 return match r {
-                    Poll::Ready(v) if self.at[1] == 2 => {
-                        // A frame its cancel left has no output.
-                        if !unwinding(ctx) { late_of::<F>(self)[0] = Poll::Ready(v); }
-                        Poll::Ready(Poll::Pending)
-                    }
                     Poll::Ready(v) => Poll::Ready(Poll::Ready(v)),
                     Poll::Pending => Poll::Pending,
                 };

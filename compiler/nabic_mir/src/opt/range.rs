@@ -165,6 +165,8 @@ impl Cx<'_> {
                         Some((a.0 / b.0, a.1 / b.0))
                     }
                     PrimOp::Rem if a.0 >= 0 && b.0 == b.1 && b.0 > 0 => Some((0, a.1.min(b.0 - 1))),
+                    // Past the check it held.
+                    PrimOp::Index if a.0 >= 0 => Some((a.0, a.1.min(b.1 - 1).max(a.0))),
                     _ => None,
                 }
             }
@@ -211,6 +213,16 @@ impl Cx<'_> {
                     .ints
                     .get(target)
                     .and_then(|&p| self.eval(env, rvalue, p));
+                if let RValue::BinOp {
+                    op: PrimOp::Index,
+                    op_ty: MirTy::Prim(p),
+                    lhs,
+                    rhs,
+                } = rvalue
+                    && let Some(n) = self.iv(env, rhs, *p)
+                {
+                    let _ = self.narrow(env, lhs, PrimOp::Lt, n, *p);
+                }
                 self.set(env, *target, iv);
             }
             Statement::StorageDead(l) | Statement::ArrayWrite { array: l, .. } => {
@@ -400,6 +412,7 @@ pub fn run(f: &mut MirFunction, pw: u32, bounds: &Bounds) -> bool {
                 PrimOp::Add
                     | PrimOp::Sub
                     | PrimOp::Mul
+                    | PrimOp::Index
                     | PrimOp::Lt
                     | PrimOp::Le
                     | PrimOp::Gt
@@ -454,6 +467,18 @@ pub fn indexes_fit(f: &MirFunction, pw: u32) -> bool {
                     ..
                 }
                 | Statement::ArrayWrite { index, len, .. } => fits(&env, index, *len),
+                Statement::Assign {
+                    rvalue:
+                        RValue::BinOp {
+                            op: PrimOp::Index,
+                            lhs,
+                            rhs: Operand::Const(c),
+                            ..
+                        },
+                    ..
+                } => crate::opt::int_val(c, PrimTy::Usize, pw)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .is_some_and(|n| fits(&env, lhs, n)),
                 _ => true,
             };
             if !ok {
@@ -833,6 +858,10 @@ fn rewrite(cx: &Cx<'_>, entry: &[Option<Env>]) -> Vec<(usize, usize, RValue)> {
                                     rhs: rhs.clone(),
                                 },
                             ));
+                        }
+                    } else if *op == PrimOp::Index {
+                        if a.0 >= 0 && a.1 < c.0 {
+                            edits.push((b, i, RValue::Use(lhs.clone())));
                         }
                     } else if let Some(v) = decide(*op, a, c) {
                         edits.push((b, i, RValue::Use(Operand::Const(ConstVal::Bool(v)))));

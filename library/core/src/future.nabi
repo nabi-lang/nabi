@@ -58,7 +58,8 @@ pub struct Context {
     pub(pkg) waker: Waker;
     /// A hand-off's poll (`Transfer` of a coroutine future, `pdata`): a
     /// coroutine that has not started takes copies of what it captured,
-    /// one that has reports it, and neither runs any of its body.
+    /// one that has reports it, and neither runs any of its body. Without
+    /// `pdata`: see `Future::never_run`.
     pub(pkg) prime: bool = false;
     pub(pkg) pdata: GcBuf<Prime> | none = none;
 }
@@ -203,6 +204,11 @@ pub trait Future {
     /// `Ready(output)` once done, else `Pending`; the waker in `ctx` is
     /// woken when it may progress.
     fn poll(ref self, ref ctx: Context) -> Poll<Output>;
+
+    /// It is never polled: an `async` body that has not started releases
+    /// what it captured.
+    #[internal]
+    fn never_run(self) {}
 }
 
 /// What `await` accepts besides a `Future`.
@@ -239,12 +245,29 @@ impl<T> AsyncFuture<T> {
     /// `owned` is false when the call took the value itself.
     // The compiler writes the call (`affine::outlive`).
     #[internal]
-    pub async fn holding<V>(self, owned: bool, kept: V) -> T {
-        if owned {
-            let mine = own(kept);
-            return await self;
+    pub fn holding<V>(self, owned: bool, kept: V) -> AsyncFuture<T> {
+        if !owned {
+            return self;
         }
-        await self
+        let held = Held { fut: self, ran: false, kept: own(kept) };
+        async {
+            let mine = held;
+            mine.ran = true;
+            await mine.fut
+        }
+    }
+}
+
+/// What `AsyncFuture::holding` keeps until `fut` is done.
+struct Held<T, V> {
+    fut: AsyncFuture<T>;
+    ran: bool;
+    kept: V;
+}
+
+impl<T, V> Drop for Held<T, V> {
+    fn drop(ref self) {
+        if !self.ran { self.fut.never_run(); }
     }
 }
 
@@ -258,6 +281,14 @@ impl<T> Future for AsyncFuture<T> {
     type Output = T;
     const fn poll(ref self, ref ctx: Context) -> Poll<T> {
         (self.resume)(ctx)
+    }
+    fn never_run(self) {
+        unsafe {
+            let w: GcBuf<Waker> = buf_new(1);
+            // Its value is a placeholder nobody releases.
+            let out: GcBuf<Poll<T>> = buf_new(1);
+            out[0] = (self.resume)(Context { waker: w[0], prime: true });
+        }
     }
 }
 

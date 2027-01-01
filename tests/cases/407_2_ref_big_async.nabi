@@ -1,0 +1,32 @@
+// expect-exit: 0
+// expect-stdout:
+// bad 7 6
+// 25 9 8 7 9
+// 12 12 5
+// g 13
+// g 19
+// g 17
+// 20
+
+// Big values across `throw`, `await`, generators and tasks.
+use core::task;
+struct St { buf: [u32; 100]; n: u32; log: List<str>; }
+#[derive(Error, Debug)]
+struct Bad { v: u32; }
+impl core::fmt::Display for Bad { fn fmt(self, ref f: core::fmt::Formatter) throws { try f.write_str("bad"); } }
+impl St {
+    fn put(ref self, v: u32) throws -> u32 { self.buf[(v % 100) as usize] += v; self.n += 1; if v % 7 == 6 { throw Bad { v }; } self.n }
+    fn all(ref self, k: u32) throws { for i in 0..k { try self.put(i); } }
+    async fn slow(ref self, v: u32) -> u32 { self.n += v; await task::yield_now(); self.buf[1] = v; self.n }
+}
+fn st() -> St { St { buf: [0; 100], n: 0, log: [] } }
+async fn work(s: St, k: u32) -> St { for i in 0..k { s.n += 1; if i % 2 == 0 { await task::yield_now(); } let _ = try? s.put(i); s.log.push(f"{i}"); } s }
+yield fn nums(s: St) -> u32 { for i in 0..3usize { s.n += 1; yield s.n + s.buf[i]; } }
+async fn main() {
+    let s = st();
+    if let none = try? s.all(20) { println(f"bad {s.n} {s.buf[6]}"); } else { println("done"); }
+    let r = await work(s, 9); println(f"{r.n} {r.log.len()} {r.buf[8]} {s.n} {s.log.len()}");
+    println(f"{await s.slow(5)} {s.n} {s.buf[1]}");
+    for x in nums(s) { println(f"g {x}"); }
+    let j = task::spawn_local(work(s, 4)); let q = await j; println(f"{q.n}");
+}

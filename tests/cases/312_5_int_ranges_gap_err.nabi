@@ -1,0 +1,19 @@
+// expect-error: non-exhaustive match on `u8`: `128` not covered
+// expect-error: non-exhaustive match on `u8`: `0..=9`, `21..=29` not covered
+// expect-error: non-exhaustive match on `i32`: `..=-6`, `100..` not covered
+// expect-error: non-exhaustive match on `usize`: `4294967295..` not covered
+// expect-error: non-exhaustive match on `char`: `'{'..` not covered
+// expect-error: non-exhaustive match on `(bool, u8)`: `(true, 5..)` not covered
+// expect-error: non-exhaustive match on `u8`: other `u8` values not covered
+
+// Ranges that leave a gap name it; guarded arms cover nothing.
+fn main() {
+    let (b, i, u, c) = (1u8, 1i32, 1usize, 'c');
+    match b { 0..=127 => 1, 129..=255 => 2, 128 if i > 0 => 3 };
+    match b { 10..=20 => 1, 30.. => 2 };
+    match i { -5..100 => 1 };
+    match u { 0..4294967295 => 1 };
+    match c { ..='z' => 1 };
+    match (true, b) { (false, _) => 1, (true, 0..5) => 2 };
+    match b { 1 => 1, 5 => 2 };
+}
