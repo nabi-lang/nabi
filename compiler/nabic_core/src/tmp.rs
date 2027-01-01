@@ -137,11 +137,9 @@ const KEEP: &str = ".nabi-keep";
 /// Remove `p`, a file or a tree, also one with directories its owner
 /// may not open.
 fn remove(p: &Path) {
-    if std::fs::remove_dir_all(p).is_ok() || std::fs::remove_file(p).is_ok() {
-        return;
-    }
-    #[cfg(unix)]
-    {
+    let gone = std::fs::remove_dir_all(p).is_ok() || std::fs::remove_file(p).is_ok();
+    if cfg!(unix) && !gone {
+        #[cfg(unix)]
         unlock(p);
         let _ = std::fs::remove_dir_all(p);
     }
