@@ -2,15 +2,15 @@
 // expect-exit: 0
 // expect-stdout:
 // 0 index 100 out of bounds for length 100 2259359672
-// 1 index 18446744073709551613 out of bounds for length 100 3962871367
+// 1 index MAX-2 out of bounds for length 100 3962871367
 // 2 attempt to add with overflow 1237961345
 // 3 index 102 out of bounds for length 100 3962871367
-// 4 index 4611686018427387904 out of bounds for length 100 3962871367
+// 4 index MAX/4+1 out of bounds for length 100 3962871367
 // 5 index 60 out of bounds for length 60 2269947176
 // 6 attempt to subtract with overflow 3962871367
 // 7 index 100 out of bounds for length 100 3962871367
 // 8 attempt to add with overflow 2152000207
-// 9 index 18446744073709551615 out of bounds for length 50 297569
+// 9 index MAX out of bounds for length 50 297569
 // 10 index 50 out of bounds for length 50 297569
 // 11 attempt to add with overflow 297569
 // 12 attempt to multiply with overflow 297569
@@ -91,7 +91,9 @@ fn main() throws (IoError) {
     if args.len() > 1 { fail(try! args[1].parse::<u32>()); return; }
     for k in 0..16u32 {
         let o = try Command::new((try env::current_exe()).to_str()).arg(f"{k}").output();
-        print(str::from_utf8_lossy(o.stdout));
+        let s = str::from_utf8_lossy(o.stdout);
+        let s = s.replace(f" {usize::MAX} ", " MAX ").replace(f" {usize::MAX - 2} ", " MAX-2 ");
+        print(s.replace(f" {(usize::MAX >> 2) + 1} ", " MAX/4+1 "));
     }
     for n in [0usize, 1, 2, 7, 8, 9, 63, 64, 65, 95] {
         let v = seq(100);

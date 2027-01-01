@@ -135,7 +135,12 @@ impl FnLower<'_, '_> {
                             None => Val::M(src),
                         };
                         self.store(v, &fty, d);
-                        self.load_barrier(&fty, src, d);
+                        self.field_barrier(
+                            &tty,
+                            *index as usize,
+                            Mem::Ind(p, HEADER_SIZE as i32),
+                            d,
+                        );
                     }
                     return;
                 }
@@ -373,7 +378,7 @@ impl FnLower<'_, '_> {
                 if let Some(d) = dst {
                     let src = Mem::Ind(ps, off as i32);
                     self.store(Val::M(src), &field, d);
-                    self.load_barrier(&field, src, d);
+                    self.field_barrier(ty, *index as usize, Mem::Ind(ps, HEADER_SIZE as i32), d);
                 }
             }
             RValue::HeapLoad { ptr, ty } => {
@@ -504,13 +509,13 @@ impl FnLower<'_, '_> {
                             if read >> k & 1 == 0 {
                                 continue;
                             }
-                            let (src, dst) = (src.at(offs[k]), d.at(offs[k]));
+                            let (at, dst) = (src.at(offs[k]), d.at(offs[k]));
                             let v = match cc::scalar_k(fty, t) {
-                                Some(kind) => Val::S(V::M(src), kind),
-                                None => Val::M(src),
+                                Some(kind) => Val::S(V::M(at), kind),
+                                None => Val::M(at),
                             };
                             self.store(v, fty, dst);
-                            self.load_barrier(fty, src, dst);
+                            self.field_barrier(elem_ty, k, src, dst);
                         }
                         return;
                     }
