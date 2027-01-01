@@ -1,0 +1,5 @@
+// expect-error: the parameter `T` of associated type `Of` is declared in the trait
+trait Family { type Of<T>; }
+struct A {}
+impl Family for A { type Of<T: Clone> = List<T>; }
+fn main() {}

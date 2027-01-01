@@ -1,0 +1,6 @@
+// expect-error: associated type `Family::Plain` takes no arguments, given 1
+trait Family { type Of<T: Clone>; type Plain; }
+struct A {}
+impl Family for A { type Of<T> = List<T>; type Plain = i32; }
+fn g(a: A::Plain<i32>) {}
+fn main() {}

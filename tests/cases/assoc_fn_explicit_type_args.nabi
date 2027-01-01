@@ -1,0 +1,9 @@
+// expect-exit: 0
+// expect-stdout:
+// 8 5
+
+trait M { fn z<T>(n: i32) -> usize; fn y<T>(self, n: i32) -> usize; }
+struct A {}
+impl M for A { fn z<T>(n: i32) -> usize { bare::mem::size_of::<T>() } fn y<T>(self, n: i32) -> usize { 1 } }
+fn g<F: M>(f: F) -> usize { F::z::<i32>(1) + f.y::<i32>(2) }
+fn main() { println(f"{A::z::<i64>(1)} {g(A {})}"); }

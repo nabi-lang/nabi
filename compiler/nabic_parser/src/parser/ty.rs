@@ -176,7 +176,18 @@ impl Parser<'_> {
             TokenKind::Ident(_) => tuple_or_path(self.parse_type_path()?),
             TokenKind::ColonColon if self.at_global_path() => TyKind::Path(self.parse_type_path()?),
             // `<T as Tr>::X`.
-            TokenKind::Lt | TokenKind::Shl => TyKind::QPath(Box::new(self.parse_qpath()?)),
+            TokenKind::Lt | TokenKind::Shl => {
+                let mut q = self.parse_qpath()?;
+                // `<T as Tr>::X<A>`.
+                if matches!(self.peek(), TokenKind::Lt) {
+                    self.bump();
+                    q.args = self.nested_type_list(TokenKind::Gt)?;
+                    if !self.expect_closing_gt() {
+                        return None;
+                    }
+                }
+                TyKind::QPath(Box::new(q))
+            }
             TokenKind::Fn => {
                 self.bump();
                 self.fn_type_rest(start)?
@@ -452,6 +463,7 @@ impl Parser<'_> {
             self_ty,
             trait_path: tr,
             item: name,
+            args: Vec::new(),
             member: None,
         })
     }

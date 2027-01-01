@@ -70,6 +70,9 @@ pub(crate) struct Impl {
     /// `[(Item, T)]`, resolved per instantiation.
     pub(crate) trait_args: Vec<Ty>,
     pub(crate) assoc: Vec<(String, Ty)>,
+    /// `type Item<A> = T;`: `(Item, how many parameters, T)`, `A` in `T`
+    /// named as `gat_param` says.
+    pub(crate) gats: Vec<(String, usize, Ty)>,
     pub(crate) generics: nabic_ast::Generics,
     pub(crate) where_clause: Vec<nabic_ast::WherePred>,
     pub(crate) self_ty: Ty,
@@ -248,6 +251,19 @@ impl Impls {
             .map_or(&[][..], Vec::as_slice)
             .iter()
             .filter_map(|&i| self.all[i].concrete.as_ref()?.1.as_ref())
+    }
+
+    /// `refs_on` with the impls.
+    pub(crate) fn concrete_on<'s>(
+        &'s self,
+        ty: &HirTy,
+    ) -> impl Iterator<Item = (&'s Impl, &'s TraitRef)> + use<'s> {
+        incr::read(|| incr::Read::ImplsOn(ty.clone()));
+        method_target_for(ty)
+            .and_then(|t| self.by_target.get(&t))
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|&i| Some((&*self.all[i], self.all[i].concrete.as_ref()?.1.as_ref()?)))
     }
 
     /// Trait `key`'s concrete impls: target and trait ref, in resolution

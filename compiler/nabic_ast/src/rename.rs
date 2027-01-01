@@ -206,8 +206,12 @@ impl Renames {
                     match ti {
                         TraitItem::Method(m) => self.fn_def(m),
                         TraitItem::AssocType {
-                            bounds, default, ..
+                            generics,
+                            bounds,
+                            default,
+                            ..
                         } => {
+                            self.generics(generics, &mut []);
                             for b in bounds.iter_mut() {
                                 self.ty_(b);
                             }
@@ -233,7 +237,10 @@ impl Renames {
                 for ii in &mut i.items {
                     match ii {
                         ImplItem::Method(m) => self.fn_def(m),
-                        ImplItem::AssocType { ty, .. } => self.ty_(ty),
+                        ImplItem::AssocType { generics, ty, .. } => {
+                            self.generics(generics, &mut []);
+                            self.ty_(ty);
+                        }
                         ImplItem::Const(c) => {
                             self.ty_(&mut c.ty);
                             self.expr(&mut c.value);
@@ -441,6 +448,7 @@ impl Renames {
     fn qpath(&self, q: &mut QPath) {
         self.ty_(&mut q.self_ty);
         self.ty_path(&mut q.trait_path);
+        q.args.iter_mut().for_each(|t| self.ty_(t));
     }
 
     fn args(&self, args: &mut [CallArg]) {

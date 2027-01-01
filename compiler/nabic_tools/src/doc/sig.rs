@@ -318,10 +318,15 @@ pub(crate) fn ty(t: &Ty) -> String {
         TyKind::Nest(inner) => ty(inner),
         TyKind::Binding(n, b) => format!("{n} = {}", ty(b)),
         TyKind::QPath(q) => format!(
-            "<{} as {}>::{}",
+            "<{} as {}>::{}{}",
             ty(&q.self_ty),
             path(&q.trait_path),
-            q.item
+            q.item,
+            if q.args.is_empty() {
+                String::new()
+            } else {
+                format!("<{}>", list(&q.args, ", "))
+            }
         ),
         TyKind::Path(p) => path(p),
         TyKind::Sum(ts) => list(ts, " | "),

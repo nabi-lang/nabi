@@ -81,6 +81,14 @@ pub(crate) fn any_method_call(
                     "its signature mentions `Self`, which is a different type for each implementor"
                         .to_owned(),
                 )
+            } else if let Some(x) =
+                (n.strip_prefix("Self::")).filter(|x| pinfo.gats.iter().any(|g| g.name == **x))
+            {
+                Some(format!(
+                    "its signature uses `Self::{x}`, a different family of types for each \
+                     implementor (take the value as `<T: {}>` to call it)",
+                    leaf_name(&provider)
+                ))
             } else if let Some(x) = n.strip_prefix("Self::") {
                 (!bound.binds.iter().any(|(n, _)| n == x)).then(|| {
                     format!(
@@ -471,7 +479,10 @@ pub(crate) fn strip_self_assoc(ty: &mut Ty) {
         AstTyKind::Array(elem, _) | AstTyKind::Nest(elem) | AstTyKind::Binding(_, elem) => {
             strip_self_assoc(elem);
         }
-        AstTyKind::QPath(q) => strip_self_assoc(&mut q.self_ty),
+        AstTyKind::QPath(q) => {
+            strip_self_assoc(&mut q.self_ty);
+            q.args.iter_mut().for_each(strip_self_assoc);
+        }
         _ => {}
     }
 }

@@ -1,0 +1,6 @@
+// expect-error: associated type `Of` = `T` does not implement `Tag` for every `T`, a bound of `Family::Of`
+trait Tag { fn tag(self) -> i32; }
+trait Family { type Of<T>: Tag; }
+struct A {}
+impl Family for A { type Of<T> = T; }
+fn main() {}

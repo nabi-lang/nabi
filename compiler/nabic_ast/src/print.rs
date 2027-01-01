@@ -400,11 +400,13 @@ impl Printer {
                     TraitItem::Method(f) => p.fn_def(f),
                     TraitItem::AssocType {
                         name,
+                        generics,
                         bounds,
                         default,
                     } => {
                         p.s("type ");
                         p.s(name);
+                        p.generics(generics);
                         if !bounds.is_empty() {
                             p.s(": ");
                             p.list(bounds, " + ", Self::ty);
@@ -449,9 +451,10 @@ impl Printer {
                 self.s(" ");
                 self.braced(&i.items, |p, it| match it {
                     ImplItem::Method(f) => p.fn_def(f),
-                    ImplItem::AssocType { name, ty } => {
+                    ImplItem::AssocType { name, generics, ty } => {
                         p.s("type ");
                         p.s(name);
+                        p.generics(generics);
                         p.s(" = ");
                         p.ty(ty);
                         p.s(";");
@@ -863,6 +866,11 @@ impl Printer {
         self.ty_path(&q.trait_path);
         self.s(">::");
         self.name(&q.item);
+        if !q.args.is_empty() {
+            self.s("<");
+            self.list(&q.args, ", ", Self::ty);
+            self.s(">");
+        }
         if let Some(m) = &q.member {
             self.s("::");
             self.name(m);

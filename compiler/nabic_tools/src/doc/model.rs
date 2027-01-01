@@ -385,10 +385,11 @@ fn entry(item: &Ast, texts: &Texts<'_>) -> Option<Item> {
                     },
                     TraitItem::AssocType {
                         name: n,
+                        generics,
                         bounds,
                         default,
                     } => {
-                        let mut s = format!("type {n}");
+                        let mut s = format!("type {n}{}", sig::generics(generics));
                         if !bounds.is_empty() {
                             let b: Vec<String> = bounds.iter().map(sig::ty).collect();
                             s = format!("{s}: {}", b.join(" + "));

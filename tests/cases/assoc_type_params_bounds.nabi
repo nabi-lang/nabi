@@ -1,0 +1,59 @@
+// expect-exit: 0
+// expect-stdout:
+// 101 202
+// 3 4
+// d 2
+// 2
+
+trait Store {
+    type Map<K: Hash + Eq, V>: Len;
+    type Buf<const N: usize>;
+    type Plain;
+    type Pair<A> = (A, Self::Plain);
+    fn map<K: Hash + Eq, V>(self) -> Map<K, V>;
+    fn put<K: Hash + Eq, V>(self, ref m: Self::Map<K, V>, k: K, v: V);
+    fn buf<const N: usize>(self) -> Buf<N>;
+    fn pair<A>(self, a: A) -> Self::Pair<A>;
+    // A default body.
+    fn size<K: Hash + Eq, V>(self, k: K, v: V) -> usize {
+        let m = self.map::<K, V>();
+        self.put::<K, V>(ref m, k, v);
+        m.length()
+    }
+}
+trait Len { fn length(self) -> usize; }
+impl<K: Hash + Eq, V> Len for Dict<K, V> { fn length(self) -> usize { self.len() } }
+impl<T> Len for List<T> { fn length(self) -> usize { self.len() } }
+struct D {}
+impl Store for D {
+    type Map<A, B> = Dict<A, B>;
+    type Buf<const M: usize> = [u8; M];
+    type Plain = str;
+    fn map<K: Hash + Eq, V>(self) -> Dict<K, V> { Dict::new() }
+    fn put<K: Hash + Eq, V>(self, ref m: Self::Map<K, V>, k: K, v: V) { m[k] = v; }
+    fn buf<const N: usize>(self) -> [u8; N] { [0u8; N] }
+    fn pair<A>(self, a: A) -> (A, str) { (a, "d") }
+}
+struct L<X> { x: X; }
+impl<X> Store for L<X> {
+    type Map<K, V> = List<(K, V, X)>;
+    type Buf<const N: usize> = List<u8>;
+    type Plain = X;
+    type Pair<A> = List<A | X>;
+    fn map<K: Hash + Eq, V>(self) -> Map<K, V> { [] }
+    fn put<K: Hash + Eq, V>(self, ref m: List<(K, V, X)>, k: K, v: V) { m.push((k, v, self.x)); m.push((k, v, self.x)); }
+    fn buf<const N: usize>(self) -> List<u8> { { let l: List<u8> = []; for i in 0..N { l.push(1); } l } }
+    fn pair<A>(self, a: A) -> List<A | X> { [a, self.x] }
+}
+fn go<S: Store>(s: S) -> usize {
+    let m: S::Map<str, i32> = s.map::<str, i32>();
+    s.put::<str, i32>(ref m, "a", 1);
+    m.length() * 100 + s.size::<i32, i32>(1, 2)
+}
+fn main() {
+    println(f"{go(D {})} {go(L { x: 1.5 })}");
+    println(f"{D {}.buf::<3>().len()} {L { x: 1 }.buf::<4>().len()}");
+    println(f"{D {}.pair::<i32>(1).1} {L { x: "s" }.pair::<i32>(1).len()}");
+    let p: L<str>::Pair<i32> = [1, "a"];
+    println(f"{p.len()}");
+}

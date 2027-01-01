@@ -77,6 +77,7 @@ pub(crate) fn fp_impl(f: &mut Fp, i: &crate::lower::Impl) {
     f.add(&i.trait_key)
         .add(&i.trait_args)
         .add(&i.assoc)
+        .add(&i.gats)
         .add(&i.generics)
         .add(&i.where_clause)
         .add(&i.self_ty)

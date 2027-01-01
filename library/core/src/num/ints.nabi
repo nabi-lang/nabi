@@ -6,7 +6,9 @@
 // `wrapping_add` / `_sub` / `_mul` and the bit counts are intrinsics;
 // the rest is built on them. One regular block per type.
 
+mod bits;
 mod gcd;
+mod mixed;
 mod signed;
 mod size;
 mod unsigned;

@@ -324,6 +324,7 @@ pub(crate) fn path_call_via_impls(
                 TraitRef::new(key.clone(), args, Vec::new())
             });
         let saved = std::mem::replace(&mut ctx.want_trait, want);
+        ctx.method_targs = own_targs(all_segs);
         let call = call_impl_method(ctx, &t, method, Some(&key), recv, rest, display, span);
         ctx.want_trait = saved;
         ctx.explicit_recv = None;
@@ -388,6 +389,7 @@ pub(crate) fn path_call_via_impls(
                 })
                 .map(str::to_owned)
         });
+    ctx.method_targs = own_targs(all_segs);
     let call = call_impl_method(
         ctx,
         &t,
@@ -418,6 +420,7 @@ pub(crate) fn call_impl_method(
     display: &str,
     span: nabic_diagnostic::Span,
 ) -> Option<HirExpr> {
+    let targs = std::mem::take(&mut ctx.method_targs);
     if let Some(call) = call_overload(ctx, t, method, trait_key, recv.clone(), args, display, span)
     {
         return Some(call);
@@ -439,6 +442,9 @@ pub(crate) fn call_impl_method(
                 }
                 Some(MethodPick::Generic(gm)) => {
                     check_method_info_visible(ctx, &gm.info, method);
+                    if let Some(e) = bind_targs(ctx, gm, &targs, method, args, span) {
+                        return Some(e);
+                    }
                     return Some(call_generic_on(
                         ctx,
                         &gm.def,
@@ -460,6 +466,9 @@ pub(crate) fn call_impl_method(
         }
     };
     check_method_info_visible(ctx, &gm.info, method);
+    if let Some(e) = bind_targs(ctx, gm, &targs, method, args, span) {
+        return Some(e);
+    }
     // `Self` = `t` binds the impl's parameters, so a static method
     // (`fn zero() -> Self`) instantiates too.
     Some(call_generic_on(
@@ -472,6 +481,35 @@ pub(crate) fn call_impl_method(
         display,
         span,
     ))
+}
+
+/// The `::<..>` arguments of a path's last segment.
+fn own_targs(segs: &[nabic_ast::PathSegment]) -> Vec<nabic_ast::Ty> {
+    segs.last().map_or_default(|s| s.generics.clone())
+}
+
+/// Stash `targs` for the call of `gm`; an error when they are too many.
+fn bind_targs(
+    ctx: &mut LowerCtx<'_>,
+    gm: &GenericMethod,
+    targs: &[nabic_ast::Ty],
+    method: &str,
+    args: &[CallArg],
+    span: nabic_diagnostic::Span,
+) -> Option<HirExpr> {
+    if targs.is_empty() {
+        return None;
+    }
+    match crate::lower::expr::call::bind_explicit(ctx, &gm.def, Some(&gm.self_ty), targs, method) {
+        Ok(bound) => {
+            ctx.explicit_generics.extend(bound);
+            None
+        }
+        Err(msg) => {
+            discard_args(ctx, args);
+            Some(ctx.error_expr(Code::GENERIC_ARGUMENTS, span, msg))
+        }
+    }
 }
 
 /// A trait implemented several times with generic methods
