@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.21 (2027-01-02)
+
+<!-- begin summary -->
+Summary: Programs that decide on integers in a loop, as an emulator does, run about 2.5 times as fast as in 0.2.20, and loops over lists and sorting integers are faster too
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- A small emulator core, one large `match` in a loop, runs 2.5 to 2.8 times as fast as in 0.2.20 on an Apple M6 and a Ryzen 7 8845HS (#496)
+- A loop's index and overflow checks are made once in front of it where its bounds allow. A check that fails still fails at the same turn, with the same message (#496)
+- Lists of integers sort by their digits (#496)
+- Compiling takes more CPU time: 7% at `-O2`, 14% at `-O3` (#496)
+<!-- end highlights -->
+
+### Changed
+
+- `match` on integers, and loops around it, run faster: jump tables, one arm for arms that differ in constants, constant arrays read in place (#496)
+- The index and overflow checks of a loop nest are made once in front of it where its bounds allow (#496)
+- Loops over neighboring elements and conversions between integers and floats use vector instructions (#496)
+- Lists of integers sort faster (#496)
+- Nabi-mir files are format 0.3, with `select` (#496)
+
+### Fixed
+
+- Builds of one source with different options at the same time could fail or mix their incremental files (#496)
+- `-C gc-load-barrier`: an enum's payload read apart from its tag, where one variant holds a reference and another a number, could keep an address the collector had moved away from (#496)
+
+<!-- silent: #495 -->
+
 ## 0.2.20 (2027-01-01)
 
 <!-- begin summary -->
