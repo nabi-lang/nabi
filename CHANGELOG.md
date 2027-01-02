@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.2.22 (2027-01-02)
+
+<!-- begin summary -->
+Summary: Ordinary programs run faster: iterator chains and sorting with a comparison of your own take about half the time they took in 0.2.21, counting in a `Dict` and `SortedDict` are faster too, and programs on x86-64 gain the most
+<!-- end summary -->
+
+<!-- begin highlights -->
+### Highlights
+
+- **A captured copy passed as `ref` is an error: update.** `|_| next(ref seed)` changed the closure's own copy of `seed` and the change was lost; capture it with `[ref seed]` (E0057, #502)
+- A sieve written with iterators takes 17 ms instead of 38 on an Apple M6 and 39 ms instead of 95 on a Ryzen 7 8845HS, `sort_by` on structs 17 instead of 30 and 41 instead of 72 (#502)
+- Counting `str` keys in a `Dict` takes 50 ms instead of 73 on the M6 and 147 instead of 236 on the Ryzen, integer keys 71 instead of 82 and 223 instead of 506 (#502)
+- On x86-64, recursive calls take 132 ms instead of 211 (#502)
+- Compiling took between 2% less and 28% more CPU time in three programs (#502)
+<!-- end highlights -->
+
+### Added
+
+- `is_le`, `is_ge` and `is_ne` on `Ordering` (#502)
+
+### Changed
+
+- Iterator chains, comparisons, `sort_by`, `BinaryHeap`, `SortedDict` and counting in a `Dict` run faster (#502)
+- Calls, loops and large tables run faster on x86-64 (#502)
+
+### Fixed
+
+- Passing a variable a closure captured by value as a `ref` argument is an error (E0057), since the change was lost (#502)
+
+<!-- silent: #501 -->
+
 ## 0.2.21 (2027-01-02)
 
 <!-- begin summary -->
