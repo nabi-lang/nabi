@@ -1,0 +1,32 @@
+// expect-exit: 0
+//
+// Integers after floats in a variadic call, held in the registers the call
+// passes them through: Windows x64 takes a float in the integer register
+// of its position too.
+// expect-stdout:
+// 1.5 20 2.5 10 30 40
+// 0.5 4 -1.0 3 2 1
+use bare::ptr::{Ptr, addr_of};
+
+extern "C" {
+    fn sprintf(buf: Ptr<u8>, fmt: str, ...) -> i32;
+}
+
+#[inline(never)]
+fn line(buf: Ptr<u8>, x: f64, a: i32, b: i32, c: i32, d: i32, y: f64) -> i32 {
+    unsafe { sprintf(buf, "%.1f %d %.1f %d %d %d", x, b, y, a, c, d) }
+}
+
+fn text(b: [u8; 64], n: i32) -> str {
+    let out: List<u8> = [];
+    for i in 0..n as usize { out.push(b[i]); }
+    try! str::from_utf8(out)
+}
+
+fn main() {
+    let buf: [u8; 64] = [0u8; 64];
+    let n = line(addr_of(buf[0]), 1.5, 10, 20, 30, 40, 2.5);
+    println(text(buf, n));
+    n = line(addr_of(buf[0]), 0.5, 3, 4, 2, 1, -1.0);
+    println(text(buf, n));
+}

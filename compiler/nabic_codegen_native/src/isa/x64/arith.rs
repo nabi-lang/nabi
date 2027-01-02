@@ -182,7 +182,7 @@ impl Em<'_> {
                 let rd = self
                     .dst_r(dst)
                     .filter(|&d| d != ra)
-                    .unwrap_or_else(|| self.pick(&POOL, false, &[ra]));
+                    .unwrap_or_else(|| self.pick(self.pool, false, &[ra]));
                 self.mov_rr(rd, ra);
                 let sh = |s: &mut Self, op: Shift, by: u32| {
                     s.a.shift_ri(op, Sz::dq(w), Gpr(rd), by as u8);
@@ -276,7 +276,7 @@ impl Em<'_> {
         let target = self.dst_r(dst);
         if let V::I(imm) = b {
             let ra = self.reg(a, k, signed_in, &[]);
-            let rd = target.unwrap_or_else(|| self.pick(&POOL, false, &[]));
+            let rd = target.unwrap_or_else(|| self.pick(self.pool, false, &[]));
             if self.bin_imm(op, k, signed, rd, ra, imm) {
                 self.store_ext(rd, dst, k, ext);
                 return;
@@ -299,7 +299,7 @@ impl Em<'_> {
         // Not `rb`, unless it is `ra` too: the copy of `ra` comes first.
         let rd = target
             .filter(|&d| d != rb || d == ra)
-            .unwrap_or_else(|| self.pick(&POOL, false, &[rb]));
+            .unwrap_or_else(|| self.pick(self.pool, false, &[rb]));
         self.mov_rr(rd, ra);
         self.bin_rr(op, k, signed, rd, rb);
         self.store_ext(rd, dst, k, ext);
@@ -548,7 +548,7 @@ impl Em<'_> {
                     self.rd(src, from.size());
                     let d = self
                         .dst_r(dst)
-                        .unwrap_or_else(|| self.pick(&POOL, false, &[]));
+                        .unwrap_or_else(|| self.pick(self.pool, false, &[]));
                     self.w(d, false);
                     self.widen(d, rm, from, to, signed);
                     self.store_ext(d, dst, to, (to == K::I32).then_some(false));

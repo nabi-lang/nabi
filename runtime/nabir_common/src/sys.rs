@@ -14,3 +14,19 @@ pub use none::*;
 pub use unix::*;
 #[cfg(windows)]
 pub use windows::*;
+
+/// Ask for large pages behind the `len` mapped bytes at `p`, when they
+/// are many: fewer first touches, and fewer misses of a page's address
+/// where reads go all over them. Nothing where the OS has no such call.
+#[allow(clippy::missing_const_for_fn)] // but where it asks
+pub fn large_pages(p: *mut u8, len: usize) {
+    #[cfg(all(any(target_os = "linux", target_os = "android"), not(miri)))]
+    if len >= unix::LARGE_FROM {
+        let skip = p.addr().wrapping_neg() & (unix::LARGE_PAGE - 1);
+        let whole = (len - skip) & !(unix::LARGE_PAGE - 1);
+        // SAFETY: whole pages inside the range; advice changes no byte.
+        unsafe { libc::madvise(p.add(skip).cast(), whole, libc::MADV_HUGEPAGE) };
+    }
+    #[cfg(not(all(any(target_os = "linux", target_os = "android"), not(miri))))]
+    let _ = (p, len);
+}

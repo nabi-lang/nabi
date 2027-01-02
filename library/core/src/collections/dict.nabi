@@ -78,6 +78,29 @@ const fn hash_with<K: Hash, S: BuildHasher>(state: S, k: K) -> u64 {
     if x == 0u64 { 1u64 } else { x }
 }
 
+/// Whether an entry whose key equals `k` holds it for sure: `k` is a
+/// number or a `str` and not the zero a hole's key is.
+#[inline(always)]
+const fn no_hole<K>(k: K) -> bool {
+    if K is str {
+        k.len() != 0
+    } else if K is u64 {
+        k != 0
+    } else if K is i64 {
+        k != 0
+    } else if K is usize {
+        k != 0
+    } else if K is isize {
+        k != 0
+    } else if K is u32 {
+        k != 0
+    } else if K is i32 {
+        k != 0
+    } else {
+        false
+    }
+}
+
 /// Point a free index slot of hash `h` at entry `at`: `meta` holds
 /// `cap` hashes, then `slots` (a power of two, not 0) index slots.
 #[inline]
@@ -301,6 +324,8 @@ impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
                 }
                 return ABSENT;
             }
+            // Its hash need not be read then: one miss less in a big table.
+            let known = no_hole(k);
             let mask = slots - 1;
             let i = (h as usize) & mask;
             loop {
@@ -310,7 +335,7 @@ impl<K: Hash, V, S: BuildHasher> Dict<K, V, S> {
                 }
                 if (e ^ h) >> ENTRY_BITS == 0u64 {
                     let at = ((e & ENTRY) - 1u64) as usize;
-                    if meta[at] == h && keys[at] == k {
+                    if (known || meta[at] == h) && keys[at] == k {
                         return at;
                     }
                 }

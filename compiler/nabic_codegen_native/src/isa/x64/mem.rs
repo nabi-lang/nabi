@@ -137,7 +137,7 @@ impl Em<'_> {
                 return h.reg;
             }
         }
-        let r = self.pick(&POOL, false, avoid);
+        let r = self.pick(self.pool, false, avoid);
         self.load(r, v, k, signed);
         r
     }

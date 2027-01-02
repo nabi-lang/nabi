@@ -444,12 +444,24 @@ fn forbidden(
     for i in &f.insts {
         match i {
             Inst::Call {
-                callee, args, rets, ..
+                callee,
+                args,
+                rets,
+                sret,
+                variadic,
+                ..
             } => {
                 let mut written = Vec::new();
                 for (p, x) in args {
                     add(&mut out, of(x), &written);
                     written.extend(loc_reg(regs, p.loc, false));
+                    // Windows: in the integer register of its position too.
+                    if let (true, Loc::Fp(n)) = (*variadic, p.loc) {
+                        written.extend(regs.int_args.get(n as usize).map(|r| (*r, false)));
+                    }
+                }
+                if let Some(m) = sret {
+                    add(&mut out, of(&V::M(*m)), &written);
                 }
                 written.push((regs.sret, false));
                 if let Callee::Ptr(m) = callee {

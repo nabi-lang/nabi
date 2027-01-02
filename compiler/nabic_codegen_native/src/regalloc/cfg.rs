@@ -17,7 +17,7 @@ pub(crate) const RARE: f64 = 1.0 / 2048.0;
 
 /// The loop-weighted uses and writes a value needs to open a callee-saved
 /// register.
-pub(crate) const OPEN_SAVED: u64 = 6 * UNIT;
+pub(crate) const OPEN_SAVED: u64 = 3 * UNIT;
 
 /// The loop-weighted uses and writes a value left in memory needs to be
 /// split (`split_ranges`): a loop's worth.

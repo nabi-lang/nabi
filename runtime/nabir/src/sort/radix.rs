@@ -104,7 +104,7 @@ impl<T: Copy> Spare<T> {
         if p.is_null() {
             return None;
         }
-        huge(p, size);
+        nabir_common::sys::large_pages(p.cast(), size);
         for i in 0..n {
             // SAFETY: element `i` of the allocation.
             unsafe { p.add(i).write(x) };
@@ -123,22 +123,6 @@ impl<T> Drop for Spare<T> {
         // SAFETY: from `malloc`, once.
         unsafe { libc::free(self.p.cast()) };
     }
-}
-
-/// Ask for large pages behind the `size` bytes at `p`: touching small ones
-/// the first time costs as much as the sort.
-#[allow(clippy::missing_const_for_fn)] // but where it asks
-fn huge<T>(p: *mut T, size: usize) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    if size >= 4 << 20 {
-        const PAGE: usize = 1 << 21;
-        let skip = p.addr().wrapping_neg() & (PAGE - 1);
-        let len = (size - skip) & !(PAGE - 1);
-        // SAFETY: whole pages inside the allocation; advice changes no byte.
-        unsafe { libc::madvise(p.byte_add(skip).cast(), len, libc::MADV_HUGEPAGE) };
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = (p, size);
 }
 
 /// Sort `a` by the low `bits` of its keys past `lo`, the others equal.

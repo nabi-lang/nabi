@@ -172,7 +172,7 @@ impl Em<'_> {
             Inst::Addr { dst, src } => {
                 let r = self
                     .dst_r(*dst)
-                    .unwrap_or_else(|| self.pick(&POOL, false, &[]));
+                    .unwrap_or_else(|| self.pick(self.pool, false, &[]));
                 self.lea(r, *src);
                 self.store(r, *dst, K::I64);
             }
@@ -181,7 +181,7 @@ impl Em<'_> {
                 // functions through import thunks).
                 let r = self
                     .dst_r(*dst)
-                    .unwrap_or_else(|| self.pick(&POOL, false, &[]));
+                    .unwrap_or_else(|| self.pick(self.pool, false, &[]));
                 self.w(r, false);
                 if *got && !self.obj.coff {
                     let m = Addr::Rip(RelKind::X86GotLoad, *sym);
@@ -263,7 +263,7 @@ impl Em<'_> {
                         let rm = self.reg(idx, K::I64, false, &[rn]);
                         let rd = self
                             .dst_r(*dst)
-                            .unwrap_or_else(|| self.pick(&POOL, false, &[rn, rm]));
+                            .unwrap_or_else(|| self.pick(self.pool, false, &[rn, rm]));
                         self.lea_sib(rd, rn, rm, sh);
                         self.store(rd, *dst, K::I64);
                         return;
@@ -298,7 +298,7 @@ impl Em<'_> {
                 let rd = self
                     .dst_r(*dst)
                     .filter(|&d| Some(d) != rb || d == ra)
-                    .unwrap_or_else(|| self.pick(&POOL, false, &[ra, rb.unwrap_or(ra)]));
+                    .unwrap_or_else(|| self.pick(self.pool, false, &[ra, rb.unwrap_or(ra)]));
                 self.mov_rr(rd, ra);
                 match (b, rb) {
                     (V::I(i), _) => {
@@ -329,13 +329,13 @@ impl Em<'_> {
                 let w = *k == K::I64;
                 let most = if w { u64::MAX } else { u64::from(u32::MAX) } / *c as u64;
                 let ra = self.reg(*a, *k, false, &[]);
-                let rm = self.pick(&POOL, false, &[ra]);
+                let rm = self.pick(self.pool, false, &[ra]);
                 self.mov_imm(rm, most);
                 self.alu(Alu::Cmp, w, ra, rm);
                 self.jcc(Cond::A, *fail);
                 let rd = self
                     .dst_r(*dst)
-                    .unwrap_or_else(|| self.pick(&POOL, false, &[ra]));
+                    .unwrap_or_else(|| self.pick(self.pool, false, &[ra]));
                 let lea = |m: &mut Self, d: u32, b: u32, s: u8| {
                     m.w(d, false);
                     m.a.lea(Gpr(d), Addr::Bi(Gpr(b), Gpr(b), s));
@@ -380,7 +380,7 @@ impl Em<'_> {
                 let rd = self
                     .dst_r(*dst)
                     .filter(|&d| Some(d) != rb || d == ra)
-                    .unwrap_or_else(|| self.pick(&POOL, false, &[ra, rb.unwrap_or(ra)]));
+                    .unwrap_or_else(|| self.pick(self.pool, false, &[ra, rb.unwrap_or(ra)]));
                 self.mov_rr(rd, ra);
                 match (imm, rb) {
                     (Some(i), _) => self.alu_imm(alu(*op), Sz::dq(w), Rm::r(rd), i),
@@ -485,7 +485,13 @@ impl Em<'_> {
                 let rd = self
                     .dst_r(*dst)
                     .filter(|d| !busy.contains(d))
-                    .unwrap_or_else(|| self.pick(&POOL, false, &busy));
+                    // A fourth one: `r10`, which a store does not use.
+                    .or_else(|| {
+                        (self.pool.iter())
+                            .any(|r| !busy.contains(r))
+                            .then(|| self.pick(self.pool, false, &busy))
+                    })
+                    .unwrap_or(R10);
                 self.load(rd, *f, *w, false);
                 self.w(rd, false);
                 let wide = !(self.opt && *k == K::I32);
@@ -608,7 +614,7 @@ impl Em<'_> {
                 // Stores going out leave the flags alone.
                 let rd = self
                     .dst_r(*dst)
-                    .unwrap_or_else(|| self.pick(&POOL, false, &[]));
+                    .unwrap_or_else(|| self.pick(self.pool, false, &[]));
                 self.w(rd, false);
                 self.a.setcc(c, Gpr(rd));
                 self.a.movzx(Sz::D, Gpr(rd), Sz::B, Rm::r(rd));
