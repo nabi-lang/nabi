@@ -20,8 +20,12 @@ use std::process::Command;
 /// The probes that time one fixed input against random ones. AMD Zen 3
 /// and 4 run the same instructions up to 0.3% faster or slower for one
 /// input than for another, which many samples show as |t| 10 to 40;
-/// Apple M6 runs a scalar's zero digits 0.3% faster (|t| 20).
-const FIXED: [&str; 6] = [
+/// Apple M6 runs a scalar's zero digits 0.3% faster (|t| 20). The AES
+/// key probes: under 0.1% on Zen 3 and 4 for a zero or a random fixed key
+/// (|t| up to 17), with the same instructions in the same order.
+const FIXED: [&str; 8] = [
+    "aes128gcm_seal_key",
+    "aes256gcm_seal_key",
     "sha256_data",
     "sha256_hmac_key",
     "blake3_keyed",
