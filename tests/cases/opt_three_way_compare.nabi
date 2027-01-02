@@ -1,0 +1,145 @@
+// expect-exit: 0
+// expect-stdout:
+// ints 5832 ok
+// pairs 1296 ok
+// chars 81 ok
+// heap ok
+// chains 20 10 380 6 [0, 3, 6, 9, 12, 15, 18]
+
+// An ordering made by branches and asked one thing: every way of asking,
+// in both directions, against plain comparisons done apart. Then what is
+// built on it: `BinaryHeap`, and iterator chains made plain loops.
+
+use core::collections::BinaryHeap;
+
+/// -1, 0 or 1, by means no comparison of the two shares.
+#[inline(never)]
+fn rank(a: i64, b: i64) -> i32 {
+    let d = (a as i128) - (b as i128);
+    (d > 0) as i32 - (d < 0) as i32
+}
+
+#[inline(never)]
+fn asks<T: Ord + Copy>(a: T, b: T) -> u32 {
+    let r = 0u32;
+    if a.cmp(b).is_lt() { r |= 1; }
+    if a.cmp(b).is_le() { r |= 2; }
+    if a.cmp(b).is_gt() { r |= 4; }
+    if a.cmp(b).is_ge() { r |= 8; }
+    if a.cmp(b).is_eq() { r |= 16; }
+    if a.cmp(b).is_ne() { r |= 32; }
+    r | (b.cmp(a).is_gt() as u32) << 6 | (b.cmp(a).is_le() as u32) << 7
+}
+
+fn want(k: i32) -> u32 {
+    (k < 0) as u32 | ((k <= 0) as u32) << 1 | ((k > 0) as u32) << 2 | ((k >= 0) as u32) << 3
+        | ((k == 0) as u32) << 4 | ((k != 0) as u32) << 5 | ((k < 0) as u32) << 6 | ((k >= 0) as u32) << 7
+}
+
+/// Written out by hand, in each order of the branches.
+#[inline(never)]
+fn by_hand(a: u64, b: u64) -> u32 {
+    let p = if a < b { true } else if a > b { false } else { a == 7 };
+    let q = if a > b { true } else if a < b { false } else { a != 7 };
+    let r = if a < b { false } else if b < a { true } else { true };
+    let s = if a >= b { if a == b { a == 7 } else { true } } else { false };
+    let t = if b > a { 3u32 } else if a > b { 5u32 } else { 9u32 };
+    p as u32 | (q as u32) << 1 | (r as u32) << 2 | (s as u32) << 3 | t << 4
+}
+
+fn by_hand_want(a: u64, b: u64) -> u32 {
+    let k = rank(a as i64, b as i64);
+    let (p, q, r, s, t) = match k {
+        -1 => (true, false, false, false, 3u32),
+        1 => (false, true, true, true, 5u32),
+        _ => (a == 7, a != 7, true, a == 7, 9u32),
+    };
+    p as u32 | (q as u32) << 1 | (r as u32) << 2 | (s as u32) << 3 | t << 4
+}
+
+fn ints() -> usize {
+    let n = 0usize;
+    let small = [-128i64, -127, -7, -1, 0, 1, 7, 126, 127];
+    for a in small { for b in small {
+        let w = want(rank(a, b));
+        assert_eq(asks(a as i8, b as i8), w); assert_eq(asks(a as i16, b as i16), w);
+        assert_eq(asks(a as i32, b as i32), w); assert_eq(asks(a, b), w);
+        n += 4 * 8;
+    } }
+    let pos = [0i64, 1, 7, 8, 127, 128, 200, 254, 255];
+    for a in pos { for b in pos {
+        let w = want(rank(a, b));
+        assert_eq(asks(a as u8, b as u8), w); assert_eq(asks(a as u16, b as u16), w);
+        assert_eq(asks(a as u32, b as u32), w); assert_eq(asks(a as u64, b as u64), w);
+        assert_eq(asks(a as usize, b as usize), w);
+        assert_eq(by_hand(a as u64, b as u64), by_hand_want(a as u64, b as u64));
+        n += 5 * 8;
+    } }
+    assert(asks(u64::MAX, 1u64) == want(1) && asks(i64::MIN, i64::MAX) == want(-1));
+    n
+}
+
+fn pairs() -> usize {
+    let n = 0usize;
+    for a in 0..6i64 { for b in 0..6i64 { for c in 0..6i64 { for d in 0..6i64 {
+        let k = rank(a, c);
+        if k == 0 { k = rank(b, d); }
+        assert_eq(asks((a as u32, b), (c as u32, d)), want(k));
+        n += 1;
+    } } } }
+    n
+}
+
+fn chars() -> usize {
+    let cs = ['\0', 'a', 'b', 'z', '가', '나', '\u{D7FF}', '\u{E000}', '\u{10FFFF}'];
+    let n = 0usize;
+    for a in cs { for b in cs { assert_eq(asks(a, b), want(rank(a as u32 as i64, b as u32 as i64))); n += 1; } }
+    n
+}
+
+fn rng(ref x: u64) -> u64 { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x }
+
+fn heap() {
+    let x = 99u64;
+    for round in 0..300 {
+        let h: BinaryHeap<(u64, u64)> = BinaryHeap::new();
+        let all: List<(u64, u64)> = [];
+        for _ in 0..rng(ref x) % 40 {
+            let v = (rng(ref x) % 5, rng(ref x) % 5);
+            h.push(v);
+            all.push(v);
+            if rng(ref x) % 4 == 0 {
+                all.sort();
+                assert(h.pop() == all.pop());
+            }
+        }
+        if round % 2 == 0 {
+            h.retain(|v| v.1 != 3);
+            all.retain(|v| v.1 != 3);
+        }
+        all.sort();
+        let c: BinaryHeap<(u64, u64)> = all.iter().collect();
+        while let v: (u64, u64) = all.pop() { assert(h.pop() == v && c.pop() == v); }
+        assert(h.pop() == none && c.is_empty());
+    }
+    println("heap ok");
+}
+
+#[inline(never)]
+fn chains(xs: List<u64>, flags: List<bool>) {
+    let a = xs.iter().filter(|x| x % 2 == 0).count();
+    let b = flags.iter().filter(|f| f).count();
+    let c: u64 = xs.iter().filter(|x| x % 2 == 0).map(|x| x).sum();
+    let d = xs.iter().filter(|x| x % 7 == 0).count();
+    let e: List<u64> = xs.iter().filter(|x| x % 3 == 0 && x < 20).collect();
+    println(f"chains {a} {b} {c} {d} {e:?}");
+}
+
+fn main() -> i32 {
+    println(f"ints {ints()} ok");
+    println(f"pairs {pairs()} ok");
+    println(f"chars {chars()} ok");
+    heap();
+    chains((0..40u64).collect(), (0..20).map(|i| i % 2 == 0).collect());
+    0
+}

@@ -22,6 +22,12 @@ impl Ordering {
     pub const fn is_eq(self) -> bool { match self { Ordering::Equal => true, _ => false } }
     /// `true` for `Greater`.
     pub const fn is_gt(self) -> bool { match self { Ordering::Greater => true, _ => false } }
+    /// `true` unless `Greater`.
+    pub const fn is_le(self) -> bool { !self.is_gt() }
+    /// `true` unless `Less`.
+    pub const fn is_ge(self) -> bool { !self.is_lt() }
+    /// `true` unless `Equal`.
+    pub const fn is_ne(self) -> bool { !self.is_eq() }
     /// `Less` and `Greater` swapped; `Equal` stays.
     pub const fn reverse(self) -> Ordering {
         match self {

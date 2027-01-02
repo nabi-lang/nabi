@@ -132,6 +132,10 @@ pub(crate) fn check_ref_exclusive(
     reads: &[ArgRead],
     has_receiver: bool,
 ) {
+    // The receiver was looked at where it was lowered.
+    for p in places.iter().skip(usize::from(has_receiver)).flatten() {
+        crate::lower::expr::method::captured_copy_passed(ctx, p, callee);
+    }
     let refs: Vec<(LocalId, Vec<String>)> = places
         .iter()
         .flatten()

@@ -193,6 +193,59 @@ fn main() -> i32 {
     assert_eq!(text(&run.stdout), "622 14757 44 31\n");
 }
 
+/// An iterator chain is the loop written by hand: its closures and
+/// `next` inlined, the items it skips in no loop of their own. An
+/// ordering asked one thing is one comparison; of a pair, two and a
+/// choice, no branch.
+#[cfg(unix)]
+#[test]
+fn iterator_chains_and_orderings_are_plain_code() {
+    let env = setup();
+    let dir = scratch("plain_chains");
+    fs::write(
+        dir.join("main.nabi"),
+        r#"
+#[inline(never)]
+fn count(xs: List<bool>) -> usize { xs.iter().filter(|b| b).count() }
+
+#[inline(never)]
+fn above(a: u64, b: u64) -> bool { a.cmp(b).is_gt() }
+
+#[inline(never)]
+fn lows(xs: List<(u64, u64)>) -> usize {
+    let n = 0usize;
+    for i in 1..xs.len() { n += xs[i].cmp(xs[i - 1]).is_lt() as usize; }
+    n
+}
+
+fn main() {
+    println(f"{count([true, false, true])} {above(2, 1)} {lows([(3, 1), (2, 5), (2, 4)])}");
+}
+"#,
+    )
+    .unwrap();
+    let path = dir.join("main.mir");
+    ok(&build(
+        &env,
+        &dir.join("main.nabi"),
+        &["-O3", "--emit=mir", "-o", path.to_str().unwrap()],
+    ));
+    let mir = fs::read_to_string(path).unwrap();
+    let count = mir_fn(&mir, "count");
+    assert!(!count.contains("call "), "{count}");
+    assert_eq!(count.matches("buf_load<bool>").count(), 1, "{count}");
+    let above = mir_fn(&mir, "above");
+    assert!(!above.contains("if "), "{above}");
+    assert_eq!(above.matches("Gt<u64>").count(), 1, "{above}");
+    let lows = mir_fn(&mir, "lows");
+    assert!(
+        !lows.contains("call ") && !lows.contains("Gt<u64>"),
+        "{lows}"
+    );
+    assert_eq!(lows.matches("Lt<u64>").count(), 2, "{lows}");
+    assert_eq!(lows.matches("select<bool>").count(), 1, "{lows}");
+}
+
 /// A struct over the by-value limit (`lower::big`) is changed where the
 /// caller has it, elements of its arrays too: nothing copies it.
 #[cfg(unix)]

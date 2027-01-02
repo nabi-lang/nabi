@@ -540,8 +540,11 @@ impl<T: PartialEq> List<T> {
     }
 }
 
-/// Runs this short are insertion-sorted before merging.
+/// Lists this short are insertion-sorted.
 const SORT_RUN: usize = 8;
+
+/// Parts this short are merged rather than split.
+const SPLIT: usize = 32;
 
 impl<T: Ord> List<T> {
     /// Ascending, stable.
@@ -622,134 +625,362 @@ pub(pkg) const fn sort_by_ints<T, K>(b: GcBuf<T>, at: usize, n: usize, key: fn(T
     true
 }
 
-/// Sort `src[base..base + n]` by `cmp`, stable: insertion-sorted runs
-/// of `SORT_RUN`, then bottom-up merges through `n` extra slots. Shared
-/// by `List` and `SliceMut`.
+/// Sort `a[at..at + n]` by `cmp`, stable, through `n` extra slots: in
+/// order or nearly so by merges, else split around pivots (`split_sort`).
+/// Shared by `List` and `SliceMut`.
 pub(pkg) const unsafe fn sort_region<T>(
-    src: GcBuf<T>,
-    base: usize,
+    a: GcBuf<T>,
+    at: usize,
     n: usize,
     cmp: fn(T, T) -> core::cmp::Ordering,
 ) {
-    if n < 2 {
-        return;
-    }
-    let lo: usize = 0;
-    while lo < n {
-        let hi = (lo + SORT_RUN).min(n);
-        for i in lo + 1..hi {
-            let x = src[base + i];
+    if n <= SORT_RUN {
+        for i in 1..n {
+            let x = a[at + i];
             let j = i;
-            while j > lo && cmp(src[base + j - 1], x).is_gt() {
-                src[base + j] = src[base + j - 1];
+            while j > 0 && cmp(a[at + j - 1], x).is_gt() {
+                a[at + j] = a[at + j - 1];
                 j -= 1;
             }
-            src[base + j] = x;
+            a[at + j] = x;
         }
-        lo = hi;
-    }
-    if n <= SORT_RUN {
         return;
     }
-    // `a` / `b` start at `ao` / `bo`: the region, or the extra slots.
-    let a = src;
-    let ao = base;
-    let b: GcBuf<T> = buf_new(n);
-    let bo: usize = 0;
-    // `a` is the extra slots.
-    let swapped = false;
-    let width = SORT_RUN;
-    while width < n {
-        let start: usize = 0;
-        while start < n {
-            let mid = (start + width).min(n);
-            let end = (start + 2 * width).min(n);
-            let i = start;
-            let j = mid;
-            let k = start;
-            if mid < end && !cmp(a[ao + mid], a[ao + mid - 1]).is_lt() {
-                // In order already.
-                while k < end {
-                    b[bo + k] = a[ao + k];
-                    k += 1;
-                }
-                i = mid;
-                j = end;
-            } else if end - start == 2 * width && merge_ends(a, ao + start, b, bo + start, width, cmp) {
-                i = mid;
-                j = end;
-            }
-            while i < mid && j < end {
-                // Ties take the left run: stable.
-                if cmp(a[ao + j], a[ao + i]).is_lt() {
-                    b[bo + k] = a[ao + j];
-                    j += 1;
-                } else {
-                    b[bo + k] = a[ao + i];
-                    i += 1;
-                }
-                k += 1;
-            }
-            while i < mid {
-                b[bo + k] = a[ao + i];
-                i += 1;
-                k += 1;
-            }
-            while j < end {
-                b[bo + k] = a[ao + j];
-                j += 1;
-                k += 1;
-            }
-            start = end;
+    if n > SPLIT {
+        // How often the next one goes before the last.
+        let falls: usize = 0;
+        for i in 1..n {
+            falls = falls.wrapping_add(cmp(a[at + i], a[at + i - 1]).is_lt() as usize);
         }
-        let t = a;
-        a = b;
-        b = t;
-        swapped = !swapped;
-        let to = ao;
-        ao = bo;
-        bo = to;
-        width *= 2;
+        if falls == 0 {
+            return;
+        }
+        if falls == n - 1 {
+            turn(a, at, n);
+            return;
+        }
+        if falls > n / 16 {
+            let depth = 2 * (usize::BITS - n.leading_zeros());
+            split_sort(a, at, n, buf_new(n), 0, false, false, depth, cmp);
+            return;
+        }
     }
-    if swapped {
-        for i in 0..n {
-            src[base + i] = a[ao + i];
+    merge_sort(a, at, n, buf_new(n), 0, cmp);
+}
+
+/// Sort `a[at..at + n]`, stable: those before a pivot to the front, the
+/// rest behind, and each part in turn; short ones by merges, and what
+/// still is long after `depth` splits. `b`: as many slots from `bo`. A
+/// split goes from one to the other: the elements are in `b` with
+/// `over`, last to first with `turned`.
+const unsafe fn split_sort<T>(
+    a: GcBuf<T>,
+    at: usize,
+    n: usize,
+    b: GcBuf<T>,
+    bo: usize,
+    over: bool,
+    turned: bool,
+    depth: u32,
+    cmp: fn(T, T) -> core::cmp::Ordering,
+) {
+    while n > SPLIT && depth > 0 {
+        depth -= 1;
+        let (x, xo, y, yo) = if over { (b, bo, a, at) } else { (a, at, b, bo) };
+        let s = n / 9;
+        let p = if n < 128 {
+            median(x, xo + s, xo + 4 * s, xo + 8 * s, cmp)
+        } else {
+            median(
+                x,
+                median(x, xo, xo + s, xo + 2 * s, cmp),
+                median(x, xo + 3 * s, xo + 4 * s, xo + 5 * s, cmp),
+                median(x, xo + 6 * s, xo + 7 * s, xo + 8 * s, cmp),
+                cmp,
+            )
+        };
+        let k = split(x, xo, n, turned, y, yo, p, false, cmp);
+        if k == 0 {
+            // None before it: those equal to it are in place then.
+            k = split(x, xo, n, turned, y, yo, p, true, cmp);
+            if !over {
+                settle(a, at, k, b, bo, true, false);
+            }
+        } else {
+            split_sort(a, at, k, b, bo, !over, false, depth, cmp);
         }
+        over = !over;
+        turned = true;
+        at += k;
+        bo += k;
+        n -= k;
+    }
+    settle(a, at, n, b, bo, over, turned);
+    merge_sort(a, at, n, b, bo, cmp);
+}
+
+/// Put the `n` elements `split_sort` has in `b` (`over`) or `turned`
+/// into `a[at..]`, in order.
+const unsafe fn settle<T>(
+    a: GcBuf<T>,
+    at: usize,
+    n: usize,
+    b: GcBuf<T>,
+    bo: usize,
+    over: bool,
+    turned: bool,
+) {
+    if over && turned {
+        for i in 0..n {
+            a[at.wrapping_add(i)] = b[bo.wrapping_add(n).wrapping_sub(1).wrapping_sub(i)];
+        }
+    } else if over {
+        for i in 0..n {
+            a[at.wrapping_add(i)] = b[bo.wrapping_add(i)];
+        }
+    } else if turned {
+        turn(a, at, n);
     }
 }
 
-/// Merge the two runs of `w` elements at `a[at..]` into `b[to..]`, from
-/// both ends at once: which run is next is as good as random, so
-/// nothing branches on it, and neither end waits for the other. `w` steps
-/// from each end stay within the runs whatever `cmp` answers; `false`
-/// when it is no order and the ends did not meet: `b` then holds no
-/// permutation.
-const unsafe fn merge_ends<T>(
+/// Turn `a[at..at + n]` around.
+const unsafe fn turn<T>(a: GcBuf<T>, at: usize, n: usize) {
+    for i in 0..n / 2 {
+        let j = at.wrapping_add(n).wrapping_sub(1).wrapping_sub(i);
+        let x = a[at.wrapping_add(i)];
+        a[at.wrapping_add(i)] = a[j];
+        a[j] = x;
+    }
+}
+
+/// Where the middle one of `x[i]`, `x[j]` and `x[k]` is.
+const unsafe fn median<T>(
+    x: GcBuf<T>,
+    i: usize,
+    j: usize,
+    k: usize,
+    cmp: fn(T, T) -> core::cmp::Ordering,
+) -> usize {
+    let first = cmp(x[i], x[j]).is_lt();
+    if first != cmp(x[i], x[k]).is_lt() {
+        i
+    } else if first != cmp(x[j], x[k]).is_lt() {
+        k
+    } else {
+        j
+    }
+}
+
+/// Write the elements of `x[xo..xo + n]` (from the last with `turned`)
+/// before `x[p]` (`same`: or equal to it) to the front of `y[yo..]` and the
+/// others to its back, last to first; how many the first are. Which part
+/// one goes to is as good as random: nothing branches on it.
+const unsafe fn split<T>(
+    x: GcBuf<T>,
+    xo: usize,
+    n: usize,
+    turned: bool,
+    y: GcBuf<T>,
+    yo: usize,
+    p: usize,
+    same: bool,
+    cmp: fn(T, T) -> core::cmp::Ordering,
+) -> usize {
+    let from = if turned { xo.wrapping_add(n).wrapping_sub(1) } else { xo };
+    let step = if turned { usize::MAX } else { 1 };
+    // Where the next one goes: `k` if first, else `back` past it.
+    let k = yo;
+    let back = n;
+    let p = x[p];
+    if same {
+        for _ in 0..n {
+            let e = x[from];
+            from = from.wrapping_add(step);
+            let first = !cmp(p, e).is_lt() as usize;
+            back = back.wrapping_sub(1);
+            y[k.wrapping_add(back & first.wrapping_sub(1))] = e;
+            k = k.wrapping_add(first);
+        }
+    } else {
+        for _ in 0..n {
+            let e = x[from];
+            from = from.wrapping_add(step);
+            let first = cmp(e, p).is_lt() as usize;
+            back = back.wrapping_sub(1);
+            y[k.wrapping_add(back & first.wrapping_sub(1))] = e;
+            k = k.wrapping_add(first);
+        }
+    }
+    k.wrapping_sub(yo)
+}
+
+/// Sort `a[at..at + n]`, stable: fours, then bottom-up merges between it
+/// and as many slots of `b` from `bo`.
+const unsafe fn merge_sort<T>(
+    a: GcBuf<T>,
+    at: usize,
+    n: usize,
+    b: GcBuf<T>,
+    bo: usize,
+    cmp: fn(T, T) -> core::cmp::Ordering,
+) {
+    // The runs are in `x` from `xo`, and go to `y` from `yo`: the last
+    // merge's in `a`.
+    let x = a;
+    let xo = at;
+    let y = b;
+    let yo = bo;
+    let width: usize = 4;
+    while width < n {
+        let t = x;
+        x = y;
+        y = t;
+        let to = xo;
+        xo = yo;
+        yo = to;
+        width *= 2;
+    }
+    let i: usize = 0;
+    while i + 4 <= n {
+        four(a, at + i, x, xo + i, cmp);
+        i += 4;
+    }
+    for j in i..n {
+        let e = a[at + j];
+        let k = j;
+        while k > i && cmp(x[xo + k - 1], e).is_gt() {
+            x[xo + k] = x[xo + k - 1];
+            k -= 1;
+        }
+        x[xo + k] = e;
+    }
+    width = 4;
+    while width < n {
+        let lo: usize = 0;
+        while lo < n {
+            let mid = (lo + width).min(n);
+            let hi = (mid + width).min(n);
+            merge(x, xo + lo, xo + mid, xo + hi, y, yo + lo, cmp);
+            lo = hi;
+        }
+        let t = x;
+        x = y;
+        y = t;
+        let to = xo;
+        xo = yo;
+        yo = to;
+        width *= 2;
+    }
+}
+
+/// `if c { x } else { y }` of indexes, without a branch.
+#[inline(always)]
+const fn either(c: bool, x: usize, y: usize) -> usize {
+    y ^ ((x ^ y) & 0usize.wrapping_sub(c as usize))
+}
+
+/// Sort the four elements at `a[at..]` into `b[to..]`, which may be the
+/// same, in five comparisons and no branch.
+#[inline(always)]
+const unsafe fn four<T>(
     a: GcBuf<T>,
     at: usize,
     b: GcBuf<T>,
     to: usize,
-    w: usize,
     cmp: fn(T, T) -> core::cmp::Ordering,
-) -> bool {
-    let i = at;
-    let j = at + w;
-    // One past the next element of each run from the back.
-    let p = at + w;
-    let q = at + 2 * w;
-    let last = to + 2 * w - 1;
-    for k in 0..w {
-        // Ties take the left run first, the right run last: stable.
-        let right = cmp(a[j], a[i]).is_lt() as usize;
-        b[to.wrapping_add(k)] = a[i ^ ((i ^ j) & 0usize.wrapping_sub(right))];
-        j = j.wrapping_add(right);
-        i = i.wrapping_add(1usize.wrapping_sub(right));
-        let left = cmp(a[q.wrapping_sub(1)], a[p.wrapping_sub(1)]).is_lt() as usize;
-        b[last.wrapping_sub(k)] = a[(q ^ ((q ^ p) & 0usize.wrapping_sub(left))).wrapping_sub(1)];
-        p = p.wrapping_sub(left);
-        q = q.wrapping_sub(1usize.wrapping_sub(left));
+) {
+    // Two pairs in order: `p <= q`, `r <= s`.
+    let c = cmp(a[at + 1], a[at]).is_lt() as usize;
+    let d = cmp(a[at + 3], a[at + 2]).is_lt() as usize;
+    let p = at + c;
+    let q = at + (c ^ 1);
+    let r = at + 2 + d;
+    let s = at + 2 + (d ^ 1);
+    // The first and the last; the two left, in their order.
+    let c = cmp(a[r], a[p]).is_lt();
+    let d = cmp(a[s], a[q]).is_lt();
+    let u = either(c, p, either(d, r, q));
+    let v = either(d, s, either(c, q, r));
+    let e = cmp(a[v], a[u]).is_lt();
+    let first = a[either(c, r, p)];
+    let second = a[either(e, v, u)];
+    let third = a[either(e, u, v)];
+    let last = a[either(d, q, s)];
+    b[to] = first;
+    b[to + 1] = second;
+    b[to + 2] = third;
+    b[to + 3] = last;
+}
+
+/// Merge the runs `a[at..mid]` and `a[mid..end]` into `b[to..]`.
+const unsafe fn merge<T>(
+    a: GcBuf<T>,
+    at: usize,
+    mid: usize,
+    end: usize,
+    b: GcBuf<T>,
+    to: usize,
+    cmp: fn(T, T) -> core::cmp::Ordering,
+) {
+    if mid == end || !cmp(a[mid], a[mid - 1]).is_lt() {
+        // In order already.
+        for k in 0..end - at {
+            b[to.wrapping_add(k)] = a[at.wrapping_add(k)];
+        }
+        return;
     }
-    i == p && j == q
+    // From both ends at once: which run is next is as good as random, so
+    // nothing branches on it, and neither end waits for the other. As
+    // many steps as the shorter run has stay within both whatever `cmp`
+    // answers.
+    let i = at;
+    let j = mid;
+    // One past the next element of each run from the back.
+    let p = mid;
+    let q = end;
+    let last = to + (end - at) - 1;
+    let n = (mid - at).min(end - mid);
+    for k in 0..n {
+        // Ties take the left run first, the right run last: stable.
+        let right = cmp(a[j], a[i]).is_lt();
+        b[to.wrapping_add(k)] = a[either(right, j, i)];
+        j = j.wrapping_add(right as usize);
+        i = i.wrapping_add(!right as usize);
+        let left = cmp(a[q.wrapping_sub(1)], a[p.wrapping_sub(1)]).is_lt();
+        b[last.wrapping_sub(k)] = a[either(left, p, q).wrapping_sub(1)];
+        p = p.wrapping_sub(left as usize);
+        q = q.wrapping_sub(!left as usize);
+    }
+    let k = to + n;
+    if i > p || j > q {
+        // `cmp` is no order: the ends crossed, and `b` holds no
+        // permutation. Again from the front alone.
+        i = at;
+        j = mid;
+        p = mid;
+        q = end;
+        k = to;
+    }
+    while i < p && j < q {
+        if cmp(a[j], a[i]).is_lt() {
+            b[k] = a[j];
+            j += 1;
+        } else {
+            b[k] = a[i];
+            i += 1;
+        }
+        k += 1;
+    }
+    while i < p {
+        b[k] = a[i];
+        i += 1;
+        k += 1;
+    }
+    while j < q {
+        b[k] = a[j];
+        j += 1;
+        k += 1;
+    }
 }
 
 /// `xs.iter()` / `for x in xs`: walks a list front to back. Its state
@@ -871,7 +1102,20 @@ impl<T> IndexSet<usize, T> for List<T> {
 impl<T> FromIterator<T> for List<T> {
     const fn from_iter<I: IntoIterator<Item = T>>(it: I) -> List<T> {
         let it = it.into_iter();
-        let out: List<T> = List::with_capacity(it.exact_len() ?? 0);
+        let n = it.exact_len() ?? 0;
+        let out: List<T> = List::with_capacity(n);
+        let k = 0usize;
+        unsafe {
+            // Straight into the buffer: no one else has the list yet.
+            let buf = out.h[0].buf;
+            while k < n {
+                let x: T = it.next() else { break; };
+                buf[k] = x;
+                k += 1;
+            }
+            out.set_len(k);
+        }
+        // More than it said.
         for x in it {
             out.push(x);
         }

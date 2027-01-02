@@ -9,8 +9,10 @@
 //! (`alias`), and the object is one the code in front of the loop or
 //! the loop header already reads, so the early read is of a live
 //! object. A field of an argument also counts when only bounds checks
-//! stand between the header and its read (`checked_bases`). Element
-//! loads stay: a bounds check may guard them.
+//! stand between the header and its read (`checked_bases`). An element
+//! load (the row of `a[i][k]`) moves from the header only, where nothing
+//! but loads and pure code comes before it: past a branch, a bounds
+//! check may guard it.
 //!
 //! Checked integer arithmetic moves when the header runs it before
 //! anything else that could trap or be seen: every entry to the loop
@@ -310,7 +312,7 @@ fn invariants(
         let Some(a) = alias::load(rv) else {
             return false;
         };
-        (matches!(rv, RValue::RawLoad { .. })
+        (matches!(rv, RValue::RawLoad { .. } | RValue::BufLoad { .. })
             || matches!(rv, RValue::HeapField { .. } | RValue::HeapLoad { .. })
                 && matches!(&a.base, Operand::Copy(x) if safe.contains(x)))
             && effs
@@ -390,6 +392,23 @@ fn invariants(
                             _ => crate::opt::marker(s),
                         })
                 };
+                let element = || {
+                    bi == h
+                        && invariant_load(rvalue)
+                        && f.blocks[h].stmts[..i].iter().all(|s| match s {
+                            Statement::Assign { target, rvalue } => {
+                                !addressed.contains(target)
+                                    && (crate::opt::pure(rvalue, pw)
+                                        || matches!(
+                                            rvalue,
+                                            RValue::HeapField { .. }
+                                                | RValue::HeapLoad { .. }
+                                                | RValue::BufLoad { .. }
+                                        ))
+                            }
+                            _ => crate::opt::marker(s),
+                        })
+                };
                 // Checked arithmetic, first thing on every entry.
                 let first = matches!(rvalue, RValue::BinOp {
                     op: PrimOp::Add | PrimOp::Sub | PrimOp::Mul,
@@ -405,6 +424,7 @@ fn invariants(
                     });
                 let load = match rvalue {
                     RValue::RawLoad { .. } => raw(),
+                    RValue::BufLoad { .. } => element(),
                     _ => invariant_load(rvalue),
                 };
                 let fits = !matches!(rvalue, RValue::Use(_))

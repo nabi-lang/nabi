@@ -24,6 +24,12 @@
 //! that tag alone (`specialize`): its one arm, a direct call of that
 //! type's method, which inlining then weighs as any other.
 //!
+//! Function values: a call through one whose code shows only once the
+//! bodies between are in (`v.iter().filter(|x| ..)`: the closure sits in
+//! the iterator) is direct after `post`. Another round then weighs the
+//! calls of functions whose address is taken; those are done before the
+//! functions that take it (`levels`).
+//!
 //! The copy runs in the caller's frame: its locals are the caller's, so
 //! codegen roots them where a collection can see them, as any other.
 
@@ -51,6 +57,10 @@ const INNER_SIZE: usize = 120;
 /// call runs little of it, so what the call itself costs shows; and no
 /// other copy of it stays.
 const ONCE: usize = 4000;
+
+/// Rounds over one caller: a closure's own body may hold an iterator with
+/// closures of its own.
+const ROUNDS: usize = 4;
 
 /// Size limits, in `opt::size` units: at a call in a loop, and
 /// (`cold`) at one outside any.
@@ -372,20 +382,26 @@ fn specialize(
     Some(s)
 }
 
-/// Strongly connected components of the call graph (Tarjan), in the
+/// The functions whose address `f` takes, once each.
+fn addressed(f: &MirFunction) -> Vec<FunctionId> {
+    let mut out = Vec::new();
+    for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Statement::Assign {
+            rvalue: RValue::FnAddr { callee, .. },
+            ..
+        } = s
+            && !out.contains(callee)
+        {
+            out.push(*callee);
+        }
+    }
+    out
+}
+
+/// Strongly connected components of the graph `succ` (Tarjan), in the
 /// order they complete: callees before callers. Component per function.
-fn components(m: &MirModule, pos: &HashMap<FunctionId, usize>) -> (Vec<Vec<usize>>, Vec<usize>) {
-    let n = m.functions.len();
-    let succ: Vec<Vec<usize>> = m
-        .functions
-        .iter()
-        .map(|f| {
-            callees(f)
-                .into_iter()
-                .filter_map(|c| pos.get(&c).copied())
-                .collect()
-        })
-        .collect();
+fn components(succ: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let n = succ.len();
     let (mut index, mut low) = (vec![usize::MAX; n], vec![0; n]);
     let (mut on, mut stack, mut next) = (vec![false; n], Vec::new(), 0);
     let mut comps: Vec<Vec<usize>> = Vec::new();
@@ -434,6 +450,50 @@ fn components(m: &MirModule, pos: &HashMap<FunctionId, usize>) -> (Vec<Vec<usize
     (comps, comp)
 }
 
+/// The order functions are done in, as levels of indexes: a function is
+/// in a later one than its callees outside its component (`comps`,
+/// `comp`: of `calls`), and than those whose address it takes, unless
+/// they reach it in turn (`addrs`: both edges).
+fn levels(
+    calls: &[Vec<usize>],
+    addrs: &[Vec<usize>],
+    comps: &[Vec<usize>],
+    comp: &[usize],
+) -> Vec<Vec<usize>> {
+    let (wide, in_wide) = components(addrs);
+    let mut level = vec![0usize; comps.len()];
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for (wi, w) in wide.iter().enumerate() {
+        let base = w
+            .iter()
+            .flat_map(|&f| &addrs[f])
+            .filter(|&&g| in_wide[g] != wi)
+            .map(|&g| level[comp[g]] + 1)
+            .max()
+            .unwrap_or(0);
+        let mut inside: Vec<usize> = w.iter().map(|&f| comp[f]).collect();
+        inside.sort_unstable();
+        inside.dedup();
+        for ci in inside {
+            let l = comps[ci]
+                .iter()
+                .flat_map(|&f| &calls[f])
+                .map(|&g| comp[g])
+                .filter(|&g| g != ci)
+                .map(|g| level[g] + 1)
+                .max()
+                .unwrap_or(0)
+                .max(base);
+            level[ci] = l;
+            if out.len() <= l {
+                out.resize_with(l + 1, Vec::new);
+            }
+            out[l].extend(&comps[ci]);
+        }
+    }
+    out
+}
+
 /// Inlines calls; per function into which any call was inlined, what
 /// `post` (run on it once its callees are in, before its callers
 /// measure it) returned.
@@ -452,7 +512,7 @@ pub fn inline(
         .collect();
     // Direct call sites and address takings, before any inlining.
     let mut sites: HashMap<FunctionId, usize> = HashMap::default();
-    let mut taken: HashSet<FunctionId> = HashSet::default();
+    let mut taken: HashMap<FunctionId, usize> = HashMap::default();
     for s in m
         .functions
         .iter()
@@ -468,7 +528,7 @@ pub fn inline(
                 rvalue: RValue::FnAddr { callee, .. },
                 ..
             } => {
-                taken.insert(*callee);
+                *taken.entry(*callee).or_default() += 1;
             }
             _ => {}
         }
@@ -480,7 +540,14 @@ pub fn inline(
     // again).
     let wide = !library && opt != Opt::Size;
     let pw = m.target.pointer_width;
-    let (comps, comp) = components(m, &pos);
+    let edges = |of: fn(&MirFunction) -> Vec<FunctionId>| -> Vec<Vec<usize>> {
+        (m.functions.iter())
+            .map(|f| of(f).iter().filter_map(|c| pos.get(c).copied()).collect())
+            .collect()
+    };
+    let calls = edges(callees);
+    let addrs = edges(|f| callees(f).into_iter().chain(addressed(f)).collect());
+    let (comps, comp) = components(&calls);
     let mut cyclic = vec![false; m.functions.len()];
     for c in &comps {
         let rec = c.len() > 1 || callees(&m.functions[c[0]]).contains(&m.functions[c[0]].id);
@@ -493,7 +560,7 @@ pub fn inline(
         inner(m, &pos, |i| {
             let f = &m.functions[i];
             !cyclic[i]
-                && !taken.contains(&f.id)
+                && !taken.contains_key(&f.id)
                 && sites.get(&f.id).is_some_and(|&n| n <= FEW_SITES)
         })
     } else {
@@ -513,7 +580,12 @@ pub fn inline(
         let mut types = Vec::new();
         let recursive = cyclic[fi];
         let tracked = caller.facts.track_caller;
-        let decide = |callee: &MirFunction, caller_size: usize, hot: bool, here: bool| -> bool {
+        let decide = |callee: &MirFunction,
+                      caller_size: usize,
+                      hot: bool,
+                      here: bool,
+                      round: usize|
+         -> bool {
             if !has_body(callee, library) {
                 return false;
             }
@@ -540,7 +612,7 @@ pub fn inline(
             }
             let size = cost(callee, pw);
             let calls = sites.get(&callee.id).copied().unwrap_or(0);
-            let alone = (calls == 1 && !recursive && !taken.contains(&callee.id))
+            let alone = (calls == 1 && !recursive && !taken.contains_key(&callee.id))
                 && callee.facts.export_name.is_none();
             if alone
                 && (here && wide && matches!(opt, Opt::Speed(2..)))
@@ -569,12 +641,17 @@ pub fn inline(
             // one: the copies are few, and the call would be paid on
             // every iteration (a sampler's draw in its loop).
             let size_lib = library && opt == Opt::Size;
+            // A closure of one place, its calls direct only now: in all
+            // likelihood this is the one.
+            if round > 0 && calls == 0 && taken.get(&callee.id) == Some(&1) && !recursive {
+                return size <= if hot { lim.few } else { lim.single_cold };
+            }
             let few = !(recursive
                 || size_lib
                 || calls == 0
                 || calls > if hot && wide { FEW_SITES } else { 1 }
                     && !(hot && wide && calls * size <= lim.few)
-                || taken.contains(&callee.id))
+                || taken.contains_key(&callee.id))
                 && callee.facts.export_name.is_none();
             let cap = match (hot, wide) {
                 (true, true) if !here => INNER_SIZE,
@@ -584,117 +661,113 @@ pub fn inline(
             };
             few && size <= cap
         };
-        let mut inlined = false;
-        let mut size = crate::opt::size(caller);
-        let mut hot = loop_blocks(caller);
-        let mut bi = 0;
-        let mut si = 0;
-        while bi < caller.blocks.len() {
-            let b = &caller.blocks[bi];
-            // A call on the way to a panic stays a call.
-            if si >= b.stmts.len() || matches!(b.terminator, Terminator::Unreachable) {
-                bi += 1;
-                si = 0;
-                continue;
-            }
-            let Statement::Assign {
-                rvalue: RValue::Call { callee, args, .. },
-                ..
-            } = &b.stmts[si]
-            else {
-                si += 1;
-                continue;
-            };
-            let Some(&ci) = pos.get(callee) else {
-                si += 1;
-                continue;
-            };
-            let callee = &m.functions[ci];
-            // An `any` dispatcher whose receiver's tag is known here: its
-            // one arm (`specialize`).
-            let spec = (callee.facts.role == FnRole::AnyDispatcher
-                && comp[ci] != comp[fi]
-                && has_body(callee, library)
-                && callee.params.len() == args.len())
-            .then(|| known_tag(caller, bi, si, args.first()?))
-            .flatten()
-            .and_then(|tag| {
-                let key = (callee.id, tag);
-                let lock = || {
-                    specs
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let mut grew = None;
+        for round in 0..ROUNDS {
+            let mut inlined = false;
+            let mut size = crate::opt::size(caller);
+            let mut hot = loop_blocks(caller);
+            let mut bi = 0;
+            let mut si = 0;
+            while bi < caller.blocks.len() {
+                let b = &caller.blocks[bi];
+                // A call on the way to a panic stays a call.
+                if si >= b.stmts.len() || matches!(b.terminator, Terminator::Unreachable) {
+                    bi += 1;
+                    si = 0;
+                    continue;
+                }
+                let Statement::Assign {
+                    rvalue: RValue::Call { callee, args, .. },
+                    ..
+                } = &b.stmts[si]
+                else {
+                    si += 1;
+                    continue;
                 };
-                if let Some(s) = lock().get(&key) {
-                    return s.clone();
+                let Some(&ci) = pos.get(callee) else {
+                    si += 1;
+                    continue;
+                };
+                let callee = &m.functions[ci];
+                if round > 0 && !taken.contains_key(&callee.id) {
+                    si += 1;
+                    continue;
                 }
-                let s = specialize(callee, tag, post).map(std::sync::Arc::new);
-                lock().insert(key, s.clone());
-                s
-            });
-            let callee: &MirFunction = spec.as_deref().unwrap_or(callee);
-            let here = hot.contains(&b.id.0);
-            let in_loop = here || inner[fi] && size < INNER_CALLER;
-            if callee.params.len() != args.len() || !decide(callee, size, in_loop, here) {
-                si += 1;
-                continue;
-            }
-            size += crate::opt::size(callee);
-            let n = callee.blocks.len();
-            let base = caller.locals.len() as u32;
-            splice(caller, bi, si, callee);
-            if in_loop {
-                hot.extend(caller.blocks[bi + 1..=bi + n + 1].iter().map(|b| b.id.0));
-            }
-            // The copies' `-g` types.
-            for d in &callee.locals {
-                if let Some(t) = m.debug.locals.get(&(callee.id, d.id)) {
-                    types.push(((caller.id, LocalId(base + d.id.0)), t.clone()));
+                // An `any` dispatcher whose receiver's tag is known here: its
+                // one arm (`specialize`).
+                let spec = (callee.facts.role == FnRole::AnyDispatcher
+                    && comp[ci] != comp[fi]
+                    && has_body(callee, library)
+                    && callee.params.len() == args.len())
+                .then(|| known_tag(caller, bi, si, args.first()?))
+                .flatten()
+                .and_then(|tag| {
+                    let key = (callee.id, tag);
+                    let lock = || {
+                        specs
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    };
+                    if let Some(s) = lock().get(&key) {
+                        return s.clone();
+                    }
+                    let s = specialize(callee, tag, post).map(std::sync::Arc::new);
+                    lock().insert(key, s.clone());
+                    s
+                });
+                let callee: &MirFunction = spec.as_deref().unwrap_or(callee);
+                let here = hot.contains(&b.id.0);
+                let in_loop = here || inner[fi] && size < INNER_CALLER;
+                if callee.params.len() != args.len() || !decide(callee, size, in_loop, here, round)
+                {
+                    si += 1;
+                    continue;
                 }
+                size += crate::opt::size(callee);
+                let n = callee.blocks.len();
+                let base = caller.locals.len() as u32;
+                splice(caller, bi, si, callee);
+                if in_loop {
+                    hot.extend(caller.blocks[bi + 1..=bi + n + 1].iter().map(|b| b.id.0));
+                }
+                // The copies' `-g` types.
+                for d in &callee.locals {
+                    if let Some(t) = m.debug.locals.get(&(callee.id, d.id)) {
+                        types.push(((caller.id, LocalId(base + d.id.0)), t.clone()));
+                    }
+                }
+                inlined = true;
+                // A small body copied into a loop has its calls weighed
+                // again: one cold in the callee may be hot here
+                // (`next_u64` of a `uniform` in a sampling loop). Else go
+                // on after the copy, in the rest of the block.
+                let again = wide && in_loop && !cyclic[ci] && crate::opt::size(callee) <= lim.small;
+                bi += if again { 1 } else { n + 1 };
+                si = 0;
             }
-            inlined = true;
-            // A small body copied into a loop has its calls weighed
-            // again: one cold in the callee may be hot here
-            // (`next_u64` of a `uniform` in a sampling loop). Else go
-            // on after the copy, in the rest of the block.
-            let again = wide && in_loop && !cyclic[ci] && crate::opt::size(callee) <= lim.small;
-            bi += if again { 1 } else { n + 1 };
-            si = 0;
+            if !inlined {
+                break;
+            }
+            grew = Some(post(caller));
+            if library
+                || !(callees(caller).iter()).any(|c| taken.contains_key(c) && pos.contains_key(c))
+            {
+                break;
+            }
         }
-        if inlined {
-            let done = post(caller);
+        if grew.is_some() {
             grown
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[fi] = Some(done);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)[fi] = grew;
         }
         types
     };
-    // A component's callees are in components before it: those of one
-    // level (the longest chain of callee components below) are apart,
-    // done side by side.
-    let mut level = vec![0usize; comps.len()];
-    let mut levels: Vec<Vec<usize>> = Vec::new();
-    for (ci, c) in comps.iter().enumerate() {
-        let l = c
-            .iter()
-            .flat_map(|&fi| callees(&m.functions[fi]))
-            .filter_map(|id| pos.get(&id))
-            .map(|&g| comp[g])
-            .filter(|&g| g != ci)
-            .map(|g| level[g] + 1)
-            .max()
-            .unwrap_or(0);
-        level[ci] = l;
-        if levels.len() <= l {
-            levels.resize_with(l + 1, Vec::new);
-        }
-        levels[l].extend(
-            c.iter()
-                .copied()
-                .filter(|&fi| crate::opt::eligible(&m.functions[fi])),
-        );
+    // Those of one level are apart: done side by side.
+    let mut order = levels(&calls, &addrs, &comps, &comp);
+    for l in &mut order {
+        l.retain(|&fi| crate::opt::eligible(&m.functions[fi]));
     }
-    for fis in levels {
+    for fis in order {
         let mut callers: Vec<MirFunction> = fis
             .iter()
             .map(|&fi| std::mem::replace(&mut m.functions[fi], placeholder()))

@@ -224,6 +224,12 @@ pub(crate) fn value_first(ctx: &mut LowerCtx<'_>, stmt: &Stmt) -> Option<Option<
     if bare || trivial(value) || plain(place) && inert(value) {
         return None;
     }
+    if op == "="
+        && let Some((d, .., by)) = counted(place, value)
+        && plain_entry(ctx, d, by)
+    {
+        return None;
+    }
     // The place's type is the value's expected type.
     let mark = ctx.probe_mark();
     let ty = lower_expected(ctx, place, HirTy::Unknown).ty;
@@ -558,6 +564,11 @@ pub(crate) fn lower_assign(
 ) -> Option<HirStmt> {
     if let Some(place) = unplace(ctx, target) {
         return lower_assign(ctx, &place, value, span);
+    }
+    if let Some((d, k, v, op, by)) = counted(target, value)
+        && plain_entry(ctx, d, by)
+    {
+        return Some(one_lookup(ctx, (d, k, Some(v)), op, by, span));
     }
     // `xs[f()][i] = v` reads `xs[f()]` and writes it back: `f` runs once.
     if calls_inside(target) {
@@ -1346,6 +1357,57 @@ pub(crate) fn replace_default_index(t: &Expr, d2: &Expr, k2: &Expr) -> Expr {
         k => k.clone(),
     };
     Expr { kind, span: t.span }
+}
+
+/// The parts `(d, k, v, op, by)` of `d[k] = d.get_or(k, v) op by`, which
+/// is `d[k, default: v] op= by` when `d` is a dict.
+fn counted<'e>(
+    target: &'e Expr,
+    value: &'e Expr,
+) -> Option<(&'e Expr, &'e Expr, &'e Expr, &'e str, &'e Expr)> {
+    let ExprKind::Index(d, k) = &target.kind else {
+        return None;
+    };
+    let ExprKind::OpInfix { op, lhs, rhs } = &value.kind else {
+        return None;
+    };
+    let ExprKind::MethodCall {
+        receiver,
+        method,
+        args,
+        trailing_closure: None,
+        ..
+    } = &lhs.kind
+    else {
+        return None;
+    };
+    let [CallArg::Positional(k2), CallArg::Positional(v)] = &args[..] else {
+        return None;
+    };
+    (method == "get_or"
+        && matches!(op.as_str(), "+" | "-" | "*" | "|" | "&" | "^")
+        && same_place(d, receiver)
+        && same_place(k, k2)
+        && trivial(v)
+        && trivial(rhs))
+    .then_some((&**d, &**k, v, op.as_str(), &**rhs))
+}
+
+/// `a` and `b` name one variable, or one field of one.
+fn same_place(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::SelfLower, ExprKind::SelfLower) => true,
+        (ExprKind::Path(p), ExprKind::Path(q)) => p
+            .local()
+            .is_some_and(|n| q.local().is_some_and(|m| *n == *m)),
+        (ExprKind::Field(of, name), ExprKind::Field(other, same)) => {
+            **name == **same && same_place(of, other)
+        }
+        (ExprKind::TupleField(of, at), ExprKind::TupleField(other, same)) => {
+            **at == **same && same_place(of, other)
+        }
+        _ => false,
+    }
 }
 
 /// `d` is a `Dict` of primitives and `value` one that evaluating changes

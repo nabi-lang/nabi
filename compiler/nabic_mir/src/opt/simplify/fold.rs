@@ -131,6 +131,27 @@ pub(crate) fn fold(cx: &Ctx<'_>, st: &State, tt: &MirTy, rv: &RValue) -> Option<
                 _ => None,
             })
         }
+        // Stored as another type's bits and read back.
+        RValue::Bitcast {
+            source: Operand::Copy(y),
+            from_ty,
+            to_ty,
+        } if tt == to_ty => st.exprs.iter().find_map(|(e, h, _)| match &**e {
+            RValue::Bitcast {
+                source: x,
+                from_ty: a,
+                to_ty: b,
+            } if h == y
+                && b == from_ty
+                && a == to_ty
+                && *a == MirTy::Prim(PrimTy::Bool)
+                && *b == MirTy::Prim(PrimTy::U8)
+                && cx.is(x, tt) =>
+            {
+                Some(RValue::Use(x.clone()))
+            }
+            _ => None,
+        }),
         // `(x + c) + d` wrapping is `x + (c + d)`.
         RValue::BinOp {
             op: op @ (PrimOp::WrappingAdd | PrimOp::WrappingSub),
@@ -349,6 +370,18 @@ fn unwrapped(
         };
     }
     let v = int_val(c, p, cx.pw)?;
+    // Any other niche's: the same bits flipped twice.
+    if op == PrimOp::BitXor
+        && let RValue::BinOp {
+            op: PrimOp::BitXor,
+            op_ty: MirTy::Prim(q),
+            lhs: x,
+            rhs: Operand::Const(k),
+        } = def()?
+    {
+        let same = *q == p && int_val(k, p, cx.pw) == Some(v) && cx.is(x, tt);
+        return same.then(|| RValue::Use(x.clone()));
+    }
     if !test || !(0..=1).contains(&v) {
         return None;
     }
@@ -489,6 +522,12 @@ pub(crate) fn fold_cmp(
                 PrimOp::Le | PrimOp::Ge | PrimOp::Eq
             ))));
         }
+        if let (Operand::Copy(x), Operand::Const(k)) = (lhs, rhs)
+            && let Some(k) = int_val(k, p, pw)
+            && let Some(v) = chosen(st, *x, op, p, k, pw)
+        {
+            return Some(v);
+        }
         // Unsigned `x >= 0` / `x < 0`.
         let zero = matches!(rhs, Operand::Const(b) if int_val(b, p, pw) == Some(0));
         if p.is_unsigned_int() && zero {
@@ -509,6 +548,46 @@ pub(crate) fn fold_cmp(
         b: rhs.clone(),
     };
     decide(&st.facts, &q).map(|v| konst(ConstVal::Bool(v)))
+}
+
+/// `x op k` where `x` is one of two values by a condition and each tells
+/// (`sign == 0` of a three-way comparison made without a branch): the
+/// answer, the condition or its opposite.
+fn chosen(st: &State, x: LocalId, op: PrimOp, p: PrimTy, k: i128, pw: u32) -> Option<RValue> {
+    let (cond, yes, no) = (st.exprs.iter()).find_map(|(e, h, _)| match &**e {
+        RValue::Select {
+            cond, then, other, ..
+        } if *h == x => Some((cond, then, other)),
+        _ => None,
+    })?;
+    let told = |o: &Operand| match o {
+        Operand::Const(c) => Some({
+            let v = int_val(c, p, pw)?;
+            match op {
+                PrimOp::Lt => v < k,
+                PrimOp::Le => v <= k,
+                PrimOp::Gt => v > k,
+                PrimOp::Ge => v >= k,
+                PrimOp::Eq => v == k,
+                PrimOp::Ne => v != k,
+                _ => return None,
+            }
+        }),
+        Operand::Copy(y) if *y != x => match chosen(st, *y, op, p, k, pw)? {
+            RValue::Use(Operand::Const(ConstVal::Bool(b))) => Some(b),
+            _ => None,
+        },
+        Operand::Copy(_) => None,
+    };
+    Some(match (told(yes)?, told(no)?) {
+        (true, false) => RValue::Use(cond.clone()),
+        (false, true) => RValue::UnaryOp {
+            op: PrimOp::LogicalNot,
+            op_ty: MirTy::Prim(PrimTy::Bool),
+            operand: cond.clone(),
+        },
+        (b, _) => konst(ConstVal::Bool(b)),
+    })
 }
 
 pub(crate) fn fold_bool(
@@ -596,6 +675,16 @@ pub(crate) fn fold_int(
     }
     if (add && zero(a)) || (mul && one(a)) {
         return same(cx, tt, rhs);
+    }
+    // The constant on the right, where the rest looks for it.
+    let turns = add || mul || matches!(op, PrimOp::BitAnd | PrimOp::BitOr | PrimOp::BitXor);
+    if a.is_some_and(|a| a != 0) && turns {
+        return Some(RValue::BinOp {
+            op,
+            op_ty: MirTy::Prim(p),
+            lhs: rhs.clone(),
+            rhs: lhs.clone(),
+        });
     }
     match op {
         _ if mul && (zero(a) || zero(b)) => Some(konst(int_const(0, p))),

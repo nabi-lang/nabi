@@ -142,7 +142,22 @@ pub(crate) fn receiver_write(
 /// of one) changes the closure's copy, which each call starts afresh: an
 /// error, as assigning a field of it is.
 pub(crate) fn captured_copy_write(ctx: &LowerCtx<'_>, recv: &HirExpr, method: &str) {
-    let Some(l) = crate::lower::mono::place_root(recv) else {
+    lost_write(ctx, recv, |name| {
+        format!("`{method}` takes `ref self` and changes `{name}`")
+    });
+}
+
+/// So is passing one `ref` to `callee`.
+pub(crate) fn captured_copy_passed(ctx: &LowerCtx<'_>, arg: &HirExpr, callee: &str) {
+    lost_write(ctx, arg, |name| {
+        format!("`{callee}` takes `ref {name}` and may change it")
+    });
+}
+
+/// The error for a change, told by `what`, of the closure's copy `place`
+/// is in, if it is in one.
+fn lost_write(ctx: &LowerCtx<'_>, place: &HirExpr, what: impl Fn(&str) -> String) {
+    let Some(l) = crate::lower::mono::place_root(place) else {
         return;
     };
     if !ctx.value_captured.contains(&l) || !plain_value(ctx, &ctx.locals[l.0 as usize].ty, 0) {
@@ -153,8 +168,8 @@ pub(crate) fn captured_copy_write(ctx: &LowerCtx<'_>, recv: &HirExpr, method: &s
         Code::INVALID_ASSIGNMENT,
         ctx.here(),
         format!(
-            "`{method}` takes `ref self` and changes `{name}`, but `{name}` is value-captured: \
-             the change would be lost with the closure's copy"
+            "{}, but `{name}` is value-captured: the change would be lost with the closure's copy",
+            what(&name)
         ),
         format!(
             "add `[ref {name}]` to the closure's capture list; to change only a copy inside \

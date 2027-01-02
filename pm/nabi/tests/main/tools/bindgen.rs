@@ -359,9 +359,20 @@ fn bindgen_skips_what_nabi_cannot_express() {
         0,
     );
 
-    // wasm32-wasip2 is never this machine: its headers are given.
+    // wasm32-wasip2 is never this machine: its headers are given. Given
+    // some, the toolchain's sysroot (there or not) is not used.
     put(dir.join("s.h"), "#include <stdio.h>\nint f(FILE *f);\n").unwrap();
-    let out = bindgen(&dir, &["s.h", "--target", "wasm32-wasip2"]);
+    fs::create_dir(dir.join("inc")).unwrap();
+    let inc = dir.join("inc");
+    let args = [
+        "s.h",
+        "--target",
+        "wasm32-wasip2",
+        "--",
+        "-isystem",
+        inc.to_str().unwrap(),
+    ];
+    let out = bindgen(&dir, &args);
     assert_exit(&out, 1);
     assert!(
         text(&out.stderr).contains(
@@ -373,15 +384,6 @@ fn bindgen_skips_what_nabi_cannot_express() {
         text(&out.stderr)
     );
     put(dir.join("inc/stdio.h"), "typedef struct _IO_FILE FILE;\n").unwrap();
-    let inc = dir.join("inc");
-    let args = [
-        "s.h",
-        "--target",
-        "wasm32-wasip2",
-        "--",
-        "-isystem",
-        inc.to_str().unwrap(),
-    ];
     let out = bindgen(&dir, &args);
     assert_exit(&out, 0);
     assert!(

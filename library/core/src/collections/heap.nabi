@@ -46,27 +46,28 @@ impl<T> BinaryHeap<T> {
     pub const fn push(self, x: T) {
         let xs = self.items;
         xs.push(x);
-        let i = xs.len() - 1;
-        while i > 0 {
-            let p = (i - 1) / 2;
-            if !self.before(xs[i], xs[p]) {
+        let to = xs.len() - 1;
+        while to > 0 {
+            let p = (to - 1) / 2;
+            if !self.before(x, xs[p]) {
                 break;
             }
-            self.swap(i, p);
-            i = p;
+            xs[to] = xs[p];
+            to = p;
         }
+        xs[to] = x;
     }
 
     /// Remove and return the top item; O(log n).
     #[discardable]
     pub const fn pop(self) -> T | none {
         let xs = self.items;
-        let n = xs.len();
-        if n == 0 {
-            return none;
+        let last: T = xs.pop() else { return none };
+        if xs.is_empty() {
+            return last;
         }
-        self.swap(0, n - 1);
-        let top = xs.pop();
+        let top = xs[0];
+        xs[0] = last;
         self.sift_down(0);
         top
     }
@@ -102,13 +103,6 @@ impl<T> BinaryHeap<T> {
         (self.cmp)(a, b).is_gt()
     }
 
-    const fn swap(self, i: usize, j: usize) {
-        let xs = self.items;
-        let t = xs[i];
-        xs[i] = xs[j];
-        xs[j] = t;
-    }
-
     /// Restore the heap order over the whole list; O(n).
     const fn heapify(self) {
         let i = self.items.len() / 2;
@@ -118,26 +112,37 @@ impl<T> BinaryHeap<T> {
         }
     }
 
+    /// Move the item at `from` down to its place: all the way down after
+    /// the higher child, one comparison a level, then up from there, as
+    /// an item that came from the bottom belongs near it.
     const fn sift_down(self, from: usize) {
         let xs = self.items;
         let n = xs.len();
-        let i = from;
-        loop {
-            let l = 2 * i + 1;
-            let r = l + 1;
-            let m = i;
-            if l < n && self.before(xs[l], xs[m]) {
-                m = l;
-            }
-            if r < n && self.before(xs[r], xs[m]) {
-                m = r;
-            }
-            if m == i {
+        if from >= n {
+            return;
+        }
+        let x = xs[from];
+        let to = from;
+        let r = 2 * to + 2;
+        while r < n {
+            let c = r - !self.before(xs[r], xs[r - 1]) as usize;
+            xs[to] = xs[c];
+            to = c;
+            r = 2 * to + 2;
+        }
+        if r == n {
+            xs[to] = xs[n - 1];
+            to = n - 1;
+        }
+        while to > from {
+            let p = (to - 1) / 2;
+            if !self.before(x, xs[p]) {
                 break;
             }
-            self.swap(i, m);
-            i = m;
+            xs[to] = xs[p];
+            to = p;
         }
+        xs[to] = x;
     }
 }
 
