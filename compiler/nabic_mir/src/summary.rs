@@ -492,6 +492,7 @@ fn flow(
         | RValue::Cast { source: o, .. }
         | RValue::Bitcast { source: o, .. } => get(from, o),
         RValue::BinOp { lhs, rhs, .. } => get(from, lhs) | get(from, rhs),
+        RValue::Select { then, other, .. } => get(from, then) | get(from, other),
         RValue::WithField { source, value, .. } => get(from, source) | get(from, value),
         // An array local's element is what it was built of.
         RValue::ArrayIndex { array, .. } => from[array.0 as usize],

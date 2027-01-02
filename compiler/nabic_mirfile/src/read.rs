@@ -760,6 +760,7 @@ impl<'a> R<'a> {
             span,
             facts,
             strips,
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: FnDbg::default(),
         };
@@ -998,6 +999,12 @@ impl<'a> R<'a> {
                 ptr: self.operand()?,
                 ty: self.ty()?,
                 index: self.u32()?,
+            },
+            25 => RValue::Select {
+                cond: self.operand()?,
+                ty: self.ty()?,
+                then: self.operand()?,
+                other: self.operand()?,
             },
             24 => RValue::CallIndirect {
                 callee: self.operand()?,

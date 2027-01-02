@@ -7,7 +7,8 @@
 //! type and every access names that type, so accesses of different
 //! types touch different objects. Byte buffers and unions are the
 //! exception: a `GcBuf<u8>` may be a type-erased view of any object
-//! (`transmute_unchecked`), a union any of its variants.
+//! (`transmute_unchecked`), but a list's head; a union any of its
+//! variants.
 //!
 //! A fresh object (a local assigned once from an allocation and used
 //! only as the base of accesses) is reached through that local alone:
@@ -33,7 +34,7 @@
 
 use crate::{MirFunction, MirModule, MirTy, Operand, RValue, Statement, Terminator};
 use nabic_core::{HashMap, HashSet};
-use nabic_ir_common::{Abi, FnRole, FunctionId, Linkage, LocalId, PrimTy, Summary};
+use nabic_ir_common::{Abi, FnRole, FunctionId, Linkage, LocalId, PrimOp, PrimTy, Summary};
 
 /// The part of an object an access touches.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +187,17 @@ fn erased(t: &MirTy) -> bool {
     }
 }
 
+/// `a` is a field of a list's head (`core::collections::list::ListHead`)
+/// and `b` a byte element: only the list's own code reaches the head,
+/// never as bytes.
+fn head(a: &View<'_>, b: &View<'_>) -> bool {
+    const USIZE: MirTy = MirTy::Prim(PrimTy::Usize);
+    matches!(a.part, PartRef::Field(_))
+        && matches!(b.part, PartRef::Elem(_))
+        && matches!(b.ty, MirTy::Prim(PrimTy::U8 | PrimTy::I8))
+        && matches!(a.ty, MirTy::Struct(_, fs) if *fs == [USIZE, USIZE, MirTy::GcRef, USIZE])
+}
+
 fn konst(o: &Operand) -> Option<i128> {
     match o {
         Operand::Const(c) => crate::opt::int_val(c, PrimTy::Usize, 64),
@@ -194,13 +206,14 @@ fn konst(o: &Operand) -> Option<i128> {
 }
 
 /// Whether accesses `a` and `b` may overlap; `fresh`: the fresh objects
-/// (`fresh`).
+/// (`fresh`, `reach`).
 pub fn may_alias(a: &View<'_>, b: &View<'_>, fresh: &HashSet<LocalId>) -> bool {
     let raw = |v: &View<'_>| matches!(v.part, PartRef::Raw);
     if raw(a) || raw(b) {
         // No pointer reaches a fresh object; raw bytes may be any other.
-        let own = |v: &View<'_>| !raw(v) && matches!(v.base, Operand::Copy(x) if fresh.contains(x));
-        return !own(a) && !own(b);
+        // Nor does one into a local any object (`reach`).
+        let own = |v: &View<'_>| matches!(v.base, Operand::Copy(x) if fresh.contains(x));
+        return !(own(a) && !raw(a) || own(b) && !raw(b) || raw(a) != raw(b) && (own(a) || own(b)));
     }
     if let (Operand::Copy(x), Operand::Copy(y)) = (a.base, b.base)
         && x != y
@@ -209,7 +222,8 @@ pub fn may_alias(a: &View<'_>, b: &View<'_>, fresh: &HashSet<LocalId>) -> bool {
         return false;
     }
     if a.ty != b.ty {
-        return erased(a.ty) || erased(b.ty);
+        let heads = head(a, b) || head(b, a);
+        return !heads && (erased(a.ty) || erased(b.ty));
     }
     // Same element type: the parts tell.
     let other = |i: &Operand| konst(i).is_some_and(|k| k != 0);
@@ -270,9 +284,49 @@ pub fn apart(
 pub fn clobbers(e: &Eff, a: &View<'_>, fresh: &HashSet<LocalId>) -> bool {
     match e {
         Eff::None => false,
-        Eff::Any => !matches!(a.base, Operand::Copy(x) if fresh.contains(x)),
+        Eff::Any => {
+            matches!(a.part, PartRef::Raw)
+                || !matches!(a.base, Operand::Copy(x) if fresh.contains(x))
+        }
         Eff::Write(w) => may_alias(&w.view(), a, fresh),
     }
+}
+
+/// `fresh`, and the locals that hold an address in a local of `f` or in
+/// what its caller handed it: raw memory in no object.
+pub fn reach(f: &MirFunction) -> HashSet<LocalId> {
+    let mut sets: HashMap<LocalId, u32> = HashMap::default();
+    let mut from: Vec<(LocalId, Option<LocalId>)> = Vec::new();
+    for b in &f.blocks {
+        for s in &b.stmts {
+            let Statement::Assign { target, rvalue } = s else {
+                continue;
+            };
+            *sets.entry(*target).or_default() += 1;
+            match rvalue {
+                RValue::AddrOf(_) => from.push((*target, None)),
+                RValue::Use(Operand::Copy(l))
+                | RValue::BinOp {
+                    op: PrimOp::WrappingAdd,
+                    lhs: Operand::Copy(l),
+                    ..
+                } => from.push((*target, Some(*l))),
+                _ => {}
+            }
+        }
+    }
+    let mut places: HashSet<LocalId> = (f.handed.iter().copied())
+        .filter(|l| !sets.contains_key(l))
+        .collect();
+    from.retain(|(l, _)| sets[l] == 1);
+    while let Some(k) = from
+        .iter()
+        .position(|(_, of)| of.is_none_or(|l| places.contains(&l)))
+    {
+        places.insert(from.swap_remove(k).0);
+    }
+    places.extend(fresh(f));
+    places
 }
 
 /// Fresh objects of `f`: locals assigned once, from an allocation, and
@@ -546,6 +600,7 @@ fn pure_calls(f: &MirFunction, fixed: &HashSet<&str>) -> Option<Vec<FunctionId>>
                     | RValue::FieldRead { .. }
                     | RValue::Cast { .. }
                     | RValue::Bitcast { .. }
+                    | RValue::Select { .. }
                     | RValue::WithField { .. }
                     | RValue::ArrayInit { .. }
                     | RValue::ArrayIndex { .. }
@@ -609,6 +664,7 @@ mod tests {
             span: nabic_diagnostic::Span::default(),
             facts: FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
         }

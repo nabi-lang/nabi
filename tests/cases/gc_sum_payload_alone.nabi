@@ -1,0 +1,46 @@
+// expect-exit: 0
+// gc-stress: 400
+// expect-stdout:
+// ok
+
+// A sum in a heap cell or a list, its payload read apart from its tag:
+// where one variant holds a reference and another a number, the tag says
+// which, also while a collection moves what the payload refers to.
+enum Slot { Name(str), Pair(i64, i64) }
+enum Tree { Leaf(i64, i64), Node(List<Tree>, str) }
+
+fn junk(i: i64) -> i64 {
+    let n: i64 = 0;
+    for k in 0..15 { n += f"garbage-{i}-{k}-xxxxxxxx".len() as i64; }
+    n
+}
+
+fn depth(t: Tree, i: i64) -> i64 {
+    match t {
+        Tree::Leaf(a, b) => if a == i && b == -i { 1 } else { -100 },
+        Tree::Node(l, s) => if s == f"t{i}" { 1 + depth(l[0], i) } else { -100 },
+    }
+}
+
+fn main() {
+    let gets: List<fn() -> i64> = [];
+    let trees: List<Tree> = [];
+    let n = 0i64;
+    for i in 0..3000i64 {
+        let s = Slot::Pair(i, -i);
+        let set = [ref s] || { s = if i % 3 == 0 { Slot::Pair(i, 1) } else { Slot::Name(f"e{i}") }; };
+        set();
+        gets.push([ref s] || match s {
+            Slot::Name(x) => if x == f"e{i}" { 1 } else { 0 },
+            Slot::Pair(a, b) => if a == i && b == 1 { 1 } else { 0 },
+        });
+        trees.push(Tree::Node([Tree::Node([Tree::Leaf(i, -i)], f"t{i}")], f"t{i}"));
+        n += junk(i);
+    }
+    let bad = 0;
+    for i in 0..3000usize {
+        if gets[i]() != 1 { bad += 1; }
+        if depth(trees[i], i as i64) != 3 { bad += 1; }
+    }
+    if bad == 0 && n > 0 { println("ok"); } else { println(f"bad {bad}"); }
+}

@@ -498,6 +498,7 @@ mod tests {
             span: nabic_diagnostic::Span::DUMMY,
             facts: nabic_ir_common::FnFacts::default(),
             strips: vec![2],
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
         }

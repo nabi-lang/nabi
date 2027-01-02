@@ -7,7 +7,7 @@ impl Em<'_> {
     pub(crate) fn inst(&mut self, i: &Inst) {
         self.used = [0; 4];
         match i {
-            Inst::Label(_) | Inst::Jmp(_) | Inst::Br { .. } => {}
+            Inst::Label(_) | Inst::Jmp(_) | Inst::Br { .. } | Inst::Switch { .. } => {}
             Inst::Line(line, col, scope) => {
                 let at = self.a.pos() as u32;
                 self.lines.push((at, *line, *col, *scope));
@@ -77,6 +77,8 @@ impl Em<'_> {
                 b,
                 ..
             } => self.ovf(*op, *k, *signed, *dst, *a, *b),
+            Inst::Select { .. } => unreachable!("lowered to a branch"),
+            Inst::Both { .. } => unreachable!("only for x86-64"),
             Inst::Fma { .. } => unreachable!("no fused multiply-add in wasm"),
             Inst::Un { op, k, dst, a } => {
                 let s = self.st_begin(*dst, *k);

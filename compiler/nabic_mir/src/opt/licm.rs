@@ -29,13 +29,18 @@ use nabic_ir_common::{FunctionId, LocalId, PrimOp, PrimTy};
 
 /// `ro`: the functions whose calls write nothing (`alias::readonly`).
 pub fn hoist(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>) -> bool {
+    hoist_from(f, pw, ro, 2)
+}
+
+/// `hoist`, moves of any kind out of at most `loops` loops.
+pub fn hoist_from(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>, loops: u32) -> bool {
     let idx = crate::opt::index(f);
     if !crate::opt::cyclic(f, &idx, &crate::opt::rpo(f, &idx)) {
         return false;
     }
     let mut changed = false;
     // Each round may make room for an outer loop's move.
-    for _ in 0..2 {
+    for _ in 0..loops {
         if !round(f, pw, ro, false) {
             break;
         }
@@ -79,8 +84,7 @@ fn round(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>, inner: bool) ->
         if inner && headers.iter().any(|x| *x != h && body.contains(x)) {
             continue;
         }
-        let mut safe = live_bases(f, &dom, h);
-        safe.extend(checked_bases(f, h, &idx));
+        let safe = safe_bases(f, &dom, h, &idx);
         if let Some(moved) = invariants(f, h, &body, &safe, pw, ro, inner) {
             let ids: HashSet<u32> = body.iter().map(|&b| f.blocks[b].id.0).collect();
             place(f, h, &ids, moved);
@@ -88,6 +92,19 @@ fn round(f: &mut MirFunction, pw: u32, ro: &HashSet<FunctionId>, inner: bool) ->
         }
     }
     false
+}
+
+/// Locals holding a live GC object whenever the loop of header `h` is
+/// entered.
+pub fn safe_bases(
+    f: &MirFunction,
+    dom: &crate::opt::Dom,
+    h: usize,
+    idx: &HashMap<u32, usize>,
+) -> HashSet<LocalId> {
+    let mut safe = live_bases(f, dom, h);
+    safe.extend(checked_bases(f, h, idx));
+    safe
 }
 
 /// The blocks of the natural loop of header `h` with latches `ls`.
@@ -268,7 +285,7 @@ fn invariants(
     let pinned = crate::opt::pinned(f);
     let memory = crate::opt::memory(f);
     let addressed = crate::addressed(f);
-    let fresh = alias::fresh(f);
+    let fresh = alias::reach(f);
     // What the loop may write; `None`: anything. A write of an addressed
     // local is one of memory.
     let mut effs: Option<Vec<Eff>> = Some(Vec::new());
@@ -588,6 +605,7 @@ mod tests {
             span: nabic_diagnostic::Span::default(),
             facts: nabic_ir_common::FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
         };

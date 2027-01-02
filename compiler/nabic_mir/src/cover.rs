@@ -212,6 +212,7 @@ fn register_decl(id: FunctionId) -> MirFunction {
             ..FnFacts::default()
         },
         strips: Vec::new(),
+        handed: Vec::new(),
         pins: Vec::new(),
         dbg: crate::FnDbg::default(),
     }
@@ -260,6 +261,7 @@ mod tests {
                 ..FnFacts::default()
             },
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
         }

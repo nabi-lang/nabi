@@ -1,0 +1,150 @@
+// expect-exit: 0
+// expect-stdout:
+// ok
+
+// Loops over pixels done whole vectors at a time give what one element
+// at a time does: integers as floats and back, cut toward zero and held
+// to the ends, NaN to 0; channels written out next to each other; and
+// neighbors held within the row at its two ends.
+
+fn bits(a: f32, b: f32) -> bool { a.to_bits() == b.to_bits() }
+
+#[inline(never)]
+fn up8(v: List<u8>, ref o: List<f32>) { for i in 0..v.len() { o[i] = v[i] as f32 * 0.5 + 1.0; } }
+#[inline(never)]
+fn up8s(v: List<i8>, ref o: List<f32>) { for i in 0..v.len() { o[i] = v[i] as f32 * 0.5 + 1.0; } }
+#[inline(never)]
+fn up16(v: List<u16>, ref o: List<f32>) { for i in 0..v.len() { o[i] = v[i] as f32 - 7.0; } }
+#[inline(never)]
+fn up16s(v: List<i16>, ref o: List<f32>) { for i in 0..v.len() { o[i] = v[i] as f32 - 7.0; } }
+#[inline(never)]
+fn up32(v: List<i32>, ref o: List<f32>) { for i in 0..v.len() { o[i] = v[i] as f32 * 3.0; } }
+#[inline(never)]
+fn up32u(v: List<u32>, ref o: List<f32>) { for i in 0..v.len() { o[i] = v[i] as f32 * 3.0; } }
+
+#[inline(never)]
+fn down8(v: List<f32>, ref o: List<u8>) { for i in 0..v.len() { o[i] = (v[i] + 0.0) as u8; } }
+#[inline(never)]
+fn down8s(v: List<f32>, ref o: List<i8>) { for i in 0..v.len() { o[i] = (v[i] + 0.0) as i8; } }
+#[inline(never)]
+fn down16(v: List<f32>, ref o: List<u16>) { for i in 0..v.len() { o[i] = (v[i] + 0.0) as u16; } }
+#[inline(never)]
+fn down16s(v: List<f32>, ref o: List<i16>) { for i in 0..v.len() { o[i] = (v[i] + 0.0) as i16; } }
+#[inline(never)]
+fn down32(v: List<f32>, ref o: List<i32>) { for i in 0..v.len() { o[i] = (v[i] + 0.0) as i32; } }
+#[inline(never)]
+fn down32u(v: List<f32>, ref o: List<u32>) { for i in 0..v.len() { o[i] = (v[i] + 0.0) as u32; } }
+
+// One element, out of any loop.
+#[inline(never)]
+fn cut(x: f32) -> (u8, i8, u16, i16, i32, u32) { (x as u8, x as i8, x as u16, x as i16, x as i32, x as u32) }
+
+fn floats() -> List<f32> {
+    let v: List<f32> = [0.0, -0.0, 0.5, -0.5, 0.99, -0.99, 1.0, -1.0, 126.9, 127.0, 127.9, 128.0, -127.9, -128.0, -128.9, -129.0].to_list();
+    for x in [254.9f32, 255.0, 255.9, 256.0, 32766.9, 32767.0, 32768.0, -32768.0, -32769.0, 65534.5, 65535.0, 65536.0, 1e9, -1e9] { v.push(x); }
+    for x in [2147483520.0f32, 2147483648.0, -2147483648.0, -2147483904.0, 4294967040.0, 4294967296.0, 1e30, -1e30] { v.push(x); }
+    for x in [f32::NAN, f32::INFINITY, -f32::INFINITY, -f32::NAN, 1e-40, -1e-40, 3.0] { v.push(x); }
+    v
+}
+
+fn cuts() {
+    let v = floats();
+    // Each value in each lane, and short tails.
+    for shift in 0..9usize {
+        let w: List<f32> = List::new();
+        for _ in 0..shift { w.push(2.0); }
+        for x in v { w.push(x); }
+        let n = w.len();
+        let (a, b, c) = (List::filled(n, 9u8), List::filled(n, 9i8), List::filled(n, 9u16));
+        let (d, e, f) = (List::filled(n, 9i16), List::filled(n, 9i32), List::filled(n, 9u32));
+        down8(w, ref a); down8s(w, ref b); down16(w, ref c); down16s(w, ref d); down32(w, ref e); down32u(w, ref f);
+        for i in 0..n {
+            let want = cut(w[i]);
+            assert((a[i], b[i], c[i], d[i], e[i], f[i]) == want);
+        }
+    }
+}
+
+fn ups() {
+    let n = 259usize;
+    let (a, b): (List<u8>, List<i8>) = (List::new(), List::new());
+    let (c, d): (List<u16>, List<i16>) = (List::new(), List::new());
+    let (e, f): (List<i32>, List<u32>) = (List::new(), List::new());
+    for i in 0..n {
+        let x = (i as u32).wrapping_mul(2654435769) ^ i as u32;
+        a.push(i as u8); b.push(i as u8 as i8); c.push((x >> 16) as u16); d.push((x >> 16) as i16);
+        e.push(x as i32); f.push(x);
+    }
+    let o = List::filled(n, 0.0f32);
+    up8(a, ref o);
+    for i in 0..n { assert(bits(o[i], (i % 256) as f32 * 0.5 + 1.0)); }
+    up8s(b, ref o);
+    for i in 0..n { let x = (i % 256) as i32; let x = if x > 127 { x - 256 } else { x }; assert(bits(o[i], x as f32 * 0.5 + 1.0)); }
+    up16(c, ref o);
+    for i in 0..n { assert(bits(o[i], c[i] as i64 as f32 - 7.0)); }
+    up16s(d, ref o);
+    for i in 0..n { assert(bits(o[i], d[i] as i64 as f32 - 7.0)); }
+    up32(e, ref o);
+    for i in 0..n { assert(bits(o[i], e[i] as i64 as f32 * 3.0)); }
+    up32u(f, ref o);
+    for i in 0..n { assert(bits(o[i], f[i] as i64 as f32 * 3.0)); }
+}
+
+// Three channels, neighbors held within `0..w`.
+#[inline(never)]
+fn row(src: List<u8>, w: usize, h: usize, k: [f32; 5], ref out: List<u8>) {
+    for y in 0..h { for x in 0..w { for c in 0..3usize {
+        let s = 0.0f32;
+        for i in 0..5usize {
+            let p = x as isize + i as isize - 2;
+            let p = if p < 0 { 0usize } else if p >= w as isize { w - 1 } else { p as usize };
+            s += src[(y * w + p) * 3 + c] as f32 * k[i];
+        }
+        out[(y * w + x) * 3 + c] = (s + 0.5) as u8;
+    } } }
+}
+#[inline(never)]
+fn hold(p: isize, n: usize) -> usize { if p < 0 { 0 } else if p >= n as isize { n - 1 } else { p as usize } }
+#[inline(never)]
+fn load(src: List<u8>, i: usize) -> f32 { src[i] as f32 }
+fn row_slow(src: List<u8>, w: usize, h: usize, k: [f32; 5], ref out: List<u8>) {
+    for y in 0..h { for x in 0..w { for c in 0..3usize {
+        let s = 0.0f32;
+        for i in 0..5usize { s += load(src, (y * w + hold(x as isize + i as isize - 2, w)) * 3 + c) * k[i]; }
+        out[(y * w + x) * 3 + c] = cut(s + 0.5).0;
+    } } }
+}
+
+// The same list read and written: each element sees what was stored
+// before it.
+#[inline(never)]
+fn within(ref v: List<f32>, from: usize, to: usize, n: usize) {
+    for x in 0..n {
+        v[(to + x) * 2] = v[(from + x) * 2] * 0.5 + 1.0;
+        v[(to + x) * 2 + 1] = v[(from + x) * 2 + 1] * 0.5 + 1.0;
+    }
+}
+#[inline(never)]
+fn half(ref v: List<f32>, a: usize, b: usize) { v[b] = v[a] * 0.5 + 1.0; }
+
+fn main() {
+    cuts();
+    ups();
+    let k: [f32; 5] = [0.1, 0.2, 0.4, 0.2, 0.15];
+    for (w, h) in [(0usize, 3usize), (1, 3), (2, 2), (3, 2), (4, 2), (5, 3), (6, 1), (17, 3), (64, 2), (131, 2)] {
+        let src: List<u8> = [];
+        for i in 0..w * h * 3 { src.push((i * i * 7 + i * 13) as u8); }
+        let (a, b) = (List::filled(w * h * 3, 1u8), List::filled(w * h * 3, 2u8));
+        row(src, w, h, k, ref a);
+        row_slow(src, w, h, k, ref b);
+        for i in 0..w * h * 3 { assert(a[i] == b[i]); }
+    }
+    for (from, to) in [(0usize, 0usize), (0, 1), (1, 0), (0, 2), (2, 0), (0, 3), (3, 0), (0, 40), (40, 0)] {
+        let (a, b) = (List::filled(160, 0.0f32), List::filled(160, 0.0f32));
+        for i in 0..160 { a[i] = i as f32; b[i] = i as f32; }
+        within(ref a, from, to, 38);
+        for x in 0..38 { half(ref b, (from + x) * 2, (to + x) * 2); half(ref b, (from + x) * 2 + 1, (to + x) * 2 + 1); }
+        for i in 0..160 { assert(bits(a[i], b[i])); }
+    }
+    println("ok");
+}

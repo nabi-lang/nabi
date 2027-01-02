@@ -54,7 +54,11 @@ pub fn layout(
     (start, cap, none): (u32, u32, u32),
     ptr: u32,
 ) -> Layout {
-    let order: Vec<Slot> = (0..f.slots.len() as Slot).collect();
+    let mut order: Vec<Slot> = (0..f.slots.len() as Slot).collect();
+    if f.opt {
+        // Big ones last: the rest stay in reach of a load's offset.
+        order.sort_by_key(|s| f.slots[*s as usize].0 > 256);
+    }
     layout_in(f, gone, (start, cap, none), ptr, &order)
 }
 
@@ -75,10 +79,11 @@ pub fn layout_in(
     if let Some(g) = &groups {
         placed = vec![u32::MAX; g.groups.len()];
     }
+    let used = used(f, ptr);
     for &s in order {
         let s = s as usize;
         let (size, align) = f.slots[s];
-        if gone(s as Slot) {
+        if gone(s as Slot) || !used[s] {
             continue;
         }
         let (size, align, group) = match groups.as_ref().and_then(|g| g.of[s].map(|x| (g, x))) {
@@ -102,6 +107,35 @@ pub fn layout_in(
         live.extend(g.ranges);
     }
     Layout { off, end: at, live }
+}
+
+/// The slots something reads, writes or describes: a local whose
+/// statements were all folded away has one nothing does. All of them at
+/// `-O0`.
+fn used(f: &Func, ptr: u32) -> Vec<bool> {
+    if !f.opt {
+        return vec![true; f.slots.len()];
+    }
+    let mut out = vec![false; f.slots.len()];
+    let (mut acc, mut addr) = (Vec::new(), Vec::new());
+    for i in &f.insts {
+        accesses(i, ptr, &mut acc, &mut addr);
+        let slots = acc.iter().map(|a| a.0);
+        for s in slots.chain(addr.iter().map(|a| a.0)) {
+            out[s as usize] = true;
+        }
+        acc.clear();
+        addr.clear();
+    }
+    let frame = f.gc_frame.iter().flat_map(|(s, rs)| rs.iter().chain([s]));
+    let maps = f.gc_maps.iter().flatten().map(|m| &m.0);
+    let vars = f.debug.iter().flat_map(|d| d.vars.iter().map(|v| &v.slot));
+    for s in frame.chain(maps).chain(vars) {
+        if let Some(u) = out.get_mut(*s as usize) {
+            *u = true;
+        }
+    }
+    out
 }
 
 /// Slots sharing memory.
@@ -151,7 +185,7 @@ fn accesses(i: &Inst, ptr: u32, out: &mut Vec<(Slot, Acc)>, addr: &mut Vec<(Slot
     };
     match i {
         Inst::Label(_) | Inst::Jmp(_) | Inst::Trap | Inst::Line(..) => {}
-        Inst::Br { c, .. } => rv(out, c),
+        Inst::Br { c, .. } | Inst::Switch { v: c, .. } => rv(out, c),
         Inst::Mov { k, dst, src } => {
             rv(out, src);
             wr(out, dst, k.size());
@@ -196,6 +230,23 @@ fn accesses(i: &Inst, ptr: u32, out: &mut Vec<(Slot, Acc)>, addr: &mut Vec<(Slot
         Inst::Conv { to, dst, a, .. } => {
             rv(out, a);
             wr(out, dst, to.size());
+        }
+        Inst::Select {
+            a, b, w, dst, t, f, ..
+        } => {
+            rv(out, a);
+            rv(out, b);
+            rv(out, t);
+            rv(out, f);
+            wr(out, dst, w.size());
+        }
+        Inst::Both { dst, a, b } => {
+            for x in a.iter().chain(b.iter().flatten()) {
+                rv(out, x);
+            }
+            for m in dst {
+                wr(out, m, 8);
+            }
         }
         Inst::Fma { k, dst, a, b, c } => {
             rv(out, a);

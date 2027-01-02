@@ -25,6 +25,15 @@ impl FnLower<'_, '_> {
                 let d = out(self, dst_ty);
                 self.bin_op(*op, op_ty, lhs, rhs, d);
             }
+            RValue::Select {
+                cond,
+                ty,
+                then,
+                other,
+            } => {
+                let d = out(self, dst_ty);
+                self.select(cond, ty, then, other, d);
+            }
             RValue::UnaryOp { op, op_ty, operand } => {
                 let d = out(self, dst_ty);
                 self.un_op(*op, op_ty, operand, d);
@@ -113,6 +122,28 @@ impl FnLower<'_, '_> {
             }
             RValue::FieldRead { target, index, .. } => {
                 let tty = self.op_ty(target);
+                if let Operand::Copy(l) = target
+                    && let Some(at) = self.direct.get(l)
+                {
+                    let p = at.expect("the element was addressed");
+                    let fty = struct_fields(&tty)[*index as usize].clone();
+                    let src = HEADER_SIZE + t.field_offsets(&tty)[*index as usize];
+                    let src = Mem::Ind(p, src as i32);
+                    if let Some(d) = dst {
+                        let v = match cc::scalar_k(&fty, t) {
+                            Some(k) => Val::S(V::M(src), k),
+                            None => Val::M(src),
+                        };
+                        self.store(v, &fty, d);
+                        self.field_barrier(
+                            &tty,
+                            *index as usize,
+                            Mem::Ind(p, HEADER_SIZE as i32),
+                            d,
+                        );
+                    }
+                    return;
+                }
                 let v = self.val(target, &tty);
                 let src = self.mem_of(v, &tty);
                 let fty = struct_fields(&tty)
@@ -222,6 +253,20 @@ impl FnLower<'_, '_> {
                     return;
                 };
                 let base = base.at(*offset);
+                // At a constant in range: read where it is.
+                if self.c.opt
+                    && let Some(i) = const_int(index).and_then(|i| u32::try_from(i).ok())
+                    && i < *len
+                {
+                    let size = t.size_align(elem_ty).0;
+                    if let Some(d) = dst
+                        && size > 0
+                    {
+                        let src = base.at(i * size);
+                        self.push(Inst::Copy { dst: d, src, size });
+                    }
+                    return;
+                }
                 let p = self.elem_addr(base, index, elem_ty, *len);
                 if let Some(d) = dst {
                     let size = t.size_align(elem_ty).0;
@@ -235,18 +280,7 @@ impl FnLower<'_, '_> {
                 }
             }
             RValue::FnAddr { callee, .. } => {
-                let sig = &self.c.fns[callee];
-                let (sym, local) = match sig.c_entry {
-                    Some(e) => (e, true),
-                    // A function value's callers pass no `nabi_tls`: its
-                    // thunk (`module::thunk`).
-                    None if sig.tls => {
-                        let name = format!("{}.v", self.c.obj.syms[sig.sym as usize].name);
-                        self.c.thunks.insert(*callee);
-                        (self.c.sym(&name), true)
-                    }
-                    None => (sig.sym, sig.local),
-                };
+                let (sym, local) = self.fn_sym(*callee);
                 if let Some(d) = dst {
                     self.push(Inst::Sym {
                         dst: d,
@@ -344,7 +378,7 @@ impl FnLower<'_, '_> {
                 if let Some(d) = dst {
                     let src = Mem::Ind(ps, off as i32);
                     self.store(Val::M(src), &field, d);
-                    self.load_barrier(&field, src, d);
+                    self.field_barrier(ty, *index as usize, Mem::Ind(ps, HEADER_SIZE as i32), d);
                 }
             }
             RValue::HeapLoad { ptr, ty } => {
@@ -417,11 +451,10 @@ impl FnLower<'_, '_> {
                 );
             }
             RValue::RawLoad { addr, ty, .. } => {
-                let (a, k) = self.scalar(addr, &MirTy::Prim(PrimTy::Usize));
-                let ps = self.in_slot(a, k);
+                let m = self.at_addr(addr);
                 if let Some(d) = dst {
-                    self.store(Val::M(Mem::Ind(ps, 0)), ty, d);
-                    self.load_barrier(ty, Mem::Ind(ps, 0), d);
+                    self.store(Val::M(m), ty, d);
+                    self.load_barrier(ty, m, d);
                 }
             }
             RValue::StaticAddr(name) => {
@@ -470,6 +503,22 @@ impl FnLower<'_, '_> {
                 let (_, p) = self.buf_elem(buf, index, elem_ty);
                 if let Some(d) = dst {
                     let src = Mem::Ind(p, HEADER_SIZE as i32);
+                    if let Some(read) = self.part {
+                        let offs = t.field_offsets(elem_ty);
+                        for (k, fty) in struct_fields(elem_ty).iter().enumerate() {
+                            if read >> k & 1 == 0 {
+                                continue;
+                            }
+                            let (at, dst) = (src.at(offs[k]), d.at(offs[k]));
+                            let v = match cc::scalar_k(fty, t) {
+                                Some(kind) => Val::S(V::M(at), kind),
+                                None => Val::M(at),
+                            };
+                            self.store(v, fty, dst);
+                            self.field_barrier(elem_ty, k, src, dst);
+                        }
+                        return;
+                    }
                     self.store(Val::M(src), elem_ty, d);
                     self.load_barrier(elem_ty, src, d);
                 }

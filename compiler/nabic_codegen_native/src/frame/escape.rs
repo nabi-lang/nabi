@@ -277,7 +277,7 @@ pub(crate) fn inds(i: &Inst, out: &mut Vec<Slot>) {
     }
     match i {
         Inst::Label(_) | Inst::Jmp(_) | Inst::Trap | Inst::Line(..) | Inst::VLoop(_) => {}
-        Inst::Br { c, .. } => v(out, c),
+        Inst::Br { c, .. } | Inst::Switch { v: c, .. } => v(out, c),
         Inst::V(x) => {
             m(out, &x.a);
             m(out, &x.b);
@@ -303,6 +303,23 @@ pub(crate) fn inds(i: &Inst, out: &mut Vec<Slot>) {
         Inst::Un { dst, a, .. } | Inst::Conv { dst, a, .. } => {
             v(out, a);
             m(out, dst);
+        }
+        Inst::Select {
+            a, b, dst, t, f, ..
+        } => {
+            v(out, a);
+            v(out, b);
+            v(out, t);
+            v(out, f);
+            m(out, dst);
+        }
+        Inst::Both { dst, a, b } => {
+            for x in a.iter().chain(b.iter().flatten()) {
+                v(out, x);
+            }
+            for d in dst {
+                m(out, d);
+            }
         }
         Inst::Fma { dst, a, b, c, .. } => {
             v(out, a);

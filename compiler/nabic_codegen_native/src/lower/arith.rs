@@ -357,6 +357,87 @@ impl FnLower<'_, '_> {
 }
 
 impl FnLower<'_, '_> {
+    /// `dst = if cond { then } else { other }`, of type `ty`.
+    pub(crate) fn select(
+        &mut self,
+        cond: &Operand,
+        ty: &MirTy,
+        then: &Operand,
+        other: &Operand,
+        dst: Mem,
+    ) {
+        let (c, _) = self.scalar(cond, &MirTy::Prim(PrimTy::Bool));
+        let (t, w) = self.scalar(then, ty);
+        let (f, _) = self.scalar(other, ty);
+        if !matches!(self.c.t.arch.as_str(), "x86_64" | "aarch64") {
+            let (yes, no, end) = (self.label(), self.label(), self.label());
+            self.push(Inst::Br { c, t: yes, f: no });
+            for (l, src) in [(yes, t), (no, f)] {
+                self.push(Inst::Label(l));
+                self.push(Inst::Mov { k: w, dst, src });
+                self.push(Inst::Jmp(end));
+            }
+            self.push(Inst::Label(end));
+            return;
+        }
+        let (cc, k, signed, a, b) = self
+            .compared(c)
+            .unwrap_or((Cc::Ne, K::I8, false, c, V::I(0)));
+        self.push(Inst::Select {
+            cc,
+            k,
+            signed,
+            a,
+            b,
+            w,
+            dst,
+            t,
+            f,
+        });
+    }
+
+    /// The comparison of integers just made that `c` holds, its operands
+    /// as they were.
+    fn compared(&self, c: V) -> Option<(Cc, K, bool, V, V)> {
+        const BACK: usize = 16;
+        let V::M(m @ Mem::Frame(slot, _)) = c else {
+            return None;
+        };
+        let mut set: Vec<crate::lir::Slot> = Vec::new();
+        for i in self.out.insts.iter().rev().take(BACK) {
+            match i {
+                Inst::Cmp {
+                    cc,
+                    k,
+                    signed,
+                    dst,
+                    a,
+                    b,
+                } if *dst == m => {
+                    let kept = |v: &V| match v {
+                        V::I(_) => true,
+                        V::M(Mem::Frame(s, _)) => !set.contains(s),
+                        V::M(_) => false,
+                    };
+                    return (!k.is_float() && k.size() <= 8 && kept(a) && kept(b))
+                        .then_some((*cc, *k, *signed, *a, *b));
+                }
+                Inst::Bin { dst, .. }
+                | Inst::Un { dst, .. }
+                | Inst::Cmp { dst, .. }
+                | Inst::Select { dst, .. }
+                | Inst::Conv { dst, .. }
+                | Inst::Mov { dst, .. } => match dst {
+                    Mem::Frame(s, _) if *s != slot => set.push(*s),
+                    _ => return None,
+                },
+                Inst::Line(..) => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// Whether the target fuses a multiply and an add of `k` in one
     /// instruction.
     pub(crate) fn fuses(&self, k: K) -> bool {

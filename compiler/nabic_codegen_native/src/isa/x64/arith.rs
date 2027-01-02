@@ -47,6 +47,18 @@ impl Em<'_> {
                 self.mov_rr(rd, ra);
                 self.alu_imm(alu(op), Sz::dq(w), Rm::r(rd), i);
             }
+            // One or two cycles, not three.
+            Bin::Mul if self.opt && w && i > 2 && times(i).is_some() => {
+                let (by, shl) = times(i).expect("just asked");
+                let scale = (by - 1).ilog2() as u8;
+                self.w(rd, false);
+                self.a.lea(Gpr(rd), Addr::Bi(Gpr(ra), Gpr(ra), scale));
+                match shl {
+                    0 => {}
+                    1 => self.a.alu_rr(Alu::Add, Sz::Q, Gpr(rd), Gpr(rd)),
+                    n => self.a.shift_ri(Shift::Shl, Sz::Q, Gpr(rd), n),
+                }
+            }
             Bin::Mul => {
                 self.w(rd, false);
                 self.imul_imm(Sz::dq(w), Gpr(rd), Rm::r(ra), i);
@@ -190,23 +202,60 @@ impl Em<'_> {
 
     pub(crate) fn bin(&mut self, op: Bin, k: K, signed: bool, dst: Mem, a: V, b: V) {
         if k.is_float() {
-            let va = self.freg(a, k, &[]);
-            let vb = if b == a { va } else { self.freg(b, k, &[va]) };
-            // Not `vb`, unless it is `va` too: the copy of `va` comes first.
-            let vd = self
-                .dst_x(dst)
-                .filter(|&d| d != vb || d == va)
-                .unwrap_or_else(|| self.pick(&FP_POOL, true, &[vb]));
-            self.w(vd, true);
-            if vd != va {
-                self.a.sse(Sse::Movaps, Xmm(vd), Xrm::X(Xmm(va)));
-            }
             let op = match op {
                 Bin::Add => Self::scalar(k, Sse::Addss, Sse::Addsd),
                 Bin::Sub => Self::scalar(k, Sse::Subss, Sse::Subsd),
                 Bin::Mul => Self::scalar(k, Sse::Mulss, Sse::Mulsd),
                 _ => Self::scalar(k, Sse::Divss, Sse::Divsd),
             };
+            // A second operand only memory holds: read by the operation.
+            if self.opt
+                && let V::M(m) = b
+                && b != a
+                && self.ra.get(m).is_none()
+                && self.find(m, k.size(), true).is_none()
+                && self.find(m, k.size(), false).is_none()
+            {
+                let vd = self
+                    .dst_x(dst)
+                    .unwrap_or_else(|| self.pick(self.fp_pool, true, &[]));
+                self.load_fp(vd, a, k);
+                let Rm::M(at) = self.mem(m, R10) else {
+                    unreachable!("memory")
+                };
+                self.rd(m, k.size());
+                self.w(vd, true);
+                self.a.sse(op, Xmm(vd), Xrm::M(at));
+                self.store_fp(vd, dst, k);
+                return;
+            }
+            // A first one only memory holds: straight into the result.
+            if self.opt
+                && let V::M(m) = a
+                && b != a
+                && self.ra.get(m).is_none()
+                && self.find(m, k.size(), true).is_none()
+                && let V::M(n) = b
+                && let Some(y) = self.ra.get(n).filter(|y| y.fp)
+                && let Some(vd) = self.dst_x(dst).filter(|d| *d != y.reg)
+            {
+                self.load_fp(vd, a, k);
+                self.w(vd, true);
+                self.a.sse(op, Xmm(vd), Xrm::X(Xmm(y.reg)));
+                self.store_fp(vd, dst, k);
+                return;
+            }
+            let va = self.freg(a, k, &[]);
+            let vb = if b == a { va } else { self.freg(b, k, &[va]) };
+            // Not `vb`, unless it is `va` too: the copy of `va` comes first.
+            let vd = self
+                .dst_x(dst)
+                .filter(|&d| d != vb || d == va)
+                .unwrap_or_else(|| self.pick(self.fp_pool, true, &[vb]));
+            self.w(vd, true);
+            if vd != va {
+                self.a.sse(Sse::Movaps, Xmm(vd), Xrm::X(Xmm(va)));
+            }
             self.a.sse(op, Xmm(vd), Xrm::X(Xmm(vb)));
             self.store_fp(vd, dst, k);
             return;
@@ -281,7 +330,7 @@ impl Em<'_> {
         let vd = self
             .dst_x(dst)
             .filter(|&d| d == vc || (d != va && d != vb))
-            .unwrap_or_else(|| self.pick(&FP_POOL, true, &[va, vb, vc]));
+            .unwrap_or_else(|| self.pick(self.fp_pool, true, &[va, vb, vc]));
         self.w(vd, true);
         if vd != vc {
             self.a.sse(Sse::Movaps, Xmm(vd), Xrm::X(Xmm(vc)));
@@ -295,15 +344,67 @@ impl Em<'_> {
         self.store_fp(vd, dst, k);
     }
 
+    /// Two divisions or square roots: the operands in the halves of a
+    /// scratch register each.
+    pub(crate) fn both(&mut self, dst: [Mem; 2], a: [V; 2], b: Option<[V; 2]>) {
+        self.halves(XMM0, a);
+        if let Some(b) = b {
+            self.halves(XMM1, b);
+            self.a.sse(Sse::Divpd, Xmm(XMM0), Xrm::X(Xmm(XMM1)));
+        } else {
+            self.a.sse(Sse::Sqrtpd, Xmm(XMM0), Xrm::X(Xmm(XMM0)));
+        }
+        self.scratch();
+        self.store_fp(XMM0, dst[0], K::F64);
+        self.w(XMM0, true);
+        self.a.sse(Sse::Unpckhpd, Xmm(XMM0), Xrm::X(Xmm(XMM0)));
+        self.store_fp(XMM0, dst[1], K::F64);
+    }
+
+    fn halves(&mut self, x: u32, v: [V; 2]) {
+        // What `x` held goes, and what the second half holds in a scratch
+        // register is in its slot.
+        self.scratch();
+        self.load_fp(x, v[0], K::F64);
+        self.scratch();
+        if v[0] == v[1] {
+            self.a.sse(Sse::Unpcklpd, Xmm(x), Xrm::X(Xmm(x)));
+            return;
+        }
+        match v[1] {
+            V::M(m) => match self.ra.get(m) {
+                Some(r) if r.fp => {
+                    self.a.sse(Sse::Unpcklpd, Xmm(x), Xrm::X(Xmm(r.reg)));
+                }
+                Some(r) => {
+                    // No scratch register left: over the stack.
+                    self.a.push(Gpr(r.reg));
+                    self.a
+                        .sse(Sse::MovhpdLd, Xmm(x), Xrm::M(Addr::Bd(Gpr(RSP), 0)));
+                    self.a.pop(Gpr(r.reg));
+                }
+                None => {
+                    let Rm::M(at) = self.mem(m, R10) else {
+                        unreachable!("memory")
+                    };
+                    self.a.sse(Sse::MovhpdLd, Xmm(x), Xrm::M(at));
+                }
+            },
+            V::I(_) => unreachable!("no constant second half"),
+        }
+    }
+
     pub(crate) fn un(&mut self, op: Un, k: K, dst: Mem, a: V) {
         let s = Sz::dq(k == K::I64);
         let bits = k.bits();
         if op == Un::Sqrt {
             let sqrt = Self::scalar(k, Sse::Sqrtss, Sse::Sqrtsd);
             if let Some(vd) = self.dst_x(dst) {
-                let va = self.freg(a, k, &[]);
+                // The upper lanes stay: of its own operand, it does not
+                // wait for what wrote the register last.
+                self.load_fp(vd, a, k);
                 self.w(vd, true);
-                self.a.sse(sqrt, Xmm(vd), Xrm::X(Xmm(va)));
+                self.a.sse(sqrt, Xmm(vd), Xrm::X(Xmm(vd)));
                 return;
             }
             self.load_fp(XMM0, a, k);
@@ -322,9 +423,10 @@ impl Em<'_> {
         if let Some(mode) = mode {
             let d = k == K::F64;
             if let Some(vd) = self.dst_x(dst) {
-                let va = self.freg(a, k, &[]);
+                // As `sqrt`.
+                self.load_fp(vd, a, k);
                 self.w(vd, true);
-                self.a.round(d, Xmm(vd), Xmm(va), mode);
+                self.a.round(d, Xmm(vd), Xmm(vd), mode);
                 return;
             }
             self.load_fp(XMM0, a, k);
@@ -463,7 +565,11 @@ impl Em<'_> {
                     // Register to register: the allocated one keeps
                     // its value zero-extended.
                     self.w(d, false);
-                    self.widen(d, Rm::r(r.reg), from, to, signed);
+                    if signed {
+                        self.widen(d, Rm::r(r.reg), from, to, signed);
+                    } else {
+                        self.mov_rr(d, r.reg);
+                    }
                     return;
                 }
                 let r = self.reg(a, from, signed, &[]);
@@ -479,10 +585,25 @@ impl Em<'_> {
                 self.setcc(Cond::NE);
                 self.store(RAX, dst, K::I8);
             }
+            Conv::IToF { signed } if self.opt && (signed || from != K::I64) => {
+                let r = self.reg(a, from, signed, &[]);
+                let x = self.dst_x(dst).unwrap_or(XMM0);
+                self.w(x, true);
+                // The conversion keeps the upper lanes: cleared, it does not
+                // wait for what wrote the register last.
+                self.a.sse(Sse::Xorps, Xmm(x), Xrm::X(Xmm(x)));
+                self.a.cvtsi2f(to != K::F32, Xmm(x), Gpr(r));
+                self.store_fp(x, dst, to);
+            }
             Conv::IToF { signed } => {
                 self.load(RAX, a, from, signed);
                 self.scratch();
                 let pd = to != K::F32;
+                // The conversion keeps the upper lanes: cleared, it does not
+                // wait for what wrote the register last.
+                if self.opt {
+                    self.a.sse(Sse::Xorps, Xmm(XMM0), Xrm::X(Xmm(XMM0)));
+                }
                 let cvt = |s: &mut Self, r: u32| s.a.cvtsi2f(pd, Xmm(XMM0), Gpr(r));
                 if !signed && from == K::I64 {
                     // u64 >= 2^63: halve (keeping the low bit), convert,
@@ -547,15 +668,44 @@ impl Em<'_> {
         };
         self.load_fp(XMM0, a, from);
         self.scratch();
-        self.mov_imm(RAX, two63);
-        self.a.movq_xg(Sz::dq(from == K::F64), Xmm(XMM1), Gpr(RAX));
         let cvtt = |s: &mut Self| s.a.cvttf2si(pd, Gpr(RAX), Xmm(XMM0));
+        // In range, as nearly always: nothing more to do. Out of the
+        // range of an `i64`, and NaN, it gives `i64::MIN`.
+        let fast = self.opt.then(|| {
+            cvtt(self);
+            let cc = match (signed, bits) {
+                (true, 64) => {
+                    self.a.alu_ri8(Alu::Cmp, Sz::Q, Rm::r(RAX), 1);
+                    Cond::O.inv()
+                }
+                (false, 64) => {
+                    self.a.test_rr(Sz::Q, Gpr(RAX), Gpr(RAX));
+                    Cond::S.inv()
+                }
+                (true, _) => {
+                    self.sext(RCX, RAX, bits);
+                    self.alu(Alu::Cmp, true, RCX, RAX);
+                    Cond::E
+                }
+                (false, _) => {
+                    self.zext(RCX, RAX, bits);
+                    self.alu(Alu::Cmp, true, RCX, RAX);
+                    Cond::E
+                }
+            };
+            self.jcc_fwd(cc)
+        });
+        let two = |s: &mut Self| {
+            s.mov_imm(RAX, two63);
+            s.a.movq_xg(Sz::dq(from == K::F64), Xmm(XMM1), Gpr(RAX));
+        };
         let ucomi = |s: &mut Self, x: u32, y: u32| s.a.sse(ucomi, Xmm(x), Xrm::X(Xmm(y)));
         let mut ends = Vec::new();
         // NaN (and, unsigned, negative): 0.
         ucomi(self, XMM0, XMM0);
         let mut zeros = vec![self.jcc_fwd(Cond::P)];
         if signed {
+            two(self);
             ucomi(self, XMM0, XMM1);
             let big = self.jcc_fwd(Cond::AE);
             cvtt(self); // too negative: i64::MIN
@@ -564,9 +714,10 @@ impl Em<'_> {
             self.mov_imm(RAX, i64::MAX as u64);
         } else {
             // >= 2^64: max; >= 2^63: through the sign bit.
-            self.a.sse(Sse::Xorps, Xmm(2), Xrm::X(Xmm(2)));
-            ucomi(self, XMM0, 2);
+            self.a.sse(Sse::Xorps, Xmm(XMM1), Xrm::X(Xmm(XMM1)));
+            ucomi(self, XMM0, XMM1);
             zeros.push(self.jcc_fwd(Cond::B));
+            two(self);
             ucomi(self, XMM0, XMM1);
             let high = self.jcc_fwd(Cond::AE);
             cvtt(self);
@@ -608,6 +759,35 @@ impl Em<'_> {
                 self.a.cmov(Cond::L, Sz::Q, Gpr(RAX), Rm::r(RCX));
             }
         }
+        if let Some(x) = fast {
+            self.here(x);
+        }
         self.store(RAX, dst, to);
+    }
+
+    /// `d` = the low `bits` (8, 16 or 32) of `r`, extended to 64.
+    fn sext(&mut self, d: u32, r: u32, bits: u32) {
+        match bits {
+            8 => self.a.movsx(Sz::Q, Gpr(d), Sz::B, Rm::r(r)),
+            16 => self.a.movsx(Sz::Q, Gpr(d), Sz::W, Rm::r(r)),
+            _ => self.a.movsxd(Gpr(d), Rm::r(r)),
+        }
+    }
+
+    fn zext(&mut self, d: u32, r: u32, bits: u32) {
+        match bits {
+            8 => self.a.movzx(Sz::D, Gpr(d), Sz::B, Rm::r(r)),
+            16 => self.a.movzx(Sz::D, Gpr(d), Sz::W, Rm::r(r)),
+            _ => self.a.mov(Sz::D, Gpr(d), Rm::r(r)),
+        }
+    }
+}
+
+/// `i` as three, five or nine, times two to the power.
+const fn times(i: i32) -> Option<(i32, u8)> {
+    let shl = i.trailing_zeros();
+    match i >> shl {
+        by @ (3 | 5 | 9) => Some((by, shl as u8)),
+        _ => None,
     }
 }

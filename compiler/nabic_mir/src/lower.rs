@@ -627,6 +627,7 @@ fn finish_fn_values(
             span: f.span,
             facts: FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
         };
@@ -896,6 +897,12 @@ fn lower_fn(
     builder.forget_big();
     // No body -> no blocks -> emit declaration form in codegen.
 
+    let handed = sig.map_or_else(Vec::new, |s| {
+        (params.iter().zip(&s.pass))
+            .filter(|(_, p)| **p != big::Pass::Value)
+            .map(|(l, _)| *l)
+            .collect()
+    });
     MirFunction {
         id: f.id,
         def_id: f.def_id,
@@ -908,6 +915,7 @@ fn lower_fn(
         span: f.span,
         facts: f.facts.clone(),
         strips: Vec::new(),
+        handed,
         pins: Vec::new(),
         dbg: crate::FnDbg::default(),
     }

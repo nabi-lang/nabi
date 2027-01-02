@@ -16,6 +16,7 @@ use nabic_codegen::units::{self, Plan, PlanOptions};
 use nabic_diagnostic::{Code, NabiDiagnostic, SourceMap};
 use nabic_ir_common::Summary;
 use std::fmt::Write as _;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 /// What units a build compiled, and how many it reused.
@@ -75,13 +76,18 @@ pub fn objects(
             salt.push_str("mix\n");
         }
     }
-    if let Some(dir) = dir {
-        let stamp = match &component {
-            Some(c) => format!("{salt}{}\n", c.identity),
-            None => salt.clone(),
-        };
-        open(dir, &stamp)?;
-    }
+    let in_use = match dir {
+        Some(dir) => {
+            let stamp = match &component {
+                Some(c) => format!("{salt}{}\n", c.identity),
+                None => salt.clone(),
+            };
+            open(dir, &stamp)?
+        }
+        None => None,
+    };
+    // Without it where a build with other options is at work in it.
+    let dir = dir.filter(|_| in_use.is_some());
     let memo = Memo {
         store: dir.map(|dir| incr::Store::open(dir.join("opt.nabiopt"), OPT)),
         library: dir.map(|dir| incr::Store::open(dir.join("lib.nabiopt"), OPT)),
@@ -244,16 +250,55 @@ fn salt(opts: &BuildOptions, t: &nabic_mir::TargetSpec) -> String {
     s
 }
 
-/// `dir`, emptied when its stamp is not `salt`'s.
-fn open(dir: &Path, salt: &str) -> Result<(), NabiDiagnostic> {
+/// `dir`, emptied when its stamp is not `salt`'s, and the lock that keeps
+/// it so: builds with one salt share it, and one that would empty it under
+/// another gets `None`.
+fn open(dir: &Path, salt: &str) -> Result<Option<File>, NabiDiagnostic> {
+    let cannot = |e| err(Code::IO, format!("cannot create {}: {e}", dir.display()));
+    std::fs::create_dir_all(dir).map_err(cannot)?;
     let stamp = dir.join("stamp");
-    if std::fs::read_to_string(&stamp).ok().as_deref() == Some(salt) {
-        return Ok(());
+    let ours = || std::fs::read_to_string(&stamp).ok().as_deref() == Some(salt);
+    let lock = (File::options().create(true).truncate(false).write(true))
+        .open(dir.join(LOCK))
+        .map_err(cannot)?;
+    // Another may empty it between the two locks.
+    for _ in 0..3 {
+        // An error: a file system without locks.
+        let locks = lock.lock_shared().is_ok();
+        if ours() {
+            return Ok(Some(lock));
+        }
+        if locks {
+            let _ = lock.unlock();
+            if matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) {
+                return Ok(None);
+            }
+        }
+        if !ours() {
+            empty(dir);
+            write(&stamp, salt.as_bytes())?;
+        }
+        let _ = lock.unlock();
     }
-    let _ = std::fs::remove_dir_all(dir);
-    std::fs::create_dir_all(dir)
-        .map_err(|e| err(Code::IO, format!("cannot create {}: {e}", dir.display())))?;
-    write(&stamp, salt.as_bytes())
+    Ok(None)
+}
+
+/// The file in an incremental directory its builds lock.
+const LOCK: &str = "lock";
+
+/// Deletes what is in `dir`, but for its lock.
+fn empty(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name() == LOCK {
+            continue;
+        }
+        let p = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(p);
+        } else {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// `path` holds `bytes`, or what it held: written beside it, then
@@ -449,4 +494,24 @@ fn finish_counts(plan: &Plan, objects: Vec<(Vec<u8>, bool)>, keep: Vec<PathBuf>)
 
 fn err(code: Code, msg: String) -> NabiDiagnostic {
     NabiDiagnostic::error(code, nabic_diagnostic::Span::DUMMY, msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::units::open;
+
+    #[test]
+    fn a_directory_in_use_is_not_emptied() {
+        let dir = nabic_core::tmp::test_dir("units-open");
+        let at = dir.join("incremental");
+        let old = at.join("old.o");
+        let one = open(&at, "one").expect("opens").expect("is free");
+        std::fs::write(&old, "x").expect("writes");
+        let same = open(&at, "one").expect("opens");
+        assert!(same.is_some() && old.exists());
+        assert!(open(&at, "two").expect("opens").is_none() && old.exists());
+        drop((one, same));
+        assert!(open(&at, "two").expect("opens").is_some() && !old.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

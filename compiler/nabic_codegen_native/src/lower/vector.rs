@@ -186,10 +186,9 @@ impl Isa {
     /// Bases a loop may use (integer registers left for them).
     const fn bases(self) -> usize {
         match self {
-            Self::X64 { win: true, .. } => 4,
             Self::I686 => 3,
-            Self::X64 { win: false, .. } | Self::Arm | Self::Ppc | Self::S390x { .. } => 6,
-            Self::A64 | Self::Wasm => 12,
+            Self::Arm | Self::Ppc | Self::S390x { .. } => 6,
+            Self::X64 { .. } | Self::A64 | Self::Wasm => 12,
             Self::Rv => 8,
         }
     }
@@ -295,6 +294,11 @@ impl Isa {
     /// Whether elements of `e` bytes load widened to lanes of `w`.
     const fn widen(self, w: u32, e: u32) -> bool {
         !matches!(self, Self::Ppc) && (w == 2 * e || w == 4 * e)
+    }
+
+    /// Whether lanes of `i32` and `f32` become each other.
+    const fn converts(self) -> bool {
+        matches!(self, Self::X64 { .. } | Self::A64)
     }
 
     /// Whether lanes of `w` bytes store narrowed to elements of `e`.

@@ -30,6 +30,8 @@ use enc::{
     LDRSH, LDRSW, LDRW, LDRX, Log, Ls, Lse, Pair, R, STRB, STRD, STRH, STRS, STRW, STRX, Shift,
     V as Vr,
 };
+use nabic_core::HashMap;
+use nabic_core::HashSet;
 
 /// Stack probe interval.
 const PAGE: u32 = 4096;
@@ -57,6 +59,8 @@ enum Fix {
     B(Label),
     /// `b.cond`, `cbz`, `cbnz` (19-bit).
     C(Label),
+    /// An entry of the jump table at this place.
+    T(Label, usize),
 }
 
 /// A register that holds the `size` bytes at `off` of frame slot `slot`. `ext`:
@@ -99,6 +103,45 @@ fn costly_imm(op: Option<Bin>, v: i64) -> bool {
     }
 }
 
+/// The operand of a one-instruction operation, or of a few that write
+/// the result last (`Regs::reuse`).
+const fn reuse(i: &Inst) -> Option<Mem> {
+    let a = match i {
+        Inst::Mov { src, .. } => src,
+        Inst::Copy { src, size, .. } if *size <= 8 => return Some(pointer(*src)),
+        Inst::Bin {
+            op: Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor | Bin::Shl | Bin::Shr,
+            a,
+            ..
+        }
+        | Inst::Ovf {
+            op: Bin::Add | Bin::Sub,
+            k: K::I32 | K::I64,
+            a,
+            ..
+        }
+        | Inst::Conv {
+            conv: Conv::Int { .. },
+            a,
+            ..
+        }
+        | Inst::Cmp { a, .. } => a,
+        _ => return None,
+    };
+    match a {
+        V::M(m) => Some(pointer(*m)),
+        V::I(_) => None,
+    }
+}
+
+/// What holds `m`: itself, or the pointer it is read through.
+const fn pointer(m: Mem) -> Mem {
+    match m {
+        Mem::Frame(..) => m,
+        Mem::Ind(s, _) => Mem::Frame(s, 0),
+    }
+}
+
 const REGS: Regs = Regs {
     int_saved: &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
     int_free: &[],
@@ -122,7 +165,8 @@ const REGS: Regs = Regs {
     saves_all: false,
     clobber: None,
     fused: None,
-    reuse: None,
+    reuse: Some(reuse),
+    two_address: false,
 };
 
 /// Every prologue (before the frame's `sub sp`, undone via `fp`): `stp
@@ -181,9 +225,17 @@ struct Em<'a> {
     opt: bool,
     /// An index scaling `lir::scaled` left to the add after it.
     scaled: Option<(Mem, V, u32)>,
+    /// An integer widening `lir::widened` left to the add after it.
+    widened: Option<(Mem, V, K, bool)>,
+    /// `lir::loose`.
+    loose: HashSet<(u32, u32)>,
     /// `-g` above `-O0`: the slot parts whose waiting store went out, and
     /// the code offset past it (`locs`).
     stored: Vec<((u32, u32), u32)>,
+    /// Where the last table of a `Switch` is, and the one the next jump
+    /// goes through instead of one of its own (`repeat`).
+    table: usize,
+    again: Option<usize>,
     /// Above `-O0`, by label: a loop head, aligned to 16 bytes so a loop's
     /// speed does not hang on where unrelated code put it.
     heads: Vec<bool>,
@@ -221,6 +273,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
         end: at,
         live,
     } = crate::frame::layout(f, &|s| ra.gone(s), (out.next_multiple_of(16), 16, 0), 8);
+    let again = crate::again::plan(f);
     let runs = crate::roots::frame(obj, f, &slot_off, 8, &|s| ra.gone(s));
     // Whole pairs: compact unwind restores both.
     let mut pairs = Vec::new();
@@ -230,7 +283,25 @@ pub fn emit(obj: &mut Obj, f: &Func) {
         pairs.extend(ps.into_iter().map(|p| (base + 2 * p, base + 2 * p + 1, fp)));
     }
     let frame = (at.next_multiple_of(16)) + 16 * pairs.len() as u32;
+    // A leaf with all it has in registers needs no frame. (Windows would
+    // want it out of `.pdata`.)
+    let bare = f.opt
+        && !obj.coff
+        && frame == 0
+        && f.va_save == 0
+        && !f.insts.iter().any(|i| match i {
+            Inst::Call { .. } | Inst::Tls { .. } | Inst::VLoop(_) => true,
+            Inst::Param { part, .. } => {
+                matches!(part.loc, Loc::Stack(_) | Loc::VecStack(_) | Loc::Area(_))
+            }
+            _ => false,
+        });
     let (waits, escaped) = waitable(f);
+    let loose = if f.opt {
+        crate::lir::loose(f, &waits)
+    } else {
+        HashSet::default()
+    };
     // Functions and loop heads 16-byte aligned above `-O0`, as fetch
     // works in aligned blocks.
     let start = obj.sect(Sect::Text).align_to(if f.opt { 16 } else { 4 });
@@ -264,18 +335,31 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             ra: ra.clone(),
             va: f.va_save,
             pairs: pairs.clone(),
-            saves: Saves::default(),
+            saves: Saves {
+                bare,
+                ..Saves::default()
+            },
             short,
             opt: f.opt,
             scaled: None,
+            widened: None,
+            loose: loose.clone(),
             stored: Vec::new(),
+            table: 0,
+            again: None,
             heads: heads.clone(),
         };
         e.prologue();
         let mut track = crate::debug::locs::Track::new(f, live.clone());
+        // By `Switch`: its table.
+        let mut tables: HashMap<usize, usize> = HashMap::default();
         for (n, i) in f.insts.iter().enumerate() {
             if let Some(t) = &mut track {
                 t.at(n, 4 * e.a.pos() as u32, &mut e.lines);
+            }
+            if let Some(steps) = again.at(n) {
+                e.repeat(f, steps, &tables, runs.as_ref(), &mut track);
+                continue;
             }
             if let Some(rep) = runs.as_ref().and_then(|r| r.at(n)) {
                 for i in rep {
@@ -284,6 +368,9 @@ pub fn emit(obj: &mut Obj, f: &Func) {
                 continue;
             }
             e.inst(i, f.insts.get(n + 1));
+            if matches!(i, Inst::Switch { .. }) {
+                tables.insert(n, e.table);
+            }
         }
         let off = |s: u32| e.slot_off[s as usize] as i32 - frame as i32;
         let end = 4 * e.a.pos() as u32;
@@ -307,6 +394,41 @@ pub fn emit(obj: &mut Obj, f: &Func) {
 }
 
 impl Em<'_> {
+    /// The instructions `steps` of `f` once more, here (`again`).
+    fn repeat(
+        &mut self,
+        f: &Func,
+        steps: &[crate::again::Step],
+        tables: &HashMap<usize, usize>,
+        runs: Option<&crate::roots::Runs>,
+        track: &mut Option<crate::debug::locs::Track<'_>>,
+    ) {
+        self.join();
+        let stored = self.stored.len();
+        for (n, next) in steps {
+            let at = 4 * self.a.pos() as u32;
+            self.again = tables.get(n).copied();
+            match (runs.and_then(|r| r.at(*n)), &f.insts[*n]) {
+                (Some(rep), _) => rep.iter().for_each(|i| self.inst(i, None)),
+                (None, Inst::Label(_)) => self.join(),
+                (None, i) => self.inst(i, next.as_ref().or_else(|| f.insts.get(n + 1))),
+            }
+            if let Some(t) = track {
+                let to = 4 * self.a.pos() as u32;
+                t.twin(*n, at, to, &mut self.lines);
+            }
+        }
+        self.again = None;
+        // Where a store that waited goes out first is what counts.
+        self.stored.truncate(stored);
+    }
+
+    /// Ways meet here: nothing is known, or waits.
+    fn join(&mut self) {
+        self.flush(None);
+        self.forget();
+    }
+
     /// Append `w`. Every instruction written names its destination in bits
     /// 0..5 (write-back bases and `cas`'s `rs` aside), so a store pending on
     /// that register goes out first and its `Held` is dropped.
@@ -436,8 +558,12 @@ impl Em<'_> {
     /// written) when a short branch cannot reach.
     fn finish(mut self, sym: u32, debug: Option<(crate::lir::FnDebug, Vec<i32>)>) -> bool {
         for (at, fix) in std::mem::take(&mut self.fixes) {
-            let (Fix::B(l) | Fix::C(l)) = fix;
+            let (Fix::B(l) | Fix::C(l) | Fix::T(l, _)) = fix;
             let target = self.labels[l as usize].expect("bound label");
+            if let Fix::T(_, table) = fix {
+                self.a.patch_entry(at, table, target);
+                continue;
+            }
             let d = target as i64 - at as i64;
             if let Fix::C(_) = fix {
                 if !enc::reaches19(d) {
@@ -673,7 +799,11 @@ mod tests {
             short: false,
             opt: false,
             scaled: None,
+            widened: None,
+            loose: HashSet::default(),
             stored: Vec::new(),
+            table: 0,
+            again: None,
             heads: Vec::new(),
         }
     }

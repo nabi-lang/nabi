@@ -256,6 +256,13 @@ unsafe extern "C" {
         name: *const c_char,
     ) -> ValueRef;
     pub fn LLVMBuildFNeg(b: BuilderRef, v: ValueRef, name: *const c_char) -> ValueRef;
+    pub fn LLVMBuildSelect(
+        b: BuilderRef,
+        c: ValueRef,
+        t: ValueRef,
+        f: ValueRef,
+        name: *const c_char,
+    ) -> ValueRef;
     pub fn LLVMBuildICmp(
         b: BuilderRef,
         op: u32,

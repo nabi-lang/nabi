@@ -84,7 +84,9 @@ pub(crate) fn fold(cx: &Ctx<'_>, st: &State, tt: &MirTy, rv: &RValue) -> Option<
         } => {
             let p = *p;
             if *op == PrimOp::LogicalNot && p == PrimTy::Bool {
-                return bool_of(operand).and_then(|b| konst(ConstVal::Bool(!b)));
+                return bool_of(operand)
+                    .and_then(|b| konst(ConstVal::Bool(!b)))
+                    .or_else(|| opposite(cx, st, operand));
             }
             let Operand::Const(c) = operand else {
                 return None;
@@ -129,6 +131,41 @@ pub(crate) fn fold(cx: &Ctx<'_>, st: &State, tt: &MirTy, rv: &RValue) -> Option<
                 _ => None,
             })
         }
+        // `(x + c) + d` wrapping is `x + (c + d)`.
+        RValue::BinOp {
+            op: op @ (PrimOp::WrappingAdd | PrimOp::WrappingSub),
+            op_ty: MirTy::Prim(p),
+            lhs: Operand::Copy(y),
+            rhs: Operand::Const(d),
+        } if p.is_int()
+            && int_val(d, *p, pw).is_some()
+            && st
+                .exprs
+                .iter()
+                .any(|(e, h, _)| h == y && sum(e, *p, pw).is_some()) =>
+        {
+            let (x, c) = (st.exprs.iter())
+                .find_map(|(e, h, _)| (h == y).then(|| sum(e, *p, pw)).flatten())?;
+            let d = int_val(d, *p, pw)?;
+            let d = if *op == PrimOp::WrappingAdd {
+                c + d
+            } else {
+                c - d
+            };
+            let d = wrap_to(d, *p, pw);
+            if !cx.is(x, tt) {
+                return None;
+            }
+            if d == 0 {
+                return Some(RValue::Use(x.clone()));
+            }
+            Some(RValue::BinOp {
+                op: PrimOp::WrappingAdd,
+                op_ty: MirTy::Prim(*p),
+                lhs: x.clone(),
+                rhs: Operand::Const(int_const(d, *p)),
+            })
+        }
         RValue::BinOp {
             op,
             op_ty: MirTy::Prim(p),
@@ -137,6 +174,14 @@ pub(crate) fn fold(cx: &Ctx<'_>, st: &State, tt: &MirTy, rv: &RValue) -> Option<
         } => fold_bin(cx, st, tt, *op, *p, lhs, rhs)
             .or_else(|| rotate(cx, st, tt, *op, *p, lhs, rhs))
             .or_else(|| unwrapped(cx, st, tt, *op, *p, lhs, rhs)),
+        RValue::Cast {
+            source: Operand::Const(ConstVal::Bool(b)),
+            to_ty: MirTy::Prim(p),
+            ..
+        } if tt == &MirTy::Prim(*p) => {
+            int_range(*p, pw)?;
+            konst(int_const(i128::from(*b), *p))
+        }
         RValue::Cast {
             source: Operand::Const(c),
             from_ty: MirTy::Prim(a),
@@ -181,6 +226,37 @@ pub(crate) fn fold(cx: &Ctx<'_>, st: &State, tt: &MirTy, rv: &RValue) -> Option<
         }
         _ => None,
     }
+}
+
+/// `!(a == b)` is `a != b`, and so on: of integers, which have no NaN.
+fn opposite(cx: &Ctx<'_>, st: &State, o: &Operand) -> Option<RValue> {
+    let Operand::Copy(y) = o else { return None };
+    let (e, ..) = st.exprs.iter().find(|(_, h, load)| h == y && !load)?;
+    let RValue::BinOp {
+        op,
+        op_ty: op_ty @ MirTy::Prim(p),
+        lhs,
+        rhs,
+    } = &**e
+    else {
+        return None;
+    };
+    int_range(*p, cx.pw)?;
+    let op = match op {
+        PrimOp::Eq => PrimOp::Ne,
+        PrimOp::Ne => PrimOp::Eq,
+        PrimOp::Lt => PrimOp::Ge,
+        PrimOp::Ge => PrimOp::Lt,
+        PrimOp::Gt => PrimOp::Le,
+        PrimOp::Le => PrimOp::Gt,
+        _ => return None,
+    };
+    Some(RValue::BinOp {
+        op,
+        op_ty: op_ty.clone(),
+        lhs: lhs.clone(),
+        rhs: rhs.clone(),
+    })
 }
 
 /// `(x << c) | (x >> (w - c))` of a 32- or 64-bit unsigned `x`, the
@@ -626,4 +702,20 @@ fn fits_sub(st: &State, p: PrimTy, a: &Operand, b: &Operand) -> bool {
                 rhs: Operand::Const(c),
             } if *q == p && int_val(c, p, st.pw) == Some(1) && holds(PrimOp::Lt, b, x))
     })
+}
+
+/// `e` as a local `x` and the constant added to it, wrapping.
+fn sum(e: &RValue, p: PrimTy, pw: u32) -> Option<(&Operand, i128)> {
+    match e {
+        RValue::BinOp {
+            op: op @ (PrimOp::WrappingAdd | PrimOp::WrappingSub),
+            op_ty: MirTy::Prim(q),
+            lhs: x @ Operand::Copy(_),
+            rhs: Operand::Const(c),
+        } if *q == p => {
+            let c = int_val(c, p, pw)?;
+            Some((x, if *op == PrimOp::WrappingAdd { c } else { -c }))
+        }
+        _ => None,
+    }
 }

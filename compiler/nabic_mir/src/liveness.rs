@@ -106,6 +106,13 @@ fn rvalue_reads(r: &RValue, o: &mut impl FnMut(&Operand)) {
         | RValue::RawLoad { addr: x, .. }
         | RValue::HeapLoad { ptr: x, .. }
         | RValue::HeapField { ptr: x, .. } => o(x),
+        RValue::Select {
+            cond, then, other, ..
+        } => {
+            o(cond);
+            o(then);
+            o(other);
+        }
         RValue::BinOp { lhs, rhs, .. } => {
             o(lhs);
             o(rhs);
@@ -657,6 +664,7 @@ mod tests {
             name: "f".into(),
             facts: nabic_ir_common::FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
             params: vec![LocalId(1), LocalId(3)],

@@ -45,6 +45,10 @@ pub struct Track<'f> {
     f: &'f Func,
     next: usize,
     pcs: Vec<u32>,
+    /// Code emitted again elsewhere (`again`): the instruction, where.
+    twins: Vec<(usize, u32, u32)>,
+    /// Where the twins in place of an instruction are, in order.
+    holes: Vec<(u32, u32)>,
     /// Variables' slots: the instructions their memory holds their
     /// value over (`frame::Layout::live`); none listed: all of them.
     live: HashMap<Slot, Ranges>,
@@ -57,6 +61,8 @@ impl<'f> Track<'f> {
             f,
             next: 0,
             pcs: Vec::with_capacity(f.insts.len() + 1),
+            twins: Vec::new(),
+            holes: Vec::new(),
             live,
         })
     }
@@ -67,6 +73,10 @@ impl<'f> Track<'f> {
     pub fn at(&mut self, n: usize, at: u32, lines: &mut Vec<(u32, u32, u32, u32)>) {
         debug_assert_eq!(self.pcs.len(), n);
         self.pcs.push(at);
+        // After twins: the position here, again.
+        if self.holes.last().is_some_and(|h| h.1 == at) {
+            self.row(n, at, lines);
+        }
         while let Some(&(_, l, c, s)) = self.f.rows.get(self.next).filter(|r| r.0 <= n) {
             if lines.last().is_some_and(|x| x.0 == at) {
                 lines.pop();
@@ -74,6 +84,53 @@ impl<'f> Track<'f> {
             lines.push((at, l, c, s));
             self.next += 1;
         }
+    }
+
+    /// The position instruction `n` has, for the code from `at`.
+    fn row(&self, n: usize, at: u32, lines: &mut Vec<(u32, u32, u32, u32)>) {
+        let k = self.f.rows.partition_point(|r| r.0 <= n);
+        if let Some(&(_, l, c, s)) = k.checked_sub(1).map(|k| &self.f.rows[k]) {
+            if lines.last().is_some_and(|x| x.0 == at) {
+                lines.pop();
+            }
+            lines.push((at, l, c, s));
+        }
+    }
+
+    /// Instruction `n` once more, its code at `from` to `to`.
+    pub fn twin(&mut self, n: usize, from: u32, to: u32, lines: &mut Vec<(u32, u32, u32, u32)>) {
+        if from == to {
+            return;
+        }
+        self.row(n, from, lines);
+        self.twins.push((n, from, to));
+        match self.holes.last_mut() {
+            Some(h) if h.1 == from => h.1 = to,
+            _ => self.holes.push((from, to)),
+        }
+    }
+
+    /// The code of instructions `a` to `b`, without `a`'s own where
+    /// `set`: what it sets is there once it is done.
+    fn code(&self, a: usize, b: usize, set: bool) -> Vec<(u32, u32)> {
+        let first = if set { a + 1 } else { a };
+        let (mut lo, hi) = (self.pcs[first], self.pcs[b + 1]);
+        let mut out = Vec::new();
+        let k = self.holes.partition_point(|h| h.1 <= lo);
+        for &(x, y) in self.holes[k..].iter().take_while(|h| h.0 < hi) {
+            out.push((lo, x));
+            lo = y;
+        }
+        out.push((lo, hi));
+        for &(_, x, y) in self.twins.iter().filter(|t| (first..=b).contains(&t.0)) {
+            match out.last_mut() {
+                Some(l) if l.1 == x => l.1 = y,
+                _ => out.push((x, y)),
+            }
+        }
+        out.retain(|r| r.0 < r.1);
+        out.sort_unstable();
+        out
     }
 
     /// Move each code offset so far by `to` (code compacted after).
@@ -216,11 +273,7 @@ impl<'f> Track<'f> {
         // shared).
         let only: Option<Vec<(u32, u32)>> = self.live.get(&s).map(|r| {
             r.iter()
-                .map(|&(a, b)| {
-                    let set = crate::regalloc::writes_slot(&f.insts[a], s);
-                    (self.pcs[if set { a + 1 } else { a }], self.pcs[b + 1])
-                })
-                .filter(|x| x.0 < x.1)
+                .flat_map(|&(a, b)| self.code(a, b, crate::regalloc::writes_slot(&f.insts[a], s)))
                 .collect()
         });
         let held = |a: u32, b: u32| {
@@ -258,13 +311,7 @@ impl<'f> Track<'f> {
             };
             let code: Vec<(u32, u32)> = ranges
                 .iter()
-                .filter_map(|&(a, b)| {
-                    // Held once the instruction setting it is done.
-                    let set = crate::regalloc::writes(&f.insts[a], (ps, po));
-                    let lo = self.pcs[if set { a + 1 } else { a }];
-                    let hi = self.pcs[b + 1];
-                    (lo < hi).then_some((lo, hi))
-                })
+                .flat_map(|&(a, b)| self.code(a, b, crate::regalloc::writes(&f.insts[a], (ps, po))))
                 .collect();
             for (o, size, place) in places {
                 parts.push((o, size, code.clone(), place));
@@ -290,11 +337,8 @@ impl<'f> Track<'f> {
             let Some(place) = place else { continue };
             let code: Vec<(u32, u32)> = ranges
                 .iter()
-                .filter_map(|&(a, b)| {
-                    let set = crate::regalloc::writes(&f.insts[a], (*ts, *to));
-                    let lo = self.pcs[if set { a + 1 } else { a }];
-                    let hi = self.pcs[b + 1];
-                    (lo < hi).then_some((lo, hi))
+                .flat_map(|&(a, b)| {
+                    self.code(a, b, crate::regalloc::writes(&f.insts[a], (*ts, *to)))
                 })
                 .collect();
             parts.push((*po, size, code, place));

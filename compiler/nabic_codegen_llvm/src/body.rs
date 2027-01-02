@@ -513,8 +513,26 @@ impl<'g, 'a> Body<'g, 'a> {
                     self.g.ir.at_line(sp, id);
                 }
             }
-            Inst::VLoop(_) | Inst::V(_) => {
-                return Err(crate::emit::internal("vector LIR in a foreign unit"));
+            Inst::Select {
+                cc,
+                k,
+                signed,
+                a,
+                b,
+                w,
+                dst,
+                t,
+                f,
+            } => {
+                let (a, b) = (self.val(*k, *a), self.val(*k, *b));
+                let (t, f) = (self.val(*w, *t), self.val(*w, *f));
+                let ir = &self.g.ir;
+                let x = ir.select(ir.icmp(int_pred(*cc, *signed), a, b), t, f);
+                self.store_k(*w, x, *dst);
+            }
+            // The units nabic compiles itself have them.
+            Inst::VLoop(_) | Inst::V(_) | Inst::Switch { .. } | Inst::Both { .. } => {
+                return Err(crate::emit::internal("native LIR in a foreign unit"));
             }
         }
         Ok(())

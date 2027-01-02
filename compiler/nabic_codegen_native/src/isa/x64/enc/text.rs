@@ -91,6 +91,20 @@ pub(crate) fn op_text(o: Op) -> String {
                     1 << sc,
                     gpr_name(i, Sz::Q)
                 ),
+                Addr::Bix(b, i, sc, d) => {
+                    let scale = if sc == 0 {
+                        String::new()
+                    } else {
+                        format!("{}*", 1 << sc)
+                    };
+                    let sign = if d < 0 { '-' } else { '+' };
+                    format!(
+                        "[{} + {scale}{} {sign} {:#x}]",
+                        gpr_name(b, Sz::Q),
+                        gpr_name(i, Sz::Q),
+                        i64::from(d).unsigned_abs()
+                    )
+                }
                 Addr::Rip(..) => "[rip]".to_owned(),
                 Addr::Abs(seg, d) => {
                     let s = if seg == Seg::Fs { "fs" } else { "gs" };
@@ -99,6 +113,6 @@ pub(crate) fn op_text(o: Op) -> String {
             };
             format!("{p}{a}")
         }
-        Op::No | Op::Rel | Op::Rel8 => String::new(),
+        Op::No | Op::Rel | Op::Rel8 | Op::RipRel | Op::Entry(_) => String::new(),
     }
 }

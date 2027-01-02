@@ -41,6 +41,17 @@ use nabic_ir_common::{
 /// called from one place.
 const FEW_SITES: usize = 3;
 
+/// The size up to which a function a loop calls takes its callees as the
+/// loop would, and that of such callees.
+const INNER_CALLER: usize = 1500;
+const INNER_SIZE: usize = 120;
+
+/// The size up to which a body without a loop is copied into the one loop
+/// that calls it: a `step` of an emulator, a `match` with an arm a way. A
+/// call runs little of it, so what the call itself costs shows; and no
+/// other copy of it stays.
+const ONCE: usize = 4000;
+
 /// Size limits, in `opt::size` units: at a call in a loop, and
 /// (`cold`) at one outside any.
 struct Limits {
@@ -150,6 +161,32 @@ fn loop_blocks(f: &MirFunction) -> HashSet<u32> {
     for (latch, hs) in edges {
         for h in hs {
             out.extend(crate::rotate::body_of(&preds, h, &[latch]));
+        }
+    }
+    out
+}
+
+/// The functions a loop calls: an emulator's `step`. `few`: whether a
+/// function (by index) has few enough callers to say so.
+fn inner(
+    m: &MirModule,
+    pos: &HashMap<FunctionId, usize>,
+    few: impl Fn(usize) -> bool,
+) -> Vec<bool> {
+    let mut out = vec![false; m.functions.len()];
+    for f in &m.functions {
+        let hot = loop_blocks(f);
+        for b in f.blocks.iter().filter(|b| hot.contains(&b.id.0)) {
+            for s in &b.stmts {
+                if let Statement::Assign {
+                    rvalue: RValue::Call { callee, .. },
+                    ..
+                } = s
+                    && let Some(&g) = pos.get(callee)
+                {
+                    out[g] = out[g] || few(g);
+                }
+            }
         }
     }
     out
@@ -451,6 +488,17 @@ pub fn inline(
             cyclic[i] = rec;
         }
     }
+    // Functions that run as a loop's body does.
+    let inner = if wide && matches!(opt, Opt::Speed(2..)) {
+        inner(m, &pos, |i| {
+            let f = &m.functions[i];
+            !cyclic[i]
+                && !taken.contains(&f.id)
+                && sites.get(&f.id).is_some_and(|&n| n <= FEW_SITES)
+        })
+    } else {
+        vec![false; m.functions.len()]
+    };
     // Callees are done before their callers: `checks` holds once known.
     let checked: std::sync::Mutex<HashMap<FunctionId, bool>> = std::sync::Mutex::default();
     // Dispatchers for one receiver tag (`specialize`), by both.
@@ -465,7 +513,7 @@ pub fn inline(
         let mut types = Vec::new();
         let recursive = cyclic[fi];
         let tracked = caller.facts.track_caller;
-        let decide = |callee: &MirFunction, caller_size: usize, hot: bool| -> bool {
+        let decide = |callee: &MirFunction, caller_size: usize, hot: bool, here: bool| -> bool {
             if !has_body(callee, library) {
                 return false;
             }
@@ -491,6 +539,18 @@ pub fn inline(
                 return false;
             }
             let size = cost(callee, pw);
+            let calls = sites.get(&callee.id).copied().unwrap_or(0);
+            let alone = (calls == 1 && !recursive && !taken.contains(&callee.id))
+                && callee.facts.export_name.is_none();
+            if alone
+                && (here && wide && matches!(opt, Opt::Speed(2..)))
+                && callee.facts.inline != Inline::Never
+                && size <= ONCE
+                && caller_size < INNER_CALLER
+                && loop_blocks(callee).is_empty()
+            {
+                return true;
+            }
             if caller_size + size > lim.caller {
                 return callee.facts.inline == Inline::Always && size <= lim.single.max(lim.hint);
             }
@@ -509,14 +569,15 @@ pub fn inline(
             // one: the copies are few, and the call would be paid on
             // every iteration (a sampler's draw in its loop).
             let size_lib = library && opt == Opt::Size;
-            let calls = sites.get(&callee.id).copied().unwrap_or(0);
             let few = !(recursive
                 || size_lib
                 || calls == 0
                 || calls > if hot && wide { FEW_SITES } else { 1 }
+                    && !(hot && wide && calls * size <= lim.few)
                 || taken.contains(&callee.id))
                 && callee.facts.export_name.is_none();
             let cap = match (hot, wide) {
+                (true, true) if !here => INNER_SIZE,
                 (true, true) => lim.few,
                 (true, false) => lim.single,
                 (false, _) => lim.single_cold,
@@ -572,8 +633,9 @@ pub fn inline(
                 s
             });
             let callee: &MirFunction = spec.as_deref().unwrap_or(callee);
-            let in_loop = hot.contains(&b.id.0);
-            if callee.params.len() != args.len() || !decide(callee, size, in_loop) {
+            let here = hot.contains(&b.id.0);
+            let in_loop = here || inner[fi] && size < INNER_CALLER;
+            if callee.params.len() != args.len() || !decide(callee, size, in_loop, here) {
                 si += 1;
                 continue;
             }
@@ -661,6 +723,7 @@ fn placeholder() -> MirFunction {
         span: nabic_diagnostic::Span::DUMMY,
         facts: nabic_ir_common::FnFacts::default(),
         strips: Vec::new(),
+        handed: Vec::new(),
         pins: Vec::new(),
         dbg: crate::FnDbg::default(),
     }
@@ -938,6 +1001,7 @@ mod tests {
             span: nabic_diagnostic::Span::default(),
             facts: FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
         }

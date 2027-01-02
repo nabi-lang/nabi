@@ -112,6 +112,7 @@ pub fn part_stores(b: &BasicBlock) -> HashMap<usize, PartStore> {
                     | RValue::FieldRead { .. }
                     | RValue::Cast { .. }
                     | RValue::Bitcast { .. }
+                    | RValue::Select { .. }
                     | RValue::WithField { .. }
                     | RValue::FnAddr { .. }
                     | RValue::SizeOf { .. }

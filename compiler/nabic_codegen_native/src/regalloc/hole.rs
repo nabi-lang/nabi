@@ -34,7 +34,7 @@ pub(crate) fn split_holes(
         .filter(|&v| sp.spill[v] && sp.weight[v] >= SPLIT_MIN)
         .collect();
     // New blocks go at the end, which must not fall off it.
-    let tail_ok = f.insts.last().is_none_or(|i| !succs(i).2);
+    let tail_ok = f.insts.last().is_none_or(|i| !succs(i).1);
     if want.is_empty() || !tail_ok {
         return None;
     }

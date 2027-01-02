@@ -1,0 +1,43 @@
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/digits_to_the_limit.nabi:30:22:
+// expect-stderr: attempt to add with overflow
+// expect-stdout:
+// 255 65535 4294967295 18446744073709551615
+// 127 32767 2147483647 9223372036854775807
+// -128 -32768 -2147483648 -9223372036854775808
+// 0 9 10 4294967290
+// 4294967295
+
+// A number read digit by digit asks once whether it still fits. The
+// largest of every width goes through, one more panics where it did.
+#[inline(never)]
+fn u8s(s: List<u8>) -> u8 { let n = 0u8; for c in s { n = n * 10 + (c - b'0'); } n }
+#[inline(never)]
+fn u16s(s: List<u8>) -> u16 { let n = 0u16; for c in s { n = n * 10 + (c - b'0') as u16; } n }
+#[inline(never)]
+fn u64s(s: List<u8>) -> u64 { let n = 0u64; for c in s { n = n * 10 + (c - b'0') as u64; } n }
+#[inline(never)]
+fn i8s(s: List<u8>, neg: bool) -> i8 { let n = 0i8; for c in s { n = if neg { n * 10 - (c - b'0') as i8 } else { n * 10 + (c - b'0') as i8 }; } n }
+#[inline(never)]
+fn i16s(s: List<u8>, neg: bool) -> i16 { let n = 0i16; for c in s { n = if neg { n * 10 - (c - b'0') as i16 } else { n * 10 + (c - b'0') as i16 }; } n }
+#[inline(never)]
+fn i32s(s: List<u8>, neg: bool) -> i32 { let n = 0i32; for c in s { n = if neg { n * 10 - (c - b'0') as i32 } else { n * 10 + (c - b'0') as i32 }; } n }
+#[inline(never)]
+fn i64s(s: List<u8>, neg: bool) -> i64 { let n = 0i64; for c in s { n = if neg { n * 10 - (c - b'0') as i64 } else { n * 10 + (c - b'0') as i64 }; } n }
+#[inline(never)]
+fn u32s(s: List<u8>) -> u32 {
+    let n = 0u32;
+    for c in s { n = n * 10 + (c - b'0') as u32; }
+    n
+}
+fn b(s: str) -> List<u8> { s.as_bytes().to_list() }
+
+fn main() {
+    let m = "18446744073709551615";
+    println(f"{u8s(b("255"))} {u16s(b("65535"))} {u32s(b("4294967295"))} {u64s(b(m))}");
+    println(f"{i8s(b("127"), false)} {i16s(b("32767"), false)} {i32s(b("2147483647"), false)} {i64s(b("9223372036854775807"), false)}");
+    println(f"{i8s(b("128"), true)} {i16s(b("32768"), true)} {i32s(b("2147483648"), true)} {i64s(b("9223372036854775808"), true)}");
+    println(f"{u32s(b(""))} {u32s(b("9"))} {u32s(b("0010"))} {u32s(b("4294967290"))}");
+    println(f"{u32s(b("0004294967295"))}");
+    println(f"{u32s(b("4294967296"))}");
+}

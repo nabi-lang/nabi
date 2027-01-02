@@ -430,8 +430,8 @@ fn loops(
                     continue;
                 }
                 let last = cfg.end(p) - 1;
-                let (_, k, fall) = succs(&f.insts[last]);
-                at.push(if k > 0 || !fall {
+                let (ls, fall) = succs(&f.insts[last]);
+                at.push(if !ls.is_empty() || !fall {
                     before_cmp(f, last, cfg.starts[p])
                 } else {
                     cfg.end(p)

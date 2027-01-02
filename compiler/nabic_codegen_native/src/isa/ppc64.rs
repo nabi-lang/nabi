@@ -84,6 +84,7 @@ const REGS: Regs = Regs {
     clobber: None,
     fused: None,
     reuse: None,
+    two_address: false,
 };
 /// Stack probe interval.
 const PAGE: u32 = 4096;

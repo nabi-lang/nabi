@@ -71,6 +71,8 @@ impl Em<'_> {
                     self.jmp(*l);
                 }
             }
+            // `lower::switch` searches by comparisons here.
+            Inst::Switch { .. } => unreachable!("a jump table"),
             Inst::Br { c, t, f } => {
                 if let V::I(v) = c {
                     self.jmp(if *v & 0xff != 0 { *t } else { *f });
@@ -168,6 +170,8 @@ impl Em<'_> {
                 fail,
             } => self.ovf(*op, *k, *signed, *dst, *a, *b, *fail),
             Inst::Un { op, k, dst, a } => self.un(*op, *k, *dst, *a),
+            Inst::Select { .. } => unreachable!("lowered to a branch"),
+            Inst::Both { .. } => unreachable!("only for x86-64"),
             Inst::Fma { .. } => unreachable!("no fused multiply-add on i686"),
             Inst::Cmp {
                 cc,

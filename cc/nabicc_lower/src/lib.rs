@@ -106,6 +106,7 @@ fn decl(id: FunctionId, name: &str, params: Vec<MirTy>, ret: MirTy, variadic: bo
             ..FnFacts::default()
         },
         strips: Vec::new(),
+        handed: Vec::new(),
         pins: Vec::new(),
         dbg: nabic_mir::FnDbg::default(),
     }

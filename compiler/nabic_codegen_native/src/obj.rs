@@ -214,6 +214,8 @@ pub struct FnRange {
 /// Where a prologue left the callee-saved registers it stores.
 #[derive(Clone, Debug, Default)]
 pub struct Saves {
+    /// No frame at all: a leaf using none of the stack (arm64).
+    pub bare: bool,
     /// Code offset from which they are saved.
     pub at: u32,
     /// `(DWARF register, offset from the CFA)`.
@@ -245,6 +247,9 @@ pub struct Piece {
     pub relocs: Vec<Reloc>,
 }
 
+/// The bytes of a constant table and the addresses in it.
+type Table = (Vec<u8>, Vec<(u32, SymId)>);
+
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Obj {
@@ -254,6 +259,8 @@ pub struct Obj {
     strings: HashMap<Vec<u8>, SymId>,
     /// `str_table`s by their literals and lengths.
     str_tables: HashMap<Vec<(SymId, u64)>, SymId>,
+    /// Those of `const_table`, by bytes and addresses.
+    const_tables: HashMap<Table, SymId>,
     pub fns: Vec<FnRange>,
     /// More sections: `(segment, section, flags, contents)` (debug info).
     pub extra: Vec<(&'static str, &'static str, u32, Section)>,
@@ -401,6 +408,13 @@ impl Obj {
             .map(|(k, s)| {
                 let k = k.into_iter().map(|(l, n)| (map[l as usize], n)).collect();
                 (k, map[s as usize])
+            })
+            .collect();
+        self.const_tables = std::mem::take(&mut self.const_tables)
+            .into_iter()
+            .map(|((b, k), s)| {
+                let k = k.into_iter().map(|(at, l)| (at, map[l as usize])).collect();
+                ((b, k), map[s as usize])
             })
             .collect();
     }
@@ -554,6 +568,35 @@ impl Obj {
             self.abs64(Sect::DataConst, off + i as u32 * 2 * pw, *l);
         }
         self.str_tables.insert(key, sym);
+        sym
+    }
+
+    /// Read-only `bytes` with the addresses `refs` in them, one per
+    /// content.
+    pub fn const_table(&mut self, bytes: &[u8], refs: &[(u32, SymId)]) -> SymId {
+        let key = (bytes.to_vec(), refs.to_vec());
+        if let Some(s) = self.const_tables.get(&key) {
+            return *s;
+        }
+        let mut names = bytes.to_vec();
+        for (at, s) in refs {
+            names.extend_from_slice(&at.to_le_bytes());
+            names.extend_from_slice(self.syms[*s as usize].name.as_bytes());
+            names.push(0);
+        }
+        let name =
+            nabic_codegen::mangle::str_global(&names).replacen("nabi.str.", "nabi.table.", 1);
+        let sym = self.sym(&name);
+        let sect = if refs.is_empty() {
+            Sect::Const
+        } else {
+            Sect::DataConst
+        };
+        let off = self.define_data(sym, sect, bytes, 16, false);
+        for (at, s) in refs {
+            self.abs64(sect, off + at, *s);
+        }
+        self.const_tables.insert(key, sym);
         sym
     }
 

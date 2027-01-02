@@ -57,7 +57,12 @@ impl Em<'_> {
         self.a.mov(Sz::Q, Gpr(OFF), Rm::M(at(VIO_IV)));
         self.shift_gpr(OFF, Shift::Shl, s);
         for (n, d) in v.bases.iter().enumerate() {
-            let r = bases[n];
+            let Some(&r) = bases.get(n) else {
+                // Past the registers: read for each access.
+                let m = Rm::M(at(VIO_BASES + 8 * n as u32));
+                self.a.alu_ri(Alu::Add, Sz::Q, m, *d);
+                continue;
+            };
             self.a
                 .mov(Sz::Q, Gpr(r), Rm::M(at(VIO_BASES + 8 * n as u32)));
             self.a.alu_ri(Alu::Add, Sz::Q, Rm::r(r), *d);
@@ -109,6 +114,15 @@ impl Em<'_> {
     /// `movdqu xmm, [m]`.
     fn vmov_load(&mut self, x: u32, m: Addr) {
         self.a.sse(Sse::Movdqu, Xmm(x), Xrm::M(m));
+    }
+
+    /// The register with base `n`.
+    fn base_reg(&mut self, bases: &[u32], n: u8, io: i32) -> u32 {
+        bases.get(n as usize).copied().unwrap_or_else(|| {
+            let m = Addr::Bd(Gpr(RSP), io + (VIO_BASES + 8 * u32::from(n)) as i32);
+            self.a.mov(Sz::Q, Gpr(TMP), Rm::M(m));
+            TMP
+        })
     }
 
     /// `[base + rax * 2^sc]`.
@@ -205,16 +219,19 @@ impl Em<'_> {
         let sc = |b: u8| (v.elem[b as usize] / emin(v)).trailing_zeros() as u8;
         match *op {
             VOp::Load { dst, base } => {
-                let m = Self::indexed(bases[base as usize], sc(base));
+                let m = Self::indexed(self.base_reg(bases, base, io), sc(base));
                 self.vmov_load(x(dst), m);
             }
             VOp::Store { src, base } => {
-                let m = Self::indexed(bases[base as usize], sc(base));
+                let m = Self::indexed(self.base_reg(bases, base, io), sc(base));
                 self.vmov_store(x(src), m);
             }
             VOp::LoadExt { dst, base, signed } => {
                 let e = v.elem[base as usize];
-                let (m, d) = (Self::indexed(bases[base as usize], sc(base)), x(dst));
+                let (m, d) = (
+                    Self::indexed(self.base_reg(bases, base, io), sc(base)),
+                    x(dst),
+                );
                 if 16 * e / v.w == 8 {
                     self.a.sse(Sse::MovqLd, Xmm(d), Xrm::M(m));
                 } else {
@@ -229,7 +246,7 @@ impl Em<'_> {
             VOp::StoreTrunc { src, base } => {
                 let e = v.elem[base as usize];
                 self.narrow_sse(x(src), v.w, e);
-                let m = Self::indexed(bases[base as usize], sc(base));
+                let m = Self::indexed(self.base_reg(bases, base, io), sc(base));
                 if 16 * e / v.w == 8 {
                     self.a.sse_st(Sse::MovqSt, m, Xmm(SCRATCH));
                 } else {
@@ -269,6 +286,8 @@ impl Em<'_> {
                         let op = if v.w == 8 { Sse::Sqrtpd } else { Sse::Sqrtps };
                         self.xop(op, d, a);
                     }
+                    VUn::SToF => self.xop(Sse::Cvtdq2ps, d, a),
+                    VUn::FToS => self.xop(Sse::Cvttps2dq, d, a),
                     VUn::Abs => {
                         // Of the bytes widened for a dot product: the
                         // greater of `a` and `0 - a`.
@@ -790,16 +809,18 @@ impl Em<'_> {
         };
         let x = |r: VReg| Xmm(u32::from(r));
         let w8 = v.w == 8;
-        let at = |b: u8| {
+        let at = |e: &mut Self, b: u8| {
             let sc = (v.elem[b as usize] / emin(v)).trailing_zeros() as u8;
-            Self::indexed(bases[b as usize], sc)
+            Self::indexed(e.base_reg(bases, b, io), sc)
         };
         match *op {
             VOp::Load { dst, base } => {
-                self.a.vex_ld(Avx::Movdqu, true, x(dst), at(base), Ptr::Y);
+                let m = at(self, base);
+                self.a.vex_ld(Avx::Movdqu, true, x(dst), m, Ptr::Y);
             }
             VOp::Store { src, base } => {
-                self.a.vex_st(Avx::MovdquSt, true, at(base), x(src));
+                let m = at(self, base);
+                self.a.vex_st(Avx::MovdquSt, true, m, x(src));
             }
             VOp::LoadExt { dst, base, signed } => {
                 // vpmovzx / vpmovsx: bw wd dq (ratio 2), bd wq (4).
@@ -812,7 +833,8 @@ impl Em<'_> {
                     _ => (Avx::Pmovsxwq, Avx::Pmovzxwq, Ptr::Q),
                 };
                 let op = if signed { s } else { z };
-                self.a.vex_ld(op, true, x(dst), at(base), ptr);
+                let m = at(self, base);
+                self.a.vex_ld(op, true, x(dst), m, ptr);
             }
             VOp::StoreTrunc { src, base } => {
                 let (t, a) = (Xmm(SCRATCH), x(src));
@@ -831,11 +853,13 @@ impl Em<'_> {
                 }
                 // Both halves' results low.
                 self.a.vex_ri(Avx::Permq, true, t, t, 0b1000);
-                self.a.vex_st(Avx::MovdquSt, false, at(base), t);
+                let m = at(self, base);
+                self.a.vex_st(Avx::MovdquSt, false, m, t);
             }
             VOp::MaskStore { src, mask, base } => {
                 let op = if w8 { Avx::Pmaskmovq } else { Avx::Pmaskmovd };
-                self.a.vex_maskst(op, true, at(base), x(mask), x(src));
+                let m = at(self, base);
+                self.a.vex_maskst(op, true, m, x(mask), x(src));
             }
             VOp::Splat { dst, off } => {
                 let (op, ptr) = broadcast(v.w);
@@ -868,6 +892,8 @@ impl Em<'_> {
                         self.a.vex_rr(op, true, d, a, false);
                     }
                     VUn::Abs => self.a.vex_rr(Avx::Pabsw, true, d, a, false),
+                    VUn::SToF => self.a.vex_rr(Avx::Cvtdq2ps, true, d, a, false),
+                    VUn::FToS => self.a.vex_rr(Avx::Cvttps2dq, true, d, a, false),
                     VUn::SignMask => match v.w {
                         2 | 4 => {
                             let op = if v.w == 2 {

@@ -377,6 +377,44 @@ impl Builder<'_, '_, '_> {
                     }
                     self.narrow.insert(t, (r, wb.ok_or(())?));
                     return Ok(());
+                } else if a.is_int() && *b == PrimTy::F32 && self.isa.converts() && self.w == 4 {
+                    // Below 4 bytes, widened as it was loaded, it is never
+                    // negative as a signed integer unless it was.
+                    let r = match source {
+                        Operand::Copy(l) if wa < Some(4) => {
+                            let &(r, signed) = self.widened.get(l).ok_or(())?;
+                            if signed != a.is_signed_int() {
+                                return Err(());
+                            }
+                            r
+                        }
+                        _ if *a == PrimTy::I32 => match self.val(source, &MirTy::Prim(*a))? {
+                            (r, Form::Num) => r,
+                            _ => return Err(()),
+                        },
+                        _ => return Err(()),
+                    };
+                    (self.un(VUn::SToF, r)?, Form::Num)
+                } else if *a == PrimTy::F32 && b.is_int() && self.isa.converts() && self.w == 4 {
+                    let (r, f) = self.val(source, &MirTy::Prim(*a))?;
+                    if f != Form::Num {
+                        return Err(());
+                    }
+                    let n = wb.filter(|n| *n <= 4).ok_or(())?;
+                    if n == 4 {
+                        if !b.is_signed_int() {
+                            return Err(());
+                        }
+                        (self.cut(r)?, Form::Num)
+                    } else {
+                        // Narrowed only to be stored.
+                        if self.pred.is_some() {
+                            return Err(());
+                        }
+                        let r = self.cut_to(r, 8 * n, b.is_signed_int())?;
+                        self.narrow.insert(t, (r, n));
+                        return Ok(());
+                    }
                 } else if *a == PrimTy::Bool && b.is_int() && self.width(*b) == Some(self.w) {
                     let v = self.val(source, &MirTy::Prim(*a))?;
                     (self.bit(v)?, Form::Num)

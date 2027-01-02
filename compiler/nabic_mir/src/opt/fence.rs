@@ -78,6 +78,7 @@ fn stand_in(f: &MirFunction, id: FunctionId) -> MirFunction {
         span: f.span,
         facts: f.facts.clone(),
         strips: Vec::new(),
+        handed: Vec::new(),
         pins: Vec::new(),
         dbg: crate::FnDbg::default(),
     };

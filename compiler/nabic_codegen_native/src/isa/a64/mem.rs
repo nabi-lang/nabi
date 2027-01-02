@@ -32,8 +32,14 @@ impl Em<'_> {
         } else if (-256..256).contains(&off) {
             enc::ldst_unscaled(op, rt, R(base), off)
         } else {
-            self.add_imm(X17, base, off);
-            enc::ldst(op, rt, R(X17), 0)
+            let lo = off & 0xfff;
+            if (0..1 << 24).contains(&off) && lo % scale == 0 {
+                self.add_imm(X17, base, off - lo);
+                enc::ldst(op, rt, R(X17), (lo / scale) as u32)
+            } else {
+                self.add_imm(X17, base, off);
+                enc::ldst(op, rt, R(X17), 0)
+            }
         };
         if store {
             // Writes no register.
@@ -230,7 +236,11 @@ impl Em<'_> {
             let r = a.reg;
             let w = if a.fp {
                 enc::fmov_gpr(false, k.size() == 8, r, rs)
-            } else if k.size() == 8 || (k.size() < 4 && ext == Some(false)) {
+            } else if k.size() == 8
+                || k.size() < 4
+                    && (ext == Some(false)
+                        || matches!(m, Mem::Frame(s, o) if self.loose.contains(&(s, o))))
+            {
                 if r == rs {
                     return;
                 }

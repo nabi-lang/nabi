@@ -27,7 +27,7 @@ pub use liveness::{
 };
 pub use lower::lower;
 pub use nabir_abi::{gc as gc_abi, tls as tls_abi, typedesc as typedesc_abi};
-pub use opt::{Memo, Opt, optimize, optimize_with};
+pub use opt::{Memo, Opt, optimize, optimize_with, unchecked};
 pub use partial::{PartStore, part_stores};
 pub use print::print_mir;
 pub use rotate::{back_edges, noreturn_call, short_loops, succs};
@@ -303,6 +303,9 @@ pub struct MirFunction {
     /// Loop headers whose loop `strip` bounded to `SHORT_TRIPS`
     /// iterations a time (`short_loops`).
     pub strips: Vec<u32>,
+    /// Parameters that are the address of a big value of the caller's
+    /// (`lower::big`): a local or what it was handed, never in an object.
+    pub handed: Vec<LocalId>,
     /// In a function where a `bare::ptr` value can appear: its locals
     /// holding GC references. Each stays rooted (so in place) until its
     /// scope ends, not only until its last use, and a coroutine keeps it
@@ -496,6 +499,14 @@ pub enum RValue {
         source: Operand,
         from_ty: MirTy,
         to_ty: MirTy,
+    },
+    // `then` if the boolean `cond` holds, else `other`, both a `ty`, an
+    // integer or a boolean: a branch the optimizer took away.
+    Select {
+        cond: Operand,
+        ty: MirTy,
+        then: Operand,
+        other: Operand,
     },
     // Functional field replace: same struct as `source` but with the
     // given index updated.

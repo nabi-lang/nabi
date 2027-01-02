@@ -64,6 +64,7 @@ pub(crate) fn promotable(f: &Func) -> HashMap<(u32, u32), (u32, Option<K>)> {
                 }
             }
             Inst::Br { c, .. } => v(&mut u, *c, K::I8),
+            Inst::Switch { v: x, .. } => v(&mut u, *x, K::I32),
             Inst::Mov { k, dst, src } => {
                 v(&mut u, *src, *k);
                 part(&mut u, *dst, k.size(), Some(*k));
@@ -83,7 +84,16 @@ pub(crate) fn promotable(f: &Func) -> HashMap<(u32, u32), (u32, Option<K>)> {
                 v(&mut u, *a, *k);
                 v(&mut u, *b, *k);
             }
+            Inst::Select {
+                k, a, b, w, t, f, ..
+            } => {
+                v(&mut u, *a, *k);
+                v(&mut u, *b, *k);
+                v(&mut u, *t, *w);
+                v(&mut u, *f, *w);
+            }
             Inst::Un { k, a, .. } => v(&mut u, *a, *k),
+            Inst::Both { .. } => unreachable!("only for x86-64"),
             Inst::Fma { k, a, b, c, .. } => {
                 v(&mut u, *a, *k);
                 v(&mut u, *b, *k);
@@ -147,6 +157,7 @@ pub(crate) fn promotable(f: &Func) -> HashMap<(u32, u32), (u32, Option<K>)> {
             | Inst::Fma { k, dst, .. } => {
                 part(&mut u, *dst, k.size(), Some(*k));
             }
+            Inst::Select { w, dst, .. } => part(&mut u, *dst, w.size(), Some(*w)),
             Inst::Cmp { dst, .. } => part(&mut u, *dst, 1, Some(K::I8)),
             Inst::Conv { to, dst, .. } => part(&mut u, *dst, to.size(), Some(*to)),
             Inst::AtomicLoad { k, dst, .. }

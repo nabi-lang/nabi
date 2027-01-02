@@ -10,6 +10,7 @@ pub(crate) fn shape(i: &Inst) -> (u8, u32) {
         Inst::Label(l) => (0, *l),
         Inst::Jmp(l) => (1, *l),
         Inst::Br { t, f, .. } => (2, t ^ f.rotate_left(16)),
+        Inst::Switch { to, .. } => (22, to[0]),
         Inst::Call {
             callee: crate::lir::Callee::Sym(s),
             ..
@@ -36,6 +37,8 @@ pub(crate) fn shape(i: &Inst) -> (u8, u32) {
         Inst::VLoop(_) => (19, 0),
         Inst::V(_) => (20, 0),
         Inst::Fma { .. } => (21, 0),
+        Inst::Select { .. } => (23, 0),
+        Inst::Both { .. } => (24, 0),
     }
 }
 

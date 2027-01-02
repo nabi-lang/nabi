@@ -30,7 +30,7 @@ pub const MAGIC: &[u8; 4] = b"NABM";
 /// The format version this nabic writes and reads. While the major is 0
 /// a reader takes only this exact version.
 pub const MAJOR: u16 = 0;
-pub const MINOR: u16 = 2;
+pub const MINOR: u16 = 3;
 
 /// `<major>.<minor>`, as `nabic-codegen-<name> --version` names it.
 #[must_use]

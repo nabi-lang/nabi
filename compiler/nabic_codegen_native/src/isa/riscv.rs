@@ -87,6 +87,7 @@ const REGS64: Regs = Regs {
     clobber: Some(clobber64),
     fused: None,
     reuse: None,
+    two_address: false,
 };
 
 /// What `i`'s sequence takes of `a0`-`a5` on riscv64 (beyond the moves of
@@ -126,6 +127,7 @@ const REGS32: Regs = Regs {
     clobber: None,
     fused: None,
     reuse: None,
+    two_address: false,
 };
 /// Stack probe interval.
 const PAGE: u32 = 4096;

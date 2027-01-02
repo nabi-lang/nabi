@@ -1,0 +1,71 @@
+// expect-exit: 101
+// expect-stderr: thread 'main' panicked at tests/cases/narrow_in_registers.nabi:51:9:
+// expect-stderr: entry 2 of ["a65324", "bc"] after 200
+// expect-stdout:
+// 65324 251 -5 -5
+// 30 31 32 33 34 35
+// 21 13 8
+// true true false false
+// 6 3
+
+// Integers of 8 and 16 bits kept in registers, where only their low bits
+// count until something reads more; values moved between registers in a
+// loop; comparisons turned around; a way that fails and allocates in a
+// function that does not otherwise.
+struct Cells { bytes: [i8; 300]; words: [u16; 300]; }
+
+#[inline(never)]
+fn wrap(ref c: Cells, a: u8, b: u8, w: u16) -> u16 {
+    let i = a.wrapping_add(b);
+    c.bytes[i as usize] = i as i8;
+    let j = w.wrapping_sub(a as u16).wrapping_mul(3);
+    c.words[(j & 0xFF) as usize] = j;
+    j.wrapping_add(c.bytes[i as usize] as i16 as u16)
+}
+
+#[inline(never)]
+fn turn(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, n: u32) -> List<i64> {
+    for _ in 0..n {
+        let t = a;
+        a = b; b = c; c = d; d = e; e = f; f = t;
+    }
+    [a, b, c, d, e, f]
+}
+
+#[inline(never)]
+fn swap(a: u32, b: u32, n: u32) -> u32 {
+    while n > 0 { let t = a.wrapping_add(b); b = a; a = t; n -= 1; }
+    a
+}
+
+#[inline(never)]
+fn not_less(a: f64, b: f64) -> bool { !(a < b) }
+#[inline(never)]
+fn not_less_int(a: i8, b: i8) -> bool { !(a < b) }
+
+#[inline(never)]
+fn entry(ref names: List<str>, at: usize, ref hits: u32) -> usize {
+    if at >= names.len() {
+        let all: List<str> = [];
+        for i in 0..200usize { all.push(f"{i}"); }
+        panic(f"entry {at} of {names:?} after {all.len()}");
+    }
+    hits += 1;
+    names[at].len()
+}
+
+fn main() {
+    let c = Cells { bytes: [0; 300], words: [0; 300] };
+    let r = wrap(ref c, 200, 51, 131);
+    println(f"{r} {251} {c.bytes[251]} {c.bytes[251] as i16}");
+    let t = turn(35, 30, 31, 32, 33, 34, 7);
+    println(f"{t[0]} {t[1]} {t[2]} {t[3]} {t[4]} {t[5]}");
+    println(f"{swap(1, 1, 6)} {swap(1, 1, 5)} {swap(1, 1, 4)}");
+    println(f"{not_less(f64::NAN, 1.0)} {not_less_int(3, -3)} {not_less(0.5, 1.0)} {not_less_int(-3, 3)}");
+    let names = [f"a{r}", "bc"];
+    let (n, hits) = (0usize, 0u32);
+    for i in 0..3usize {
+        if i == 2 { println(f"{n - 2} {hits + 1}"); }
+        n += entry(ref names, i, ref hits);
+    }
+}

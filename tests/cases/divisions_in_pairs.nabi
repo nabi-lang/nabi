@@ -1,0 +1,140 @@
+// expect-exit: 0
+// expect-stdout:
+// ok
+
+// Divisions and square roots made two at a time give what each alone
+// does, in order, and nothing read or written between them moves past
+// what it touches. The same sums are made here one by one.
+
+struct P { x: f64; y: f64; s: f64; }
+
+#[inline(never)]
+fn div(a: f64, b: f64) -> f64 { a / b }
+#[inline(never)]
+fn root(a: f64) -> f64 { a.sqrt() }
+
+#[inline(never)]
+fn sums(v: List<f64>, k: usize) -> f64 {
+    let s = 0.0;
+    for j in 0..v.len() { s += 1.0 / ((k + j) * (k + j + 1) / 2 + k + 1) as f64 * v[j]; }
+    s
+}
+#[inline(never)]
+fn sums_slow(v: List<f64>, k: usize) -> f64 {
+    let s = 0.0;
+    for j in 0..v.len() { s += div(1.0, ((k + j) * (k + j + 1) / 2 + k + 1) as f64) * v[j]; }
+    s
+}
+
+// Each quotient needs the one before.
+#[inline(never)]
+fn chain(v: List<f64>) -> f64 {
+    let s = 1.0;
+    for x in v { s = x / (s + 1.5); }
+    s
+}
+#[inline(never)]
+fn chain_slow(v: List<f64>) -> f64 {
+    let s = 1.0;
+    for x in v { s = div(x, s + 1.5); }
+    s
+}
+
+// The second reads what is stored after the first.
+#[inline(never)]
+fn stored(ref v: List<f64>, i: usize, j: usize) -> f64 {
+    let a = v[i] / v[j];
+    v[j] = a + 1.0;
+    let b = v[i] / v[j];
+    v[i] = b;
+    let c = v[i].sqrt();
+    v[j] = c;
+    let d = v[j].sqrt();
+    a + b * 3.0 + c * 5.0 + d * 7.0
+}
+#[inline(never)]
+fn stored_slow(ref v: List<f64>, i: usize, j: usize) -> f64 {
+    let a = div(v[i], v[j]);
+    v[j] = a + 1.0;
+    let b = div(v[i], v[j]);
+    v[i] = b;
+    let c = root(v[i]);
+    v[j] = c;
+    let d = root(v[j]);
+    a + b * 3.0 + c * 5.0 + d * 7.0
+}
+
+// A panic between the two: what was written before it stays written.
+#[inline(never)]
+fn between(a: f64, b: f64, x: u32, y: u32) -> f64 {
+    let p = a / b;
+    let z = x + y;
+    let q = b / a;
+    p + q * z as f64
+}
+
+#[inline(never)]
+fn mixed(p: P, q: P) -> f64 {
+    let d = ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).sqrt();
+    let e = (p.s * p.s + q.s * q.s).sqrt();
+    let m = p.s / (d * d * d);
+    let n = q.s / (e * e * e);
+    let w = 2.0 / p.x;
+    let z = 2.0 / p.y;
+    m + n * 10.0 + w * 100.0 + z * 1000.0
+}
+#[inline(never)]
+fn mixed_slow(p: P, q: P) -> f64 {
+    let d = root((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y));
+    let e = root(p.s * p.s + q.s * q.s);
+    let m = div(p.s, d * d * d);
+    let n = div(q.s, e * e * e);
+    m + n * 10.0 + div(2.0, p.x) * 100.0 + div(2.0, p.y) * 1000.0
+}
+
+// Above 2^63 and below: the whole range of `u64` becomes a float.
+#[inline(never)]
+fn floats(from: u64, by: u64, n: u32) -> f64 {
+    let s = 0.0;
+    let x = from;
+    for _ in 0..n { s += x as f64 / 3.0; x = x.wrapping_add(by); }
+    s
+}
+#[inline(never)]
+fn floats_slow(from: u64, by: u64, n: u32) -> f64 {
+    let s = 0.0;
+    let x = from;
+    for _ in 0..n { s += div((x >> 32) as u32 as f64 * 4294967296.0 + (x & 0xffffffff) as u32 as f64, 3.0); x = x.wrapping_add(by); }
+    s
+}
+
+fn same(a: f64, b: f64) -> bool { a.to_bits() == b.to_bits() }
+
+fn main() {
+    for n in [0usize, 1, 2, 3, 5, 63, 64, 65, 66, 127, 131] {
+        let v = List::filled(n, 0.0);
+        for i in 0..n { v[i] = i as f64 * 0.37 - 3.0; }
+        // The last as large as a 32-bit product allows, or well past it.
+        for k in [0usize, 1, 7, 30000, if usize::MAX as u64 > u32::MAX as u64 { 3000000 } else { 60000 }] { assert(same(sums(v, k), sums_slow(v, k))); }
+        assert(same(chain(v), chain_slow(v)));
+    }
+    for (i, j) in [(0usize, 1usize), (1, 0), (2, 2), (3, 1)] {
+        let (a, b) = ([9.0, 2.5, 7.0, 0.3].to_list(), [9.0, 2.5, 7.0, 0.3].to_list());
+        assert(same(stored(ref a, i, j), stored_slow(ref b, i, j)));
+        for k in 0..4 { assert(same(a[k], b[k])); }
+    }
+    assert(same(between(3.0, 7.0, 4, 5), 3.0 / 7.0 + 7.0 / 3.0 * 9.0));
+    let (p, q) = (P { x: 1.5, y: 2.5, s: 3.0 }, P { x: -4.0, y: 0.25, s: 0.1 });
+    assert(same(mixed(p, q), mixed_slow(p, q)));
+    let (o, z) = (P { x: 0.0, y: -0.0, s: 1.0 }, P { x: 0.0, y: 0.0, s: -1.0 });
+    let (a, b) = (mixed(o, z), mixed_slow(o, z));
+    assert(a.is_nan() && b.is_nan() || same(a, b));
+    for from in [0u64, 1, 9223372036854775807, 9223372036854775808, 18446744073709551615] {
+        // Steps of 2^40: every value is exact in two halves but for the
+        // low bits, which round once.
+        let f = from & 0xffffff0000000000;
+        assert(same(floats(f, 1099511627776, 9), floats_slow(f, 1099511627776, 9)));
+        assert(floats(from, 0, 1) >= 0.0);
+    }
+    println("ok");
+}

@@ -164,6 +164,7 @@ impl Em<'_> {
                 match op {
                     VUn::FSqrt => self.ins(enc::xvsqrt(dp, d, a)),
                     VUn::Abs => unreachable!("no lane magnitudes here"),
+                    VUn::SToF | VUn::FToS => unreachable!("no lane conversions here"),
                     VUn::SignMask => {
                         // Shifted right by all ones: by the lane's bits - 1.
                         self.ins(enc::vspltisb(V(T1), -1));

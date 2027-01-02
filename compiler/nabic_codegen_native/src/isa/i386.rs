@@ -92,6 +92,7 @@ const fn regs(int: &'static [u32]) -> Regs {
         clobber: Some(clobber),
         fused: None,
         reuse: None,
+        two_address: true,
     }
 }
 

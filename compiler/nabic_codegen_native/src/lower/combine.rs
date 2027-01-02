@@ -339,6 +339,7 @@ impl<'a> Cx<'a> {
                         | RValue::UnaryOp { .. }
                         | RValue::Cast { .. }
                         | RValue::Bitcast { .. }
+                        | RValue::Select { .. }
                         | RValue::BufLoad { .. }
                 ),
                 _ => false,

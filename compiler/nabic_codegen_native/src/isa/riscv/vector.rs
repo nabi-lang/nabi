@@ -269,6 +269,7 @@ impl Em<'_> {
                 // vfsqrt.v
                 VUn::FSqrt => self.v(opv(0x13, false, vr(a), 0, FVV, vr(dst))),
                 VUn::Abs => unreachable!("no lane magnitudes here"),
+                VUn::SToF | VUn::FToS => unreachable!("no lane conversions here"),
                 VUn::SignMask => self.vshift(0x29, vr(dst), vr(a), 8 * v.w - 1),
             },
             VOp::Shift { op, dst, a, n } => {

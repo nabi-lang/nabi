@@ -292,6 +292,10 @@ fn plain(isa: Isa, text: &str, code: &[u8]) -> Out {
     if !matches!(isa, Isa::X64 | Isa::I386) {
         return Out::Text(text.to_owned());
     }
+    // A jump table's words.
+    if text.starts_with('.') {
+        return Out::Text(text.to_owned());
+    }
     match x86_form(isa == Isa::X64, code) {
         Form::Same => Out::Text(text.to_owned()),
         Form::Rex

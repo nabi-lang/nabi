@@ -261,6 +261,7 @@ impl Em<'_> {
                         self.xop(op, d, a);
                     }
                     VUn::Abs => unreachable!("no lane magnitudes here"),
+                    VUn::SToF | VUn::FToS => unreachable!("no lane conversions here"),
                     VUn::SignMask => match v.w {
                         1 => {
                             let t = if d == a { SCRATCH } else { d };

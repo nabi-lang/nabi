@@ -115,7 +115,8 @@ pub fn reinterpret<A: Pod, B: Pod>(a: A) -> B {
 }
 
 /// The bits of `a` as a `B`, unchecked: validity, size and the GC
-/// references inside are the caller's problem.
+/// references inside are the caller's problem. A list seen as bytes this
+/// way shows its elements; its length must not be read or written so.
 #[track_caller]
 pub unsafe fn transmute_unchecked<A, B>(a: A) -> B {
     let size = if size_of::<A>() > size_of::<B>() { size_of::<A>() } else { size_of::<B>() };

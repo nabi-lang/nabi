@@ -266,6 +266,8 @@ const PAIRS: [(u32, &str, &str); 9] = [
     (0x800, "d14", "d15"),
 ];
 const MODE_FRAME: u32 = 0x0400_0000;
+/// No frame: what an assembler gives a function with no directives.
+const MODE_FRAMELESS: u32 = 0x0200_0000;
 
 /// Mach-O arm64 `__compact_unwind`: frame-based entries, which an
 /// assembler derives from the frame record and register pairs the
@@ -289,10 +291,17 @@ fn compact(o: &Object) -> Option<Tables> {
         let name = target(o, r, place)?;
         let len = u32::from_le_bytes(e[8..12].try_into().ok()?);
         let enc = u32::from_le_bytes(e[12..16].try_into().ok()?);
+        let mut out = vec![(0, ".cfi_startproc".to_owned())];
+        if enc == MODE_FRAMELESS {
+            out.push((len, ".cfi_endproc".to_owned()));
+            if dirs.insert(name, out).is_some() {
+                return None;
+            }
+            continue;
+        }
         if enc & !(0x1f | 0xf00) != MODE_FRAME || len < 12 {
             return None;
         }
-        let mut out = vec![(0, ".cfi_startproc".to_owned())];
         out.push((8, ".cfi_def_cfa w29, 16".to_owned()));
         out.push((8, ".cfi_offset w30, -8".to_owned()));
         out.push((8, ".cfi_offset w29, -16".to_owned()));

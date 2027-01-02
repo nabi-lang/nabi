@@ -5,6 +5,9 @@ use crate::isa::a64::*;
 
 impl Em<'_> {
     pub(crate) fn prologue(&mut self) {
+        if self.saves.bare {
+            return;
+        }
         self.home();
         if self.obj.coff && !self.pairs.is_empty() {
             self.prologue_win();
@@ -148,6 +151,10 @@ impl Em<'_> {
     }
 
     pub(crate) fn epilogue(&mut self) {
+        if self.saves.bare {
+            self.ins(EPI[2]);
+            return;
+        }
         for (i, &(a, b, fp)) in self.pairs.clone().iter().enumerate() {
             let off = -2 * (i as i32 + 1);
             let op = if fp { Pair::LdpD } else { Pair::LdpX };

@@ -105,6 +105,37 @@ impl Em<'_> {
                     self.b(*f);
                 }
             }
+            Inst::Switch { v, to } => {
+                // Each place's distance from the table right after. (A
+                // table of branches makes them hard to predict: what the
+                // processor tells them apart by is where they jump to.)
+                let r = self.reg(*v, K::I32, false, &[]);
+                self.flush(None);
+                // From the table of the first, where that is in reach.
+                let from = self.again.map_or(4, |t| t as i64 - self.a.pos() as i64);
+                let again = self.again.filter(|_| from > -(1 << 18));
+                self.ins(enc::adr(R(X16), again.map_or(4, |_| from)));
+                self.ins(enc::ldr_word(R(X17), R(X16), R(r)));
+                self.ins(enc::add_reg(
+                    AddOp::Add,
+                    true,
+                    R(X16),
+                    R(X16),
+                    R(X17),
+                    Shift::Lsl,
+                    0,
+                ));
+                self.ins(enc::br(R(X16)));
+                if again.is_some() {
+                    return;
+                }
+                let table = self.a.pos();
+                self.table = table;
+                for l in to {
+                    self.fixes.push((self.a.pos(), Fix::T(*l, table)));
+                    self.ins(enc::entry());
+                }
+            }
             Inst::Mov { k, dst, src } => match self.ra.get(*dst) {
                 // Straight into the register (kept zero-extended).
                 Some(a) if a.fp => self.load_fp(a.reg, *src, *k),
@@ -255,6 +286,23 @@ impl Em<'_> {
                         self.scaled = Some(s);
                         return;
                     }
+                    if let Some((t, idx, from, signed)) = self.widened.take() {
+                        let other = if *a == V::M(t) { *b } else { *a };
+                        let rn = self.reg(other, K::I64, false, &[]);
+                        let rm = self.reg(idx, from, false, &[rn]);
+                        let rd = self.dst_x(*dst).unwrap_or_else(|| self.pick(&POOL, &[]));
+                        let ext = match (from, signed) {
+                            (K::I8, false) => enc::Ext::Uxtb,
+                            (K::I16, false) => enc::Ext::Uxth,
+                            (_, false) => enc::Ext::Uxtw,
+                            (K::I8, true) => enc::Ext::Sxtb,
+                            (K::I16, true) => enc::Ext::Sxth,
+                            (_, true) => enc::Ext::Sxtw,
+                        };
+                        self.ins(enc::add_ext(AddOp::Add, true, R(rd), R(rn), R(rm), ext));
+                        self.store(rd, *dst, K::I64);
+                        return;
+                    }
                     if let Some((t, idx, sh)) = self.scaled.take() {
                         let other = if *a == V::M(t) { *b } else { *a };
                         let rn = self.reg(other, K::I64, false, &[]);
@@ -314,6 +362,40 @@ impl Em<'_> {
                 fail,
             } => self.ovf(*op, *k, *signed, *dst, *a, *b, *fail),
             Inst::Un { op, k, dst, a } => self.un(*op, *k, *dst, *a),
+            Inst::Both { .. } => unreachable!("only for x86-64"),
+            Inst::Select {
+                cc,
+                k,
+                signed,
+                a,
+                b,
+                w,
+                dst,
+                t,
+                f,
+            } => {
+                let zero = |v: &V| matches!(v, V::I(0));
+                let rt = if zero(t) {
+                    ZR
+                } else {
+                    self.low(*t, *w, false, &[])
+                };
+                let rf = if zero(f) {
+                    ZR
+                } else {
+                    self.low(*f, *w, false, &[rt])
+                };
+                let ra = self.low(*a, *k, *signed, &[rt, rf]);
+                if !matches!(b, V::I(v) if self.cmp_imm(*k, *signed, ra, *v)) {
+                    let rb = self.low(*b, *k, *signed, &[rt, rf, ra]);
+                    self.cmp_rr(*k, ra, rb);
+                }
+                let rd = self
+                    .dst_x(*dst)
+                    .unwrap_or_else(|| self.pick(&POOL, &[rt, rf, ra]));
+                self.ins(enc::csel(true, R(rd), R(rt), R(rf), cond(*cc, *signed)));
+                self.store_ext(rd, *dst, *w, Some(false));
+            }
             Inst::Fma { k, dst, a, b, c } => {
                 let va = self.freg(*a, *k, &[]);
                 let vb = self.freg(*b, *k, &[va]);
@@ -377,18 +459,7 @@ impl Em<'_> {
                         };
                         self.cmp_rr(*k, ra, rb);
                     }
-                    match (cc, signed) {
-                        (Cc::Eq, _) => Cond::EQ,
-                        (Cc::Ne, _) => Cond::NE,
-                        (Cc::Lt, true) => Cond::LT,
-                        (Cc::Lt, false) => Cond::LO,
-                        (Cc::Le, true) => Cond::LE,
-                        (Cc::Le, false) => Cond::LS,
-                        (Cc::Gt, true) => Cond::GT,
-                        (Cc::Gt, false) => Cond::HI,
-                        (Cc::Ge, true) => Cond::GE,
-                        (Cc::Ge, false) => Cond::HS,
-                    }
+                    cond(*cc, *signed)
                 };
                 // A branch right after on it takes the flags; when it is
                 // the only reader, nothing else is left to do.
@@ -410,7 +481,16 @@ impl Em<'_> {
                 to,
                 dst,
                 a,
-            } => self.conv(*conv, *from, *to, *dst, *a),
+            } => {
+                if self.opt
+                    && let Some(w) = crate::lir::widened(i, next, &self.waits)
+                {
+                    // The add that reads it widens it.
+                    self.widened = Some(w);
+                    return;
+                }
+                self.conv(*conv, *from, *to, *dst, *a);
+            }
             Inst::AtomicLoad { k, dst, ptr, ord } => {
                 self.addr_of_ptr(X14, *ptr);
                 let sz = k.size().trailing_zeros();
@@ -723,5 +803,21 @@ impl Em<'_> {
     /// The address a `ptr` operand of an atomic names, in `rd`.
     pub(crate) fn addr_of_ptr(&mut self, rd: u32, m: Mem) {
         self.addr(rd, m);
+    }
+}
+
+/// The condition `cc` is of integers compared.
+const fn cond(cc: Cc, signed: bool) -> Cond {
+    match (cc, signed) {
+        (Cc::Eq, _) => Cond::EQ,
+        (Cc::Ne, _) => Cond::NE,
+        (Cc::Lt, true) => Cond::LT,
+        (Cc::Lt, false) => Cond::LO,
+        (Cc::Le, true) => Cond::LE,
+        (Cc::Le, false) => Cond::LS,
+        (Cc::Gt, true) => Cond::GT,
+        (Cc::Gt, false) => Cond::HI,
+        (Cc::Ge, true) => Cond::GE,
+        (Cc::Ge, false) => Cond::HS,
     }
 }

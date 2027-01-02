@@ -10,6 +10,9 @@ impl Em<'_> {
         match m {
             Mem::Frame(s, o) => Rm::M(self.sp((self.slot_off[s as usize] + o) as i32)),
             Mem::Ind(s, o) => {
+                if let Some((_, b, i, sc)) = self.at.take_if(|a| a.0 == s) {
+                    return Rm::M(Addr::Bix(Gpr(b), Gpr(i), sc, o));
+                }
                 if let Some(r) = self.ra.base(m) {
                     return Rm::m(r, o);
                 }
@@ -172,7 +175,7 @@ impl Em<'_> {
                 return h.reg;
             }
         }
-        let x = self.pick(&FP_POOL, true, avoid);
+        let x = self.pick(self.fp_pool, true, avoid);
         self.load_fp(x, v, k);
         x
     }

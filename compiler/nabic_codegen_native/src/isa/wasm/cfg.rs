@@ -9,13 +9,15 @@ use crate::isa::wasm::enc::EMPTY;
 use crate::lir::{Inst, Label, V};
 
 /// How a node ends; `T` names nodes (while building: labels or nodes).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Term<T = usize> {
     Goto(T),
     /// On the `I8` value, to the first node, else the second.
     Br(V, T, T),
     /// On `Em::ovf`, to the first node (the overflow), else the second.
     Ovf(T, T),
+    /// By the `I32`, to the node at its place.
+    Switch(V, Vec<T>),
     /// `Inst::Ret` at this index.
     Ret(usize),
     Trap,
@@ -84,6 +86,9 @@ impl Graph {
                 }
                 Inst::Jmp(l) => Term::Goto(To::Label(*l)),
                 Inst::Br { c, t, f } => Term::Br(*c, To::Label(*t), To::Label(*f)),
+                Inst::Switch { v, to } => {
+                    Term::Switch(*v, to.iter().map(|l| To::Label(*l)).collect())
+                }
                 Inst::Ovf { fail, .. } => {
                     nodes[cur].insts.push(i);
                     Term::Ovf(To::Label(*fail), To::Node(cur + 1))
@@ -112,6 +117,7 @@ impl Graph {
                     Term::Goto(a) => Term::Goto(at(a)),
                     Term::Br(c, a, b) => Term::Br(c, at(a), at(b)),
                     Term::Ovf(a, b) => Term::Ovf(at(a), at(b)),
+                    Term::Switch(v, to) => Term::Switch(v, to.into_iter().map(&at).collect()),
                     Term::Ret(i) => Term::Ret(i),
                     Term::Trap => Term::Trap,
                 },
@@ -121,10 +127,16 @@ impl Graph {
     }
 
     fn succs(&self, n: usize) -> Vec<usize> {
-        match self.nodes[n].term {
-            Term::Goto(a) => vec![a],
-            Term::Br(V::I(c), a, b) => vec![if c & 0xff != 0 { a } else { b }],
-            Term::Br(_, a, b) | Term::Ovf(a, b) => vec![a, b],
+        match &self.nodes[n].term {
+            Term::Goto(a) => vec![*a],
+            Term::Br(V::I(c), a, b) => vec![if c & 0xff != 0 { *a } else { *b }],
+            Term::Br(_, a, b) | Term::Ovf(a, b) => vec![*a, *b],
+            Term::Switch(_, to) => {
+                let mut v = to.clone();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
             Term::Ret(_) | Term::Trap => Vec::new(),
         }
     }
@@ -229,6 +241,14 @@ fn shape(g: &Graph) -> Shape {
             }
         }
     }
+    // A table jumps out of blocks only, so its targets end one each.
+    for &v in &order {
+        if matches!(g.nodes[v].term, Term::Switch(..)) {
+            for &w in &succ[v] {
+                forward[w] = forward[w].max(2);
+            }
+        }
+    }
     let merge = forward.iter().map(|&f| f >= 2).collect();
     let mut kids = vec![Vec::new(); n];
     for &v in order.iter().skip(1) {
@@ -242,6 +262,20 @@ fn shape(g: &Graph) -> Shape {
         kids,
         reducible,
     }
+}
+
+/// How many enclosing blocks out from node `x` the branch to `t` is.
+fn depth(s: &Shape, ctx: &[Ctx], x: usize, t: usize) -> u32 {
+    let want = if s.rpo[t] <= s.rpo[x] {
+        Ctx::Loop(t)
+    } else {
+        Ctx::Block(t)
+    };
+    let at = ctx
+        .iter()
+        .rposition(|c| *c == want)
+        .expect("a branch target in scope");
+    (ctx.len() - 1 - at) as u32
 }
 
 impl Em<'_> {
@@ -292,21 +326,28 @@ impl Em<'_> {
             self.mark(i);
             self.inst(&insts[i]);
         }
-        match g.nodes[x].term {
-            Term::Goto(t) => self.branch(g, s, insts, x, t, ctx),
-            Term::Br(V::I(c), t, f) => {
+        match &g.nodes[x].term {
+            &Term::Goto(t) => self.branch(g, s, insts, x, t, ctx),
+            &Term::Br(V::I(c), t, f) => {
                 self.branch(g, s, insts, x, if c & 0xff != 0 { t } else { f }, ctx);
             }
-            Term::Br(c, t, f) => {
+            &Term::Br(c, t, f) => {
                 self.used = [0; 4];
                 self.val(c, crate::lir::K::I8);
                 self.two(g, s, insts, x, t, f, ctx);
             }
-            Term::Ovf(t, f) => {
+            Term::Switch(v, to) => {
+                self.used = [0; 4];
+                self.val(*v, crate::lir::K::I32);
+                let d: Vec<u32> = to.iter().map(|&t| depth(s, ctx, x, t)).collect();
+                let last = d.last().copied().unwrap_or(0);
+                self.a.br_table(d.into_iter(), last);
+            }
+            &Term::Ovf(t, f) => {
                 self.get(self.ovf);
                 self.two(g, s, insts, x, t, f, ctx);
             }
-            Term::Ret(i) => {
+            &Term::Ret(i) => {
                 if let Inst::Ret { vals } = &insts[i] {
                     self.ret(vals);
                 }
@@ -346,12 +387,7 @@ impl Em<'_> {
     ) {
         let back = s.rpo[t] <= s.rpo[x];
         if back || s.merge[t] {
-            let want = if back { Ctx::Loop(t) } else { Ctx::Block(t) };
-            let at = ctx
-                .iter()
-                .rposition(|c| *c == want)
-                .expect("a branch target in scope");
-            self.a.br((ctx.len() - 1 - at) as u32);
+            self.a.br(depth(s, ctx, x, t));
         } else {
             self.tree(g, s, insts, t, ctx);
         }
@@ -384,10 +420,10 @@ impl Em<'_> {
                 self.mark(k);
                 self.inst(&insts[k]);
             }
-            match g.nodes[v].term {
-                Term::Goto(t) => go(self, t, 0),
-                Term::Br(V::I(c), t, f) => go(self, if c & 0xff != 0 { t } else { f }, 0),
-                Term::Br(c, t, f) => {
+            match &g.nodes[v].term {
+                &Term::Goto(t) => go(self, t, 0),
+                &Term::Br(V::I(c), t, f) => go(self, if c & 0xff != 0 { t } else { f }, 0),
+                &Term::Br(c, t, f) => {
                     self.used = [0; 4];
                     self.val(c, crate::lir::K::I8);
                     self.a.if_(EMPTY);
@@ -396,7 +432,28 @@ impl Em<'_> {
                     go(self, f, 1);
                     self.a.end();
                 }
-                Term::Ovf(t, f) => {
+                Term::Switch(w, to) => {
+                    // A block around each target's `go`.
+                    let mut uniq = to.clone();
+                    uniq.sort_unstable();
+                    uniq.dedup();
+                    for _ in &uniq {
+                        self.a.block();
+                    }
+                    self.used = [0; 4];
+                    self.val(*w, crate::lir::K::I32);
+                    let d: Vec<u32> = to
+                        .iter()
+                        .map(|t| uniq.partition_point(|u| u < t) as u32)
+                        .collect();
+                    let last = d.last().copied().unwrap_or(0);
+                    self.a.br_table(d.into_iter(), last);
+                    for (k, &t) in uniq.iter().enumerate() {
+                        self.a.end();
+                        go(self, t, (uniq.len() - 1 - k) as u64);
+                    }
+                }
+                &Term::Ovf(t, f) => {
                     self.get(self.ovf);
                     self.a.if_(EMPTY);
                     go(self, t, 1);
@@ -404,7 +461,7 @@ impl Em<'_> {
                     go(self, f, 1);
                     self.a.end();
                 }
-                Term::Ret(r) => {
+                &Term::Ret(r) => {
                     if let Inst::Ret { vals } = &insts[r] {
                         self.ret(vals);
                     }

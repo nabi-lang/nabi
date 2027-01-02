@@ -14,6 +14,19 @@ fn movable(s: &GcSlot) -> bool {
     }
 }
 
+/// `slots`, counted from `by` bytes further on.
+fn less(slots: &[GcSlot], by: u32) -> Vec<GcSlot> {
+    slots
+        .iter()
+        .map(|s| match s {
+            GcSlot::Word(o, k) => GcSlot::Word(o - by, *k),
+            GcSlot::Sum(o, vs) => {
+                GcSlot::Sum(o - by, vs.iter().map(|(t, v)| (*t, less(v, by))).collect())
+            }
+        })
+        .collect()
+}
+
 impl FnLower<'_, '_> {
     /// Slot `slot` of this thread's TLS block `nabi_tls`: the block's address is
     /// taken once, in the prologue.
@@ -128,9 +141,17 @@ impl FnLower<'_, '_> {
 
     /// Safepoint poll: `nabi_runtime_yield` when the thread's yield flag is set.
     pub(crate) fn poll(&mut self) {
+        // A collection here may move the buffers.
+        self.elems.clear();
         let flag = self.tls(tls_abi::YIELD_FLAG);
-        let v = self.tmp_k(K::I8);
-        if self.c.foreign {
+        // x86 compares the flag where it is.
+        let v = if self.c.opt && self.c.t.arch == "x86_64" && !self.c.foreign {
+            flag
+        } else {
+            self.tmp_k(K::I8)
+        };
+        if v == flag {
+        } else if self.c.foreign {
             // Another code generator may hoist a plain load out of a loop.
             self.push(Inst::AtomicLoad {
                 k: K::I8,
@@ -474,6 +495,32 @@ impl FnLower<'_, '_> {
         self.push(Inst::Label(done));
     }
 
+    /// `load_barrier` of field `k` of the `ty` at `base`, just loaded into
+    /// `dst`: a sum's payload asks the tag beside it in memory.
+    pub(crate) fn field_barrier(&mut self, ty: &MirTy, k: usize, base: Mem, dst: Mem) {
+        if !self.c.load_barrier {
+            return;
+        }
+        let fty = &struct_fields(ty)[k];
+        let off = self.c.t.field_offsets(ty)[k];
+        let mut slots = Vec::new();
+        if matches!(fty, MirTy::Union(..)) {
+            self.c.t.gc_offsets(ty, 0, &mut slots);
+        }
+        let [GcSlot::Sum(o, vs)] = slots.as_slice() else {
+            self.load_barrier(fty, base.at(off), dst);
+            return;
+        };
+        if !slots.iter().any(movable) {
+            return;
+        }
+        let (slow, done) = self.evac_test();
+        self.push(Inst::Label(slow));
+        self.lvb_sum(base.at(*o), vs, off, base.at(off), dst);
+        self.push(Inst::Jmp(done));
+        self.push(Inst::Label(done));
+    }
+
     /// Word offsets of a union's payload where some variant holds a
     /// precise reference and every other variant either the same or
     /// nothing (it ends before). Words a variant keeps data in stay
@@ -569,31 +616,35 @@ impl FnLower<'_, '_> {
                 }
                 GcSlot::Word(..) => {}
                 // The words of the variant the tag selects.
-                GcSlot::Sum(o, vs) => {
-                    let tag = self.tmp_k(K::I32);
-                    self.push(Inst::Mov {
-                        k: K::I32,
-                        dst: tag,
-                        src: V::M(dst.at(*o)),
-                    });
-                    let end = self.label();
-                    for (t, inner) in vs {
-                        if !inner.iter().any(movable) {
-                            continue;
-                        }
-                        let c = self.cmp(Cc::Eq, K::I32, false, V::M(tag), V::I(i64::from(*t)));
-                        let (yes, no) = (self.label(), self.label());
-                        self.push(Inst::Br { c, t: yes, f: no });
-                        self.push(Inst::Label(yes));
-                        self.lvb_slots(inner, src, dst);
-                        self.push(Inst::Jmp(end));
-                        self.push(Inst::Label(no));
-                    }
-                    self.push(Inst::Jmp(end));
-                    self.push(Inst::Label(end));
-                }
+                GcSlot::Sum(o, vs) => self.lvb_sum(dst.at(*o), vs, 0, src, dst),
             }
         }
+    }
+
+    /// The references of the variant that the tag at `at` selects;
+    /// `src` and `dst` start `skip` bytes into what the slots count from.
+    fn lvb_sum(&mut self, at: Mem, vs: &[(u32, Vec<GcSlot>)], skip: u32, src: Mem, dst: Mem) {
+        let tag = self.tmp_k(K::I32);
+        self.push(Inst::Mov {
+            k: K::I32,
+            dst: tag,
+            src: V::M(at),
+        });
+        let end = self.label();
+        for (t, inner) in vs {
+            if !inner.iter().any(movable) {
+                continue;
+            }
+            let c = self.cmp(Cc::Eq, K::I32, false, V::M(tag), V::I(i64::from(*t)));
+            let (yes, no) = (self.label(), self.label());
+            self.push(Inst::Br { c, t: yes, f: no });
+            self.push(Inst::Label(yes));
+            self.lvb_slots(&less(inner, skip), src, dst);
+            self.push(Inst::Jmp(end));
+            self.push(Inst::Label(no));
+        }
+        self.push(Inst::Jmp(end));
+        self.push(Inst::Label(end));
     }
 
     /// `dst = nabi_gc_lvb(&src, dst)`: the word `dst` was loaded from

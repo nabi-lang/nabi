@@ -83,6 +83,12 @@ impl Em<'_> {
                 let cc = if let Some(cc) = self.flags.take() {
                     // The comparison just before: its flags.
                     cc
+                } else if let V::M(m @ Mem::Ind(..)) = c {
+                    // Where it is (a poll's flag).
+                    let rm = self.mem(*m, R10);
+                    self.rd(*m, 1);
+                    self.a.alu_mi8(Alu::Cmp, rm, 0);
+                    Cond::NE
                 } else {
                     let r = self.reg(*c, K::I8, false, &[]);
                     self.a.test_rr(Sz::D, Gpr(r), Gpr(r));
@@ -96,6 +102,21 @@ impl Em<'_> {
                 self.jcc(cc, *t);
                 if !matches!(next, Some(Inst::Label(n)) if n == f) {
                     self.jmp(*f);
+                }
+            }
+            Inst::Switch { v, to } => {
+                // `to[v] - table` from the table right after.
+                let r = self.reg(*v, K::I32, false, &[]);
+                self.flush(None);
+                self.a.mov(Sz::D, Gpr(R10), Rm::r(r));
+                if let Some(table) = self.again {
+                    self.a.jump_through(Gpr(R10), Gpr(R11), table);
+                    return;
+                }
+                let table = self.a.jump_table(Gpr(R10), Gpr(R11));
+                self.table = table;
+                for l in to {
+                    self.entries.push((self.a.entry(table), table, *l));
                 }
             }
             Inst::Mov { k, dst, src } => match self.ra.get(*dst) {
@@ -113,10 +134,16 @@ impl Em<'_> {
                     self.wrote(*dst, k.size());
                     self.a.mov_mi(sz(*k), rm, c as i32);
                 }
-                None => {
-                    let r = self.reg(*src, *k, false, &[]);
-                    self.store(r, *dst, *k);
-                }
+                None => match *src {
+                    V::M(m) if self.ra.get(m).is_some_and(|a| a.fp) => {
+                        let r = self.ra.get(m).expect("a register").reg;
+                        self.store_fp(r, *dst, *k);
+                    }
+                    _ => {
+                        let r = self.reg(*src, *k, false, &[]);
+                        self.store(r, *dst, *k);
+                    }
+                },
             },
             Inst::Copy { dst, src, size } => {
                 if self.opt
@@ -214,6 +241,22 @@ impl Em<'_> {
                         self.scaled = Some(s);
                         return;
                     }
+                    if let Some(Mem::Frame(t, _)) = indexed(i, next, &self.waits) {
+                        let (x, y, sh) = match self.scaled {
+                            Some((m, idx, sh)) if *a == V::M(m) => (*b, idx, sh as u8),
+                            Some((_, idx, sh)) => (*a, idx, sh as u8),
+                            None => (*a, *b, 0),
+                        };
+                        let r = |v: V| match v {
+                            V::M(m) => self.ra.get(m).filter(|r| !r.fp).map(|r| r.reg),
+                            V::I(_) => None,
+                        };
+                        if let (Some(x), Some(y)) = (r(x), r(y)) {
+                            self.scaled = None;
+                            self.at = Some((t, x, y, sh));
+                            return;
+                        }
+                    }
                     if let Some((t, idx, sh)) = self.scaled.take() {
                         let other = if *a == V::M(t) { *b } else { *a };
                         let rn = self.reg(other, K::I64, false, &[]);
@@ -233,6 +276,81 @@ impl Em<'_> {
                     return;
                 }
                 self.bin(*op, *k, *signed, *dst, *a, *b);
+            }
+            // Kept zero-extended, small operands show it in 32 bits: a borrow
+            // is the subtraction's, a carry is above the type's top.
+            Inst::Ovf {
+                op: op @ (Bin::Add | Bin::Sub),
+                k: k @ (K::I8 | K::I16),
+                signed: false,
+                dst,
+                a,
+                b,
+                fail,
+            } if self.opt => {
+                let top = (1i32 << (8 * k.size())) - 1;
+                let ra = self.reg(*a, *k, false, &[]);
+                let rb = match b {
+                    V::I(_) => None,
+                    V::M(_) if b == a => Some(ra),
+                    V::M(_) => Some(self.reg(*b, *k, false, &[ra])),
+                };
+                let rd = self
+                    .dst_r(*dst)
+                    .filter(|&d| Some(d) != rb || d == ra)
+                    .unwrap_or_else(|| self.pick(&POOL, false, &[ra, rb.unwrap_or(ra)]));
+                self.mov_rr(rd, ra);
+                match (b, rb) {
+                    (V::I(i), _) => {
+                        self.alu_imm(alu(*op), Sz::D, Rm::r(rd), *i as i32 & top);
+                    }
+                    (_, Some(rb)) => self.alu(alu(*op), false, rd, rb),
+                    _ => unreachable!("a register or a constant"),
+                }
+                if *op == Bin::Sub {
+                    self.jcc(Cond::B, *fail);
+                } else {
+                    self.alu_imm(Alu::Cmp, Sz::D, Rm::r(rd), top);
+                    self.jcc(Cond::A, *fail);
+                }
+                self.store_ext(rd, *dst, *k, Some(false));
+            }
+            // By a small constant: the other operand against the most it may
+            // be, then a product known to fit.
+            Inst::Ovf {
+                op: Bin::Mul,
+                k: k @ (K::I64 | K::I32),
+                signed: false,
+                dst,
+                a: a @ V::M(_),
+                b: V::I(c),
+                fail,
+            } if self.opt && (2..=i64::from(i32::MAX)).contains(c) => {
+                let w = *k == K::I64;
+                let most = if w { u64::MAX } else { u64::from(u32::MAX) } / *c as u64;
+                let ra = self.reg(*a, *k, false, &[]);
+                let rm = self.pick(&POOL, false, &[ra]);
+                self.mov_imm(rm, most);
+                self.alu(Alu::Cmp, w, ra, rm);
+                self.jcc(Cond::A, *fail);
+                let rd = self
+                    .dst_r(*dst)
+                    .unwrap_or_else(|| self.pick(&POOL, false, &[ra]));
+                let lea = |m: &mut Self, d: u32, b: u32, s: u8| {
+                    m.w(d, false);
+                    m.a.lea(Gpr(d), Addr::Bi(Gpr(b), Gpr(b), s));
+                };
+                match *c {
+                    3 | 5 | 9 if w => lea(self, rd, ra, (*c - 1).ilog2() as u8),
+                    6 | 10 if w => {
+                        lea(self, rd, ra, (*c / 2 - 1).ilog2() as u8);
+                        self.alu(Alu::Add, true, rd, rd);
+                    }
+                    _ => {
+                        self.bin_imm(Bin::Mul, *k, false, rd, ra, *c);
+                    }
+                }
+                self.store_ext(rd, *dst, *k, (!w).then_some(false));
             }
             Inst::Ovf {
                 op,
@@ -344,6 +462,49 @@ impl Em<'_> {
                 self.store(RAX, *dst, *k);
             }
             Inst::Un { op, k, dst, a } => self.un(*op, *k, *dst, *a),
+            Inst::Select {
+                cc,
+                k,
+                signed,
+                a,
+                b,
+                w,
+                dst,
+                t,
+                f,
+            } => {
+                // All in registers first: a zero loads with `xor`.
+                let rt = self.low(*t, *w, false, &[]);
+                let (ra, rb) = {
+                    let ra = self.low(*a, *k, *signed, &[rt]);
+                    let imm = matches!(b, V::I(i) if i32::try_from(ext(*i, *k, *signed)).is_ok());
+                    (ra, (!imm).then(|| self.low(*b, *k, *signed, &[rt, ra])))
+                };
+                let mut busy = vec![rt, ra];
+                busy.extend(rb);
+                let rd = self
+                    .dst_r(*dst)
+                    .filter(|d| !busy.contains(d))
+                    .unwrap_or_else(|| self.pick(&POOL, false, &busy));
+                self.load(rd, *f, *w, false);
+                self.w(rd, false);
+                let wide = !(self.opt && *k == K::I32);
+                match (rb, b) {
+                    (Some(rb), _) => self.alu(Alu::Cmp, wide, ra, rb),
+                    (None, V::I(i)) => {
+                        self.alu_imm(
+                            Alu::Cmp,
+                            Sz::dq(wide),
+                            Rm::r(ra),
+                            ext(*i, *k, *signed) as i32,
+                        );
+                    }
+                    (None, V::M(_)) => unreachable!("in a register"),
+                }
+                self.a.cmov(cond(*cc, *signed), Sz::Q, Gpr(rd), Rm::r(rt));
+                self.store_ext(rd, *dst, *w, Some(false));
+            }
+            Inst::Both { dst, a, b } => self.both(*dst, *a, *b),
             Inst::Fma { k, dst, a, b, c } => self.fma(*k, *dst, *a, *b, *c),
             Inst::Cmp {
                 cc,
@@ -433,18 +594,7 @@ impl Em<'_> {
                         self.alu(Alu::Cmp, w, ra, rb);
                     }
                 }
-                let c = match (cc, signed) {
-                    (Cc::Eq, _) => Cond::E,
-                    (Cc::Ne, _) => Cond::NE,
-                    (Cc::Lt, true) => Cond::L,
-                    (Cc::Lt, false) => Cond::B,
-                    (Cc::Le, true) => Cond::LE,
-                    (Cc::Le, false) => Cond::BE,
-                    (Cc::Gt, true) => Cond::G,
-                    (Cc::Gt, false) => Cond::A,
-                    (Cc::Ge, true) => Cond::GE,
-                    (Cc::Ge, false) => Cond::AE,
-                };
+                let c = cond(*cc, *signed);
                 // A branch right after on it takes the flags; when it is
                 // the only reader, nothing else is left to do.
                 if matches!(next, Some(Inst::Br { c: V::M(m), .. }) if m == dst) {
@@ -626,5 +776,21 @@ impl Em<'_> {
                 self.lines.push((at, *line, *col, *scope));
             }
         }
+    }
+}
+
+/// The condition `cc` is of integers compared.
+const fn cond(cc: Cc, signed: bool) -> Cond {
+    match (cc, signed) {
+        (Cc::Eq, _) => Cond::E,
+        (Cc::Ne, _) => Cond::NE,
+        (Cc::Lt, true) => Cond::L,
+        (Cc::Lt, false) => Cond::B,
+        (Cc::Le, true) => Cond::LE,
+        (Cc::Le, false) => Cond::BE,
+        (Cc::Gt, true) => Cond::G,
+        (Cc::Gt, false) => Cond::A,
+        (Cc::Ge, true) => Cond::GE,
+        (Cc::Ge, false) => Cond::AE,
     }
 }

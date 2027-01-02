@@ -315,6 +315,7 @@ pub fn transform(
         span: f.span,
         facts: nabic_ir_common::FnFacts::default(),
         strips: Vec::new(),
+        handed: Vec::new(),
         pins: Vec::new(),
         dbg: crate::FnDbg::default(),
     };
@@ -477,6 +478,9 @@ pub fn rvalue_operands(r: &RValue, out: &mut Vec<Operand>) {
         | RValue::HeapLoad { ptr: o, .. }
         | RValue::HeapField { ptr: o, .. } => out.push(o.clone()),
         RValue::BinOp { lhs, rhs, .. } => out.extend([lhs.clone(), rhs.clone()]),
+        RValue::Select {
+            cond, then, other, ..
+        } => out.extend([cond.clone(), then.clone(), other.clone()]),
         RValue::Call { args, .. }
         | RValue::StructInit { fields: args, .. }
         | RValue::ArrayInit { elements: args, .. } => out.extend(args.iter().cloned()),
@@ -670,6 +674,7 @@ mod tests {
             span: nabic_diagnostic::Span::default(),
             facts: nabic_ir_common::FnFacts::default(),
             strips: Vec::new(),
+            handed: Vec::new(),
             pins: Vec::new(),
             dbg: crate::FnDbg::default(),
         }

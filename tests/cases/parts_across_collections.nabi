@@ -1,0 +1,102 @@
+// expect-exit: 0
+// expect-stdout:
+// 3441036074 176 567 247
+// ok
+
+// Structs, tuples and small arrays kept apart in registers hold their
+// references across collections that move what they name, and stores
+// through another name of the same object are seen.
+
+struct Node { name: str; kids: List<Node>; at: (u32, str); }
+struct Pair { a: str; b: List<u32>; n: u64; }
+impl Pair {
+    fn turn(ref self, by: u64) { self.n += by; self.a = f"{self.n}"; }
+    fn sum(self) -> u64 { let s = self.n; for x in self.b { s += x as u64; } s }
+}
+struct Regs { r: [u8; 8]; pc: u16; log: List<str>; last: str; }
+impl Regs {
+    #[inline(never)]
+    fn step(ref self, op: u8) {
+        let i = (op & 7) as usize;
+        match op >> 4 {
+            0 => self.r[i] = self.r[i].wrapping_add(op),
+            1 => { self.last = f"{self.r[i]}"; self.r[7] ^= self.r[i]; },
+            2 => { self.log.push(self.last); self.r[i] = self.log.len() as u8; },
+            3 => { let t = self.last; self.r[i] ^= t.len() as u8; self.last = f"{t}{i}"; if self.last.len() > 12 { self.last = "x"; } },
+            _ => self.pc = self.pc.wrapping_add(3),
+        }
+        self.pc = self.pc.wrapping_add(1);
+    }
+}
+
+#[inline(never)]
+fn junk(n: usize) -> usize { let v: List<str> = []; for i in 0..n { v.push(f"junk {i}"); } v.len() }
+#[inline(never)]
+fn tree(d: u32, k: u32) -> Node {
+    if d == 0 { return Node { name: f"n{k}", kids: [], at: (k, f"at{k}") }; }
+    let l = tree(d - 1, k * 2);
+    let name = f"n{k}";
+    let r = tree(d - 1, k * 2 + 1);
+    Node { name, kids: [l, r].to_list(), at: (k, f"at{k}") }
+}
+#[inline(never)]
+fn walk(n: Node, k: u32) -> u32 {
+    assert(n.name == f"n{k}" && n.at.0 == k && n.at.1 == f"at{k}");
+    if n.kids.is_empty() { 1 } else { 1 + walk(n.kids[0], k * 2) + walk(n.kids[1], k * 2 + 1) }
+}
+#[inline(never)]
+fn swapped(a: str, b: str, n: u32) -> (str, str) {
+    let (x, y) = (a, b);
+    for i in 0..n { let t = x; x = y; y = t; if i % 7 == 0 { junk(3); } }
+    (x, y)
+}
+/// Two names of one list: a store through one is read through the other.
+#[inline(never)]
+fn twice(a: List<(str, u32)>, b: List<(str, u32)>) -> u32 {
+    let s = 0u32;
+    for i in 0..a.len() {
+        let (n, k) = a[i];
+        b[i] = (f"{n}!", k + 1);
+        let (m, j) = a[i];
+        s += j - k + (m.len() - n.len()) as u32;
+    }
+    s
+}
+#[inline(never)]
+fn pick(c: bool, a: [str; 3], b: [str; 3], i: usize) -> str { junk(2); let t = if c { a } else { b }; junk(2); t[i] }
+
+fn main() {
+    let t = tree(7, 1);
+    junk(200);
+    assert(walk(t, 1) == 255);
+
+    let p = Pair { a: f"{1}", b: [1u32, 2, 3].to_list(), n: 1 };
+    for i in 0..60u64 { p.turn(i); junk(2); assert(p.a == f"{p.n}"); p.b.push(i as u32); }
+    assert(p.sum() == 1 + 1770 + 6 + 1770);
+
+    let r = Regs { r: [1, 2, 3, 4, 5, 6, 7, 8], pc: 0, log: [], last: f"{0}" };
+    let x = 7u32; let h = 0u32; let pc = 0u16;
+    for _ in 0..3000u32 {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        let op = (x >> 9) as u8;
+        r.step(op);
+        pc = pc.wrapping_add(if op >> 4 > 3 { 4 } else { 1 });
+        for b in r.r { h = h.wrapping_mul(31).wrapping_add(b as u32); }
+    }
+    assert(r.pc == pc);
+    let all = 0usize; for s in r.log { all += s.len(); assert(s.len() <= 12); }
+    println(f"{h} {r.log.len()} {all} {r.last}");
+
+    for n in 0..9u32 {
+        let (a, b) = swapped(f"a{n}", f"b{n}", n);
+        assert(if n % 2 == 0 { a == f"a{n}" && b == f"b{n}" } else { a == f"b{n}" && b == f"a{n}" });
+    }
+
+    let l: List<(str, u32)> = []; for i in 0..50u32 { l.push((f"{i}", i)); }
+    assert(twice(l, l) == 100);
+    let m = l.to_list();
+    assert(twice(l, m) == 0 && l[3].0 == "3!" && m[3].0 == "3!!" && m[3].1 == 5);
+
+    for i in 0..3usize { assert(pick(true, ["a", f"b{i}", "c"], ["d", "e", f"f{i}"], i) == ["a", "b1", "c"][i] && pick(false, ["a", "b", "c"], ["d", "e", f"f{i}"], i) == ["d", "e", "f2"][i]); }
+    println("ok");
+}
