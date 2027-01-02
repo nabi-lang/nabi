@@ -1,0 +1,49 @@
+// expect-exit: 0
+//
+// `d[k] = d.get_or(k, v) op x` looks its key up once and does what it
+// says: the order of first insertion, other keys and defaults, a dict in
+// a field, and dicts of a user's own.
+// expect-stdout:
+// [("b", 3), ("a", 2), ("c", 1)]
+// [(1, 24), (2, 10)]
+// 5 [(7, 12)]
+// [("x", 9), ("y", 2)]
+// 41
+struct Tally { seen: Dict<u32, i64>; total: i64; }
+impl Tally {
+    fn add(ref self, k: u32, by: i64) { self.seen[k] = self.seen.get_or(k, 0) + by; self.total += 1; }
+}
+
+struct Odd { at: i32; }
+impl Odd { fn get_or(self, k: i32, d: i32) -> i32 { self.at + k + d } }
+impl core::index::IndexSet<i32, i32> for Odd {
+    fn index_set(self, k: i32, v: i32) { println(f"{v}"); }
+}
+
+fn main() {
+    let words = ["b", "a", "b", "c", "a", "b"];
+    let m: Dict<str, u64> = Dict::new();
+    for w in words { m[w] = m.get_or(w, 0) + 1; }
+    println(f"{m.iter().to_list():?}");
+    let p: Dict<i32, i64> = Dict::new();
+    for k in [1, 2, 1, 1] { let by = 2; p[k] = p.get_or(k, k as i64 + 2) * by; }
+    p[2] = 10;
+    println(f"{p.iter().to_list():?}");
+    let t = Tally { seen: Dict::new(), total: 0 };
+    for i in 0i64..5 { t.add(7, i + 0); }
+    t.add(7, 2);
+    t.total -= 1;
+    println(f"{t.total} {t.seen.iter().to_list():?}");
+    // Another key, another dict: two lookups.
+    let (a, b) = ("x", "y");
+    let q: Dict<str, i64> = Dict::new();
+    q[b] = 1;
+    q[a] = q.get_or(b, 0) + 8;
+    q[b] = q.get_or(b, 0) + 1;
+    let order = q.iter().to_list();
+    order.sort();
+    println(f"{order:?}");
+    let o = Odd { at: 30 };
+    let k = 4;
+    o[k] = o.get_or(k, 6) + 1;
+}

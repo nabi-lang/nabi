@@ -8,6 +8,8 @@
 //! B: t = x as usize; goto J(t)                t = x as usize
 //! J(p):                                       s = select(c, 0, t); goto J(s)
 //! ```
+//!
+//! The value may be passed on in a local both sides set, too.
 
 use crate::{LocalDecl, MirFunction, MirTy, Operand, RValue, Statement, Terminator};
 use nabic_core::HashMap;
@@ -88,22 +90,28 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
             matches!(f.locals[ps[*i].0 as usize].ty, MirTy::Prim(p)
                 if p == PrimTy::Bool || p.is_int() && p.bit_width(pw) <= 64)
         };
-        if picks.is_empty()
-            || picks.len() > PICKS
+        if picks.len() > PICKS
             || !picks.iter().all(fits)
             || matches!(cond, Operand::Copy(c) if held.contains(c))
         {
             continue;
         }
-        // What a side sets, nothing after the join may read.
+        // What one side sets and the code after the join reads, the
+        // other must set as well.
         let (cond, ps) = (cond.clone(), ps.clone());
-        if ![&x, &y]
-            .into_iter()
-            .all(|s| s.0.is_none_or(|t| closed(f, t)))
+        let out = |s: &Side| s.0.map_or_else(Vec::new, |t| read_after(f, t));
+        let outs = out(&x);
+        if outs != out(&y)
+            || picks.is_empty() && outs.is_empty()
+            || picks.len() + outs.len() > PICKS
+            || outs
+                .iter()
+                .any(|l| held.contains(l) || cond == Operand::Copy(*l))
         {
             continue;
         }
         let mut args: Vec<Vec<Operand>> = Vec::new();
+        let mut set: Vec<HashMap<LocalId, LocalId>> = Vec::new();
         for (t, _, a) in [&x, &y] {
             let mut a = a.clone();
             let mut now: HashMap<LocalId, LocalId> = HashMap::default();
@@ -125,6 +133,7 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
                 }
             }
             args.push(a);
+            set.push(now);
             gone.extend(*t);
         }
         let mut to = args[1].clone();
@@ -141,6 +150,18 @@ fn round(f: &mut MirFunction, pw: u32) -> bool {
                 },
             });
             to[i] = Operand::Copy(t);
+        }
+        for l in outs {
+            let ty = f.locals[l.0 as usize].ty.clone();
+            f.blocks[b].stmts.push(Statement::Assign {
+                target: l,
+                rvalue: RValue::Select {
+                    cond: cond.clone(),
+                    ty,
+                    then: Operand::Copy(set[0][&l]),
+                    other: Operand::Copy(set[1][&l]),
+                },
+            });
         }
         f.blocks[b].terminator = Terminator::Goto {
             target: x.1,
@@ -186,9 +207,9 @@ fn cheap(f: &MirFunction, s: &Statement, pw: u32) -> bool {
         }
 }
 
-/// Nothing outside block `t` reads a local it assigns.
-fn closed(f: &MirFunction, t: usize) -> bool {
-    let set: Vec<LocalId> = f.blocks[t]
+/// The locals block `t` assigns that another block reads, in order.
+fn read_after(f: &MirFunction, t: usize) -> Vec<LocalId> {
+    let mut set: Vec<LocalId> = f.blocks[t]
         .stmts
         .iter()
         .filter_map(|s| match s {
@@ -196,18 +217,27 @@ fn closed(f: &MirFunction, t: usize) -> bool {
             _ => None,
         })
         .collect();
+    set.sort_unstable();
+    set.dedup();
     if set.is_empty() {
-        return true;
+        return set;
     }
-    !f.blocks.iter().enumerate().any(|(b, bb)| {
-        b != t
-            && (bb.stmts.iter().any(|s| {
-                let (uses, _) = crate::liveness::stmt_uses(s);
-                uses.iter().any(|l| set.contains(l))
-            }) || crate::liveness::term_uses(&bb.terminator)
-                .iter()
-                .any(|l| set.contains(l)))
-    })
+    let mut read: Vec<LocalId> = Vec::new();
+    for (b, bb) in f.blocks.iter().enumerate() {
+        if b != t {
+            let mut see = |l: LocalId| {
+                if set.contains(&l) {
+                    read.push(l);
+                }
+            };
+            for s in &bb.stmts {
+                crate::stmt_reads(s, &mut see);
+            }
+            crate::term_reads(&bb.terminator, &mut see);
+        }
+    }
+    set.retain(|l| read.contains(l));
+    set
 }
 
 fn fresh(f: &mut MirFunction, like: LocalId) -> LocalId {

@@ -7,14 +7,57 @@ use nabic_core::{HashMap, HashSet};
 use nabic_ir_common::{ConstVal, LocalId, PrimOp, PrimTy};
 
 pub fn run(f: &mut MirFunction, pw: u32) -> bool {
-    let mut changed = tests(f, pw);
+    let mut changed = gone(f);
+    changed |= tests(f, pw);
     changed |= set_tests(f, pw);
     changed |= diamonds(f);
     changed |= branches(f);
+    changed |= crate::opt::order::run(f);
     changed |= chosen(f, pw);
     changed |= thread(f);
+    changed |= entered(f);
     changed |= unreachable(f);
     changed |= merge(f);
+    changed |= copied(f);
+    changed
+}
+
+/// The end of a local nothing else names: optimized away.
+fn gone(f: &mut MirFunction) -> bool {
+    let mut named = vec![false; f.locals.len()];
+    let mut dead = false;
+    for p in &f.params {
+        named[p.0 as usize] = true;
+    }
+    for b in &f.blocks {
+        for p in &b.params {
+            named[p.0 as usize] = true;
+        }
+        for s in &b.stmts {
+            if matches!(s, Statement::StorageDead(_)) {
+                dead = true;
+                continue;
+            }
+            crate::stmt_reads(s, &mut |l| named[l.0 as usize] = true);
+            if let Some(l) = crate::liveness::stmt_uses(s).1 {
+                named[l.0 as usize] = true;
+            }
+        }
+        crate::term_reads(&b.terminator, &mut |l| named[l.0 as usize] = true);
+    }
+    if !dead {
+        return false;
+    }
+    for l in crate::opt::held(f) {
+        named[l.0 as usize] = true;
+    }
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let n = b.stmts.len();
+        b.stmts
+            .retain(|s| !matches!(s, Statement::StorageDead(l) if !named[l.0 as usize]));
+        changed |= b.stmts.len() != n;
+    }
     changed
 }
 
@@ -208,7 +251,8 @@ fn set_tests(f: &mut MirFunction, pw: u32) -> bool {
 }
 
 /// `if c { l = true } else { l = false }`, both going on to one place, is
-/// `l = c`; the same constant on both ways, `l = k`.
+/// `l = c` (`l = !c` the other way round); the same constant on both
+/// ways, `l = k`.
 fn diamonds(f: &mut MirFunction) -> bool {
     type Set = (LocalId, ConstVal, nabic_ir_common::BlockId, Vec<Operand>);
     let arms: HashMap<u32, Set> = (f.blocks.iter())
@@ -257,15 +301,17 @@ fn diamonds(f: &mut MirFunction) -> bool {
         if l != l2 || to != to2 || args != args2 {
             continue;
         }
-        let value = match (x, y) {
-            _ if x == y => Operand::Const(x.clone()),
-            (ConstVal::Bool(true), ConstVal::Bool(false)) => cond.clone(),
+        let rvalue = match (x, y) {
+            _ if x == y => RValue::Use(Operand::Const(x.clone())),
+            (ConstVal::Bool(true), ConstVal::Bool(false)) => RValue::Use(cond.clone()),
+            (ConstVal::Bool(false), ConstVal::Bool(true)) => RValue::UnaryOp {
+                op: PrimOp::LogicalNot,
+                op_ty: MirTy::Prim(PrimTy::Bool),
+                operand: cond.clone(),
+            },
             _ => continue,
         };
-        b.stmts.push(Statement::Assign {
-            target: *l,
-            rvalue: RValue::Use(value),
-        });
+        b.stmts.push(Statement::Assign { target: *l, rvalue });
         b.terminator = Terminator::Goto {
             target: *to,
             args: args.clone(),
@@ -504,6 +550,155 @@ fn thread(f: &mut MirFunction) -> bool {
         }
     }
     changed
+}
+
+/// Whether every jump to block `h` sets a local that `h` copies to a
+/// constant on its way.
+fn constant_in(f: &MirFunction, h: u32) -> bool {
+    let Some(hb) = f.blocks.iter().find(|b| b.id.0 == h) else {
+        return false;
+    };
+    let from: Vec<LocalId> = (hb.stmts.iter())
+        .filter_map(|s| match s {
+            Statement::Assign {
+                rvalue: RValue::Use(Operand::Copy(l)),
+                ..
+            } => Some(*l),
+            _ => None,
+        })
+        .collect();
+    let into = |b: &&BasicBlock| crate::opt::succs(&b.terminator).iter().any(|s| s.0 == h);
+    !from.is_empty()
+        && f.blocks.iter().filter(into).all(|b| {
+            b.stmts.iter().any(|s| {
+                matches!(s, Statement::Assign {
+                    target,
+                    rvalue: RValue::Use(Operand::Const(_)),
+                } if from.contains(target))
+            })
+        })
+}
+
+/// A loop around another that only copies values on the way into it (an
+/// iterator's `next()` that skips items, called again for the next one)
+/// is that loop: the copies go to the jumps in. So do those of any block
+/// whose every jump in has just set what is copied to a constant.
+fn entered(f: &mut MirFunction) -> bool {
+    const COPIES: usize = 4;
+    let entry = f.blocks[0].id;
+    let only_copies = |b: &BasicBlock| {
+        let mut n = 0;
+        b.stmts.iter().all(|s| match s {
+            Statement::Assign {
+                rvalue: RValue::Use(_),
+                ..
+            } => {
+                n += 1;
+                n <= COPIES
+            }
+            Statement::Loc(..) | Statement::StorageDead(_) => true,
+            _ => false,
+        })
+    };
+    let found: Vec<(u32, nabic_ir_common::BlockId)> = f
+        .blocks
+        .iter()
+        .filter(|b| b.id != entry && b.params.is_empty() && !f.strips.contains(&b.id.0))
+        .filter(|b| !empty(b) && only_copies(b))
+        .filter_map(|b| match &b.terminator {
+            Terminator::Goto { target, args } if args.is_empty() && *target != b.id => {
+                Some((b.id.0, *target))
+            }
+            _ => None,
+        })
+        .collect();
+    if found.is_empty() {
+        return false;
+    }
+    let heads: HashSet<u32> = crate::rotate::back_edges(f)
+        .into_values()
+        .flatten()
+        .collect();
+    let mut changed = false;
+    for (h, to) in found {
+        let nested = heads.contains(&h) && heads.contains(&to.0);
+        if !nested && (heads.contains(&h) || !constant_in(f, h)) {
+            continue;
+        }
+        let jumps = |b: &BasicBlock| {
+            !crate::opt::succs(&b.terminator).iter().any(|s| s.0 == h)
+                || matches!(&b.terminator, Terminator::Goto { .. })
+        };
+        if !f.blocks.iter().all(jumps) {
+            continue;
+        }
+        let Some(stmts) = f
+            .blocks
+            .iter()
+            .find(|b| b.id.0 == h)
+            .map(|b| b.stmts.clone())
+        else {
+            continue;
+        };
+        for b in f.blocks.iter_mut().filter(|b| b.id.0 != h) {
+            if let Terminator::Goto { target, .. } = &mut b.terminator
+                && target.0 == h
+            {
+                *target = to;
+                b.stmts.extend(stmts.iter().cloned());
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// `x = y` in a block whose only predecessor did the same last, neither
+/// changed since.
+fn copied(f: &mut MirFunction) -> bool {
+    let held = crate::opt::pinned(f);
+    let mut from: HashMap<u32, Option<usize>> = HashMap::default();
+    for (i, b) in f.blocks.iter().enumerate() {
+        for s in crate::opt::succs(&b.terminator) {
+            from.entry(s.0).and_modify(|p| *p = None).or_insert(Some(i));
+        }
+    }
+    let copy = |s: &Statement| match s {
+        Statement::Assign {
+            target,
+            rvalue: RValue::Use(Operand::Copy(y)),
+        } => Some((*target, *y)),
+        _ => None,
+    };
+    let sets = |s: &Statement, l: LocalId| match s {
+        Statement::StorageDead(d) => *d == l,
+        s => crate::liveness::stmt_uses(s).1 == Some(l),
+    };
+    let mut gone: Vec<(usize, usize)> = Vec::new();
+    for (i, b) in f.blocks.iter().enumerate().skip(1) {
+        let Some(&Some(p)) = from.get(&b.id.0) else {
+            continue;
+        };
+        for (k, s) in b.stmts.iter().enumerate() {
+            let Some((x, y)) = copy(s).filter(|(x, y)| !held.contains(x) && !held.contains(y))
+            else {
+                continue;
+            };
+            let before = f.blocks[p].stmts.iter().chain(&b.stmts[..k]);
+            let last = before.rev().find(|s| sets(s, x) || sets(s, y));
+            if p != i
+                && !b.params.contains(&x)
+                && !b.params.contains(&y)
+                && last.and_then(copy) == Some((x, y))
+            {
+                gone.push((i, k));
+            }
+        }
+    }
+    for (i, k) in gone.iter().rev() {
+        f.blocks[*i].stmts.remove(*k);
+    }
+    !gone.is_empty()
 }
 
 /// Drops blocks the entry does not reach.

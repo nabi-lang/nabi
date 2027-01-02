@@ -212,13 +212,23 @@ impl FnLower<'_, '_> {
                     .1
                     .is_some_and(|d| self.div_const(bop, k, signed, bits, dst, a, d)))
             {
-                self.push(Inst::Bin {
-                    op: bop,
-                    k,
-                    signed,
-                    dst,
-                    a,
-                    b,
+                let neg = bop == Bin::Sub && int && consts.0 == Some(0);
+                self.push(if neg {
+                    Inst::Un {
+                        op: Un::Neg,
+                        k,
+                        dst,
+                        a: b,
+                    }
+                } else {
+                    Inst::Bin {
+                        op: bop,
+                        k,
+                        signed,
+                        dst,
+                        a,
+                        b,
+                    }
                 });
             }
             return;

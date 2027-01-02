@@ -21,6 +21,8 @@ const ROOT: usize = 0;
 const LEN: usize = 1;
 const STAMP: usize = 2;
 
+const NO_NODE: usize = usize::MAX;
+
 /// A map ordered by key. Copies share the map, as with `Dict`.
 pub struct SortedDict<K, V> {
     keys: List<K>;
@@ -110,12 +112,19 @@ impl<K, V> SortedDict<K, V> {
     /// Insert `k`, `v` at position `i` of node `n` (not full).
     const fn open_at(self, n: usize, i: usize, k: K, v: V) {
         let c = self.count(n);
-        let j = c;
-        while j > i {
-            self.put(n, j, self.key(n, j - 1), self.val(n, j - 1));
-            j -= 1;
+        let (kb, vb) = unsafe { (self.keys.buffer(), self.vals.buffer()) };
+        let at = n * FULL + i;
+        let j = n * FULL + c;
+        unsafe {
+            while j > at {
+                let p = j.wrapping_sub(1);
+                kb[j] = kb[p];
+                vb[j] = vb[p];
+                j = p;
+            }
+            kb[at] = k;
+            vb[at] = v;
         }
-        self.put(n, i, k, v);
         self.set_count(n, c + 1);
     }
 
@@ -207,34 +216,38 @@ impl<K: Ord, V> SortedDict<K, V> {
         // says: it is as good as random.
         let lo = base;
         let left = self.count(n);
-        if strict {
-            while left > 0 {
-                let half = (left + 1) / 2;
-                let on = !(unsafe { kb[lo + half - 1] }.cmp(k).is_gt());
-                lo += half & 0usize.wrapping_sub(on as usize);
-                left -= half;
-            }
-        } else {
-            while left > 0 {
-                let half = (left + 1) / 2;
-                let on = unsafe { kb[lo + half - 1] }.cmp(k).is_lt();
-                lo += half & 0usize.wrapping_sub(on as usize);
-                left -= half;
-            }
+        // `half` is at most `left`, and `lo + left` the end of the keys.
+        while left > 0 {
+            let half = left.wrapping_add(1) / 2;
+            let at = lo.wrapping_add(half);
+            let o = unsafe { kb[at.wrapping_sub(1)] }.cmp(k);
+            let on = if strict { o.is_le() } else { o.is_lt() };
+            lo = if on { at } else { lo };
+            left = left.wrapping_sub(half);
         }
         lo - base
     }
 
     /// The node and position of `k`, or `none`.
     const fn locate(self, k: K) -> (usize, usize) | none {
+        let (n, i, found) = self.descend(k);
+        if !found {
+            return none;
+        }
+        (n, i)
+    }
+
+    /// The node and position of `k` and `true`; where it would go in a
+    /// leaf and `false` when it is absent.
+    const fn descend(self, k: K) -> (usize, usize, bool) {
         let n = self.meta[ROOT];
         loop {
             let i = self.seek(n, k, false);
             if i < self.count(n) && self.key(n, i).cmp(k).is_eq() {
-                return (n, i);
+                return (n, i, true);
             }
             if self.is_leaf(n) {
-                return none;
+                return (n, i, false);
             }
             n = self.kid(n, i);
         }
@@ -275,12 +288,19 @@ impl<K: Ord, V> SortedDict<K, V> {
     /// ```
     #[discardable]
     pub const fn insert(self, k: K, v: V) -> V | none {
-        if let (n, i): (usize, usize) = self.locate(k) {
+        let (n, i, found) = self.descend(k);
+        if found {
             let old = self.val(n, i);
             self.put(n, i, k, v);
             return old;
         }
         self.bump();
+        self.meta[LEN] += 1;
+        if self.count(n) < FULL {
+            self.open_at(n, i, k, v);
+            return none;
+        }
+        // The leaf is full: down again, splitting the full nodes.
         let r = self.meta[ROOT];
         if self.count(r) == FULL {
             let s = self.node(false);
@@ -303,7 +323,6 @@ impl<K: Ord, V> SortedDict<K, V> {
             }
             r = self.kid(r, i);
         }
-        self.meta[LEN] += 1;
         none
     }
 
@@ -603,25 +622,11 @@ impl<K: Ord, V> SortedDict<K, V> {
     }
 
     const fn walk(self, lo: (K, bool) | none, hi: (K, bool) | none, fwd: bool) -> SortedIter<K, V> {
-        let it = SortedIter { d: self, nodes: [], at: [], stop: [], incl: false, fwd, stamp: self.meta[STAMP] };
-        let start = if fwd { lo } else { hi };
-        let end = if fwd { hi } else { lo };
-        if let (k, inc): (K, bool) = end {
-            it.stop.push(k);
-            it.incl = inc;
-        }
-        let n = self.meta[ROOT];
-        loop {
-            let i = if let (k, inc): (K, bool) = start {
-                // Forward: from the first key not below (above when
-                // excluded); backward: up to the last not above.
-                if fwd { self.seek(n, k, !inc) } else { self.seek(n, k, inc) }
-            } else if fwd { 0 } else { self.count(n) };
-            it.nodes.push(n);
-            it.at.push(i);
-            if self.is_leaf(n) { break; }
-            n = self.kid(n, i);
-        }
+        let (start, stop) = if fwd { (lo, hi) } else { (hi, lo) };
+        let it = SortedIter {
+            d: self, slot: 0, run: 0, up: NO_NODE, at: 0, stop, fwd, stamp: self.meta[STAMP],
+        };
+        it.seat(start);
         it
     }
 }
@@ -631,13 +636,14 @@ impl<K: Ord, V> SortedDict<K, V> {
 #[must_use("iterator is lazy and does nothing unless consumed: walk it with `for`, or call `{}.collect()`")]
 pub struct SortedIter<K, V> {
     d: SortedDict<K, V>;
-    /// The path from the root: per node, the next key position
-    /// (forward), or one past it (backward).
-    nodes: List<usize>;
-    at: List<usize>;
+    /// The next key's slot in a leaf, and how many are left there.
+    slot: usize;
+    run: usize;
+    /// The node and position of the key after those, or `NO_NODE`.
+    up: usize;
+    at: usize;
     /// The far bound, if any, and whether it is included.
-    stop: List<K>;
-    incl: bool;
+    stop: (K, bool) | none;
     fwd: bool;
     stamp: usize;
 }
@@ -649,63 +655,90 @@ impl<K, V> Debug for SortedIter<K, V> {
 impl<K: Ord, V> Iterator for SortedIter<K, V> {
     type Item = (K, V);
     #[track_caller]
+    #[inline]
     const fn next(ref self) -> (K, V) | none {
         let d = self.d;
-        if d.meta[STAMP] != self.stamp {
+        if unsafe { d.meta.buffer()[STAMP] } != self.stamp {
             panic("SortedDict changed while it was walked; collect what to change first, e.g. `d.keys().collect::<List<_>>()`, then change it");
         }
-        loop {
-            let top = self.nodes.len();
-            if top == 0 { return none; }
-            let n = self.nodes[top - 1];
-            let i = self.at[top - 1];
-            let (k, v) = if self.fwd {
-                if i >= d.count(n) {
-                    self.nodes.pop();
-                    self.at.pop();
-                    continue;
-                }
-                self.at[top - 1] = i + 1;
-                if !d.is_leaf(n) {
-                    self.descend(d.kid(n, i + 1));
-                }
-                (d.key(n, i), d.val(n, i))
-            } else {
-                if i == 0 {
-                    self.nodes.pop();
-                    self.at.pop();
-                    continue;
-                }
-                self.at[top - 1] = i - 1;
-                if !d.is_leaf(n) {
-                    self.descend(d.kid(n, i - 1));
-                }
-                (d.key(n, i - 1), d.val(n, i - 1))
-            };
-            if let s: K = self.stop.first() {
-                let c = k.cmp(s);
-                let past = if self.fwd { c.is_gt() || (c.is_eq() && !self.incl) } else { c.is_lt() || (c.is_eq() && !self.incl) };
-                if past {
-                    self.nodes.clear();
-                    self.at.clear();
-                    return none;
-                }
-            }
-            return (k, v);
+        if self.run == 0 {
+            return self.turn();
         }
+        let at = self.slot;
+        self.run = self.run.wrapping_sub(1);
+        self.slot = at.wrapping_add(if self.fwd { 1 } else { usize::MAX });
+        unsafe { (d.keys.buffer()[at], d.vals.buffer()[at]) }
     }
 }
 
 impl<K: Ord, V> SortedIter<K, V> {
-    /// Push the path to the subtree's first (forward) or last key.
-    const fn descend(ref self, n: usize) {
+    /// The key between two leaves; on to the leaf after it.
+    #[inline(never)]
+    const fn turn(ref self) -> (K, V) | none {
         let d = self.d;
-        loop {
-            self.nodes.push(n);
-            self.at.push(if self.fwd { 0 } else { d.count(n) });
-            if d.is_leaf(n) { return; }
-            n = d.kid(n, if self.fwd { 0 } else { d.count(n) });
+        let (n, i) = (self.up, self.at);
+        if n == NO_NODE {
+            return none;
         }
+        let (k, v) = (d.key(n, i), d.val(n, i));
+        if let (s, incl): (K, bool) = self.stop {
+            let c = if self.fwd { k.cmp(s) } else { s.cmp(k) };
+            if c.is_gt() || (c.is_eq() && !incl) {
+                self.up = NO_NODE;
+                return none;
+            }
+        }
+        let c = d.kid(n, if self.fwd { i + 1 } else { i });
+        if d.is_leaf(c) && (if self.fwd { i + 1 < d.count(n) } else { i > 0 }) {
+            self.at = if self.fwd { i + 1 } else { i - 1 };
+            self.enter(c, if self.fwd { 0 } else { d.count(c) });
+        } else {
+            self.seat((k, false));
+        }
+        (k, v)
+    }
+
+    /// To the first key from `start` on (the last key down from it).
+    const fn seat(ref self, start: (K, bool) | none) {
+        let d = self.d;
+        let n = d.meta[ROOT];
+        self.up = NO_NODE;
+        loop {
+            let i = if let (k, incl): (K, bool) = start {
+                // Forward: from the first key not below (above when
+                // excluded); backward: up to the last not above.
+                d.seek(n, k, incl != self.fwd)
+            } else if self.fwd { 0 } else { d.count(n) };
+            if d.is_leaf(n) {
+                self.enter(n, i);
+                return;
+            }
+            if self.fwd {
+                if i < d.count(n) { (self.up, self.at) = (n, i); }
+            } else if i > 0 {
+                (self.up, self.at) = (n, i - 1);
+            }
+            n = d.kid(n, i);
+        }
+    }
+
+    /// Leaf `n` from position `i` on (below it, backward), up to the far
+    /// bound.
+    const fn enter(ref self, n: usize, i: usize) {
+        let d = self.d;
+        let (from, to) = if self.fwd { (i, d.count(n)) } else { (0usize, i) };
+        if let (k, incl): (K, bool) = self.stop {
+            let b = d.seek(n, k, incl == self.fwd);
+            if self.fwd {
+                if b < to { self.up = NO_NODE; }
+                to = b;
+            } else {
+                if b > 0 { self.up = NO_NODE; }
+                from = b;
+            }
+        }
+        self.run = to.saturating_sub(from);
+        self.slot = (n * FULL).wrapping_add(if self.fwd { from } else { to.wrapping_sub(1) });
     }
 }
 

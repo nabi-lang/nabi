@@ -1,0 +1,90 @@
+// expect-exit: 0
+// expect-stdout:
+// walks ok
+// copies ok [5, 6, 7] [4, 5, 6, 7]
+// texts ["b", "ba", "c"] ["c", "ba", "b"]
+
+// `SortedDict` / `SortedSet` against a sorted list, through trees of one
+// to three levels: every kind of range, both ways, whole and from copies
+// of a half-walked iterator; inserts, replacements and removals between.
+
+use core::collections::{SortedDict, SortedSet};
+
+fn rng(ref x: u64) -> u64 { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x }
+
+fn keys(it: core::collections::SortedIter<u32, u64>) -> List<u32> {
+    let out: List<u32> = [];
+    for (k, v) in it {
+        assert_eq(v, k as u64 * 3);
+        out.push(k);
+    }
+    out
+}
+
+fn same(d: SortedDict<u32, u64>, all: List<u32>, a: u32, b: u32) {
+    let pick = |f: fn(u32) -> bool| all.iter().filter(f).collect::<List<u32>>();
+    let back = |xs: List<u32>| { let ys = xs.clone(); ys.reverse(); ys };
+    let w = pick(|k| k >= a && k < b);
+    assert(keys(d.range(a..b)) == w && keys(d.range_rev(a..b)) == back(w));
+    w = pick(|k| k >= a && k <= b);
+    assert(keys(d.range(a..=b)) == w && keys(d.range_rev(a..=b)) == back(w));
+    w = pick(|k| k >= a);
+    assert(keys(d.range(a..)) == w && keys(d.range_rev(a..)) == back(w));
+    w = pick(|k| k < b);
+    assert(keys(d.range((..b))) == w && keys(d.range_rev((..b))) == back(w));
+    w = pick(|k| k <= b);
+    assert(keys(d.range((..=b))) == w && keys(d.range_rev((..=b))) == back(w));
+    let past: (u32, u64) | none = d.range(a..b).skip(w.len() + 1).next();
+    assert(past is none);
+}
+
+fn walks() {
+    let x = 77u64;
+    for n in [0u32, 1, 2, 31, 32, 33, 300, 3000] {
+        let d: SortedDict<u32, u64> = SortedDict::new();
+        let has = List::filled((n * 2 + 2) as usize, false);
+        for _ in 0..n {
+            let k = (rng(ref x) % (n as u64 * 2)) as u32;
+            let old = d.insert(k, k as u64 * 3);
+            assert_eq(old is u64, has[k as usize]);
+            has[k as usize] = true;
+            if rng(ref x) % 3 == 0 {
+                let g = (rng(ref x) % (n as u64 * 2)) as u32;
+                assert_eq(d.remove(g) is u64, has[g as usize]);
+                has[g as usize] = false;
+            }
+        }
+        let all: List<u32> = (0..n * 2 + 2).filter(|k| has[k as usize]).collect();
+        assert_eq(d.len(), all.len());
+        assert(keys(d.iter()) == all);
+        let rev = all.clone();
+        rev.reverse();
+        assert(keys(d.iter_rev()) == rev);
+        for _ in 0..60 {
+            let a = (rng(ref x) % (n as u64 * 2 + 2)) as u32;
+            let b = (rng(ref x) % (n as u64 * 2 + 2)) as u32;
+            same(d, all, a, b);
+            same(d, all, a, a);
+            assert_eq(d.get(a) is u64, has[a as usize]);
+        }
+        same(d, all, 0, u32::MAX);
+    }
+    println("walks ok");
+}
+
+fn main() -> i32 {
+    walks();
+    let s: SortedSet<i32> = (0..500).collect();
+    let it = s.range(4..8);
+    _ = it.next();
+    let other = it;
+    _ = s.range(4..8).next();
+    let rest: List<i32> = it.collect();
+    let again: List<i32> = other.collect();
+    let whole: List<i32> = s.range(4..8).collect();
+    assert(rest == again);
+    println(f"copies ok {rest:?} {whole:?}");
+    let t: SortedDict<str, i32> = SortedDict::from([("a", 1), ("b", 2), ("ba", 3), ("c", 4), ("d", 5)]);
+    println(f"texts {t.range("b"..="c").map(|(k, _)| k).collect::<List<str>>():?} {t.range_rev("b"..="c").map(|(k, _)| k).collect::<List<str>>():?}");
+    0
+}

@@ -1,0 +1,20 @@
+// expect-error: 14:35: `bump` takes `ref x` and may change it, but `x` is value-captured: the change would be lost with the closure's copy
+// expect-error: help: add `[ref x]` to the closure's capture list; to change only a copy inside the closure, copy it first (`let v = x;`)
+// expect-error: 16:35: `step` takes `ref p` and may change it, but `p` is value-captured
+
+// A value capture passed `ref` is the closure's copy, which each call
+// starts afresh: an error, like a field write.
+struct P { n: u64; }
+fn bump(ref x: u64) -> u64 { x += 1; x }
+fn step<T>(ref x: u64, by: T) -> u64 { x += 1; x }
+fn grow(ref xs: List<u64>) { xs.push(1); }
+
+fn main() {
+    let x = 0u64;
+    let xs = List::from_fn(3, |_| bump(ref x));
+    let p = P { n: 0 };
+    let ys = List::from_fn(3, |_| step(ref p.n, 1));
+    // A handle shares its state, and a copy of one's own may change.
+    let f = || { grow(ref xs); let v = x; bump(ref v) };
+    println(f"{f()} {xs:?} {ys:?}");
+}

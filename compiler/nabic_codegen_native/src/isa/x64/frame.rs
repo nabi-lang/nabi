@@ -153,7 +153,13 @@ impl Em<'_> {
             self.a
                 .sse(Sse::Movaps, Xmm(x), Xrm::M(Addr::Bd(Gpr(RBP), off)));
         }
-        self.a.mov_st(Sz::Q, Rm::r(RSP), Gpr(RBP));
+        // `rsp` from itself: from `rbp`, which the functions called load back
+        // from the stack, a return waits for the one before it.
+        if self.opt && self.frame != 0 {
+            self.alu_imm(Alu::Add, Sz::Q, Rm::r(RSP), self.frame as i32);
+        } else if !self.opt {
+            self.a.mov_st(Sz::Q, Rm::r(RSP), Gpr(RBP));
+        }
         self.a.pop_rbp();
         self.a.ret();
     }

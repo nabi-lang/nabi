@@ -352,12 +352,24 @@ pub fn page_size() -> usize {
     usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
 }
 
+/// The size of a large page, and from how many bytes on it is asked for.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const LARGE_PAGE: usize = 2 << 20;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const LARGE_FROM: usize = 4 << 20;
+
 /// Pages of their own for `len` bytes aligned to `align` (a power of
 /// two), zero-filled on first touch; given back with [`unmap`]. Null on
 /// failure.
 #[cfg(all(unix, not(miri)))]
 pub fn map(len: usize, align: usize) -> *mut u8 {
     let page = page_size();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let align = if len >= LARGE_FROM {
+        align.max(LARGE_PAGE)
+    } else {
+        align
+    };
     let len = len.next_multiple_of(page);
     let Some(total) = len.checked_add(align.saturating_sub(page)) else {
         return core::ptr::null_mut();
@@ -388,6 +400,8 @@ pub fn map(len: usize, align: usize) -> *mut u8 {
             libc::munmap((at + len) as *mut libc::c_void, tail);
         }
     }
+    // SAFETY: the mapping just made.
+    unsafe { crate::sys::large_pages(at as *mut u8, len) };
     at as *mut u8
 }
 

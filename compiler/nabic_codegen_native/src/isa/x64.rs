@@ -2,10 +2,10 @@
 //!
 //! Frame: `rbp` pushed, `rbp` = it, the callee-saved registers used just
 //! below it, then the slots, outgoing arguments at `rsp`. Scratch: `rax
-//! rcx rdx r8 r9`, `xmm0`..`xmm3`; pointer bases `r10 r11`, all
-//! caller-saved in both conventions. Above `-O0` the allocator
+//! rcx rdx`, `r8 r9` at `-O0`, `xmm0`..`xmm3`; pointer bases `r10 r11`,
+//! all caller-saved in both conventions. Above `-O0` the allocator
 //! (`regalloc`) puts values in `rbx r12`..`r15` (Windows: `rsi rdi` too),
-//! System V's `rsi rdi` and `xmm4`..`xmm15`, Windows' `xmm4`..`xmm15`
+//! `r8 r9`, System V's `rsi rdi` and `xmm4`..`xmm15`, Windows' `xmm4`..`xmm15`
 //! (`xmm6`.. callee-saved, stored whole below the integer registers).
 //! `Held` / `Pend` as on arm64. Fixed-register instructions (division,
 //! conversions, atomics) load operands first, then `scratch`. The
@@ -44,8 +44,10 @@ const R8: u32 = 8;
 const R9: u32 = 9;
 const XMM0: u32 = 0;
 const XMM1: u32 = 1;
-/// Value registers, picked by `pick`.
+/// Value registers, picked by `pick`: the first [`FEW`] above `-O0`, where
+/// the allocator has the others.
 const POOL: [u32; 5] = [RAX, RCX, RDX, R8, R9];
+const FEW: usize = 3;
 
 const FP_POOL: [u32; 4] = [XMM0, XMM1, 2, 3];
 /// Integer argument registers.
@@ -83,7 +85,7 @@ fn costly_imm(op: Option<Bin>, v: i64) -> bool {
 const SYSV: Regs = Regs {
     int_saved: &[3, 12, 13, 14, 15],
     int_free: &[],
-    int_arg: &[RSI, RDI],
+    int_arg: &[RSI, RDI, R8, R9],
     fp_saved: &[],
     fp_free: &[8, 9, 10, 11, 12, 13, 14, 15],
     fp_arg: &[4, 5, 6, 7],
@@ -118,7 +120,7 @@ const SYSV_MORE: Regs = Regs {
 const WIN: Regs = Regs {
     int_saved: &[3, RSI, RDI, 12, 13, 14, 15],
     int_free: &[],
-    int_arg: &[],
+    int_arg: &[R8, R9],
     fp_saved: &[6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     fp_free: &[4, 5],
     fp_arg: &[],
@@ -325,6 +327,8 @@ struct Em<'a> {
     heads: Vec<bool>,
     /// An index scaling `lir::scaled` left to the add after it.
     scaled: Option<(Mem, V, u32)>,
+    /// The value registers the emitter itself may use.
+    pool: &'static [u32],
     /// Scratch `xmm` registers.
     fp_pool: &'static [u32],
     /// An address `indexed` left to the access after it: the slot, the
@@ -450,6 +454,7 @@ pub fn emit(obj: &mut Obj, f: &Func) {
             opt: f.opt,
             heads: heads.clone(),
             scaled: None,
+            pool: if f.opt { &POOL[..FEW] } else { &POOL },
             fp_pool: if narrow { &FP_POOL[..2] } else { &FP_POOL },
             at: None,
             folded: None,
@@ -879,6 +884,7 @@ mod tests {
             opt: false,
             heads: Vec::new(),
             scaled: None,
+            pool: &POOL,
             fp_pool: &FP_POOL,
             folded: None,
             at: None,

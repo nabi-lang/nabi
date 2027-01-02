@@ -35,8 +35,11 @@ const BUDGET: usize = 16;
 enum Val {
     C(ConstVal),
     Agg(Vec<Option<Self>>),
-    /// A `char` as a `char | none` stores it: some char.
-    Char,
+    /// A `char` or `bool` as a sum with `none` stores it (`lower::niche`):
+    /// not zero.
+    Some,
+    /// A `bool` as an integer: 0 or 1.
+    Bit,
 }
 
 /// Locals known along one way through the blocks.
@@ -106,10 +109,10 @@ impl Cx<'_> {
                 };
                 match (op, char_of(k)?) {
                     // Of any char: no char has these bits.
-                    (PrimOp::BitXor, NO_CHAR) => Some(Val::Char),
+                    (PrimOp::BitXor, NO_CHAR) => Some(Val::Some),
                     (PrimOp::Eq | PrimOp::Ne, 0) => {
                         let some = match self.get(env, at, lhs)? {
-                            Val::Char => true,
+                            Val::Some => true,
                             Val::C(ConstVal::None) => false,
                             Val::C(c) if char_of(&c) == Some(0) => false,
                             _ => return None,
@@ -119,14 +122,46 @@ impl Cx<'_> {
                     _ => None,
                 }
             }
+            RValue::Bitcast {
+                source,
+                from_ty: MirTy::Prim(PrimTy::Bool),
+                to_ty: MirTy::Prim(PrimTy::U8),
+            } => Some(match self.get(env, at, source) {
+                Some(Val::C(ConstVal::Bool(b))) => {
+                    Val::C(crate::opt::int_const(i128::from(b), PrimTy::U8))
+                }
+                _ => Val::Bit,
+            }),
             RValue::Cast {
                 source,
                 from_ty: MirTy::Prim(PrimTy::Bool),
                 to_ty: MirTy::Prim(p),
-            } if p.is_int() => match self.get(env, at, source)? {
-                Val::C(ConstVal::Bool(b)) => Some(Val::C(crate::opt::int_const(i128::from(b), *p))),
-                _ => None,
-            },
+            } if p.is_int() => Some(match self.get(env, at, source) {
+                Some(Val::C(ConstVal::Bool(b))) => Val::C(crate::opt::int_const(i128::from(b), *p)),
+                _ => Val::Bit,
+            }),
+            // The same for `bool | none`: a bit with one above it set.
+            RValue::BinOp {
+                op: PrimOp::BitXor,
+                op_ty: MirTy::Prim(PrimTy::U8),
+                lhs,
+                rhs: Operand::Const(k),
+            } if crate::opt::int_val(k, PrimTy::U8, self.pw).is_some_and(|k| k > 1)
+                && self.get(env, at, lhs)? == Val::Bit =>
+            {
+                Some(Val::Some)
+            }
+            RValue::BinOp {
+                op: op @ (PrimOp::Eq | PrimOp::Ne),
+                op_ty: MirTy::Prim(p),
+                lhs,
+                rhs: Operand::Const(k),
+            } if crate::opt::int_val(k, *p, self.pw) == Some(0)
+                && matches!(self.get(env, at, lhs)?, Val::Some | Val::C(ConstVal::None)) =>
+            {
+                let some = self.get(env, at, lhs)? == Val::Some;
+                Some(Val::C(ConstVal::Bool(some == (*op == PrimOp::Ne))))
+            }
             RValue::BinOp {
                 op,
                 op_ty,

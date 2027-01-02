@@ -646,7 +646,7 @@ fn fib(n: i64) -> i64 {
 }
 
 yield fn evens(limit: i32) -> i32 {
-    let k = 0;
+    let k = core::hint::black_box(0);
     while k < limit {
         let twice = k * 2;
         yield twice;
@@ -675,7 +675,8 @@ fn main() {
 /// `-g` at `-O0` and `-O2`: coroutine locals, closures and nested `any`;
 /// both levels name the same variables, `-O2` marks the unit optimized.
 /// `black_box(f)` keeps the closure live at the breakpoint: `-O2` calls a
-/// closure of known code directly.
+/// closure of known code directly. `black_box(0)` keeps the first step of
+/// the coroutine: `-O2` works out one of known values.
 #[test]
 fn debug_info_optimized_coroutines_closures() {
     let env = setup();

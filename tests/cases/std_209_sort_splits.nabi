@@ -1,0 +1,110 @@
+// expect-exit: 0
+//
+// `sort_by` of every short length and of long lists of many shapes: in
+// order, equal ones as they were, nothing lost even when the comparison
+// is no order.
+// expect-stdout:
+// ok
+use core::cmp::Ordering;
+
+#[derive(Clone)]
+struct Item { key: u64; at: usize; name: str; }
+
+fn next(ref x: u64) -> u64 { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x }
+
+fn shape(which: u32, i: usize, n: usize, ref x: u64) -> u64 {
+    let r = next(ref x);
+    match which {
+        0 => r,
+        1 => r % 4,
+        2 => r % 2,
+        3 => i as u64,
+        4 => (n - i) as u64,
+        5 => 7,
+        6 => (i % 50) as u64,
+        7 => i.min(n - i) as u64,
+        8 => if i % 20 == 0 { r % 1000 } else { i as u64 },
+        9 => if r % 10 == 0 { r } else { 5 },
+        10 => (i ^ 1) as u64,
+        _ => r % (n as u64 + 1),
+    }
+}
+
+fn check(which: u32, n: usize, ref x: u64) {
+    let items = List::from_fn(n, [ref x] |i| {
+        let key = shape(which, i, n, ref x);
+        Item { key: key, at: i, name: f"{i}" }
+    });
+    let keys: List<u64> = items.iter().map(|e| e.key).collect();
+    let sorted = items.clone();
+    sorted.sort_by(|a, b| a.key.cmp(b.key));
+    assert(sorted.len() == n);
+    for i in 1..n {
+        let (a, b) = (sorted[i - 1], sorted[i]);
+        assert(a.key < b.key || a.key == b.key && a.at < b.at, f"{which} {n}: {i}");
+    }
+    for e in sorted { assert(keys[e.at] == e.key && e.name == f"{e.at}"); }
+    // Backwards, equal ones still as they were.
+    let back = items.clone();
+    back.sort_by(|a, b| b.key.cmp(a.key));
+    for i in 1..n {
+        let (a, b) = (back[i - 1], back[i]);
+        assert(a.key > b.key || a.key == b.key && a.at < b.at, f"{which} {n}: back {i}");
+    }
+    // A part of a list: the rest stays.
+    if n > 8 {
+        let part = keys.clone();
+        let middle: SliceMut<u64> = part[3..n - 2];
+        middle.sort_by(|a, b| a.cmp(b));
+        for i in 0..3 { assert(part[i] == keys[i]); }
+        for i in n - 2..n { assert(part[i] == keys[i]); }
+        for i in 4..n - 2 { assert(part[i - 1] <= part[i]); }
+    }
+}
+
+fn no_order(n: usize, ref x: u64) {
+    for how in 0..5u32 {
+        let xs = List::from_fn(n, |i| i);
+        xs.sort_by([ref x] |a, b| match how {
+            0 => Ordering::Less,
+            1 => Ordering::Greater,
+            2 => Ordering::Equal,
+            3 => if next(ref x) % 2 == 0 { Ordering::Less } else { Ordering::Greater },
+            _ => (a % 7).cmp(b % 5),
+        });
+        let seen = List::filled(n, false);
+        for v in xs { assert(!seen[v], f"{how} {n}: {v} twice"); seen[v] = true; }
+        assert(xs.len() == n);
+    }
+}
+
+/// An element with one owner: dropped once, when it is taken out.
+struct Held { key: u64; at: usize; gone: List<u32>; }
+impl Drop for Held { fn drop(ref self) { self.gone[self.at] += 1; } }
+
+fn held(n: usize, ref x: u64) {
+    let gone = List::filled(n, 0u32);
+    {
+        let xs: List<Held> = [];
+        for i in 0..n { xs.push(Held { key: next(ref x) % 100, at: i, gone: gone }); }
+        xs.sort_by(|a, b| a.key.cmp(b.key));
+        let keys: List<u64> = [];
+        for i in 0..n { keys.push(xs[i].key); }
+        for i in 1..n { assert(keys[i - 1] <= keys[i]); }
+        assert(gone.iter().all(|c| c == 0), "dropped while held");
+        while let e: Held = xs.pop() { assert(gone[e.at] == 0); }
+    }
+    assert(gone.iter().all(|c| c == 1), f"{n}: {gone:?}");
+}
+
+fn main() {
+    let x = 88172645463325252u64;
+    for which in 0..12u32 {
+        for n in 0usize..80 { check(which, n, ref x); }
+        for n in [127usize, 128, 129, 500, 1000, 3001] { check(which, n, ref x); }
+    }
+    for n in 0usize..70 { no_order(n, ref x); }
+    for n in [128usize, 999, 2000] { no_order(n, ref x); }
+    for n in [5usize, 20, 33, 200, 2000] { held(n, ref x); }
+    println("ok");
+}

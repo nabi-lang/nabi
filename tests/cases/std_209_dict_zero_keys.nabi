@@ -1,0 +1,67 @@
+// expect-exit: 0
+//
+// A removed entry's key reads as zero (an empty `str`): neither may be
+// found there, in a table with an index or without.
+// expect-stdout:
+// 6 6 33 false
+// 7 7 false
+// 6 6 33 false
+// 7 7 false
+// 6 6 33 false
+// 7 7 false
+// 6 6 33 false
+// 7 7 false
+// 6 6 33 false
+// 7 7 false
+// 6 6 33 false
+// 7 7 false
+// 6 6 33 false
+// 7 7 false
+// 666 666 333333 false
+// 667 7 false
+// 666 666 333333 false
+// 667 7 false
+// 666 666 333333 false
+// 667 7 false
+// 666 666 333333 false
+// 667 7 false
+// 666 666 333333 false
+// 667 7 false
+// 666 666 333333 false
+// 667 7 false
+// 666 666 333333 false
+// 667 7 false
+fn ints<K: Hash + Eq>(n: i64, key: fn(i64) -> K) {
+    let d: Dict<K, i64> = Dict::new();
+    for i in 0..n {
+        d[key(i)] = i + 1;
+    }
+    for i in 0..n {
+        if i % 3 == 0 {
+            d.remove(key(i));
+        }
+    }
+    let hits = 0;
+    let sum = 0;
+    for i in 0..n {
+        if d.contains_key(key(i)) {
+            hits += 1;
+            sum += d[key(i)];
+        }
+    }
+    println(f"{d.len()} {hits} {sum} {d.contains_key(key(0))}");
+    d[key(0)] = 7;
+    println(f"{d.len()} {d.get_or(key(0), 0)} {d.contains_key(key(3))}");
+}
+
+fn main() {
+    for n in [10, 1000] {
+        ints::<u64>(n, |i| i as u64);
+        ints::<i64>(n, |i| -i);
+        ints::<u32>(n, |i| i as u32);
+        ints::<i32>(n, |i| -(i as i32));
+        ints::<usize>(n, |i| i as usize);
+        ints::<u16>(n, |i| i as u16);
+        ints::<str>(n, |i| if i == 0 { "" } else { f"{i}" });
+    }
+}

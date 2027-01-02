@@ -37,6 +37,7 @@ mod inline;
 mod keep;
 mod licm;
 mod memo;
+mod order;
 mod place;
 mod range;
 mod rebuild;
@@ -187,6 +188,15 @@ fn passes(m: &mut MirModule, opt: Opt, memo: Option<&dyn Memo>) {
         } else if threaded {
             simplify::run(f, pw, k);
             cfg::run(f, pw);
+        }
+        // Iterators in iterators: what the first round decided shows the
+        // next branch.
+        for _ in 0..3 {
+            if !threaded || !thread::run(f, pw) {
+                break;
+            }
+            sroa::run(f, &t);
+            clean(f, pw, k);
         }
         if range::run(f, pw, &bounds) {
             clean(f, pw, k);
