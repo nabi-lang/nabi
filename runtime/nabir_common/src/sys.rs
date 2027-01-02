@@ -18,8 +18,11 @@ pub use windows::*;
 /// Ask for large pages behind the `len` mapped bytes at `p`, when they
 /// are many: fewer first touches, and fewer misses of a page's address
 /// where reads go all over them. Nothing where the OS has no such call.
+///
+/// # Safety
+/// `p..p + len` must be mapped and the caller's.
 #[allow(clippy::missing_const_for_fn)] // but where it asks
-pub fn large_pages(p: *mut u8, len: usize) {
+pub unsafe fn large_pages(p: *mut u8, len: usize) {
     #[cfg(all(any(target_os = "linux", target_os = "android"), not(miri)))]
     if len >= unix::LARGE_FROM {
         let skip = p.addr().wrapping_neg() & (unix::LARGE_PAGE - 1);

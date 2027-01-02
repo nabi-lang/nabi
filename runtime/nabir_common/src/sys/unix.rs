@@ -400,7 +400,8 @@ pub fn map(len: usize, align: usize) -> *mut u8 {
             libc::munmap((at + len) as *mut libc::c_void, tail);
         }
     }
-    crate::sys::large_pages(at as *mut u8, len);
+    // SAFETY: the mapping just made.
+    unsafe { crate::sys::large_pages(at as *mut u8, len) };
     at as *mut u8
 }
 

@@ -104,7 +104,8 @@ impl<T: Copy> Spare<T> {
         if p.is_null() {
             return None;
         }
-        nabir_common::sys::large_pages(p.cast(), size);
+        // SAFETY: the allocation just made.
+        unsafe { nabir_common::sys::large_pages(p.cast(), size) };
         for i in 0..n {
             // SAFETY: element `i` of the allocation.
             unsafe { p.add(i).write(x) };
