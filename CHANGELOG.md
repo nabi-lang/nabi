@@ -28,7 +28,7 @@ Summary: Programs that decide on integers in a loop, as an emulator does, run ab
 - Builds of one source with different options at the same time could fail or mix their incremental files (#496)
 - `-C gc-load-barrier`: an enum's payload read apart from its tag, where one variant holds a reference and another a number, could keep an address the collector had moved away from (#496)
 
-<!-- silent: #495 -->
+<!-- silent: #495 #498 -->
 
 ## 0.2.20 (2027-01-01)
 
