@@ -1271,13 +1271,25 @@ mod tests {
         world::unlock();
         collect();
         let (moved0, ends0) = (moved_bytes(), relocate::MARKER_ENDS.load(Ordering::Relaxed));
+        // The threads go on until an evacuation ran beside them: on a busy
+        // machine the collector may start after their rounds are done. The
+        // limit is for a collector that never evacuates.
+        let t0 = std::time::Instant::now();
+        let over = move || {
+            (HEALED.load(Ordering::Relaxed) > 0
+                && relocate::MARKER_ENDS.load(Ordering::Relaxed) > ends0)
+                || t0.elapsed().as_secs() >= 60
+        };
         let done = std::sync::Arc::new(AtomicUsize::new(0));
         #[allow(clippy::needless_collect)]
         let hs: Vec<_> = (0..threads)
             .map(|t| {
                 let done = done.clone();
                 std::thread::spawn(move || {
-                    let bad = churn_graph(t + 11, rounds * 4, 128);
+                    let mut bad = churn_graph(t + 11, rounds * 4, 128);
+                    while !over() {
+                        bad += churn_graph(t + 11, rounds, 128);
+                    }
                     done.fetch_add(1, Ordering::Release);
                     bad
                 })
